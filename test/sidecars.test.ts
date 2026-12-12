@@ -138,6 +138,24 @@ test("a missing or damaged local copy blocks only its skill and a refresh keeps 
   assert.deepEqual(sync().conflicts, [])
 })
 
+test("an imported text-only skill still takes published updates without a local refresh", t => {
+  const { home, from, store, dir } = setup(t)
+  const local = join(from, "notes")
+  const original = "original notes"
+  mkdirSync(local)
+  writeFileSync(join(local, "SKILL.md"), original)
+  assert.ok(importSidecars({ from, home, store, dir }).imported.includes("notes"))
+  const notes = { ...skill(original), name: "notes" }
+  const sync = () => apply({ items: [notes], store, home, sidecars: dir })
+  const installed = join(home, ".agents/skills/notes/SKILL.md")
+  assert.deepEqual(sync().conflicts, [])
+  assert.equal(readFileSync(installed, "utf8"), original)
+  notes.body = "published update"
+  assert.deepEqual(sync().conflicts, [])
+  assert.equal(readFileSync(installed, "utf8"), notes.body)
+  assert.equal(readFileSync(join(dir, "notes/SKILL.md"), "utf8"), original)
+})
+
 test("matching text without the full attachment list never links a required skill", t => {
   const { home, from, store, dir } = setup(t)
   const target = join(home, ".agents/skills/pdf")
