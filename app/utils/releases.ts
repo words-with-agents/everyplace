@@ -1,5 +1,14 @@
 export const releases = [
   {
+    version: "0.1.3",
+    date: "2026-12-12",
+    title: "Import from Executor",
+    changes: [
+      "Use your agent to bring connections, skills and instructions into Loadout. Review the file in Connections and choose what to sync.",
+      "Keep scoped Executor connections while you try direct servers. Open the same file later to see what’s left.",
+    ],
+  },
+  {
     version: "0.1.2",
     date: "2026-12-12",
     title: "Use your library in web chats",

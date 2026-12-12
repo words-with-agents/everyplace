@@ -7,6 +7,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this workspace.
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 import MachineStatus from "./MachineStatus.vue"
+import ExecutorImport from "./ExecutorImport.vue"
 import JobMap from "./JobMap.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -103,7 +104,7 @@ const stats = computed(() => [
       <ChatSetup ref="setup" :workspace="workspace" @refresh="emit('refresh')" />
     </section>
 
-    <section v-if="remaining" class="flex flex-col gap-3">
+    <section v-show="remaining" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between gap-4">
         <h2 class="text-sm font-semibold">Getting started</h2>
         <span class="text-xs text-muted tabular-nums">{{ steps.length - remaining }} of {{ steps.length }} done</span>
@@ -126,6 +127,10 @@ const stats = computed(() => [
           </button>
         </li>
       </ol>
+      <div v-show="!count('connection')" class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
+        <p class="text-sm text-muted">Already using Executor? Bring over your apps and skills.</p>
+        <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
+      </div>
     </section>
 
     <section v-if="machines.length" class="flex flex-col gap-3">

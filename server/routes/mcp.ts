@@ -7,7 +7,8 @@ import { db } from "vite-hub/database"
 import { useServerEnv } from "vite-hub/env"
 import { isMember } from "../utils/access"
 import { agentLibrary } from "../utils/agent-library"
-import { ItemParams, MAX_BODY, SKILL_NAME, WorkspaceParams } from "../utils/loadout-schemas"
+import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules"
+import { ItemParams, WorkspaceParams } from "../utils/loadout-schemas"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,

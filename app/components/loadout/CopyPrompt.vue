@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { useTimeoutFn } from "@vueuse/core"
+import skill from "../../../skills/migrate-from-executor/SKILL.md?raw"
+import { directServers } from "~/utils/connection-catalog"
 import { actionPrompt, type PromptContext } from "../../utils/action-prompt"
 
-const props = defineProps<PromptContext>()
+const props = defineProps<PromptContext | { action: "migrate-from-executor" }>()
 const copied = ref(false)
 const { start: resetCopied } = useTimeoutFn(() => { copied.value = false }, 1500, { immediate: false })
 const origin = useRequestURL().origin
 const manual = ref("")
 async function copyPrompt() {
-  const prompt = actionPrompt(props, origin)
+  const prompt = props.action === "migrate-from-executor"
+    ? `Help me migrate from Executor to Loadout. The direct MCP options are ${[...directServers.keys()].join(", ")}. Follow this skill.\n\n${skill}`
+    : actionPrompt(props, origin)
   try {
     await navigator.clipboard.writeText(prompt)
     copied.value = true

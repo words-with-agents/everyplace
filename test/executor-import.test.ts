@@ -1,0 +1,50 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+import { executorImport, importStatus } from "../app/utils/executor-import.ts"
+import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
+import { testDb } from "./helpers.ts"
+
+const app = { kind: "app", name: "GitHub", slug: "github" }
+const scope = { kind: "scope", name: "Inbox", id: "inbox-1", access: { gmail: "readOnly" }, recent: true }
+
+test("only known direct servers and scoped Executor IDs produce addresses, recent first", () => {
+  const rows = executorImport([app, scope, { ...app, slug: "local", name: "Local" }])
+  assert.deepEqual(rows.map(row => row.body), ["https://mcp.executor.sh/mcp?connection=inbox-1", "https://api.githubcopilot.com/mcp/", ""])
+  assert.match(rows[0]!.detail, /gmail.*readOnly/)
+  assert.equal(importStatus(rows[2]!, []), "Needs setup")
+})
+
+test("rejects extra credentials, arbitrary endpoints, conflicting names and invalid files", () => {
+  for (const bad of [
+    [], [{ ...scope, token: "secret" }], [{ ...scope, id: "id&key=secret" }], [{ ...scope, access: {} }],
+    [{ ...app, url: "https://other.invalid" }], [app, { ...app, name: "github" }],
+    [app, { ...app, name: "Second" }], [{ kind: "instruction", name: "../settings", body: "text" }],
+    [{ kind: "script", name: "run", body: "text" }],
+  ]) assert.throws(() => executorImport(bad))
+})
+
+test("the skill example can be saved once and resumed across workspace refreshes", async () => {
+  const skill = readFileSync("skills/migrate-from-executor/SKILL.md", "utf8")
+  const rows = executorImport(JSON.parse(skill.split("```json")[1]!.split("```")[0]!))
+  assert.deepEqual(rows.map(row => row.kind).sort(), ["connection", "connection", "instruction", "skill"])
+  const db = testDb()
+  const [workspace] = await listWorkspaces(db, "user")
+  for (const row of rows) {
+    assert.equal(importStatus(row, []), "Available")
+    await saveItem(db, "user", workspace!.id, row)
+  }
+  const { items } = await getWorkspace(db, "user", workspace!.id)
+  for (const row of rows) assert.equal(importStatus(row, items), "Saved")
+  const [github] = executorImport([app])
+  assert.equal(importStatus(github!, [{ ...github!, name: "Code" }]), "Saved")
+  assert.equal(importStatus(github!, [{ ...github!, body: "https://other.invalid" }]), "Name in use")
+})
+
+test("resume recognizes equivalent server URLs but keeps different scopes and edited skills separate", () => {
+  const [stripe, inbox] = executorImport([{ ...app, name: "Stripe", slug: "stripe" }, { ...scope, recent: false }])
+  assert.equal(importStatus(stripe!, [{ ...stripe!, name: "Payments", body: "https://mcp.stripe.com/" }]), "Saved")
+  assert.equal(importStatus(inbox!, [{ ...inbox!, name: "Other", body: "https://mcp.executor.sh/mcp?connection=other" }]), "Available")
+  const skill = { kind: "skill", name: "notes", body: "Original" }
+  assert.equal(importStatus(skill, [{ ...skill, body: "Edited" }]), "Name in use")
+})

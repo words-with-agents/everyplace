@@ -2,6 +2,7 @@
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { directServers, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import ExecutorImport from "./ExecutorImport.vue"
 import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
@@ -67,12 +68,12 @@ function connectedLogo(item: Item) {
 }
 
 const busy = ref<string | null>(null)
-async function save(entry: { id?: string; version?: number; name: string; url: string }) {
+async function save(entry: { id?: string; version?: number; name: string; url: string; source?: string }) {
   busy.value = entry.id ?? entry.url
   try {
     await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
       method: "POST",
-      body: { ...(entry.id ? { id: entry.id, version: entry.version } : {}), kind: "connection", name: entry.name, body: entry.url, source: "" },
+      body: { ...(entry.id ? { id: entry.id, version: entry.version } : {}), kind: "connection", name: entry.name, body: entry.url, source: entry.source },
     })
     toast.add({ title: `${entry.id ? "Updated" : "Added"} ${entry.name}`, description: "Copy the configuration into your agent to use it." })
     emit("refresh")
@@ -144,7 +145,7 @@ onMounted(() => {
 })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, name: form.name.trim(), url: form.url.trim() })) {
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
     form.open = false
     query.value = ""
   }
@@ -168,6 +169,7 @@ const actions = (item: Item) => [
   <div class="flex flex-col gap-8">
     <PageHeader title="Connections">
       <CopyPrompt action="connection" :workspace="workspace" />
+      <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
       <UiButton v-if="connections.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </PageHeader>
 
