@@ -3,6 +3,7 @@ import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { SyncBody, TailscaleBody } from "./loadout-schemas.ts"
 import { HTTPError } from "h3"
+import { canUseTeleproxy } from "./access.ts"
 import { loadoutItems, loadoutMachines, loadoutPairings, loadoutWorkspaces } from "../databases/default/loadout.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
@@ -279,6 +280,16 @@ export async function machineFromToken(db: Db, authorization: string | null | un
   const [machine] = await db.select().from(loadoutMachines).where(eq(loadoutMachines.tokenHash, await sha256(token)))
   if (!machine) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   return machine
+}
+
+export async function teleproxyServer(db: Db, authorization: string | null, users: string) {
+  const machine = await machineFromToken(db, authorization)
+  const [workspace] = await db.select().from(loadoutWorkspaces).where(eq(loadoutWorkspaces.id, machine.workspaceId))
+  if (!workspace || !canUseTeleproxy(workspace.userId, users))
+    throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this workspace." })
+  if (workspace.primaryMachineId !== machine.id)
+    throw new HTTPError({ status: 403, message: "Run this command on the primary server selected in Teleproxy." })
+  return { machineId: machine.id }
 }
 
 /** One outstanding read-only check per computer. A new request supersedes any previous one. */

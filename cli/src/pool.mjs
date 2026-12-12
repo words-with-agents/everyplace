@@ -7,11 +7,17 @@ function supportsPoolStatus(version) {
   return match && (Number(match[1]) > 1 || (match[1] === "1" && Number(match[2]) >= 23))
 }
 
-export async function login(provider, keyFile, output) {
-  if (provider !== "claude" && provider !== "codex") throw new Error("Run loadout pool login <claude|codex>.")
-  if (!output.isTTY) throw new Error("Run Pool sign-in in a private terminal on this computer.")
+export async function login(provider, keyFile, output, command) {
+  const service = command === "pool" ? "Pool" : "Teleproxy"
+  if (provider !== "claude" && provider !== "codex") throw new Error(`Run loadout ${command} login <claude|codex>.`)
+  if (!output.isTTY) throw new Error(`Run ${service} sign-in in a private terminal on this computer.`)
+  const panel = "http://127.0.0.1:8317/management.html#/oauth"
+  if (!keyFile) {
+    output.write(`Open ${panel} on this server. Sign in to the local panel and choose ${provider === "claude" ? "Claude Code" : "Codex"} under OAuth.\n`)
+    return 0
+  }
   const key = readFileSync(keyFile, "utf8").trim()
-  if (!key) throw new Error("The Pool management key file is empty.")
+  if (!key) throw new Error(`The ${service} management key file is empty.`)
 
   // The local service handles the callback and owns the account store.
   async function request(path) {
@@ -27,15 +33,15 @@ export async function login(provider, keyFile, output) {
     })
     try {
       if (response.statusCode < 200 || response.statusCode >= 300)
-        throw new Error(`Pool sign-in failed (HTTP ${response.statusCode}). Check the local service and management key.`)
+        throw new Error(`${service} sign-in failed (HTTP ${response.statusCode}). Check the local service and management key.`)
       if (!supportsPoolStatus(response.headers["x-cpa-version"]))
-        throw new Error("Pool requires a stable CLIProxyAPI 8.x release (8.1.23 or later).")
+        throw new Error(`${service} requires a stable CLIProxyAPI 8.x release (8.1.23 or later). Use the local OAuth panel at ${panel} instead.`)
       try {
         let body = ""
         for await (const chunk of response.setEncoding("utf8")) body += chunk
         return JSON.parse(body)
       } catch {
-        throw new Error("Invalid response from the local Pool service.")
+        throw new Error(`Invalid response from the local ${service} service.`)
       }
     } finally {
       response.destroy()
@@ -47,7 +53,7 @@ export async function login(provider, keyFile, output) {
   const origin = claude ? "https://claude.ai" : "https://auth.openai.com"
   const link = URL.parse(url)
   if (!state || link?.origin !== origin || link.pathname !== "/oauth/authorize" || link.username || link.password || link.searchParams.get("state") !== state)
-    throw new Error("Pool returned an invalid sign-in link.")
+    throw new Error(`${service} returned an invalid sign-in link.`)
   output.write(`Open this link on this computer and choose the account to add:\n${link.href}\n`)
 
   const deadline = Date.now() + 300_000
@@ -57,8 +63,8 @@ export async function login(provider, keyFile, output) {
       output.write(`Signed in to ${claude ? "Claude Code" : "Codex"}.\n`)
       return 0
     }
-    if (result.status !== "wait") throw new Error("Sign-in failed. Start a new Pool login.")
+    if (result.status !== "wait") throw new Error(`Sign-in failed. Start a new ${service} login.`)
     await sleep(2000)
   }
-  throw new Error("Sign-in timed out. Start a new Pool login.")
+  throw new Error(`Sign-in timed out. Start a new ${service} login.`)
 }

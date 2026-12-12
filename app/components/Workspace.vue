@@ -26,7 +26,7 @@ export interface WorkspaceDetail {
   primaryMachineId: string | null
   machines: Machine[]
 }
-export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "doctor" | "feedback"
+export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "teleproxy" | "doctor" | "feedback"
 </script>
 
 <script setup lang="ts">
@@ -43,11 +43,12 @@ import HomeView from "./loadout/HomeView.vue"
 import SkillsView from "./loadout/SkillsView.vue"
 import ItemsView from "./loadout/ItemsView.vue"
 import ConnectionsView from "./loadout/ConnectionsView.vue"
+import TeleproxyView from "./loadout/TeleproxyView.vue"
 import ComputersView from "./loadout/ComputersView.vue"
 import DoctorView from "./loadout/DoctorView.vue"
 import FeedbackView from "./loadout/FeedbackView.vue"
 
-const props = defineProps<{ user: { id: string; name: string; email: string; image?: string | null } }>()
+const props = defineProps<{ user: SessionUser }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
 
 const requestFetch = useRequestFetch()
@@ -99,6 +100,7 @@ const workspace = computed(() => detail.value?.id === workspaceId.value ? detail
 const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "doctor", "feedback"]
 const view = computed<View>(() => {
   const value = String(route.query.view ?? "")
+  if (value === "teleproxy" && props.user.teleproxy) return value
   return VIEWS.includes(value as View) ? (value as View) : "home"
 })
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
@@ -138,6 +140,7 @@ const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind 
 const library = computed(() => [
   { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },
   { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: count("connection") },
+  ...(props.user.teleproxy ? [{ view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 }] : []),
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ])
@@ -396,6 +399,7 @@ const userItems = computed(() => [
             :item-id="itemId"
             @refresh="refresh"
           />
+          <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />

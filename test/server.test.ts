@@ -14,6 +14,7 @@ import {
   requestDoctor,
   saveItem,
   setPrimary,
+  teleproxyServer,
 } from "../server/utils/loadout.ts"
 import { ItemBody, SyncBody } from "../server/utils/loadout-schemas.ts"
 import { testDb } from "./helpers.ts"
@@ -114,6 +115,24 @@ test("item validation", () => {
   assert.ok(!ok({ kind: "connection", name: "Linear", body: "javascript:alert(1)" }))
   assert.ok(!ok({ ...skill, body: "x".repeat(300 * 1024) }))
   assert.ok(!v.safeParse(SyncBody, { applied: -2, since: 0 }).success)
+})
+
+test("Teleproxy only authorizes the current primary of an enabled account", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const first = await pair()
+  const second = await pair()
+  const check = (token: string, users = "other, owner") => teleproxyServer(db, "Bearer " + token, users)
+  await rejects(check(first.token), 403)
+  await setPrimary(db, "owner", id, first.machineId, null)
+  for (const list of ["", "other", "owner2", "*"]) await rejects(check(first.token, list), 403)
+  assert.deepEqual(await check(first.token), { machineId: first.machineId })
+  await setPrimary(db, "owner", id, second.machineId, first.machineId)
+  await rejects(check(first.token), 403)
+  assert.deepEqual(await check(second.token), { machineId: second.machineId })
+  await removeMachine(db, "owner", id, second.machineId)
+  await rejects(check(second.token), 401)
 })
 
 test("the owner selects one paired primary and a stale choice cannot replace it", async () => {
