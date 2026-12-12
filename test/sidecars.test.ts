@@ -6,11 +6,12 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { importSidecars } from "../cli/src/sidecars.mjs"
+import { attachmentDigest, importSidecars } from "../cli/src/sidecars.mjs"
 
 const BODY = "---\nname: pdf\ndescription: PDFs\n---\nRun scripts/fill.sh"
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00])
 const skill = (body = BODY) => ({ id: "pdf", kind: "skill", name: "pdf", body, source: "", version: 1, updatedAt: 0 })
+const required = (paths = ["assets/logo.png", "scripts/fill.sh"]) => `file:skillrc-local:${attachmentDigest(paths)}`
 
 /** A fake home with a skillrc-style folder outside it. Nothing touches the real home. */
 function setup(t: TestContext) {
@@ -109,13 +110,14 @@ test("does not write through a link placed inside the store", (t) => {
   mkdirSync(join(root, "elsewhere"))
   symlinkSync(join(root, "elsewhere"), join(store, "skills", "pdf", "scripts"))
   const report = apply({ items: [skill()], store, home, sidecars: dir })
-  assert.ok(report.kept.includes(join(store, "skills", "pdf", "scripts", "fill.sh")))
+  assert.ok(report.kept.includes(join(store, "skills", "pdf", "scripts")))
   assert.ok(!existsSync(join(root, "elsewhere", "fill.sh")))
+  assert.ok(!existsSync(join(home, ".agents", "skills", "pdf")))
 })
 
 test("a missing or damaged local copy blocks only its skill and a refresh keeps a backup", t => {
   const { home, from, store, dir } = setup(t)
-  const items = [{ ...skill(), source: "file:skillrc-local" }, { ...skill("notes"), name: "notes" }]
+  const items = [{ ...skill(), source: required() }, { ...skill("notes"), name: "notes" }]
   const sync = () => apply({ items, store, home, sidecars: dir })
   assert.equal(sync().conflicts.length, 1)
   assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
@@ -134,4 +136,77 @@ test("a missing or damaged local copy blocks only its skill and a refresh keeps 
   assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "new notes")
   assert.deepEqual(refresh().imported, ["pdf"])
   assert.deepEqual(sync().conflicts, [])
+})
+
+test("matching text without the full attachment list never links a required skill", t => {
+  const { home, from, store, dir } = setup(t)
+  const target = join(home, ".agents/skills/pdf")
+  apply({ items: [skill()], store, home, sidecars: dir })
+  assert.ok(existsSync(target))
+  const attachment = join(from, "pdf/assets/logo.png")
+  rmSync(attachment)
+  symlinkSync(join(from, "pdf/scripts/fill.sh"), attachment)
+  importSidecars({ from, home, store, dir })
+  const sync = (source = required()) => apply({ items: [{ ...skill(), source }], store, home, sidecars: dir })
+  assert.match(sync("file:skillrc-local").conflicts[0], /re-export/)
+  assert.match(sync().conflicts[0], /required file list/)
+  assert.ok(!existsSync(target))
+  rmSync(attachment)
+  writeFileSync(attachment, PNG)
+  importSidecars({ from, home, store, dir, refresh: true })
+  assert.deepEqual(sync().conflicts, [])
+  assert.deepEqual(readFileSync(join(target, "assets/logo.png")), PNG)
+})
+
+test("refresh holds the complete previous tree when either the body or a sidecar has local edits", t => {
+  const { home, from, store, dir } = setup(t)
+  const source = join(from, "pdf")
+  const target = join(home, ".agents/skills/pdf")
+  const sync = (body: string) => apply({ items: [
+    { ...skill(body), source: required() }, { ...skill(body), name: "notes" },
+  ], store, home, sidecars: dir })
+  importSidecars({ from, home, store, dir })
+  sync(BODY)
+  const script = readFileSync(join(target, "scripts/fill.sh"))
+  writeFileSync(join(target, "SKILL.md"), "edited body")
+  writeFileSync(join(source, "SKILL.md"), "version two")
+  writeFileSync(join(source, "scripts/fill.sh"), "new script")
+  importSidecars({ from, home, store, dir, refresh: true })
+  assert.equal(sync("version two").conflicts.length, 1)
+  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "edited body")
+  assert.deepEqual(readFileSync(join(target, "scripts/fill.sh")), script)
+  assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "version two")
+  writeFileSync(join(target, "SKILL.md"), BODY)
+  writeFileSync(join(target, "scripts/fill.sh"), "edited script")
+  assert.equal(sync("version two").conflicts.length, 1)
+  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), BODY)
+  writeFileSync(join(target, "scripts/fill.sh"), script)
+  assert.deepEqual(sync("version two").conflicts, [])
+  assert.equal(readFileSync(join(target, "scripts/fill.sh"), "utf8"), "new script")
+})
+
+test("refresh handles file/directory changes and applies a mode-only update", t => {
+  const { home, from, store, dir } = setup(t)
+  const source = join(from, "pdf/scripts/fill.sh")
+  const installed = join(home, ".agents/skills/pdf/scripts/fill.sh")
+  const sync = (path: string) => apply({ items: [{ ...skill(), source: required(["assets/logo.png", path]) }], store, home, sidecars: dir })
+  const refresh = () => importSidecars({ from, home, store, dir, refresh: true })
+  chmodSync(source, 0o644)
+  refresh()
+  sync("scripts/fill.sh")
+  chmodSync(source, 0o755)
+  refresh()
+  assert.deepEqual(sync("scripts/fill.sh").conflicts, [])
+  assert.equal(statSync(installed).mode & 0o777, 0o755)
+  rmSync(source)
+  mkdirSync(source)
+  writeFileSync(join(source, "helper"), "new child")
+  refresh()
+  assert.deepEqual(sync("scripts/fill.sh/helper").conflicts, [])
+  assert.equal(readFileSync(join(installed, "helper"), "utf8"), "new child")
+  rmSync(source, { recursive: true })
+  writeFileSync(source, "new file")
+  refresh()
+  assert.deepEqual(sync("scripts/fill.sh").conflicts, [])
+  assert.equal(readFileSync(installed, "utf8"), "new file")
 })

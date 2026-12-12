@@ -1,10 +1,29 @@
 import { randomUUID } from "node:crypto"
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { linkOnPath, SKILL_LIMITS as LIMITS } from "skillrc/io"
+import { linkOnPath, skillBudget } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 
 const INDEX = ".loadout-sidecars.json"
+const safeAttachment = (rel) => rel !== "SKILL.md" && rel !== INDEX && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
+export const attachmentDigest = (paths) => hash(JSON.stringify([...paths].sort()))
+
+export function inspectSidecars(source, visit) {
+  const budget = skillBudget()
+  const walk = (rel) => {
+    if (rel) budget.depth(rel)
+    for (const entry of readdirSync(join(source, rel), { withFileTypes: true })) {
+      const file = rel ? `${rel}/${entry.name}` : entry.name
+      const stat = lstatSync(join(source, file))
+      if (stat.isFile()) budget.file(stat.size)
+      visit(file, stat)
+      if (stat.isDirectory()) walk(file)
+    }
+  }
+  walk("")
+}
+
+export const isAttachment = (rel, stat) => safeAttachment(rel) && stat.isFile()
 
 /**
  * Copies the skill folders in `from`, a folder the user trusts such as a skillrc store, into `dir`
@@ -48,29 +67,20 @@ export function importSidecars({ from, dir, home, store, refresh = false }) {
 function copySkill(source, dir, name, links) {
   const files = Object.create(null)
   const stage = join(dir, `.import-${randomUUID()}`)
-  let count = 0
-  let bytes = 0
-  const walk = (rel) => {
-    if (rel.split("/").length > LIMITS.depth) throw new Error(`nests folders more than ${LIMITS.depth} deep`)
-    mkdirSync(join(stage, rel), { recursive: true, mode: 0o700 })
-    for (const entry of readdirSync(join(source, rel), { withFileTypes: true })) {
-      const file = rel ? `${rel}/${entry.name}` : entry.name
+  try {
+    mkdirSync(stage, { recursive: true, mode: 0o700 })
+    inspectSidecars(source, (file, stat) => {
       if (file === INDEX) throw new Error("contains a reserved file name")
-      if (entry.isSymbolicLink()) links.push(`${name}/${file}`)
-      else if (entry.isDirectory()) walk(file)
-      else if (entry.isFile()) {
-        const stat = lstatSync(join(source, file))
-        if (++count > LIMITS.files || (bytes += stat.size) > LIMITS.bytes) throw new Error("is too large to keep")
+      if (stat.isSymbolicLink()) links.push(`${name}/${file}`)
+      else if (stat.isDirectory()) mkdirSync(join(stage, file), { mode: 0o700 })
+      else if ((file === "SKILL.md" && stat.isFile()) || isAttachment(file, stat)) {
         copyFileSync(join(source, file), join(stage, file))
         // Execute bits and read bits travel; setuid, sticky and group or world write do not.
         const mode = (stat.mode & 0o755) | 0o600
         chmodSync(join(stage, file), mode)
         if (file !== "SKILL.md") files[file] = { hash: hash(readFileSync(join(stage, file))), mode }
       }
-    }
-  }
-  try {
-    walk("")
+    })
     const skill = hash(readFileSync(join(stage, "SKILL.md")))
     writeFile(join(stage, INDEX), JSON.stringify({ skill, files }))
     const target = join(dir, name)
@@ -91,31 +101,34 @@ function copySkill(source, dir, name, links) {
  * The extra files for a published skill, as store paths with their bytes and mode, when the
  * published SKILL.md matches the one imported. Otherwise a conflict, and no file.
  */
-export function sidecarFiles(dir, name, body, required) {
+export function sidecarFiles(dir, name, body, requirement) {
+  if (requirement === "") return { files: [], conflict: `${name} pending: re-export this skill with --with-sidecars to record the required files` }
   if (!dir || !lexists(join(dir, name))) {
-    if (required) return { files: [], conflict: `${name} pending: import local files with --sidecars-from` }
+    if (requirement) return { files: [], conflict: `${name} pending: import local files with --sidecars-from` }
     return { files: [] }
   }
   try {
     if (lstatSync(dir).isSymbolicLink() || linkOnPath(dir, `${name}/${INDEX}`)) throw new Error("unexpected link")
     const kept = JSON.parse(readFileSync(join(dir, name, INDEX), "utf8"))
-    return matchingFiles(dir, name, body, kept)
+    return matchingFiles(dir, name, body, kept, requirement)
   } catch {
     return { files: [], conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }
   }
 }
 
-function matchingFiles(dir, name, body, kept) {
+function matchingFiles(dir, name, body, kept, requirement) {
   if (hash(body) !== kept.skill) return { files: [], conflict: `${name} as they were: its published SKILL.md differs from the one imported` }
   const original = join(dir, name, "SKILL.md")
   if (linkOnPath(dir, name + "/SKILL.md") || !lstatSync(original, { throwIfNoEntry: false })?.isFile() || hash(readFileSync(original)) !== kept.skill)
     return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
+  const paths = Object.keys(kept.files)
+  if (requirement && (!paths.length || attachmentDigest(paths) !== requirement))
+    return { files: [], conflict: `${name} pending: the imported folder does not match the required file list; check it and use --refresh-sidecars` }
   const files = []
   for (const [rel, { hash: expected, mode }] of Object.entries(kept.files)) {
     const path = join(dir, name, rel)
     // The index is ours, but a path in it still has to stay inside the skill's folder.
-    const safe = rel.split("/").every((part) => part && part !== "." && part !== ".." && !part.includes("\\")) && rel !== "SKILL.md"
-    const data = safe && !linkOnPath(join(dir, name), rel) && lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path) : null
+    const data = safeAttachment(rel) && !linkOnPath(join(dir, name), rel) && lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path) : null
     if (!data || hash(data) !== expected) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
     files.push([`skills/${name}/${rel}`, data, (mode & 0o755) | 0o600])
   }

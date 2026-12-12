@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
-import { executorImport, importStatus } from "~/utils/executor-import"
+import { executorImport, importSource, importStatus } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -62,7 +62,7 @@ async function save() {
     try {
       const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
         method: "POST",
-        body: { kind, name, body, source: "localFiles" in row && row.localFiles ? "file:skillrc-local" : source },
+        body: { kind, name, body, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
       })
       added.value.push(item)
       selected.value[index] = false

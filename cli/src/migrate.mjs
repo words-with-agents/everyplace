@@ -5,6 +5,7 @@ import { readConfigFile, readTargetManifest, readText, readTomlTable } from "ski
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, SKILL_NAME } from "./files.mjs"
+import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
 
 const MAX_BODY = 256 * 1024
 const MAX_ENTRIES = 200
@@ -67,6 +68,7 @@ export function inventory({ home, store, env = {}, withSidecars = false }) {
     const problems = new Set(locations.flatMap((at) => at.problems))
     if (new Set(locations.map((at) => at.hash)).size > 1) problems.add(`SKILL.md differs between ${skill.locations.join(" and ")}`)
     skill.sidecars = [...new Set(locations.flatMap((at) => at.sidecars))]
+    if (new Set(locations.map(at => attachmentDigest(at.sidecars))).size > 1) problems.add("local file lists differ between agents")
     skill.sensitive = [...new Set(locations.flatMap((at) => at.sensitive))]
     if (skill.sidecars.length && !withSidecars) problems.add("has sidecar files; see docs/skill-sidecars.md before importing")
     skill.problems = [...problems]
@@ -98,12 +100,18 @@ function readSkill(path, name, at, state) {
   const body = readText(file)
   at.body = body
   at.hash = hash(body)
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (entry.isDirectory()) continue
-    const file = relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/")
-    if (file === "SKILL.md") continue
-    if (SENSITIVE_FILE.test(entry.name)) at.sensitive.push(file)
-    else at.sidecars.push(file)
+  try {
+    inspectSidecars(dir, (file, stat) => {
+      if (file === "SKILL.md") return
+      if (file === ".loadout-sidecars.json" || (!stat.isDirectory() && !isAttachment(file, stat))) {
+        at.problems.push("has links, special files or reserved names that cannot be imported")
+      }
+      if (stat.isDirectory()) return
+      if (SENSITIVE_FILE.test(file.split("/").at(-1))) at.sensitive.push(file)
+      else at.sidecars.push(file)
+    })
+  } catch (error) {
+    at.problems.push(`cannot inventory local files: ${error.message}`)
   }
   const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body)?.[1]
   const doc = parseDocument(front ?? "")
@@ -185,7 +193,7 @@ export function writeBundle(report, selected, out) {
     const skill = report.skills.find((skill) => skill.name === name)
     if (!skill) throw new Error(`No skill named ${name} in ~/.claude/skills, ~/.agents/skills or ~/.codex/skills.`)
     if (skill.problems.length) throw new Error(`${name} can't be bundled: ${skill.problems.join("; ")}.`)
-    return { kind: "skill", name, body: skill.body, ...(skill.sidecars.length && { localFiles: true }) }
+    return { kind: "skill", name, body: skill.body, ...(skill.sidecars.length && { localFiles: attachmentDigest(skill.sidecars) }) }
   })
   if (rows.length === 0) throw new Error("No skill is ready to bundle.")
   if (rows.length > MAX_ENTRIES) throw new Error(`Loadout imports up to ${MAX_ENTRIES} entries per file. Choose fewer skills.`)

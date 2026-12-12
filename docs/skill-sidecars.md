@@ -10,7 +10,7 @@ For a skill named `notes` with its own scripts, run this on the computer that al
 loadout migrate --skill notes --with-sidecars --out ~/notes.json
 ```
 
-Open the file in **Import from Executor**. Check for **Local files required on every computer** before saving. Only the text and a marker travel to the workspace. A new computer leaves the skill unlinked until you supply its files.
+Open the file in **Import from Executor**. Check for **Local files required on every computer** before saving. Only the text and a fingerprint of the attachment paths travel to the workspace, not the paths or the files themselves. Migration refuses links and other unsupported attachments. If you have an older bundle with only a yes/no marker, export it again before using it.
 
 ## Supply files on a paired computer
 
@@ -22,11 +22,11 @@ loadout sync --sidecars-from ~/trusted-skills
 
 Loadout copies regular files into its local `sidecars` directory. It preserves execute bits and removes group and world write access. It never runs those files. Review any skipped links. Existing agent folders and links owned by other tools keep their contents.
 
-Sync compares the published text with the original byte for byte. If they differ, the old folder stays in place. If a local file has changed, your edit stays in place. Other skills keep syncing.
+Sync checks that the imported attachment list matches and compares the published text with the original byte for byte. A new computer leaves the skill unlinked until both match. On refresh, a mismatch or a local edit leaves the previous installed skill together rather than mixing revisions. Other skills keep syncing.
 
 ## Refresh or detach
 
-To take a new version, update the trusted directory, publish the matching text and run the command below. The previous copy stays in a hidden backup under `sidecars`.
+To take a new version, update the trusted directory, publish the matching text and run the command below. If the attachment paths changed, export a new bundle and replace the old workspace item with the new import. The previous local copy stays in a hidden backup under `sidecars`.
 
 ```sh
 loadout sync --sidecars-from ~/trusted-skills --refresh-sidecars
