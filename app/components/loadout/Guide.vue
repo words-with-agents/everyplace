@@ -12,7 +12,7 @@ const sections = guide.trim().split(/^## /m).filter(Boolean).map(section => {
 <template>
   <div class="mx-auto max-w-5xl px-5 pb-24">
     <header class="mb-9 flex items-center justify-between border-b border-default py-5">
-      <a href="/" class="flex items-center gap-2 font-semibold"><UIcon name="i-lucide-layers" /> Loadout</a>
+      <a href="/" class="flex items-center gap-2 font-semibold"><UiIcon name="i-lucide-layers" /> Loadout</a>
       <a href="/" class="text-sm">Open Loadout ↗</a>
     </header>
     <div class="grid gap-8 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">

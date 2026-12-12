@@ -5,7 +5,7 @@ import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
-import { apply, describe, detach } from "./apply.mjs"
+import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 
 const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
 const HELP = `loadout: your Loadout skills, scripts, instructions and connections on this computer
@@ -92,12 +92,16 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     }
   }
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  if (!res.items) return res.revision
-  const report = apply({ items: res.items, store, home, project: where.project })
-  for (const line of describe(report, store, home)) log(line)
-  const conflict = report.kept.length > 0 || report.skipped.length > 0
+  if (!res.items && !res.doctorId) return res.revision
+  let conflict
+  if (res.items) {
+    const report = apply({ items: res.items, store, home, project: where.project })
+    for (const line of describe(report, store, home)) log(line)
+    conflict = report.kept.length > 0 || report.skipped.length > 0
+  }
   const revision = conflict ? -1 : res.revision
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, ...state }, config.token)
+  const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state }, config.token)
   return revision
 }
 

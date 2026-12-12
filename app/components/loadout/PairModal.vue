@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import CopyPrompt from "./CopyPrompt.vue"
 import { useClipboard, useIntervalFn } from "@vueuse/core"
+import { pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -7,6 +9,8 @@ const props = defineProps<{ workspace: WorkspaceDetail; target?: { peer: Tailsca
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const { copy, copied, text: copiedText } = useClipboard({ legacy: true, copiedDuring: 1500 })
+const origin = useRequestURL().origin
+const supportsTailscale = supportsTailscalePairing(origin)
 
 const methods = [
   { label: "Directly", icon: "i-lucide-laptop", value: "local" },
@@ -53,24 +57,23 @@ watch(joined, (machine) => {
   open.value = false
 })
 
-const origin = useRequestURL().origin
 const prefix = `npx --yes --package=${origin}/loadout.tgz loadout`
 const commands = computed(() => [
   props.target
-    ? { label: `Pair ${props.target.peer.name} from ${props.target.source}`, command: `${prefix} pair --tailscale --peer ${props.target.peer.id}` }
+    ? { label: `Pair ${props.target.peer.name} from ${props.target.source}`, command: pairingCommand(origin, true, props.target.peer.id) }
     : method.value === "tailscale"
-      ? { label: "Find computers on Tailscale", command: `${prefix} pair --tailscale` }
-      : { label: "Pair this computer", command: `${prefix} pair` },
+      ? { label: "Find computers on Tailscale", command: pairingCommand(origin, true) }
+      : { label: "Pair this computer", command: pairingCommand(origin) },
   { label: "Keep syncing on the paired computer", command: `${prefix} sync --watch` },
 ])
 </script>
 
 <template>
-  <UModal v-model:open="open" :title="`Pair a computer with ${workspace.name}`" description="You’ll need Node.js 22.20 or newer.">
+  <UiModal v-model:open="open" :title="`Pair a computer with ${workspace.name}`" description="You’ll need Node.js 22.20 or newer.">
     <template #body>
       <div class="flex flex-col gap-5">
         <div class="space-y-3">
-          <UTabs v-if="!target" v-model="method" :items="methods" :content="false" color="neutral" />
+          <UiTabs v-if="!target && supportsTailscale" v-model="method" :items="methods" />
           <p v-if="target" class="text-sm text-muted">
             On {{ target.source }}, run the first command. Check that you trust {{ target.peer.name }} and already have SSH access.
             Type yes to confirm, then paste the code.
@@ -85,8 +88,8 @@ const commands = computed(() => [
         </div>
 
         <p class="text-xs text-muted">Loadout reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
-        <div class="flex flex-col items-center gap-2 rounded-2xl bg-muted px-6 py-4 text-center">
-          <p class="text-xs font-medium uppercase tracking-[0.08em] text-muted">Pairing code</p>
+        <div class="flex flex-col items-center gap-1 py-1 text-center">
+          <p class="text-[13px] font-medium text-muted">Pairing code</p>
           <p v-if="failed" class="text-sm text-error">Couldn't create a code. Try again.</p>
           <p v-else-if="!pairing" class="h-10 font-mono text-3xl text-dimmed">······</p>
           <button
@@ -104,10 +107,9 @@ const commands = computed(() => [
             <template v-if="expired">This code expired.</template>
             <template v-else-if="pairing">{{ copied && copiedText === pairing.code ? "Copied" : `Works once, for ${clock}` }}</template>
           </p>
-          <UButton
+          <UiButton
             v-if="expired || failed"
             class="rounded-full"
-            color="neutral"
             variant="outline"
             size="sm"
             icon="i-lucide-refresh-cw"
@@ -120,13 +122,11 @@ const commands = computed(() => [
         <ol class="flex flex-col gap-4">
           <li v-for="(step, index) in commands" :key="step.command" class="flex flex-col gap-1.5">
             <p class="text-sm font-medium">{{ index + 1 }}. {{ step.label }}</p>
-            <div class="flex items-center gap-2 rounded-xl border border-default bg-default py-1.5 pr-1.5 pl-3">
+            <div class="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
               <code class="min-w-0 flex-1 overflow-x-auto font-mono text-xs whitespace-nowrap">{{ step.command }}</code>
-              <UButton
-                color="neutral"
+              <UiButton
                 variant="ghost"
                 size="sm"
-                square
                 :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'"
                 :aria-label="`Copy: ${step.label}`"
                 @click="copy(step.command)"
@@ -138,11 +138,14 @@ const commands = computed(() => [
           To link instructions and MCP settings too, run the second command in a trusted project with
           <code>--project .</code> <a class="underline" href="/docs#computers" target="_blank" rel="noreferrer">See which files change</a>
         </p>
-        <p class="flex items-center gap-2 text-xs text-muted">
-          <UIcon name="i-lucide-loader-circle" class="size-3.5 animate-spin motion-reduce:animate-none" />
-          Waiting for the computer to join…
-        </p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <CopyPrompt action="pair" :workspace="workspace" :tailscale="method === 'tailscale'" :peer-id="target?.peer.id" />
+          <p class="flex items-center gap-2 text-xs text-muted">
+            <UiIcon name="i-lucide-loader-circle" class="animate-spin motion-reduce:animate-none" />
+            Waiting for the computer to join…
+          </p>
+        </div>
       </div>
     </template>
-  </UModal>
+  </UiModal>
 </template>

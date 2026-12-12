@@ -2,7 +2,7 @@
 
 Keep skills, instructions and app connections together for web chats and paired computers. Read the [illustrated guide](docs/guide.md) or open `/docs` in Loadout.
 
-Sign in to [Loadout](https://loadout.wordswithagents.com) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers.
+Sign in to [Loadout](https://loadout.wordswithagents.com) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one from your user menu at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers. Switch between light and dark beside your avatar. In **Settings → Appearance**, choose **System** to follow your device.
 
 ## Publish a skill
 
@@ -10,13 +10,13 @@ Open **Skills → Add skill**. Write a task, paste a SKILL.md, upload files or p
 
 Review a skill before publishing it. The editor offers visual and Markdown views. Every computer paired with that workspace receives every published skill. An offline computer fetches the latest version when sync resumes.
 
-**Connections** lists the public Executor catalog. Search by app or category. Choose **Direct MCP** to add a known server in one click. For other apps, create a scoped connection in Executor and paste its MCP URL. Copy the configuration into your agent and sign in to the service there. Loadout syncs the server address. Your Executor account and credentials stay with Executor. Keep tokens and private keys out of the library, including the URLs. Scripts arrive as plain files. Instructions are saved alongside them for your project to reference.
+**Connections** shows your saved servers. Choose **Add custom MCP** to enter a name and HTTPS address. Search by name or host to find a saved connection. Matching apps from the Executor catalog appear below the saved results. If you don’t see your app, choose **Add custom MCP** at the end of the results. Direct MCP apps have a prefilled address. For other apps, create a scoped connection in Executor and paste its MCP URL. Copy the configuration into your agent and sign in to the service there. Loadout syncs the server address. Your Executor account and credentials stay with Executor. Keep tokens and private keys out of the library, including the URLs. Scripts arrive as plain files. Instructions are saved alongside them for your project to reference.
 
 ## Use a web chat
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients from Account. The [plugin skill](plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
+For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
 
 The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/loadout`. The plugin targets the hosted Loadout server. Web clients may require administrator approval or restrict plugin installation.
 
@@ -29,17 +29,44 @@ npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout pair
 npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch
 ```
 
-You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The code travels over SSH on standard input. Run the second command on the paired computer.
+You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The computer initiating pairing needs OpenSSH 8.7 or newer. The code travels over SSH on standard input. Run the second command on the paired computer.
 
 To see other computers in Loadout, choose **Link Tailscale** on a paired computer, then run the watcher on that computer with `sync --tailscale --watch`. The workspace can see up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. Choose an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the pairing code. **Disconnect** clears the list and rejects late reports. This leaves Tailscale itself connected.
 
 - Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
 - **Sync computers** requests a new revision from all paired watchers. Look for each computer to report the new revision.
 - Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](docs/guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
-- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map. Doctor reads Loadsheet and MCP JSON reports locally in the browser.
+- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map.
 - `status` prints the workspace and local path. Loadout uses `$XDG_DATA_HOME/loadout`, defaulting to `~/.local/share/loadout`. Keep its private config file safe. The workspace folder contains skills, scripts, instructions and connections.json.
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Loadout keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
 - `unpair` disconnects the computer, removes the links Loadout created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
+
+## Work with an agent
+
+Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
+
+ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console and the same verified email in Loadout. With a passkey-only account, use the browser link in the prompt or link a provider with that verified email in Account, then sign out of Loadout and sign back in through that provider before retrying. Confirm passkeys and provider consent yourself on your device.
+
+From this checkout, sign in and inspect your workspaces.
+
+```sh
+pnpm vitehub login
+pnpm vitehub loadout --help
+pnpm vitehub loadout workspaces --url https://loadout.wordswithagents.com
+pnpm vitehub loadout show <workspace-id> --url https://loadout.wordswithagents.com
+```
+
+With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `loadout.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. For every write, including workspace creation and feedback, ask the user to approve the change, then call `run_destructive_operation` with `confirm: true`. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
+
+In **Doctor**, choose **Run checks**. In the CLI or MCP, request the same check with the write operation `loadout.run-doctor`, then read `loadout.doctor` with the same workspace ID. Each paired computer checks disk space, free memory, managed files and skill links on its next sync. Offline computers respond when they reconnect. Only counts and resource measurements come back from the check. It never uploads files, runs your scripts or repairs local changes. If you were already running an older watcher, restart it with the latest `sync --watch` command above.
+
+To edit, read `loadout.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `loadout.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
+
+## Choose the primary computer
+
+Under **Computers**, choose **Make primary** on the computer you use as the reference for local changes. Each workspace starts without a primary. Choose another computer to switch, or **Clear primary** to unset it. Removing the primary clears the choice. Selection alone never publishes local edits or replaces files.
+
+In ViteHub CLI or MCP, read `loadout.show` and pass its `primaryMachineId` as `previous` to `loadout.primary`. Use `null` for an empty selection. Pass the new computer ID as `machineId` or `null` to clear it. Use `--input @file.json` in the CLI or confirm with `run_destructive_operation` in MCP. If the selection changed, read it again before confirming.
 
 ## Add local pool accounts
 
@@ -66,7 +93,7 @@ pnpm plugins:pack
 pnpm dev --host 127.0.0.1
 ```
 
-Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog from Executor. Review the changes to `public/executor-catalog.json` before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
+Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog and logo sheets from Executor. Review `public/executor-catalog.json` and `public/executor-logos-*.webp` together before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
 
 Set each provider's ID and secret together. Configure its callback at `/api/auth/callback/github` or `/api/auth/callback/google` on the deployment origin. For local device tests use `node cli/bin/loadout.mjs pair --server http://localhost:3000` with an isolated home directory. The Tailscale shortcut targets the hosted app.
 
@@ -80,4 +107,12 @@ LOADOUT_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
-The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `LOADOUT_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
+
+## Publish release notes
+
+Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the release date and the user-visible changes. Deploy it with the app. A new version shows **What's new** in the sidebar until the notes are opened in that browser. Selecting the version beside Loadout always reopens [the changelog](https://loadout.wordswithagents.com/?changelog=1) and shows the running build. A new commit alone does not trigger an unread notification.
+
+## Deploy
+
+Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.

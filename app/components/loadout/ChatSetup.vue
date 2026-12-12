@@ -50,7 +50,7 @@ async function changeAccess(event: Event) {
 </script>
 
 <template>
-  <UModal :open="!!destination" :title="`Use in ${destination}`" :description="`Choose what to share from ${workspace.name}. You send the message yourself.`" @update:open="!$event && (destination = undefined)">
+  <UiModal :open="!!destination" :title="`Use in ${destination}`" :description="`Choose what to share from ${workspace.name}. You send the message yourself.`" @update:open="!$event && (destination = undefined)">
     <template #body>
       <div v-if="destination" class="space-y-5 text-sm">
         <fieldset v-if="entries.length">
@@ -68,8 +68,8 @@ async function changeAccess(event: Event) {
           <textarea id="loadout-prompt" readonly :value="prompt" class="mt-2 block h-36 w-full resize-y rounded-lg border border-default bg-muted p-3 text-sm leading-relaxed" @focus="($event.target as HTMLTextAreaElement).select()" />
           <p class="mt-2 text-xs text-muted">Check for private details before sharing. Paste into {{ destination }}, review and send. Your provider’s usage limits apply.</p>
           <div class="mt-3 flex flex-wrap items-center gap-2">
-            <UButton color="neutral" class="rounded-full" icon="i-lucide-arrow-up-right" :label="`Copy & open ${destination}`" @click="copy(prompt, true)" />
-            <UButton color="neutral" class="min-w-28 justify-center rounded-full" variant="outline" :label="copied === prompt ? 'Copied' : 'Copy prompt'" @click="copy(prompt)" />
+            <UiButton class="rounded-full" icon="i-lucide-arrow-up-right" :label="`Copy & open ${destination}`" @click="copy(prompt, true)" />
+            <UiButton class="min-w-28 justify-center rounded-full" variant="outline" :label="copied === prompt ? 'Copied' : 'Copy prompt'" @click="copy(prompt)" />
             <a v-if="copied === prompt" class="text-xs underline" :href="chats[destination].url" target="_blank" rel="noreferrer">Open chat</a>
           </div>
         </div>
@@ -89,13 +89,13 @@ async function changeAccess(event: Event) {
             <p class="mt-3 text-muted">{{ destination === "Claude" ? "Review the connector and sign in to Loadout. Choose automatic registration (DCR) if asked." : "If your workspace allows custom plugins, add this MCP address with OAuth, install the plugin and sign in." }}</p>
             <div class="mt-3 flex flex-wrap items-center gap-2">
               <code class="min-w-0 flex-1 break-all text-xs">{{ address }}</code>
-              <UButton color="neutral" size="sm" variant="outline" :label="copied === address ? 'Copied' : 'Copy URL'" @click="copy(address)" />
+              <UiButton size="sm" variant="outline" :label="copied === address ? 'Copied' : 'Copy URL'" @click="copy(address)" />
             </div>
-            <UButton v-if="destination === 'Claude'" class="mt-3 rounded-full" color="neutral" label="Connect to Claude" :href="claudeConnector('Loadout', address)" target="_blank" rel="noreferrer" />
+            <a v-if="destination === 'Claude'" class="mt-3 inline-block font-medium underline" :href="claudeConnector('Loadout', address)" target="_blank" rel="noreferrer">Connect to Claude</a>
           </template>
           <a class="mt-3 block text-xs underline" href="/docs#connect-an-agent" target="_blank" rel="noreferrer">Setup, permissions and limits</a>
         </details>
       </div>
     </template>
-  </UModal>
+  </UiModal>
 </template>

@@ -31,7 +31,7 @@ If your provider supports custom skills, select a single skill, paste the prompt
 
 ## Connect an agent
 
-Open either chat option on Home and expand **Connect for live access**. Set **Agent access** for this workspace. The setting applies to every agent you authorize on your account, including agents you connect later.
+Open either chat option on Home and expand **Connect for live access**. Set **Agent access** for this workspace. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Loadout connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and a matching verified email in both services.
 
 - **Off** is the default. The connector cannot see this workspace. Copying a prompt and syncing computers still work.
 - **Read only** lets agents read published skills, instructions and connection names. Start here.
@@ -49,7 +49,7 @@ If your workspace allows [custom MCP plugins](https://developers.openai.com/plug
 
 In a new chat, select Loadout if needed. Ask “Which Loadout workspaces can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
 
-To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Account → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
+To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Settings → Account → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
 
 ## Computers
 
@@ -74,15 +74,15 @@ To apply instructions and MCP settings to one trusted project, run the watcher t
 npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch --project .
 ```
 
-Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing files are left in place. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
+Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Loadout uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
 
 ## Accounts and apps
 
-**Account** manages the ways you sign in to Loadout and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
+**Settings → Account** manages the ways you sign in to Loadout and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
 
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `LOADOUT_POOL_KEY_FILE` set, run `loadout pool login claude` or `loadout pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
-In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share.
+In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share.
 
 A connector to Loadout can list app names. Each app still needs its own connection and permissions. Keep credentials, private keys and API tokens out of URLs, skills, prompts and instructions.
 

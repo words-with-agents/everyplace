@@ -2,9 +2,8 @@
   "name": "loadout",
   "version": "0.1.0",
   "description": "Find and use your Loadout skills and instructions. Publish a skill to your paired computers with permission.",
-  "author": { "name": "Words With Agents" },
-  "homepage": "https://loadout.wordswithagents.com",
-  "mcpServers": {
-    "loadout": { "type": "http", "url": "https://loadout.wordswithagents.com/mcp" }
-  }
+  "author": {
+    "name": "Words With Agents"
+  },
+  "homepage": "https://loadout.wordswithagents.com"
 }

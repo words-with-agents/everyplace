@@ -8,9 +8,11 @@ import { ItemBody } from "./loadout-schemas.ts"
 type Access = typeof spaces.$inferSelect.agentAccess
 
 export async function setAgentAccess(db: Db, userId: string, id: string, access: Access) {
-  await ownWorkspace(db, userId, id)
-  await db.update(spaces).set({ agentAccess: access }).where(and(eq(spaces.id, id), eq(spaces.userId, userId)))
-  return { access }
+  const [updated] = await db.update(spaces).set({ agentAccess: access })
+    .where(and(eq(spaces.id, id), eq(spaces.userId, userId)))
+    .returning({ access: spaces.agentAccess })
+  if (!updated) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  return updated
 }
 
 export function agentLibrary(db: Db, userId: string) {

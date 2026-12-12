@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "f9e9e9f5-2583-4793-80e9-d8ad4684cf86",
+  "id": "81a82a97-33e7-4176-bd7f-3d7f79f2369c",
   "prevIds": [
-    "17dcf8a4-971f-48c6-880d-7ba0dc578346"
+    "5fdc733a-8e98-432f-b53d-4e8a20be947a"
   ],
   "ddl": [
     {
@@ -462,6 +462,16 @@
     },
     {
       "table": "loadout_machines",
+      "name": "doctor",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_machines",
       "name": "discovery_id",
       "type": "text",
       "notNull": false,
@@ -555,6 +565,16 @@
       "name": "user_id",
       "type": "text",
       "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
+      "name": "primary_machine_id",
+      "type": "text",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -2891,6 +2911,21 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "loadout_workspaces",
+      "name": "fk_loadout_workspaces_primary_machine_id_loadout_machines_id_fk",
+      "columns": [
+        "primary_machine_id"
+      ],
+      "tableTo": "loadout_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
       "nameExplicit": false,
       "entityType": "fks"
     },

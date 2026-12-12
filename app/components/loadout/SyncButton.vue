@@ -18,5 +18,5 @@ async function sync() {
 </script>
 
 <template>
-  <UButton color="neutral" variant="outline" class="rounded-full" icon="i-lucide-refresh-cw" label="Sync computers" :loading="busy" @click="sync" />
+  <UiButton variant="outline" class="rounded-full" icon="i-lucide-refresh-cw" label="Sync computers" :loading="busy" @click="sync" />
 </template>

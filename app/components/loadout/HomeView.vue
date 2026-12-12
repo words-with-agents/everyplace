@@ -2,6 +2,9 @@
 import { chats } from "~~/shared/chat"
 import ChatSetup from "./ChatSetup.vue"
 import SyncButton from "./SyncButton.vue"
+import PageHeader from "./PageHeader.vue"
+import CopyPrompt from "./CopyPrompt.vue"
+// Home answers two questions: is every computer current, and what's left to set up in this workspace.
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 import MachineStatus from "./MachineStatus.vue"
 import JobMap from "./JobMap.vue"
@@ -15,6 +18,22 @@ const machines = computed(() => props.workspace.machines)
 const online = computed(() => machines.value.filter((m) => now.value.getTime() - m.lastSeen < 120_000).length)
 const current = computed(() => machines.value.filter((m) => m.revision >= props.workspace.revision).length)
 const count = (kind: string) => props.workspace.items.filter((item) => item.kind === kind).length
+
+const steps = computed(() => [
+  {
+    done: count("skill") > 0,
+    title: "Add a skill",
+    text: "Write one or import one you already use.",
+    view: "add-skill" as const,
+  },
+  {
+    done: count("connection") > 0,
+    title: "Connect an app",
+    text: "Choose an app or enter an MCP server URL.",
+    view: "connections" as const,
+  },
+])
+const remaining = computed(() => steps.value.filter((step) => !step.done).length)
 
 const stats = computed(() => [
   {
@@ -35,13 +54,15 @@ const stats = computed(() => [
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <div>
-      <h1 class="text-3xl font-semibold tracking-tight">{{ workspace.name }}</h1>
-      <p class="mt-1.5 text-sm text-muted">Use your skills, instructions and connections in a chat or on your computers.</p>
-    </div>
+  <div
+    class="mx-auto flex w-full flex-col gap-9"
+    :class="machines.length ? 'max-w-[45rem]' : 'my-auto max-w-[38rem]'"
+  >
+    <PageHeader :title="workspace.name">
+      <CopyPrompt action="home" :workspace="workspace" />
+    </PageHeader>
 
-    <div v-if="machines.length" class="grid grid-cols-2 gap-y-4 border-y border-default py-4 sm:grid-cols-4">
+    <div v-if="machines.length" class="grid grid-cols-2 gap-y-4 sm:grid-cols-4">
       <button
         v-for="stat in stats"
         :key="stat.label"
@@ -62,42 +83,59 @@ const stats = computed(() => [
       </div>
       <ul class="divide-y divide-default border-y border-default">
         <li v-for="(chat, name) in chats" :key="name" class="flex items-center gap-4 py-4">
-          <UIcon :name="chat.icon" class="size-5 shrink-0" />
+          <UiIcon :name="chat.icon" class="size-5 shrink-0" />
           <div class="min-w-0 flex-1 text-sm">
             <h3 class="font-medium">{{ name }}</h3>
             <p class="text-muted">Copy a prompt or connect your library.</p>
           </div>
-          <UButton class="rounded-full" color="neutral" variant="outline" size="sm" :label="`Use in ${name}`" @click="setup?.open(name)" />
+          <UiButton class="rounded-full" variant="outline" size="sm" :label="`Use in ${name}`" @click="setup?.open(name)" />
         </li>
         <li class="flex flex-wrap items-center gap-4 py-4">
-          <UIcon name="i-lucide-monitor" class="size-5 shrink-0" />
+          <UiIcon name="i-lucide-monitor" class="size-5 shrink-0" />
           <div class="min-w-0 flex-1 text-sm">
             <h3 class="font-medium">Claude Code &amp; Codex</h3>
             <p class="text-muted">Sync files on paired computers with the Loadout watcher.</p>
           </div>
           <SyncButton v-if="machines.length" :workspace-id="workspace.id" @refresh="emit('refresh')" />
-          <UButton v-else class="rounded-full" color="neutral" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />
+          <UiButton v-else class="rounded-full" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />
         </li>
       </ul>
       <ChatSetup ref="setup" :workspace="workspace" @refresh="emit('refresh')" />
     </section>
 
-    <section v-if="!count('skill') || !count('connection')" class="space-y-3">
-      <h2 class="text-sm font-semibold">Build your library</h2>
-      <div class="flex flex-wrap gap-2">
-        <UButton v-if="!count('skill')" class="rounded-full" icon="i-lucide-plus" color="neutral" label="Add a skill" @click="emit('go', 'add-skill')" />
-        <UButton v-if="!count('connection')" class="rounded-full" icon="i-lucide-plug" color="neutral" variant="outline" label="Connect an app" @click="emit('go', 'connections')" />
+    <section v-if="remaining" class="flex flex-col gap-3">
+      <div class="flex items-baseline justify-between gap-4">
+        <h2 class="text-sm font-semibold">Getting started</h2>
+        <span class="text-xs text-muted tabular-nums">{{ steps.length - remaining }} of {{ steps.length }} done</span>
       </div>
+      <ol>
+        <li v-for="(step, index) in steps" :key="step.title">
+          <button type="button" class="loadout-row gap-4 py-3.5" @click="emit('go', step.view)">
+            <span class="grid size-7 shrink-0 place-items-center rounded-full bg-elevated text-xs font-medium text-muted tabular-nums">
+              <template v-if="step.done">
+                <UiIcon name="i-lucide-check" class="text-success" />
+                <span class="sr-only">Done</span>
+              </template>
+              <span v-else aria-hidden="true">{{ index + 1 }}</span>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block font-medium" :class="step.done && 'text-dimmed'">{{ step.title }}</span>
+              <span class="mt-0.5 block text-[13px] text-dimmed">{{ step.text }}</span>
+            </span>
+            <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
+          </button>
+        </li>
+      </ol>
     </section>
 
     <section v-if="machines.length" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between">
         <h2 class="text-sm font-semibold">Computers</h2>
-        <UButton class="rounded-full" color="neutral" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
+        <UiButton class="rounded-full" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
       </div>
-      <ul class="divide-y divide-default border-t border-default">
+      <ul>
         <li v-for="machine in machines" :key="machine.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 py-3.5">
-          <UIcon name="i-lucide-monitor" class="size-4 text-muted" />
+          <UiIcon name="i-lucide-monitor" class="text-muted" />
           <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ machine.name }}</span>
           <MachineStatus :machine="machine" :revision="workspace.revision" />
         </li>

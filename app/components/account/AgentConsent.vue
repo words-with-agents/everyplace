@@ -35,8 +35,8 @@ async function answer(accept: boolean) {
       <p>This agent can read skills, instructions and connection names in every workspace you enable, now or later. Where you allow publishing, it can create and edit skills on all paired computers.</p>
       <p class="text-muted">This can include profile access and access while signed out. Disconnect the agent in Account.</p>
       <div class="flex justify-end gap-2">
-        <UButton label="Deny" color="neutral" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
-        <UButton label="Allow access" color="neutral" :disabled="!mounted" :loading="pending" @click="answer(true)" />
+        <UiButton label="Deny" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
+        <UiButton label="Allow access" :disabled="!mounted" :loading="pending" @click="answer(true)" />
       </div>
     </template>
     <a class="underline" href="/">Back to Loadout</a>

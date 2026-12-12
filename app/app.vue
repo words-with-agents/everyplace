@@ -29,7 +29,7 @@ async function logout() {
 </script>
 
 <template>
-  <UApp :toaster="{ position: 'bottom-right' }">
+  <UiApp>
     <LoadoutGuide v-if="path === '/docs'" />
     <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
@@ -37,5 +37,5 @@ async function logout() {
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" />
-  </UApp>
+  </UiApp>
 </template>

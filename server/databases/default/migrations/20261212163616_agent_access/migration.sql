@@ -157,3 +157,9 @@ CREATE INDEX `oauthRefreshToken_clientId_idx` ON `oauth_refresh_token` (`client_
 CREATE INDEX `oauthRefreshToken_sessionId_idx` ON `oauth_refresh_token` (`session_id`);--> statement-breakpoint
 CREATE INDEX `oauthRefreshToken_userId_idx` ON `oauth_refresh_token` (`user_id`);--> statement-breakpoint
 CREATE INDEX `oauthRefreshToken_authorizationCodeId_idx` ON `oauth_refresh_token` (`authorization_code_id`);
+--> statement-breakpoint
+-- Disconnecting a client must also invalidate its old refresh grants if it reconnects later.
+CREATE TRIGGER loadout_revoke_agent AFTER DELETE ON oauth_consent
+BEGIN
+  DELETE FROM oauth_refresh_token WHERE client_id = OLD.client_id AND user_id = OLD.user_id;
+END;

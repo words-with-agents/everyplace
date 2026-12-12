@@ -1,20 +1,129 @@
 @import "tailwindcss";
-@import "@nuxt/ui";
 
 @theme static {
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
 }
 
-body { -webkit-font-smoothing: antialiased; }
-button, a, input { touch-action: manipulation; }
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --ui-bg: white;
+  --ui-bg-muted: var(--color-neutral-50);
+  --ui-bg-elevated: var(--color-neutral-100);
+  --ui-bg-accented: var(--color-neutral-200);
+  --ui-bg-inverted: var(--color-neutral-900);
+  --ui-text: var(--color-neutral-800);
+  --ui-text-muted: var(--color-neutral-600);
+  --ui-text-dimmed: oklch(51% 0 0);
+  --ui-text-highlighted: var(--color-neutral-950);
+  --ui-border: rgb(0 0 0 / 10%);
+  --ui-border-accented: var(--color-neutral-300);
+  --ui-error: var(--color-red-700);
+  --ui-warning: var(--color-amber-800);
+  --ui-success: var(--color-emerald-800);
+}
+
+.dark {
+  color-scheme: dark;
+  --ui-bg: var(--color-neutral-950);
+  --ui-bg-muted: var(--color-neutral-900);
+  --ui-bg-elevated: var(--color-neutral-800);
+  --ui-bg-accented: var(--color-neutral-700);
+  --ui-bg-inverted: var(--color-neutral-100);
+  --ui-text: var(--color-neutral-200);
+  --ui-text-muted: var(--color-neutral-300);
+  --ui-text-dimmed: var(--color-neutral-400);
+  --ui-text-highlighted: white;
+  --ui-border: var(--color-neutral-800);
+  --ui-border-accented: var(--color-neutral-700);
+  --ui-error: var(--color-red-400);
+  --ui-warning: var(--color-amber-300);
+  --ui-success: var(--color-emerald-300);
+}
+
+:root, .dark {
+  --ui-text-inverted: var(--ui-bg);
+  --ui-border-inverted: var(--ui-bg-inverted);
+}
+
+@theme inline {
+  --background-color-default: var(--ui-bg);
+  --background-color-muted: var(--ui-bg-muted);
+  --background-color-elevated: var(--ui-bg-elevated);
+  --background-color-accented: var(--ui-bg-accented);
+  --background-color-inverted: var(--ui-bg-inverted);
+  --text-color-default: var(--ui-text);
+  --text-color-highlighted: var(--ui-text-highlighted);
+  --text-color-muted: var(--ui-text-muted);
+  --text-color-dimmed: var(--ui-text-dimmed);
+  --text-color-inverted: var(--ui-text-inverted);
+  --border-color-default: var(--ui-border);
+  --ring-color-inverted: var(--ui-border-inverted);
+  --color-error: var(--ui-error);
+  --color-warning: var(--ui-warning);
+  --color-success: var(--ui-success);
+}
+
+body { background: var(--ui-bg); color: var(--ui-text); -webkit-font-smoothing: antialiased; }
+button, a, input, select, textarea { touch-action: manipulation; }
 button:enabled { cursor: pointer; }
-:focus-visible { outline: 2px solid var(--ui-text); outline-offset: 3px; }
+@layer base {
+  :focus-visible { outline: 2px solid var(--ui-text); outline-offset: 3px; }
+}
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 @media (pointer: coarse) {
-  button, a[role="button"], [role="menuitem"] { min-height: 44px; }
+  button, a[role="button"], [role="menuitem"], [role="menuitemcheckbox"], [data-slot="input"] { min-height: 44px; }
   button[aria-label] { min-width: 44px; }
-  input, textarea { font-size: 16px; }
+  input[type="checkbox"] { position: relative; }
+  input[type="checkbox"]::before { content: ""; position: absolute; inset: -10px; }
+  input, textarea, select { font-size: 16px; }
+}
+
+/* Adapted from ViteHub UI's registry (vite-hub/vitehub, aa2b620, Apache-2.0). */
+@layer components {
+  [data-slot="button"] {
+    @apply inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors;
+    &:active:enabled { translate: 0 1px; }
+    &:disabled { cursor: not-allowed; opacity: .55; }
+    &[aria-busy] { cursor: progress; }
+    &[data-size="xs"] { @apply h-6 gap-1 px-2 text-xs; }
+    &[data-size="sm"] { @apply h-7 px-2.5; }
+    &[data-size="lg"] { @apply h-9 px-3.5; }
+    &[data-variant="solid"] { @apply bg-inverted text-inverted hover:bg-inverted/85; }
+    &[data-variant="destructive"] { @apply bg-red-700 text-white hover:bg-red-800; }
+    &[data-variant="outline"] { @apply border border-default bg-default shadow-xs hover:bg-muted; }
+    &[data-variant="ghost"] { @apply hover:bg-elevated; }
+    &[data-variant="subtle"] { @apply bg-muted hover:bg-accented; }
+    &[data-variant="link"] { @apply h-auto px-0 underline-offset-2 hover:underline; }
+  }
+
+  :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
+    @apply min-w-0 w-full rounded-md border bg-default px-3 text-sm shadow-xs placeholder:text-dimmed;
+    border-color: var(--ui-border-accented);
+    &:focus-visible { border-color: var(--ui-text); box-shadow: 0 0 0 1px var(--ui-text); outline: none; }
+    &[aria-invalid="true"] { border-color: var(--ui-error); }
+  }
+  [data-slot="input"], [data-slot="select-trigger"] { @apply h-9; }
+  [data-slot="textarea"] { @apply py-2; }
+
+  .loadout-mark {
+    background-color: var(--ui-bg-inverted);
+    mask: url("/favicon.svg") center / contain no-repeat;
+  }
+
+  .loadout-row {
+    @apply -mx-3 flex w-[calc(100%+1.5rem)] items-center rounded-lg px-3 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted active:bg-elevated;
+  }
+
+  .loadout-menu {
+    @apply z-60 max-h-[min(22rem,65dvh)] overflow-auto rounded-xl border border-default bg-default text-sm shadow-lg;
+  }
+  .loadout-option {
+    @apply flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 data-highlighted:bg-elevated;
+    &:focus-visible { outline-offset: -2px; }
+  }
 }

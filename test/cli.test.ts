@@ -6,8 +6,8 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { main } from "../cli/src/main.mjs"
-import { createPairing, getWorkspace, listWorkspaces, removeMachine, saveItem } from "../server/utils/loadout.ts"
+import { main, syncOnce } from "../cli/src/main.mjs"
+import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/loadout.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
@@ -74,7 +74,13 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     assert.equal(view.machines[0]!.revision, view.revision)
 
     await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
-    assert.equal(await run("sync"), 0)
+    const project = join(home, "repo")
+    mkdirSync(project)
+    writeFileSync(join(project, "AGENTS.md"), "project rules")
+    assert.equal(await run("sync", "--project", project), 0)
+    assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "project rules")
+    assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "Be brief.")
+    assert.equal((await getWorkspace(db, "u1", ws!.id)).machines[0]!.conflict, false)
     assert.equal(readFileSync(join(home, "data", "workspace", "instructions", "style.md"), "utf8"), "Be brief.")
 
     const path = join(home, "data", "workspace", "instructions", "style.md")
@@ -111,6 +117,41 @@ test("a local file named like a temporary download survives sync", (t) => {
   assert.equal(readFileSync(sibling, "utf8"), "my local file")
 })
 
+test("Doctor verifies installed files and skill links on an unchanged poll without repairing or uploading them", async (t) => {
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "u1")
+  const id = ws!.id
+  await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Original" })
+  const { home } = temp(t)
+  const data = join(home, "data")
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  const { code } = await createPairing(db, "u1", id)
+  assert.equal(await main(["pair", code, "--server", server.url], { env, log() {} }), 0)
+  const store = join(data, "workspace")
+  const where = { home, data, store, config: join(data, "config.json") }
+  const config = JSON.parse(readFileSync(where.config, "utf8"))
+  const { revision } = await getWorkspace(db, "u1", id)
+  async function check() {
+    await requestDoctor(db, "u1", id)
+    await syncOnce({ config, where, applied: revision, since: revision, log() {} })
+    return (await getWorkspace(db, "u1", id)).machines[0]!.doctor!.result
+  }
+  assert.equal((await check())?.changed, 0)
+  const file = join(store, "skills/pdf/SKILL.md")
+  writeFileSync(file, "private local changes")
+  const link = join(home, ".agents/skills/pdf")
+  rmSync(link)
+  const result = await check()
+  assert.equal(result?.changed, 2)
+  assert.deepEqual(Object.keys(result!).sort(), ["changed", "completedAt"])
+  assert.equal(readFileSync(file, "utf8"), "private local changes")
+  assert.equal(existsSync(link), false)
+  rmSync(join(store, ".loadout-manifest.json"))
+  assert.equal((await check())?.changed, null)
+})
+
 test("project sync links only requested settings, preserves local files and detaches cleanly", t => {
   const { home, store } = temp(t)
   const project = join(home, "repo")
@@ -120,10 +161,10 @@ test("project sync links only requested settings, preserves local files and deta
   apply({ items, store, home })
   assert.deepEqual(readdirSync(project), ["CLAUDE.md"])
   const report = apply({ items, store, home, project })
-  assert.deepEqual(report.kept, [join(project, "CLAUDE.md")])
+  assert.deepEqual(report.local, [join(project, "CLAUDE.md")])
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Brief")
-  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."docs"]\nurl = "https://example.org/mcp"\n')
-  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.docs.url, "https://example.org/mcp")
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."loadout_docs"]\nurl = "https://example.org/mcp"\n')
+  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.loadout_docs.url, "https://example.org/mcp")
   apply({ items: [item("instruction", "style.md", "Updated")], store, home, project })
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Updated")
   assert.ok(!existsSync(join(project, ".mcp.json")))
@@ -139,7 +180,24 @@ test("project sync leaves a redirected Codex configuration directory alone", t =
   symlinkSync(home, join(project, ".codex"), "dir")
   const items = [{ ...item("connection", "Google Drive", "https://example.org/mcp"), id: "it_drive" }]
   const report = apply({ items, store, home, project })
-  assert.deepEqual(report.kept, [join(project, ".codex")])
+  assert.deepEqual(report.local, [join(project, ".codex")])
   assert.equal(existsSync(join(home, "config.toml")), false)
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["Google-Drive-it_drive"])
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["loadout_it_drive"])
+})
+
+test("project servers have distinct stable keys and valid URLs even when display names collide", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  const items = ["github", "Google Drive", "Google-Drive-it_two"].map((name, i) => ({
+    ...item("connection", name, "https://example.org/a\u007fb"), id: ["it_one", "it_two", "it_three"][i],
+  }))
+  const keys = ["loadout_it_one", "loadout_it_two", "loadout_it_three"]
+  for (const name of ["github", "renamed"]) {
+    items[0]!.name = name
+    apply({ items, store, home, project })
+    const json = JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8"))
+    assert.deepEqual(Object.keys(json.mcpServers), keys)
+    const toml = readFileSync(join(project, ".codex/config.toml"), "utf8")
+    assert.equal(toml, keys.map(key => `[mcp_servers."${key}"]\nurl = "https://example.org/a%7Fb"\n`).join("\n"))
+  }
 })

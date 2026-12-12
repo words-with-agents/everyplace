@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { sql } from "drizzle-orm"
 import { chatPrompt, chats, claudeConnector } from "../shared/chat.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { listWorkspaces, saveItem } from "../server/utils/loadout.ts"
@@ -55,4 +56,17 @@ test("OAuth agents only see enabled libraries and cannot fetch private connectio
   await setAgentAccess(db, "owner", id, "off")
   assert.equal(await owner.read(id, skill.id), undefined)
   assert.deepEqual(await owner.list(id, "connections"), [])
+})
+
+test("disconnecting an agent removes only that user's refresh grants for the client", async () => {
+  const db = testDb()
+  await db.run(sql`INSERT INTO user(id, name, email) VALUES ('alice', 'Alice', 'a@example.org'), ('bob', 'Bob', 'b@example.org')`)
+  await db.run(sql`INSERT INTO oauth_client(id, client_id, redirect_uris) VALUES ('1', 'chat', '[]'), ('2', 'other', '[]')`)
+  await db.run(sql`INSERT INTO oauth_consent(id, client_id, user_id, scopes) VALUES ('grant', 'chat', 'alice', '[]')`)
+  await db.run(sql`INSERT INTO oauth_refresh_token(id, token, client_id, user_id, scopes) VALUES
+    ('1', 'old', 'chat', 'alice', '[]'), ('2', 'rotated', 'chat', 'alice', '[]'),
+    ('3', 'another client', 'other', 'alice', '[]'), ('4', 'another user', 'chat', 'bob', '[]')`)
+  await db.run(sql`DELETE FROM oauth_consent WHERE id = 'grant'`)
+  const remaining = await db.all<{ id: string }>(sql`SELECT id FROM oauth_refresh_token ORDER BY id`)
+  assert.deepEqual(remaining.map(row => row.id), ["3", "4"])
 })
