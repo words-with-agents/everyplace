@@ -7,6 +7,7 @@ import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
 import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError } from "ai-protocols/translate"
 import type { Route, TeleproxyConfig } from "./config.ts"
+import { upgradeResponses } from "./websocket.ts"
 
 export { loadConfig } from "./config.ts"
 export type { Route, TeleproxyConfig } from "./config.ts"
@@ -42,7 +43,7 @@ class HttpError extends Error {
  */
 export function createTeleproxy(config: TeleproxyConfig, log: (line: string) => void = (line) => process.stderr.write(`${line}\n`)): Server {
   const tokenDigest = digest(config.clientToken)
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     const id = randomUUID()
     const started = performance.now()
     const entry = { event: "request", id, method: req.method, path: "-" as Endpoint | "-", route: "native" as Route, status: 0, ms: 0, complete: false }
@@ -59,6 +60,40 @@ export function createTeleproxy(config: TeleproxyConfig, log: (line: string) => 
       fail(res, entry.path, known)
     })
   })
+  server.on("upgrade", (req, socket, head) => {
+    const id = randomUUID()
+    const started = performance.now()
+    const path = req.url?.split("?", 1)[0] === "/v1/responses" ? "/v1/responses" : "-"
+    const finish = (status: number) => {
+      const ms = Math.round(performance.now() - started)
+      log(JSON.stringify({ event: "upgrade", id, method: req.method, path, route: "native", status, ms, complete: status === 101 }))
+      if (status !== 101 && !socket.destroyed) {
+        socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\nContent-Length: 0\r\nx-teleproxy-request-id: ${id}\r\n\r\n`)
+      }
+    }
+    socket.on("error", () => socket.destroy())
+    socket.once("end", () => socket.destroy())
+    try {
+      validateClient(req, tokenDigest)
+      if (path === "-") return finish(404)
+      if (req.method !== "GET") return finish(405)
+      if (config.route === "responses-via-messages") return finish(501)
+      const upstream = prepareUpstream(config, path)
+      upgradeResponses(req, socket, head, { ...upstream, id, finish })
+    } catch (error) {
+      finish(error instanceof HttpError ? error.status : 502)
+    }
+  })
+  return server
+}
+
+function validateClient(req: IncomingMessage, tokenDigest: Buffer): void {
+  const port = req.socket.localPort
+  if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]).has(req.headers.host ?? "")) {
+    throw new HttpError(421, "invalid_request_error", "unexpected host")
+  }
+  if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
+  if (!authorized(req, tokenDigest)) throw new HttpError(401, "authentication_error", "invalid client token")
 }
 
 async function handle(
@@ -68,13 +103,7 @@ async function handle(
   res: ServerResponse,
   entry: { path: Endpoint | "-", route: Route },
 ): Promise<void> {
-  const port = req.socket.localPort
-  if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]).has(req.headers.host ?? "")) {
-    throw new HttpError(421, "invalid_request_error", "unexpected host")
-  }
-  if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
-  if (!authorized(req, tokenDigest)) throw new HttpError(401, "authentication_error", "invalid client token")
-
+  validateClient(req, tokenDigest)
   const url = new URL(req.url ?? "/", "http://pilot")
   if (!Object.hasOwn(endpoints, url.pathname)) throw new HttpError(404, "not_found_error", "path not allowed")
   const endpoint = url.pathname as Endpoint
@@ -197,12 +226,8 @@ async function send(
   headers: Headers,
   body: Buffer | undefined,
 ): Promise<Response> {
-  const target = new URL(config.upstream)
-  target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
+  const { target } = prepareUpstream(config, endpoint, headers)
   target.search = search.toString()
-  if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
-  else headers.set("x-api-key", config.upstreamKey)
-  headers.set("user-agent", "loadout-teleproxy-pilot")
 
   const controller = new AbortController()
   let timedOut = false
@@ -227,6 +252,15 @@ async function send(
     throw new HttpError(502, "api_error", "upstream redirect refused")
   }
   return upstream
+}
+
+function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers = new Headers()) {
+  const target = new URL(config.upstream)
+  target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
+  if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
+  else headers.set("x-api-key", config.upstreamKey)
+  headers.set("user-agent", "loadout-teleproxy-pilot")
+  return { target, headers, timeoutMs: config.timeoutMs }
 }
 
 function authorized(req: IncomingMessage, tokenDigest: Buffer): boolean {
