@@ -15,7 +15,7 @@ const busy = computed(() => props.machines.filter((machine) => machine.jobs.leng
     <div class="loadout-jobs">
       <template v-for="machine in busy" :key="machine.id">
         <div class="flex min-w-0 items-center gap-2 rounded-full border border-default px-3 py-1.5 text-sm">
-          <UIcon name="i-lucide-monitor" class="size-4 shrink-0 text-muted" />
+          <UiIcon name="i-lucide-monitor" class="shrink-0 text-muted" />
           <span class="truncate font-medium">{{ machine.name }}</span>
         </div>
         <div class="loadout-jobs-wire" aria-hidden="true" />
@@ -23,9 +23,9 @@ const busy = computed(() => props.machines.filter((machine) => machine.jobs.leng
           <li
             v-for="job in machine.jobs"
             :key="job"
-            class="inline-flex items-center gap-1.5 wrap-anywhere rounded-full bg-elevated px-3 py-1.5 font-mono text-xs"
+            class="inline-flex max-w-full items-center gap-1.5 wrap-anywhere rounded-full bg-elevated px-3 py-1.5 font-mono text-xs"
           >
-            <UIcon name="i-lucide-loader-circle" class="size-3.5 animate-spin text-muted motion-reduce:animate-none" />
+            <UiIcon name="i-lucide-loader-circle" class="animate-spin text-muted motion-reduce:animate-none" />
             {{ job }}
           </li>
         </ul>

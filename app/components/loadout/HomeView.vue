@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this workspace.
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 import MachineStatus from "./MachineStatus.vue"
@@ -18,22 +20,19 @@ const steps = computed(() => [
   {
     done: machines.value.length > 0,
     title: "Pair a computer",
-    text: "Use a one-time code here or pair over Tailscale.",
-    action: "Pair computer",
+    text: "Use a one-time code or Tailscale.",
     view: "computers" as const,
   },
   {
     done: count("skill") > 0,
     title: "Add a skill",
-    text: "Write a task in your own words or import skills you already use.",
-    action: "Add skill",
+    text: "Write one or import one you already use.",
     view: "add-skill" as const,
   },
   {
     done: count("connection") > 0,
     title: "Connect an app",
-    text: "Browse apps or add an MCP server address.",
-    action: "Add connection",
+    text: "Choose an app or enter an MCP server URL.",
     view: "connections" as const,
   },
 ])
@@ -58,13 +57,15 @@ const stats = computed(() => [
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <div>
-      <h1 class="text-3xl font-semibold tracking-tight">{{ workspace.name }}</h1>
-      <p class="mt-1.5 text-sm text-muted">Publish a skill once and every computer in this workspace gets it.</p>
-    </div>
+  <div
+    class="mx-auto flex w-full flex-col gap-9"
+    :class="machines.length ? 'max-w-[45rem]' : 'my-auto max-w-[38rem]'"
+  >
+    <PageHeader :title="workspace.name">
+      <CopyPrompt action="home" :workspace="workspace" />
+    </PageHeader>
 
-    <div v-if="machines.length" class="grid grid-cols-2 gap-y-4 border-y border-default py-4 sm:grid-cols-4">
+    <div v-if="machines.length" class="grid grid-cols-2 gap-y-4 sm:grid-cols-4">
       <button
         v-for="stat in stats"
         :key="stat.label"
@@ -80,31 +81,25 @@ const stats = computed(() => [
 
     <section v-show="remaining" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between gap-4">
-        <h2 class="text-sm font-semibold">Set up {{ workspace.name }}</h2>
-        <span class="text-xs text-muted tabular-nums">{{ 3 - remaining }} of 3 done</span>
+        <h2 class="text-sm font-semibold">Getting started</h2>
+        <span class="text-xs text-muted tabular-nums">{{ steps.length - remaining }} of {{ steps.length }} done</span>
       </div>
-      <ol class="divide-y divide-default border-t border-default">
-        <li v-for="(step, index) in steps" :key="step.title" class="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 py-4 sm:grid-cols-[auto_1fr_auto]">
-          <span
-            class="grid size-7 shrink-0 place-items-center rounded-full text-xs font-medium tabular-nums"
-            :class="step.done ? 'bg-inverted text-inverted' : 'border border-default text-muted'"
-          >
-            <UIcon v-if="step.done" name="i-lucide-check" class="size-3.5" />
-            <template v-else>{{ index + 1 }}</template>
-          </span>
-          <div class="min-w-0 flex-1">
-            <p class="text-sm font-medium" :class="step.done && 'text-muted line-through'">{{ step.title }}</p>
-            <p class="text-sm text-muted">{{ step.text }}</p>
-          </div>
-          <UButton
-            v-if="!step.done"
-            class="justify-self-start rounded-full max-sm:col-start-2"
-            color="neutral"
-            variant="outline"
-            size="sm"
-            :label="step.action"
-            @click="emit('go', step.view)"
-          />
+      <ol>
+        <li v-for="(step, index) in steps" :key="step.title">
+          <button type="button" class="loadout-row gap-4 py-3.5" @click="emit('go', step.view)">
+            <span class="grid size-7 shrink-0 place-items-center rounded-full bg-elevated text-xs font-medium text-muted tabular-nums">
+              <template v-if="step.done">
+                <UiIcon name="i-lucide-check" class="text-success" />
+                <span class="sr-only">Done</span>
+              </template>
+              <span v-else aria-hidden="true">{{ index + 1 }}</span>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block font-medium" :class="step.done && 'text-dimmed'">{{ step.title }}</span>
+              <span class="mt-0.5 block text-[13px] text-dimmed">{{ step.text }}</span>
+            </span>
+            <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
+          </button>
         </li>
       </ol>
       <div v-show="!count('connection')" class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
@@ -116,11 +111,11 @@ const stats = computed(() => [
     <section v-if="machines.length" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between">
         <h2 class="text-sm font-semibold">Computers</h2>
-        <UButton class="rounded-full" color="neutral" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
+        <UiButton class="rounded-full" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
       </div>
-      <ul class="divide-y divide-default border-t border-default">
+      <ul>
         <li v-for="machine in machines" :key="machine.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 py-3.5">
-          <UIcon name="i-lucide-monitor" class="size-4 text-muted" />
+          <UiIcon name="i-lucide-monitor" class="text-muted" />
           <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ machine.name }}</span>
           <MachineStatus :machine="machine" :revision="workspace.revision" />
         </li>

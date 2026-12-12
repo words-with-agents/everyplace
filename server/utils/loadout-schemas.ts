@@ -49,11 +49,17 @@ export const SyncBody = v.object({
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
+  doctor: v.optional(v.strictObject({
+    id: Id("dc_"),
+    changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),
+  })),
   diskFree: v.optional(Bytes),
   memoryFree: v.optional(Bytes),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
 })
 
+const PrimaryId = v.nullable(Id("mc_"))
+export const PrimaryBody = v.object({ machineId: PrimaryId, previous: PrimaryId })
 export const DiscoveryBody = v.object({ enabled: v.boolean() })
 const Peer = v.strictObject({
   id: v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/)),
@@ -64,3 +70,5 @@ export const TailscaleBody = v.strictObject({
   discoveryId: Id("ts_"),
   peers: v.nullable(v.pipe(v.array(Peer), v.maxLength(100), v.check((peers) => new Set(peers.map(p => p.id)).size === peers.length))),
 })
+
+export const FeedbackBody = v.object({ message: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2000)) })

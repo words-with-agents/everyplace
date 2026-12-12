@@ -1,20 +1,17 @@
 <script setup lang="ts">
-import { useClipboard, useFileDialog } from "@vueuse/core"
-import skill from "../../../skills/migrate-from-executor/SKILL.md?raw"
+import { useFileDialog } from "@vueuse/core"
+import CopyPrompt from "./CopyPrompt.vue"
 import { executorImport, importStatus } from "~/utils/executor-import"
-import { directServers } from "~/utils/connection-catalog"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()
 const open = ref(false)
-const { copy, copied } = useClipboard({ legacy: true })
-const prompt = `Help me migrate from Executor to Loadout. The direct MCP options are ${[...directServers.keys()].join(", ")}. Follow this skill.\n\n${skill}`
 const { open: choose, onChange } = useFileDialog({ accept: ".json,application/json", multiple: false, reset: true })
 const failure = ref("")
 const busy = ref(false)
 const entries = ref<ReturnType<typeof executorImport>>([])
-const selected = ref<number[]>([])
+const selected = ref<boolean[]>([])
 const added = ref<Item[]>([])
 const source = "file:loadout-executor.json"
 const imported = computed(() => props.workspace.items.filter(item => item.kind === "connection" && item.source === source))
@@ -24,7 +21,13 @@ const rows = computed(() => {
   return entries.value.map((row, index) => ({ ...row, index, status: importStatus(row, items) }))
 })
 const saved = computed(() => rows.value.filter(row => row.status === "Saved").length)
-const batch = computed(() => rows.value.filter(row => row.status === "Available" && selected.value.includes(row.index)))
+const batch = computed(() => rows.value.filter(row => row.status === "Available" && selected.value[row.index]))
+
+function close() {
+  if (busy.value) return
+  open.value = false
+  reset()
+}
 
 function reset() {
   failure.value = ""
@@ -61,7 +64,7 @@ async function save() {
         body: { kind, name, body, source },
       })
       added.value.push(item)
-      selected.value = selected.value.filter(i => i !== index)
+      selected.value[index] = false
     } catch {
       failure.value = `Couldn’t save ${name}. Review the remaining selection and try again.`
       break
@@ -73,15 +76,13 @@ async function save() {
 </script>
 
 <template>
-  <UModal
-    v-model:open="open"
+  <UiButton variant="outline" icon="i-lucide-import" label="Import from Executor" @click="open = true" />
+  <UiModal
+    :open="open"
+    @update:open="close"
     title="Import from Executor"
     :description="`Choose what to sync to every computer in ${workspace.name}. Your Executor setup stays connected.`"
-    :dismissible="!busy"
-    :close="!busy"
-    @after:leave="reset"
   >
-    <UButton class="rounded-full" color="neutral" variant="outline" icon="i-lucide-import" label="Import from Executor" />
     <template #body>
       <div class="space-y-4 text-sm">
         <template v-if="!rows.length">
@@ -92,7 +93,7 @@ async function save() {
           <div class="space-y-2">
             <h3 class="font-medium">1. Ask your agent to prepare the import</h3>
             <p class="text-muted">Paste the prompt into an agent with Executor access. It can check recent use with your permission and suggest changes to your skills.</p>
-            <UButton class="rounded-full" color="neutral" icon="i-lucide-copy" :label="copied ? 'Copied' : 'Copy prompt'" @click="copy(prompt)" />
+            <CopyPrompt action="migrate-from-executor" />
           </div>
           <div class="space-y-2 border-t border-default pt-4">
             <h3 class="font-medium">2. Review the file here</h3>
@@ -105,7 +106,7 @@ async function save() {
           <ul class="divide-y divide-default">
             <li v-for="row in rows" :key="row.index" class="py-3 wrap-anywhere">
               <label class="flex items-start gap-3">
-                <input v-model="selected" type="checkbox" class="mt-1 size-4 shrink-0 accent-current" :value="row.index" :disabled="busy || row.status !== 'Available'" />
+                <UiCheckbox v-model="selected[row.index]" class="mt-1" :disabled="busy || row.status !== 'Available'" />
                 <span class="min-w-0 flex-1">
                   <span class="font-medium">{{ row.name }}</span>
                   <span v-if="row.recent" class="ml-2 text-xs text-muted">Used in the last 30 days</span>
@@ -120,22 +121,20 @@ async function save() {
           <p v-if="saved" class="text-muted">For saved servers, copy the configuration from Connections, sign in and test a familiar task with your agent.</p>
         </template>
         <p v-if="failure && !rows.length" role="alert" class="text-error">{{ failure }}</p>
-        <UButton class="rounded-full" color="neutral" variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length ? 'Choose another file' : 'Choose file'" @click="choose()" />
+        <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>
     </template>
     <template v-if="rows.length" #footer>
       <div class="flex w-full flex-wrap justify-end gap-2">
         <p v-if="failure" role="alert" class="w-full text-sm text-error">{{ failure }}</p>
-        <UButton class="rounded-full" color="neutral" variant="ghost" :disabled="busy" :label="saved ? 'Done' : 'Cancel'" @click="open = false" />
-        <UButton
+        <UiButton variant="ghost" :disabled="busy" :label="saved ? 'Done' : 'Cancel'" @click="close" />
+        <UiButton
           v-if="batch.length"
-          class="rounded-full"
-          color="neutral"
           :loading="busy"
           :label="batch.length === 1 ? 'Import 1 item' : `Import ${batch.length} items`"
           @click="save"
         />
       </div>
     </template>
-  </UModal>
+  </UiModal>
 </template>

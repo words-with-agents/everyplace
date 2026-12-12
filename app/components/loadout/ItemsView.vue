@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 // Scripts and instructions: a list and the same editor skills use. A new one is a draft until it's published.
 import { formatTimeAgo } from "@vueuse/core"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ItemEditor from "./ItemEditor.vue"
 
-const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail }>()
+const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail; itemId?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 
 const copy = computed(() =>
@@ -13,15 +15,15 @@ const copy = computed(() =>
         title: "Scripts",
         lead: "Save scripts on every computer. You choose when to run them.",
         add: "New script",
-        icon: "i-lucide-square-terminal",
+        icon: "i-mingcute-terminal-box-line",
         starter: "#!/usr/bin/env bash\nset -euo pipefail\n\n",
         name: "new-script.sh",
       }
     : {
         title: "Instructions",
-        lead: "Shared guidance for your agents, such as an AGENTS.md file.",
+        lead: "Share project conventions and working agreements with your agents in AGENTS.md.",
         add: "New instructions",
-        icon: "i-lucide-scroll-text",
+        icon: "i-mingcute-document-line",
         starter: "# How we work\n\n- \n",
         name: "AGENTS.md",
       },
@@ -31,7 +33,8 @@ const items = computed(() =>
   props.workspace.items.filter((item) => item.kind === props.kind).sort((a, b) => a.name.localeCompare(b.name)),
 )
 const draft = ref<Item | null>(null)
-const selectedId = ref<string | null>(items.value[0]?.id ?? null)
+const intro = computed(() => !items.value.length && !draft.value ? { icon: copy.value.icon, text: copy.value.lead } : undefined)
+const selectedId = ref<string | null>(props.itemId ?? items.value[0]?.id ?? null)
 const selected = computed(() => draft.value ?? items.value.find((item) => item.id === selectedId.value) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
 
@@ -54,20 +57,19 @@ function deleted() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">{{ copy.title }}</h1>
-        <p class="mt-1.5 max-w-2xl text-sm text-muted">{{ copy.lead }}</p>
-      </div>
-      <UButton v-if="!draft" class="rounded-full" color="neutral" icon="i-lucide-plus" :label="copy.add" @click="create" />
-    </div>
+  <div class="flex flex-col gap-8" :class="intro && 'my-auto py-8'">
+    <PageHeader :title="copy.title" :intro="intro">
+      <template v-if="!draft">
+        <CopyPrompt :action="kind" :workspace="workspace" />
+        <UiButton icon="i-lucide-plus" :label="copy.add" @click="create" />
+      </template>
+    </PageHeader>
 
-    <div v-if="items.length || draft" class="grid items-start gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
-      <ul class="lg:border-r lg:border-default lg:pr-5" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
+    <div v-if="!intro" class="grid items-start gap-8 lg:grid-cols-[16rem_minmax(0,1fr)]">
+      <ul class="min-w-0" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
         <li v-if="draft">
           <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">
-            <UIcon :name="copy.icon" class="size-4 text-muted" />
+            <UiIcon :name="copy.icon" class="text-muted" />
             <span class="truncate font-medium">{{ draft.name }}</span>
             <span class="ml-auto text-[11px] text-dimmed">Draft</span>
           </span>
@@ -80,7 +82,7 @@ function deleted() {
             :aria-current="!draft && item.id === selectedId ? 'true' : undefined"
             @click="select(item.id)"
           >
-            <UIcon :name="copy.icon" class="size-4 shrink-0 text-muted" />
+            <UiIcon :name="copy.icon" class="shrink-0 text-muted" />
             <span class="min-w-0 flex-1">
               <span class="block truncate font-medium" :class="kind === 'script' && 'font-mono text-[13px]'">{{ item.name }}</span>
               <span class="block text-[11px] text-dimmed">v{{ item.version }} · {{ updated(item) }}</span>
@@ -90,9 +92,8 @@ function deleted() {
       </ul>
 
       <div v-if="selected" class="flex min-w-0 flex-col gap-3">
-        <UButton
+        <UiButton
           class="self-start rounded-full lg:hidden"
-          color="neutral"
           variant="ghost"
           size="sm"
           icon="i-lucide-arrow-left"

@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
 export const loadoutWorkspaces = sqliteTable(
@@ -6,6 +6,7 @@ export const loadoutWorkspaces = sqliteTable(
   {
     id: text("id").primaryKey(),
     userId: text("user_id").notNull(),
+    primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => loadoutMachines.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     revision: integer("revision").notNull().default(0),
     createdAt: integer("created_at").notNull(),
@@ -46,6 +47,11 @@ export const loadoutMachines = sqliteTable(
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
+    doctor: text("doctor", { mode: "json" }).$type<{
+      id: string
+      requestedAt: number
+      result?: { completedAt: number; changed: number | null }
+    }>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{
       checkedAt: number

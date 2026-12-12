@@ -114,6 +114,26 @@ export function apply({ items, store, home }) {
   return report
 }
 
+/** Only the number of mismatches leaves this computer. An unreadable manifest isn't a clean check. */
+export function checkInstallation(store) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(store, ".loadout-manifest.json"), "utf8"))
+    let changed = 0
+    for (const [rel, expected] of Object.entries(manifest.files)) {
+      const file = join(store, rel)
+      const stat = lstatSync(file, { throwIfNoEntry: false })
+      if (stat?.isFile() && stat.size > 16 * 1024 * 1024) return null
+      if (!stat?.isFile() || hash(readFileSync(file)) !== expected) changed++
+    }
+    for (const [link, target] of Object.entries(manifest.links)) {
+      if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() || readlinkSync(link) !== target) changed++
+    }
+    return changed
+  } catch {
+    return null
+  }
+}
+
 export function detach(store) {
   const manifest = readOrNull(join(store, ".loadout-manifest.json"))
   if (manifest) removeLinks(JSON.parse(manifest).links, {}, [])
