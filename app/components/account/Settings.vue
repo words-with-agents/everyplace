@@ -28,8 +28,9 @@ interface Passkey {
 const { data, pending, refresh } = useAsyncData(
   `loadout-account-${user.id}`,
   async () => {
-    const [accounts, passkeys] = await Promise.all([$auth.listAccounts(), $auth.passkey.listUserPasskeys()])
+    const [accounts, passkeys, consents] = await Promise.all([$auth.listAccounts(), $auth.passkey.listUserPasskeys(), $auth.oauth2.getConsents()])
     return {
+      agents: consents.data ?? [],
       providerIds: new Set((accounts.data ?? []).map((account: { providerId: string }) => account.providerId)),
       passkeys: (passkeys.data ?? []) as Passkey[],
     }
@@ -54,6 +55,12 @@ const busy = ref<string | null>(null)
 
 function fail(message: string) {
   toast.add({ title: message, color: "error", icon: "i-lucide-circle-alert" })
+}
+
+async function disconnect(id: string) {
+  const { error } = await $auth.oauth2.deleteConsent({ id })
+  if (error) return fail("Couldn't disconnect this agent.")
+  await refresh()
 }
 
 async function addPasskey() {
@@ -180,6 +187,13 @@ const added = (date?: string | Date | null) =>
           </ul>
         </section>
         <UiButton class="mt-8" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
+        <section v-if="data?.agents.length" class="mt-6">
+          <h3 class="text-sm font-medium">Authorized agents</h3>
+          <div v-for="agent in data.agents" :key="agent.id" class="flex items-center justify-between gap-3 py-2">
+            <span class="break-all text-xs text-muted">Client ID {{ agent.clientId }}</span>
+            <UiButton variant="outline" size="sm" label="Disconnect" @click="disconnect(agent.id)" />
+          </div>
+        </section>
       </template>
     </template>
   </UiModal>

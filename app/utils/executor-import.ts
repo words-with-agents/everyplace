@@ -30,15 +30,19 @@ function preview(item: v.InferOutput<typeof entry>) {
     return { ...connection, body, detail: body ? "Direct MCP · Sign in again" : "Create a scoped connection in Executor" }
   }
   const access = Object.entries(item.access).map(([app, permission]) => `${app} (${permission})`).join(", ")
-  return { ...connection, body: `https://mcp.executor.sh/mcp?connection=${item.id}`, detail: `Via Executor · ${access}` }
+  return { ...connection, body: `https://mcp.executor.sh/mcp?connection=${item.id}`, detail: `Via Executor · Access reported by file: ${access}` }
 }
 
 type LibraryItem = { kind: string; name: string; body: string }
 
 export function importStatus(row: LibraryItem, items: LibraryItem[]) {
   if (!row.body) return "Needs setup"
-  if (items.some(item => item.kind === row.kind && item.body === row.body && (item.kind === "connection" || item.name === row.name)))
+  if (row.kind === "connection") {
+    const address = new URL(row.body).href
+    if (items.some(item => item.kind === "connection" && new URL(item.body).href === address)) return "Saved"
+  } else if (items.some(item => item.kind === row.kind && item.name === row.name && item.body === row.body)) {
     return "Saved"
+  }
   if (items.some(item => item.kind === row.kind && item.name.toLowerCase() === row.name.toLowerCase())) return "Name in use"
   return "Available"
 }

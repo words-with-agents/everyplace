@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { directServers, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import ExecutorImport from "./ExecutorImport.vue"
@@ -67,12 +68,12 @@ function connectedLogo(item: Item) {
 }
 
 const busy = ref<string | null>(null)
-async function save(entry: { id?: string; version?: number; name: string; url: string }) {
+async function save(entry: { id?: string; version?: number; name: string; url: string; source?: string }) {
   busy.value = entry.id ?? entry.url
   try {
     await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
       method: "POST",
-      body: { ...(entry.id ? { id: entry.id, version: entry.version } : {}), kind: "connection", name: entry.name, body: entry.url, source: "" },
+      body: { ...(entry.id ? { id: entry.id, version: entry.version } : {}), kind: "connection", name: entry.name, body: entry.url, source: entry.source },
     })
     toast.add({ title: `${entry.id ? "Updated" : "Added"} ${entry.name}`, description: "Copy the configuration into your agent to use it." })
     emit("refresh")
@@ -144,13 +145,19 @@ onMounted(() => {
 })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, name: form.name.trim(), url: form.url.trim() })) {
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
     form.open = false
     query.value = ""
   }
 }
+function addToClaude(item: Item) {
+  const address = item.body.trim()
+  if (window.confirm(`Share this server address with Claude to set up a connector?\n\n${address}`))
+    window.open(claudeConnector(item.name, address), "_blank", "noopener,noreferrer")
+}
 const actions = (item: Item) => [
   [
+    { label: "Add to Claude", icon: "i-simple-icons-claude", onSelect: () => addToClaude(item) },
     { label: "Copy configuration", icon: "i-lucide-copy", onSelect: () => copyConfig([item]) },
     { label: "Edit", icon: "i-lucide-pencil", onSelect: () => edit({ item }) },
   ],

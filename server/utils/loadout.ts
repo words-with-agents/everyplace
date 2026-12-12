@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, gt, isNull } from "drizzle-orm"
+import { and, asc, eq, exists, gt, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { SyncBody, TailscaleBody } from "./loadout-schemas.ts"
@@ -129,6 +129,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
     id: workspace.id,
     name: workspace.name,
     revision: workspace.revision,
+    agentAccess: workspace.agentAccess,
     primaryMachineId: workspace.primaryMachineId,
     items,
     machines: machines.map(
@@ -146,6 +147,16 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
       }),
     ),
   }
+}
+
+/** An unchanged library still needs a fresh revision to make watchers reapply missing files. */
+export async function requestSync(db: Db, userId: string, workspaceId: string) {
+  const [updated] = await db.update(loadoutWorkspaces)
+    .set({ revision: sql`${loadoutWorkspaces.revision} + 1` })
+    .where(and(eq(loadoutWorkspaces.id, workspaceId), eq(loadoutWorkspaces.userId, userId)))
+    .returning({ revision: loadoutWorkspaces.revision })
+  if (!updated) throw notFound()
+  return updated
 }
 
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */

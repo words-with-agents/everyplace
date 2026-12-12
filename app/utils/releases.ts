@@ -1,11 +1,21 @@
 export const releases = [
   {
-    version: "0.1.2",
+    version: "0.1.3",
     date: "2026-12-12",
     title: "Import from Executor",
     changes: [
       "Use your agent to bring connections, skills and instructions into Loadout. Review the file in Connections and choose what to sync.",
       "Keep scoped Executor connections while you try direct servers. Open the same file later to see what’s left.",
+    ],
+  },
+  {
+    version: "0.1.2",
+    date: "2026-12-12",
+    title: "Use your library in web chats",
+    changes: [
+      "Choose Claude or ChatGPT on Home to share selected text or connect your workspace. Manage authorized agents in Settings.",
+      "Request a fresh sync on paired computers. The optional --project flag links instructions and MCP settings inside a trusted project.",
+      "Open Documentation for a walkthrough of chat access, approvals and sync.",
     ],
   },
   {

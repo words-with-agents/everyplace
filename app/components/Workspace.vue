@@ -21,6 +21,7 @@ export interface WorkspaceDetail {
   id: string
   name: string
   revision: number
+  agentAccess: "off" | "read" | "publish"
   items: Item[]
   primaryMachineId: string | null
   machines: Machine[]
@@ -264,6 +265,9 @@ const userItems = computed(() => [
         </button>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
+          <a href="/docs" class="loadout-nav">
+            <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
+          </a>
           <button
             type="button"
             class="loadout-nav"

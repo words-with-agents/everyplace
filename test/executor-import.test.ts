@@ -40,3 +40,11 @@ test("the skill example can be saved once and resumed across workspace refreshes
   assert.equal(importStatus(github!, [{ ...github!, name: "Code" }]), "Saved")
   assert.equal(importStatus(github!, [{ ...github!, body: "https://other.invalid" }]), "Name in use")
 })
+
+test("resume recognizes equivalent server URLs but keeps different scopes and edited skills separate", () => {
+  const [stripe, inbox] = executorImport([{ ...app, name: "Stripe", slug: "stripe" }, { ...scope, recent: false }])
+  assert.equal(importStatus(stripe!, [{ ...stripe!, name: "Payments", body: "https://mcp.stripe.com/" }]), "Saved")
+  assert.equal(importStatus(inbox!, [{ ...inbox!, name: "Other", body: "https://mcp.executor.sh/mcp?connection=other" }]), "Available")
+  const skill = { kind: "skill", name: "notes", body: "Original" }
+  assert.equal(importStatus(skill, [{ ...skill, body: "Edited" }]), "Name in use")
+})

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { chats } from "~~/shared/chat"
+import ChatSetup from "./ChatSetup.vue"
+import SyncButton from "./SyncButton.vue"
 import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this workspace.
@@ -10,6 +13,7 @@ import JobMap from "./JobMap.vue"
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ go: [view: View]; refresh: [] }>()
 
+const setup = ref<InstanceType<typeof ChatSetup>>()
 const now = useClock(15_000)
 const machines = computed(() => props.workspace.machines)
 const online = computed(() => machines.value.filter((m) => now.value.getTime() - m.lastSeen < 120_000).length)
@@ -17,12 +21,6 @@ const current = computed(() => machines.value.filter((m) => m.revision >= props.
 const count = (kind: string) => props.workspace.items.filter((item) => item.kind === kind).length
 
 const steps = computed(() => [
-  {
-    done: machines.value.length > 0,
-    title: "Pair a computer",
-    text: "Use a one-time code or Tailscale.",
-    view: "computers" as const,
-  },
   {
     done: count("skill") > 0,
     title: "Add a skill",
@@ -78,6 +76,33 @@ const stats = computed(() => [
         <span class="text-xs text-dimmed">{{ stat.hint }}</span>
       </button>
     </div>
+
+    <section>
+      <div class="mb-3 flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">Where do you work?</h2>
+        <a href="/docs" class="text-xs text-muted underline underline-offset-4">How sync works</a>
+      </div>
+      <ul class="divide-y divide-default border-y border-default">
+        <li v-for="(chat, name) in chats" :key="name" class="flex items-center gap-4 py-4">
+          <UiIcon :name="chat.icon" class="size-5 shrink-0" />
+          <div class="min-w-0 flex-1 text-sm">
+            <h3 class="font-medium">{{ name }}</h3>
+            <p class="text-muted">Copy a prompt or connect your library.</p>
+          </div>
+          <UiButton class="rounded-full" variant="outline" size="sm" :label="`Use in ${name}`" @click="setup?.open(name)" />
+        </li>
+        <li class="flex flex-wrap items-center gap-4 py-4">
+          <UiIcon name="i-lucide-monitor" class="size-5 shrink-0" />
+          <div class="min-w-0 flex-1 text-sm">
+            <h3 class="font-medium">Claude Code &amp; Codex</h3>
+            <p class="text-muted">Sync files on paired computers with the Loadout watcher.</p>
+          </div>
+          <SyncButton v-if="machines.length" :workspace-id="workspace.id" @refresh="emit('refresh')" />
+          <UiButton v-else class="rounded-full" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />
+        </li>
+      </ul>
+      <ChatSetup ref="setup" :workspace="workspace" @refresh="emit('refresh')" />
+    </section>
 
     <section v-show="remaining" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between gap-4">

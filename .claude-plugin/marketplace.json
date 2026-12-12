@@ -1,0 +1,10 @@
+{
+  "name": "loadout",
+  "owner": { "name": "Words With Agents" },
+  "plugins": [{
+    "name": "loadout",
+    "source": "./plugins/loadout",
+    "description": "Use your Loadout library in Claude.",
+    "category": "productivity"
+  }]
+}

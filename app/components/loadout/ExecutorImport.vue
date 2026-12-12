@@ -102,7 +102,10 @@ async function save() {
         </template>
         <template v-else>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
-          <p class="text-muted">Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p class="text-muted">Loadout cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-if="rows.some(row => row.status === 'Name in use')" class="text-muted">
+            A name in use has different content in Loadout. To keep both, change the name in the file and choose it again.
+          </p>
           <ul class="divide-y divide-default">
             <li v-for="row in rows" :key="row.index" class="py-3 wrap-anywhere">
               <label class="flex items-start gap-3">

@@ -134,6 +134,10 @@ const commands = computed(() => [
             </div>
           </li>
         </ol>
+        <p class="text-xs text-muted">
+          To link instructions and MCP settings too, run the second command in a trusted project with
+          <code>--project .</code> <a class="underline" href="/docs#computers" target="_blank" rel="noreferrer">See which files change</a>
+        </p>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <CopyPrompt action="pair" :workspace="workspace" :tailscale="method === 'tailscale'" :peer-id="target?.peer.id" />
           <p class="flex items-center gap-2 text-xs text-muted">

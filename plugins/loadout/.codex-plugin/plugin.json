@@ -1,0 +1,17 @@
+{
+  "name": "loadout",
+  "version": "0.1.0",
+  "description": "Find and use your Loadout skills and instructions. Publish a skill to your paired computers with permission.",
+  "author": { "name": "Words With Agents" },
+  "homepage": "https://loadout.wordswithagents.com",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Loadout",
+    "shortDescription": "Use your agent library across chats and computers",
+    "developerName": "Words With Agents",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": ["Find a skill in my Loadout library to summarize meeting notes."]
+  }
+}
