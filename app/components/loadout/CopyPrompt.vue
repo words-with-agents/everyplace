@@ -1,0 +1,35 @@
+<script setup lang="ts">
+import { useTimeoutFn } from "@vueuse/core"
+import { actionPrompt, type PromptContext } from "../../utils/action-prompt"
+
+const props = defineProps<PromptContext>()
+const copied = ref(false)
+const { start: resetCopied } = useTimeoutFn(() => { copied.value = false }, 1500, { immediate: false })
+const origin = useRequestURL().origin
+const manual = ref("")
+async function copyPrompt() {
+  const prompt = actionPrompt(props, origin)
+  try {
+    await navigator.clipboard.writeText(prompt)
+    copied.value = true
+    resetCopied()
+  } catch {
+    // The browser may deny clipboard access, including in an embedded preview.
+    manual.value = prompt
+  }
+}
+</script>
+
+<template>
+  <UiButton
+    type="button" class="min-w-29 rounded-full text-muted hover:text-default" variant="ghost" size="sm"
+    :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+    :label="copied ? 'Copied' : 'Copy prompt'"
+    aria-live="polite" @click="copyPrompt"
+  />
+  <UiModal v-if="manual" :open="true" title="Copy prompt" description="Clipboard access is blocked. Select and copy the prompt below." @update:open="manual = ''">
+    <template #body>
+      <textarea class="w-full font-mono text-sm" aria-label="Prompt" rows="9" readonly :value="manual" @focus="($event.target as HTMLTextAreaElement).select()" />
+    </template>
+  </UiModal>
+</template>

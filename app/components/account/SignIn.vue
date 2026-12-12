@@ -61,7 +61,7 @@ const signUp = () =>
     <div class="w-full max-w-sm">
       <div class="mb-8 flex items-center justify-center gap-2 font-semibold tracking-tight text-highlighted">
         <span class="grid size-7 place-items-center rounded-lg bg-inverted text-inverted">
-          <UIcon name="i-lucide-layers" class="size-4" />
+          <UiIcon name="i-lucide-layers" />
         </span>
         Loadout
       </div>
@@ -74,12 +74,11 @@ const signUp = () =>
           </p>
 
           <div class="mt-6 space-y-2">
-            <UButton
+            <UiButton
               v-for="provider in social"
               :key="provider.id"
               block
               size="lg"
-              color="neutral"
               variant="outline"
               class="rounded-full"
               :icon="provider.icon"
@@ -89,17 +88,16 @@ const signUp = () =>
             >
               {{ provider.label }}
               <template v-if="!provider.on" #trailing>
-                <UBadge size="sm" color="neutral" variant="subtle" class="ms-auto rounded-full">Not set up</UBadge>
+                <UiBadge size="sm" variant="subtle" class="ms-auto rounded-full">Not set up</UiBadge>
               </template>
-            </UButton>
+            </UiButton>
           </div>
 
-          <USeparator class="my-5" label="or" :ui="{ label: 'text-xs text-dimmed' }" />
+          <UiSeparator class="my-5" label="or" />
 
-          <UButton
+          <UiButton
             block
             size="lg"
-            color="neutral"
             class="rounded-full"
             icon="i-lucide-fingerprint"
             label="Sign in with a passkey"
@@ -119,17 +117,16 @@ const signUp = () =>
               Your device saves a passkey, so there's no password to remember. Add GitHub or Google later from Account.
             </p>
           </div>
-          <UFormField label="Name">
-            <UInput v-model="name" class="w-full" autocomplete="name" placeholder="Ada Lovelace" required />
-          </UFormField>
-          <UFormField label="Email">
-            <UInput v-model="email" class="w-full" type="email" autocomplete="email" placeholder="ada@example.com" required />
-          </UFormField>
-          <UButton
+          <UiFormField label="Name">
+            <UiInput v-model="name" class="w-full" autocomplete="name" placeholder="Ada Lovelace" required />
+          </UiFormField>
+          <UiFormField label="Email">
+            <UiInput v-model="email" class="w-full" type="email" autocomplete="email" placeholder="ada@example.com" required />
+          </UiFormField>
+          <UiButton
             block
             size="lg"
             type="submit"
-            color="neutral"
             class="rounded-full"
             icon="i-lucide-fingerprint"
             label="Create a passkey"
@@ -139,7 +136,7 @@ const signUp = () =>
         </form>
 
         <p v-if="error" role="alert" class="mt-4 flex gap-2 text-sm text-error">
-          <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-4 shrink-0" />{{ error }}
+          <UiIcon name="i-lucide-circle-alert" class="mt-0.5 shrink-0" />{{ error }}
         </p>
       </div>
 

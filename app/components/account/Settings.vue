@@ -90,10 +90,10 @@ const added = (date?: string | Date | null) =>
 </script>
 
 <template>
-  <UModal v-model:open="open" title="Account" description="How you sign in to Loadout." :ui="{ content: 'max-w-lg' }">
+  <UiModal v-model:open="open" title="Account" description="How you sign in to Loadout.">
     <template #body>
       <div class="flex items-center gap-3">
-        <UAvatar :src="user.image ?? undefined" :alt="user.name" size="lg" class="rounded-lg" />
+        <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="lg" class="rounded-lg" />
         <div class="min-w-0">
           <p class="truncate text-sm font-medium text-highlighted">{{ user.name }}</p>
           <p class="truncate text-sm text-muted">{{ user.email }}</p>
@@ -106,25 +106,25 @@ const added = (date?: string | Date | null) =>
             <h3 class="text-sm font-medium text-highlighted">Passkeys</h3>
             <p class="text-xs text-muted">Sign in with your fingerprint, face or device PIN.</p>
           </div>
-          <UButton size="sm" color="neutral" variant="outline" class="rounded-full" icon="i-lucide-plus" label="Add passkey" :loading="busy === 'add'" @click="addPasskey" />
+          <UiButton size="sm" variant="outline" class="rounded-full" icon="i-lucide-plus" label="Add passkey" :loading="busy === 'add'" @click="addPasskey" />
         </div>
 
         <ul class="mt-3 divide-y divide-default overflow-hidden rounded-lg border border-default">
-          <li v-if="pending && !data" class="p-3"><USkeleton class="h-5 w-1/2" /></li>
+          <li v-if="pending && !data" class="p-3"><UiSkeleton class="h-5 w-1/2" /></li>
           <li v-else-if="!passkeys.length" class="p-3 text-sm text-muted">No passkeys yet. Add one to sign in without GitHub or Google.</li>
           <li v-for="passkey in passkeys" :key="passkey.id" class="flex items-center gap-3 px-3 py-2.5">
-            <UIcon name="i-lucide-fingerprint" class="size-4 shrink-0 text-muted" />
+            <UiIcon name="i-lucide-fingerprint" class="shrink-0 text-muted" />
             <form v-if="renaming === passkey.id" class="min-w-0 flex-1" @submit.prevent="saveRename(passkey.id)">
-              <UInput v-model="draft" size="sm" class="w-full" autofocus aria-label="Passkey name" @blur="saveRename(passkey.id)" @keydown.esc="renaming = null" />
+              <UiInput v-model="draft" size="sm" class="w-full" autofocus aria-label="Passkey name" @blur="saveRename(passkey.id)" @keydown.esc="renaming = null" />
             </form>
             <div v-else class="min-w-0 flex-1">
               <p class="truncate text-sm text-highlighted">{{ passkey.name || "Passkey" }}</p>
               <p class="text-xs text-muted">{{ added(passkey.createdAt) }}{{ passkey.deviceType === "multiDevice" ? " · Synced" : "" }}</p>
             </div>
-            <UButton v-if="renaming !== passkey.id" size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" aria-label="Rename passkey" @click="startRename(passkey)" />
-            <UTooltip :text="waysIn <= 1 ? 'Add another way in before removing this one' : 'Remove passkey'">
-              <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-trash-2" aria-label="Remove passkey" :disabled="waysIn <= 1" :loading="busy === passkey.id" @click="removePasskey(passkey.id)" />
-            </UTooltip>
+            <UiButton v-if="renaming !== passkey.id" size="xs" variant="ghost" icon="i-lucide-pencil" aria-label="Rename passkey" @click="startRename(passkey)" />
+            <UiTooltip :text="waysIn <= 1 ? 'Add another way in before removing this one' : 'Remove passkey'">
+              <UiButton size="xs" variant="ghost" icon="i-lucide-trash-2" aria-label="Remove passkey" :disabled="waysIn <= 1" :loading="busy === passkey.id" @click="removePasskey(passkey.id)" />
+            </UiTooltip>
           </li>
         </ul>
       </section>
@@ -133,11 +133,11 @@ const added = (date?: string | Date | null) =>
         <h3 class="text-sm font-medium text-highlighted">Connected accounts</h3>
         <ul class="mt-3 divide-y divide-default overflow-hidden rounded-lg border border-default">
           <li v-for="provider in linked" :key="provider.id" class="flex items-center gap-3 px-3 py-2.5">
-            <UIcon :name="provider.icon" class="size-4 shrink-0" />
+            <UiIcon :name="provider.icon" class="shrink-0" />
             <span class="flex-1 text-sm text-highlighted">{{ provider.label }}</span>
-            <UBadge v-if="provider.connected" size="sm" color="neutral" variant="subtle" class="rounded-full" icon="i-lucide-check" label="Connected" />
-            <UBadge v-else-if="!provider.available" size="sm" color="neutral" variant="outline" class="rounded-full" label="Not set up" />
-            <UButton v-else size="xs" color="neutral" variant="outline" class="rounded-full" label="Connect" :loading="busy === provider.id" @click="connect(provider.id)" />
+            <UiBadge v-if="provider.connected" size="sm" variant="subtle" class="rounded-full" icon="i-lucide-check" label="Connected" />
+            <UiBadge v-else-if="!provider.available" size="sm" variant="outline" class="rounded-full" label="Not set up" />
+            <UiButton v-else size="xs" variant="outline" class="rounded-full" label="Connect" :loading="busy === provider.id" @click="connect(provider.id)" />
           </li>
         </ul>
       </section>
@@ -145,9 +145,9 @@ const added = (date?: string | Date | null) =>
 
     <template #footer>
       <div class="flex w-full justify-between gap-2">
-        <UButton color="neutral" variant="ghost" icon="i-lucide-log-out" label="Sign out" @click="emit('logout')" />
-        <UButton color="neutral" variant="outline" class="rounded-full" label="Done" @click="open = false" />
+        <UiButton variant="ghost" icon="i-lucide-log-out" label="Sign out" @click="emit('logout')" />
+        <UiButton variant="outline" class="rounded-full" label="Done" @click="open = false" />
       </div>
     </template>
-  </UModal>
+  </UiModal>
 </template>

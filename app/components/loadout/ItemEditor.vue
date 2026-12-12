@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the workspace. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useTimeAgo } from "@vueuse/core"
@@ -167,9 +168,9 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
 <template>
   <section class="flex min-w-0 flex-col">
     <header class="flex flex-wrap items-center gap-3 border-b border-default py-3.5">
-      <UIcon
+      <UiIcon
         :name="item.kind === 'script' ? 'i-lucide-square-terminal' : item.kind === 'instruction' ? 'i-lucide-scroll-text' : 'i-lucide-book-open'"
-        class="size-4 shrink-0 text-muted"
+        class="shrink-0 text-muted"
       />
       <div class="min-w-0 flex-1">
         <input
@@ -183,13 +184,13 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         />
         <p v-if="nameError && dirty" class="text-xs text-error">{{ nameError }}</p>
       </div>
-      <UBadge v-if="!isNew" :label="`v${item.version}`" color="neutral" variant="subtle" size="sm" class="rounded-full font-mono" />
-      <UBadge v-if="isNew" label="Draft" color="neutral" variant="outline" size="sm" class="rounded-full" />
-      <UBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
+      <UiBadge v-if="!isNew" :label="`v${item.version}`" variant="subtle" size="sm" class="rounded-full font-mono" />
+      <UiBadge v-if="isNew" label="Draft" variant="outline" size="sm" class="rounded-full" />
+      <UiBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
     </header>
     <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 border-b border-default p-4 text-sm">
       <span>A newer version is available. Copy your edits before reloading.</span>
-      <UButton label="Load latest version" color="neutral" variant="outline" class="rounded-full" @click="discard" />
+      <UiButton label="Load latest version" variant="outline" class="rounded-full" @click="discard" />
     </div>
 
     <div class="flex flex-wrap items-center gap-2 border-b border-default py-2.5">
@@ -228,7 +229,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             <label :for="`desc-${item.id || 'new'}`" class="text-xs font-medium uppercase tracking-[0.08em] text-muted">
               When to use it
             </label>
-            <UInput
+            <UiInput
               :id="`desc-${item.id || 'new'}`"
               v-model="description"
               placeholder="Use this when you turn meeting notes into decisions and owners"
@@ -261,17 +262,16 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               <template v-else-if="upstreamState === 'missing'">The origin no longer has a skill named {{ item.name }}.</template>
               <template v-else>{{ upstreamError }}</template>
             </p>
-            <UButton
+            <CopyPrompt action="refresh" :workspace="workspace" :item="item" />
+            <UiButton
               v-if="upstreamState === 'changed'"
               class="rounded-full"
-              color="neutral"
               size="sm"
               label="Review in editor"
               @click="takeUpstream"
             />
-            <UButton
+            <UiButton
               class="rounded-full"
-              color="neutral"
               variant="outline"
               size="sm"
               icon="i-lucide-refresh-cw"
@@ -298,7 +298,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           <p class="text-sm font-medium tabular-nums">{{ current }} of {{ workspace.machines.length }} on the latest revision</p>
           <ul class="divide-y divide-default border-t border-default">
             <li v-for="machine in workspace.machines" :key="machine.id" class="flex flex-wrap items-center gap-3 py-3">
-              <UIcon name="i-lucide-monitor" class="size-4 text-muted" />
+              <UiIcon name="i-lucide-monitor" class="text-muted" />
               <span class="min-w-0 flex-1 truncate text-sm">{{ machine.name }}</span>
               <MachineStatus :machine="machine" :revision="workspace.revision" />
             </li>
@@ -308,21 +308,20 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
     </div>
 
     <footer class="flex flex-wrap items-center gap-2 border-t border-default py-3">
-      <UButton
+      <UiButton
         v-if="!isNew"
         class="rounded-full"
-        color="neutral"
         variant="ghost"
         size="sm"
         icon="i-lucide-trash-2"
         label="Remove"
         @click="confirmDelete = true"
       />
-      <div class="ml-auto flex gap-2">
-        <UButton v-if="dirty" class="rounded-full" color="neutral" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
-        <UButton
+      <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <CopyPrompt :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
+        <UiButton v-if="dirty" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
+        <UiButton
           class="rounded-full"
-          color="neutral"
           size="sm"
           :label="isNew ? 'Publish' : 'Publish changes'"
           :disabled="!dirty || !!nameError || outdated"
@@ -332,17 +331,18 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </footer>
 
-    <UModal
+    <UiModal
       v-model:open="confirmDelete"
       :title="`Remove ${item.name}?`"
       :description="`Every computer in ${workspace.name} removes it on its next sync.`"
     >
       <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton class="rounded-full" color="neutral" variant="ghost" label="Keep it" @click="confirmDelete = false" />
-          <UButton class="rounded-full" color="error" label="Remove" :loading="deleting" @click="remove" />
+        <div class="flex w-full flex-wrap justify-end gap-2">
+          <CopyPrompt action="remove" :workspace="workspace" :item="item" />
+          <UiButton class="rounded-full" variant="ghost" label="Keep it" @click="confirmDelete = false" />
+          <UiButton class="rounded-full" color="error" label="Remove" :loading="deleting" @click="remove" />
         </div>
       </template>
-    </UModal>
+    </UiModal>
   </section>
 </template>

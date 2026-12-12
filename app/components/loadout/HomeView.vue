@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyPrompt from "./CopyPrompt.vue"
 // Home answers two questions: is every computer current, and what's left to set up in this workspace.
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 import MachineStatus from "./MachineStatus.vue"
@@ -58,9 +59,12 @@ const stats = computed(() => [
 
 <template>
   <div class="flex flex-col gap-8">
-    <div>
-      <h1 class="text-3xl font-semibold tracking-tight">{{ workspace.name }}</h1>
-      <p class="mt-1.5 text-sm text-muted">Publish a skill once and every computer in this workspace gets it.</p>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0 flex-1 basis-72">
+        <h1 class="text-3xl font-semibold tracking-tight">{{ workspace.name }}</h1>
+        <p class="mt-1.5 text-sm text-muted">Publish a skill once and every computer in this workspace gets it.</p>
+      </div>
+      <CopyPrompt action="home" :workspace="workspace" />
     </div>
 
     <div v-if="machines.length" class="grid grid-cols-2 gap-y-4 border-y border-default py-4 sm:grid-cols-4">
@@ -88,17 +92,16 @@ const stats = computed(() => [
             class="grid size-7 shrink-0 place-items-center rounded-full text-xs font-medium tabular-nums"
             :class="step.done ? 'bg-inverted text-inverted' : 'border border-default text-muted'"
           >
-            <UIcon v-if="step.done" name="i-lucide-check" class="size-3.5" />
+            <UiIcon v-if="step.done" name="i-lucide-check" />
             <template v-else>{{ index + 1 }}</template>
           </span>
           <div class="min-w-0 flex-1">
             <p class="text-sm font-medium" :class="step.done && 'text-muted line-through'">{{ step.title }}</p>
             <p class="text-sm text-muted">{{ step.text }}</p>
           </div>
-          <UButton
+          <UiButton
             v-if="!step.done"
             class="justify-self-start rounded-full max-sm:col-start-2"
-            color="neutral"
             variant="outline"
             size="sm"
             :label="step.action"
@@ -111,11 +114,11 @@ const stats = computed(() => [
     <section v-if="machines.length" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between">
         <h2 class="text-sm font-semibold">Computers</h2>
-        <UButton class="rounded-full" color="neutral" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
+        <UiButton class="rounded-full" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
       </div>
       <ul class="divide-y divide-default border-t border-default">
         <li v-for="machine in machines" :key="machine.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 py-3.5">
-          <UIcon name="i-lucide-monitor" class="size-4 text-muted" />
+          <UiIcon name="i-lucide-monitor" class="text-muted" />
           <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ machine.name }}</span>
           <MachineStatus :machine="machine" :revision="workspace.revision" />
         </li>

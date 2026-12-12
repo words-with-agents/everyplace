@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The computers paired with this workspace, each with what it last reported: revision, free disk and memory, jobs.
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 import JobMap from "./JobMap.vue"
 import MachineStatus from "./MachineStatus.vue"
 import TailscalePeers from "./TailscalePeers.vue"
@@ -58,13 +59,16 @@ async function remove() {
           Pair a computer to sync your skills, connections, scripts and instructions.
         </p>
       </div>
-      <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Pair computer" @click="pair()" />
+      <div class="flex flex-wrap items-center gap-2">
+        <CopyPrompt action="pair" :workspace="workspace" />
+        <UiButton class="rounded-full" icon="i-lucide-plus" label="Pair computer" @click="pair()" />
+      </div>
     </header>
 
     <ul v-if="workspace.machines.length" class="divide-y divide-default border-t border-default">
       <li v-for="machine in workspace.machines" :key="machine.id" class="py-5">
         <div class="grid grid-cols-[auto_1fr_auto] items-center gap-3 md:grid-cols-[auto_1fr_minmax(18rem,40%)_auto]">
-          <UIcon name="i-lucide-monitor" class="size-5 text-muted" />
+          <UiIcon name="i-lucide-monitor" class="text-muted" />
           <div class="min-w-0">
             <p class="truncate font-medium">{{ machine.name }}</p>
             <MachineStatus class="mt-1" :machine="machine" :revision="workspace.revision" />
@@ -83,11 +87,9 @@ async function remove() {
               <dd class="tabular-nums">{{ bytes(machine.memoryFree) }}</dd>
             </div>
           </dl>
-          <UButton
+          <UiButton
             class="col-start-3 row-start-1 md:col-start-4"
-            color="neutral"
             variant="ghost"
-            square
             size="sm"
             icon="i-lucide-trash-2"
             :aria-label="`Remove ${machine.name}`"
@@ -102,18 +104,19 @@ async function remove() {
 
     <PairModal v-model:open="pairing" :target="target" :workspace="workspace" @refresh="emit('refresh')" />
 
-    <UModal
+    <UiModal
       :open="!!removing"
       :title="`Remove ${removing?.name}?`"
       description="It keeps the files it already has but stops receiving updates. Pair it again any time."
       @update:open="(value: boolean) => !value && (removing = null)"
     >
       <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton class="rounded-full" color="neutral" variant="ghost" label="Keep it" @click="removing = null" />
-          <UButton class="rounded-full" color="error" label="Remove computer" :loading="busy" @click="remove" />
+        <div class="flex w-full flex-wrap justify-end gap-2">
+          <CopyPrompt action="unpair" :workspace="workspace" :machine-id="removing?.id" />
+          <UiButton class="rounded-full" variant="ghost" label="Keep it" @click="removing = null" />
+          <UiButton class="rounded-full" color="error" label="Remove computer" :loading="busy" @click="remove" />
         </div>
       </template>
-    </UModal>
+    </UiModal>
   </div>
 </template>

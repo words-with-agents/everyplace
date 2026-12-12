@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyPrompt from "./CopyPrompt.vue"
 import { useClipboard, useIntervalFn } from "@vueuse/core"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
@@ -66,11 +67,11 @@ const commands = computed(() => [
 </script>
 
 <template>
-  <UModal v-model:open="open" :title="`Pair a computer with ${workspace.name}`" description="You’ll need Node.js 22.20 or newer.">
+  <UiModal v-model:open="open" :title="`Pair a computer with ${workspace.name}`" description="You’ll need Node.js 22.20 or newer.">
     <template #body>
       <div class="flex flex-col gap-5">
         <div class="space-y-3">
-          <UTabs v-if="!target" v-model="method" :items="methods" :content="false" color="neutral" />
+          <UiTabs v-if="!target" v-model="method" :items="methods" />
           <p v-if="target" class="text-sm text-muted">
             On {{ target.source }}, run the first command. Check that you trust {{ target.peer.name }} and already have SSH access.
             Type yes to confirm, then paste the code.
@@ -104,10 +105,9 @@ const commands = computed(() => [
             <template v-if="expired">This code expired.</template>
             <template v-else-if="pairing">{{ copied && copiedText === pairing.code ? "Copied" : `Works once, for ${clock}` }}</template>
           </p>
-          <UButton
+          <UiButton
             v-if="expired || failed"
             class="rounded-full"
-            color="neutral"
             variant="outline"
             size="sm"
             icon="i-lucide-refresh-cw"
@@ -122,11 +122,9 @@ const commands = computed(() => [
             <p class="text-sm font-medium">{{ index + 1 }}. {{ step.label }}</p>
             <div class="flex items-center gap-2 rounded-xl border border-default bg-default py-1.5 pr-1.5 pl-3">
               <code class="min-w-0 flex-1 overflow-x-auto font-mono text-xs whitespace-nowrap">{{ step.command }}</code>
-              <UButton
-                color="neutral"
+              <UiButton
                 variant="ghost"
                 size="sm"
-                square
                 :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'"
                 :aria-label="`Copy: ${step.label}`"
                 @click="copy(step.command)"
@@ -134,11 +132,14 @@ const commands = computed(() => [
             </div>
           </li>
         </ol>
-        <p class="flex items-center gap-2 text-xs text-muted">
-          <UIcon name="i-lucide-loader-circle" class="size-3.5 animate-spin motion-reduce:animate-none" />
-          Waiting for the computer to join…
-        </p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <CopyPrompt action="pair" :workspace="workspace" :tailscale="method === 'tailscale'" :peer-id="target?.peer.id" />
+          <p class="flex items-center gap-2 text-xs text-muted">
+            <UiIcon name="i-lucide-loader-circle" class="animate-spin motion-reduce:animate-none" />
+            Waiting for the computer to join…
+          </p>
+        </div>
       </div>
     </template>
-  </UModal>
+  </UiModal>
 </template>

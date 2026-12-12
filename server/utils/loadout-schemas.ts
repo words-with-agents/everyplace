@@ -68,3 +68,5 @@ export const TailscaleBody = v.strictObject({
   discoveryId: Id("ts_"),
   peers: v.nullable(v.pipe(v.array(Peer), v.maxLength(100), v.check((peers) => new Set(peers.map(p => p.id)).size === peers.length))),
 })
+
+export const FeedbackBody = v.object({ message: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2000)) })

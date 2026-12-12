@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CopyPrompt from "./CopyPrompt.vue"
 // Scripts and instructions: a list and the same editor skills use. A new one is a draft until it's published.
 import { formatTimeAgo } from "@vueuse/core"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
@@ -60,14 +61,17 @@ function deleted() {
         <h1 class="text-3xl font-semibold tracking-tight">{{ copy.title }}</h1>
         <p class="mt-1.5 max-w-2xl text-sm text-muted">{{ copy.lead }}</p>
       </div>
-      <UButton v-if="!draft" class="rounded-full" color="neutral" icon="i-lucide-plus" :label="copy.add" @click="create" />
+      <div v-if="!draft" class="flex flex-wrap items-center gap-2">
+        <CopyPrompt :action="kind" :workspace="workspace" />
+        <UiButton class="rounded-full" icon="i-lucide-plus" :label="copy.add" @click="create" />
+      </div>
     </div>
 
     <div v-if="items.length || draft" class="grid items-start gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
       <ul class="lg:border-r lg:border-default lg:pr-5" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
         <li v-if="draft">
           <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">
-            <UIcon :name="copy.icon" class="size-4 text-muted" />
+            <UiIcon :name="copy.icon" class="text-muted" />
             <span class="truncate font-medium">{{ draft.name }}</span>
             <span class="ml-auto text-[11px] text-dimmed">Draft</span>
           </span>
@@ -80,7 +84,7 @@ function deleted() {
             :aria-current="!draft && item.id === selectedId ? 'true' : undefined"
             @click="select(item.id)"
           >
-            <UIcon :name="copy.icon" class="size-4 shrink-0 text-muted" />
+            <UiIcon :name="copy.icon" class="shrink-0 text-muted" />
             <span class="min-w-0 flex-1">
               <span class="block truncate font-medium" :class="kind === 'script' && 'font-mono text-[13px]'">{{ item.name }}</span>
               <span class="block text-[11px] text-dimmed">v{{ item.version }} · {{ updated(item) }}</span>
@@ -90,9 +94,8 @@ function deleted() {
       </ul>
 
       <div v-if="selected" class="flex min-w-0 flex-col gap-3">
-        <UButton
+        <UiButton
           class="self-start rounded-full lg:hidden"
-          color="neutral"
           variant="ghost"
           size="sm"
           icon="i-lucide-arrow-left"
