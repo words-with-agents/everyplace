@@ -32,26 +32,7 @@ const bytes = (value: number | null) => {
 }
 
 const removing = ref<Machine | null>(null)
-const busy = ref(false)
-async function changePrimary(id: string) {
-  if (busy.value) return
-  const previous = props.workspace.primaryMachineId
-  busy.value = true
-  try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/primary`, {
-      method: "POST",
-      body: { previous, machineId: id === previous ? null : id },
-    })
-  } catch {
-    toast.add({ title: "Couldn't change the primary computer", description: "Review the current selection and try again.", color: "error" })
-  } finally {
-    try {
-      await props.refresh()
-    } finally {
-      busy.value = false
-    }
-  }
-}
+const { busy, changePrimary } = usePrimaryComputer(props)
 
 async function remove() {
   if (busy.value || !removing.value) return
@@ -116,7 +97,7 @@ async function remove() {
           <UiButton
             size="xs" variant="link" class="p-0" :disabled="busy"
             :label="workspace.primaryMachineId === machine.id ? 'Clear primary' : 'Make primary'"
-            @click="changePrimary(machine.id)"
+            @click="changePrimary(workspace.primaryMachineId === machine.id ? null : machine.id)"
           />
           <CopyPrompt :action="workspace.primaryMachineId === machine.id ? 'clear-primary' : 'primary'" :workspace="workspace" :machine-id="machine.id" />
         </div>

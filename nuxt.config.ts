@@ -51,6 +51,7 @@ export default defineNuxtConfig({
           google: provider("GOOGLE"),
         },
         loadout: {
+          teleproxyUsers: env({ secret: true, source: env.source("LOADOUT_TELEPROXY_USERS"), default: "" }),
           members: env({ secret: true, source: env.source("LOADOUT_MEMBERS"), default: "" }),
         },
       },

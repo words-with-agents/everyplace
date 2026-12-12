@@ -10,6 +10,9 @@ export function authProviders(env: ReturnType<typeof useServerEnv>) {
   return { github, google, passkey: true, passkeySignup }
 }
 
+export function canUseTeleproxy(userId: string, users: string) {
+  return users.split(",").some(id => id.trim() === userId)
+}
 
 const members = (env: ReturnType<typeof useServerEnv>) =>
   env.loadout.members
