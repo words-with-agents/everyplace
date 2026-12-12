@@ -91,6 +91,7 @@ const view = computed<View>(() => {
   return VIEWS.includes(value as View) ? (value as View) : "home"
 })
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
+const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item]))
 const main = ref<HTMLElement>()
 watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
 
@@ -319,7 +320,7 @@ const userItems = computed(() => [
           <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
-            :key="`s-${workspace.id}-${itemId ?? 'default'}`"
+            :key="`s-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
             :item-id="itemId"
             :adding="view === 'add-skill'"
@@ -328,14 +329,14 @@ const userItems = computed(() => [
           />
           <ConnectionsView
             v-else-if="view === 'connections'"
-            :key="`c-${workspace.id}-${itemId ?? 'default'}`"
+            :key="`c-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
             :item-id="itemId"
             @refresh="refresh"
           />
           <ItemsView
             v-else-if="view === 'scripts' || view === 'instructions'"
-            :key="`${view}-${workspace.id}-${itemId ?? 'default'}`"
+            :key="`${view}-${workspace.id}-${itemTargetKey}`"
             :kind="view === 'scripts' ? 'script' : 'instruction'"
             :workspace="workspace"
             :item-id="itemId"
