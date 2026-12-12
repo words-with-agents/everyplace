@@ -12,7 +12,7 @@ export function routeName(path: string) {
   if (paths.includes(path)) return path
   if (path.startsWith("/api/auth/passkey/")) return "/api/auth/passkey"
   if (path.startsWith("/api/auth/")) return "/api/auth"
-  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair)(\/[^/]+)?)?$/)
+  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair|access|sync)(\/[^/]+)?)?$/)
   if (!ws) return "/other"
   return "/api/workspaces/:workspace" + (ws[1] ? "/" + ws[1] : "") + (ws[2] ? "/:id" : "")
 }

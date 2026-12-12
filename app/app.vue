@@ -1,6 +1,7 @@
 <script setup lang="ts">
 useHead({ htmlAttrs: { lang: "en" }, title: "Loadout" })
 
+const path = useRequestURL().pathname
 const $auth = useAuthClient()
 const { data: session, refresh } = await useLoadoutSession()
 const user = computed(() => session.value?.user ?? null)
@@ -29,7 +30,9 @@ async function logout() {
 
 <template>
   <UApp :toaster="{ position: 'bottom-right' }">
-    <template v-if="user">
+    <LoadoutGuide v-if="path === '/docs'" />
+    <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
+    <template v-else-if="user">
       <Workspace :user="user" @account="accountOpen = true" @logout="logout" />
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>

@@ -4,11 +4,13 @@
 import { useTimeAgo } from "@vueuse/core"
 import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
+const setup = ref<InstanceType<typeof ChatSetup>>()
 const toast = useToast()
 
 const draft = ref(props.item.body)
@@ -318,6 +320,11 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         label="Remove"
         @click="confirmDelete = true"
       />
+      <template v-if="!dirty && item.kind !== 'script'">
+        <UButton size="sm" class="rounded-full" color="neutral" variant="outline" label="Use in Claude" @click="setup?.open('Claude')" />
+        <UButton size="sm" class="rounded-full" color="neutral" variant="outline" label="Use in ChatGPT" @click="setup?.open('ChatGPT')" />
+        <ChatSetup ref="setup" :workspace="workspace" :item="item" @refresh="emit('refresh')" />
+      </template>
       <div class="ml-auto flex gap-2">
         <UButton v-if="dirty" class="rounded-full" color="neutral" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
         <UButton

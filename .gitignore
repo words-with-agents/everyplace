@@ -9,3 +9,4 @@ node_modules
 .dev.vars*
 public/loadout.tgz
 *.log
+public/loadout-*.zip

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The computers paired with this workspace, each with what it last reported: revision, free disk and memory, jobs.
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import SyncButton from "./SyncButton.vue"
 import JobMap from "./JobMap.vue"
 import MachineStatus from "./MachineStatus.vue"
 import TailscalePeers from "./TailscalePeers.vue"
@@ -58,6 +59,7 @@ async function remove() {
           Pair a computer to sync your skills, connections, scripts and instructions.
         </p>
       </div>
+      <SyncButton v-if="workspace.machines.length" :workspace-id="workspace.id" @refresh="emit('refresh')" />
       <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Pair computer" @click="pair()" />
     </header>
 

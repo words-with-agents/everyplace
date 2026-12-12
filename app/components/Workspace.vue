@@ -29,6 +29,7 @@ export interface WorkspaceDetail {
   id: string
   name: string
   revision: number
+  agentAccess: "off" | "read" | "publish"
   items: Item[]
   machines: Machine[]
 }
@@ -235,6 +236,9 @@ const userItems = computed(() => [
         </button>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
+          <a href="/docs" class="loadout-nav">
+            <UIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
+          </a>
           <button
             type="button"
             class="loadout-nav"
@@ -316,7 +320,7 @@ const userItems = computed(() => [
             <UButton class="rounded-full" color="neutral" label="New workspace" icon="i-lucide-plus" @click="newOpen = true" />
           </div>
           <template v-else>
-            <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
+            <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" @refresh="refresh" />
             <SkillsView
               v-else-if="view === 'skills' || view === 'add-skill'"
               :key="`s-${workspace.id}`"

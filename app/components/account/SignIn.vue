@@ -38,7 +38,7 @@ async function run(kind: Pending, action: () => Promise<{ error?: { code?: strin
 }
 
 const withProvider = (provider: "github" | "google") =>
-  run(provider, () => $auth.signIn.social({ provider, callbackURL: "/", errorCallbackURL: "/?auth_error=1" }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
+  run(provider, () => $auth.signIn.social({ provider, callbackURL: url.pathname === "/oauth" ? "/oauth" + url.search : "/", errorCallbackURL: "/?auth_error=1" }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
 
 const withPasskey = () => run("passkey", () => $auth.signIn.passkey(), "That passkey didn't work. Try another one.")
 
@@ -70,7 +70,7 @@ const signUp = () =>
         <template v-if="mode === 'signin'">
           <h1 class="text-lg font-semibold tracking-tight text-highlighted">Sign in to Loadout</h1>
           <p class="mt-1.5 text-sm leading-relaxed text-pretty text-muted">
-            Your skills, scripts and connections, on every computer you use.
+            Use your skills and connections in web chats and on your computers. <a href="/docs" class="underline">How it works</a>
           </p>
 
           <div class="mt-6 space-y-2">

@@ -1,0 +1,22 @@
+<script setup lang="ts">
+const props = defineProps<{ workspaceId: string }>()
+const emit = defineEmits<{ refresh: [] }>()
+const toast = useToast()
+const busy = ref(false)
+async function sync() {
+  busy.value = true
+  try {
+    const { revision } = await $fetch(`/api/workspaces/${props.workspaceId}/sync`, { method: "POST" })
+    toast.add({ title: `Sync requested for revision ${revision}`, description: "Watchers check every 30 seconds by default. Offline computers catch up when they reconnect." })
+    emit("refresh")
+  } catch {
+    toast.add({ title: "Couldn't request sync. Try again.", color: "error" })
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <UButton color="neutral" variant="outline" class="rounded-full" icon="i-lucide-refresh-cw" label="Sync computers" :loading="busy" @click="sync" />
+</template>

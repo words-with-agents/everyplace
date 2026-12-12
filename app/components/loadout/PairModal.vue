@@ -134,6 +134,10 @@ const commands = computed(() => [
             </div>
           </li>
         </ol>
+        <p class="text-xs text-muted">
+          To link instructions and MCP settings too, run the second command in a trusted project with
+          <code>--project .</code> <a class="underline" href="/docs#computers" target="_blank" rel="noreferrer">See which files change</a>
+        </p>
         <p class="flex items-center gap-2 text-xs text-muted">
           <UIcon name="i-lucide-loader-circle" class="size-3.5 animate-spin motion-reduce:animate-none" />
           Waiting for the computer to join…

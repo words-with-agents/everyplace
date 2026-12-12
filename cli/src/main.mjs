@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
-import { basename, join } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
@@ -16,6 +16,7 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
 
+Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
@@ -92,7 +93,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   if (!res.items) return res.revision
-  const report = apply({ items: res.items, store, home })
+  const report = apply({ items: res.items, store, home, project: where.project })
   for (const line of describe(report, store, home)) log(line)
   const conflict = report.kept.length > 0 || report.skipped.length > 0
   const revision = conflict ? -1 : res.revision
@@ -105,6 +106,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     args: argv,
     allowPositionals: true,
     options: {
+      project: { type: "string" },
       peer: { type: "string" },
       name: { type: "string" },
       server: { type: "string" },
@@ -196,6 +198,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log("Not paired. Run: loadout pair")
       return 1
     }
+    if (values.project) where.project = resolve(values.project)
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     let since = -1

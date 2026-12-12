@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useClipboard } from "@vueuse/core"
+import { claudeConnector } from "~~/shared/chat"
 import { directServers, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
@@ -112,6 +113,7 @@ async function submit() {
 }
 const actions = (item: Item) => [
   [
+    { label: "Add to Claude", icon: "i-simple-icons-claude", href: claudeConnector(item.name, item.body.trim()), target: "_blank", rel: "noreferrer" },
     { label: "Copy configuration", icon: "i-lucide-copy", onSelect: () => copyConfig([item]) },
     { label: "Edit", icon: "i-lucide-pencil", onSelect: () => edit(item) },
   ],

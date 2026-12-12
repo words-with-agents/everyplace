@@ -53,11 +53,41 @@ export function plan(items) {
  * Writes items into `store` and links skills into the agents' folders under `home`. It only replaces
  * or removes a file it wrote and nobody changed since; anything else is kept and reported.
  */
-export function apply({ items, store, home }) {
+export function apply({ items, store, home, project }) {
   const manifestPath = join(store, ".loadout-manifest.json")
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const { files, skills, skipped } = plan(items)
   const report = { written: [], removed: [], kept: [], linked: [], skipped }
+  const links = agentSkillDirs(home).flatMap(dir =>
+    skills.map(name => [join(dir, name), join(store, "skills", name)]),
+  )
+  if (project) {
+    // Only the local watcher chooses a project. No path or command comes from the website.
+    const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
+    const servers = items.filter(item => item.kind === "connection").map(({ name, body, id }) => ({
+      // Catalog display names can contain spaces. Keep each client key stable across syncs.
+      name: /^[A-Za-z0-9_-]+$/.test(name) ? name : name.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 32) + "-" + id,
+      body,
+    }))
+    const add = (name, body) => {
+      files.set(`project/${name}`, body)
+      links.push([join(project, name), join(store, "project", name)])
+    }
+    if (instructions.length) {
+      add("AGENTS.md", instructions.join("\n\n"))
+      add("CLAUDE.md", instructions.join("\n\n"))
+    }
+    if (servers.length) {
+      const mcpServers = Object.fromEntries(servers.map(({ name, body }) => [name, { type: "http", url: body.trim() }]))
+      add(".mcp.json", JSON.stringify({ mcpServers }, null, 2) + "\n")
+      const toml = servers.map(({ name, body }) =>
+        `[mcp_servers.${JSON.stringify(name)}]\nurl = ${JSON.stringify(body.trim())}\n`,
+      )
+      const codex = join(project, ".codex")
+      if (lexists(codex) && !lstatSync(codex).isDirectory()) report.kept.push(codex)
+      else add(".codex/config.toml", toml.join("\n"))
+    }
+  }
   const nextFiles = {}
 
   for (const [rel, text] of files) {
@@ -94,20 +124,16 @@ export function apply({ items, store, home }) {
   }
 
   const nextLinks = {}
-  for (const dir of agentSkillDirs(home)) {
-    for (const name of skills) {
-      const link = join(dir, name)
-      const target = join(store, "skills", name)
-      if (lexists(link)) {
-        if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) nextLinks[link] = target
-        else report.kept.push(link)
-        continue
-      }
-      mkdirSync(dir, { recursive: true })
-      symlinkSync(target, link, "dir")
-      nextLinks[link] = target
-      report.linked.push(link)
+  for (const [link, target] of links) {
+    if (lexists(link)) {
+      if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) nextLinks[link] = target
+      else report.kept.push(link)
+      continue
     }
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(target, link, lstatSync(target).isDirectory() ? "dir" : "file")
+    nextLinks[link] = target
+    report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
   writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks }, null, 2) + "\n")

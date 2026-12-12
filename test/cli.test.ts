@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -109,4 +109,37 @@ test("a local file named like a temporary download survives sync", (t) => {
   writeFileSync(sibling, "my local file")
   apply({ items: [item("script", "release.sh", "echo hello")], store, home })
   assert.equal(readFileSync(sibling, "utf8"), "my local file")
+})
+
+test("project sync links only requested settings, preserves local files and detaches cleanly", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  mkdirSync(project)
+  writeFileSync(join(project, "CLAUDE.md"), "local")
+  const items = [item("instruction", "style.md", "Brief"), item("connection", "docs", "https://example.org/mcp")]
+  apply({ items, store, home })
+  assert.deepEqual(readdirSync(project), ["CLAUDE.md"])
+  const report = apply({ items, store, home, project })
+  assert.deepEqual(report.kept, [join(project, "CLAUDE.md")])
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Brief")
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."docs"]\nurl = "https://example.org/mcp"\n')
+  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.docs.url, "https://example.org/mcp")
+  apply({ items: [item("instruction", "style.md", "Updated")], store, home, project })
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Updated")
+  assert.ok(!existsSync(join(project, ".mcp.json")))
+  apply({ items, store, home })
+  assert.ok(!existsSync(join(project, "AGENTS.md")))
+  assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "local")
+})
+
+test("project sync leaves a redirected Codex configuration directory alone", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  mkdirSync(project)
+  symlinkSync(home, join(project, ".codex"), "dir")
+  const items = [{ ...item("connection", "Google Drive", "https://example.org/mcp"), id: "it_drive" }]
+  const report = apply({ items, store, home, project })
+  assert.deepEqual(report.kept, [join(project, ".codex")])
+  assert.equal(existsSync(join(home, "config.toml")), false)
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["Google-Drive-it_drive"])
 })

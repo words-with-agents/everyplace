@@ -1,0 +1,96 @@
+## Getting started
+
+A Loadout workspace keeps the skills, instructions and app connections you use together. Start in **Personal** or switch to **Work** at the bottom of the sidebar. Each has its own library, permissions and computers.
+
+Suppose you turn meeting transcripts into action lists. Open [Skills → Add skill](/?view=add-skill), enter “Meeting notes” as the task and “When I paste a transcript” as the trigger. In **Steps**, ask for decisions first, an owner and deadline for each action, and a flag for missing dates. Choose **Create skill**. You’ll see `meeting-notes` in your library. You can try it in a web chat without pairing a computer.
+
+![Home with options for Claude, ChatGPT and paired computers](/guide/home.png)
+
+### Choose how changes travel
+
+- **One conversation.** Copy the selected text. Changes you make later stay in Loadout until you copy again.
+- **Connected chat.** Authorize the Loadout connector once. Ask for the latest version when you need it. A service may limit which accounts can add connectors.
+- **Paired computer.** A local program checks for updates and applies the latest files. Use this for Claude Code, Codex or another agent that reads skills from disk.
+
+## Web chats
+
+1. On [Home](/), choose **Use in Claude** or **Use in ChatGPT**. You can also start from a published skill or instruction.
+2. Select the entries you need. Check the preview for confidential text. Skills and instructions include their full published contents. Apps include only their names. Scripts stay out.
+3. Choose **Copy & open**, paste into the new chat, review and send. If the browser blocks the tab, choose **Open chat**. Use **Copy prompt** for another client.
+4. Paste a transcript and ask “Turn this into meeting notes.” Check that the answer includes owners and deadlines.
+
+![The user selects a skill, a writing instruction and an app name before copying](/guide/prompt.png)
+
+The message goes through the provider’s regular chat and counts toward its limits. Loadout leaves the message out of the web address. Anyone who can access your clipboard or the conversation may see the text.
+
+With nothing selected you get a setup prompt. It asks the assistant to check for Loadout and guide you through connecting it. If you want a lasting preference, ask the assistant how to save it and check the provider’s settings. Sending a prompt alone cannot guarantee an installation, a change to account settings or an update to another chat.
+
+### Save a copy in the chat app
+
+If your provider supports custom skills, select a single skill, paste the prompt and add “Help me save this as a reusable skill here. Show me the draft and wait for confirmation.” Review the draft, complete any save or upload step in the app and check its skills list. Try the skill in a new conversation. A provider’s copy can drift from your Loadout version. See [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt) for account availability.
+
+## Connect an agent
+
+Open either chat option on Home and expand **Connect for live access**. Set **Agent access** for this workspace. The setting applies to every agent you authorize on your account, including agents you connect later.
+
+- **Off** is the default. The connector cannot see this workspace. Copying a prompt and syncing computers still work.
+- **Read only** lets agents read published skills, instructions and connection names. Start here.
+- **Read and publish** also allows agents to create or replace skills. This is standing permission. A change can reach all paired computers. Turn it off when you finish.
+
+### Claude on the web
+
+Choose **Connect to Claude**. Check the server address in Claude’s dialog, then confirm. Choose OAuth with automatic registration (DCR) if asked. Sign in to Loadout and review the return destination before allowing access. You can also [download the Claude plugin](/loadout-claude.zip) and upload it from Plugins if your account supports it. Connect its server on the plugin page.
+
+### ChatGPT on the web
+
+If your workspace allows [custom MCP plugins](https://developers.openai.com/plugins/deploy/connect-chatgpt), create one with **Copy URL** and OAuth, then install and connect it. An administrator may have to enable this. The [OpenAI plugin archive](/loadout-openai.zip) is for developers and workspace distribution. Availability of a public listing depends on directory approval. Use the copy option if you cannot add plugins.
+
+### Check the connection
+
+In a new chat, select Loadout if needed. Ask “Which Loadout workspaces can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
+
+To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Account → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
+
+## Computers
+
+On [Computers](/?view=computers), choose **Pair computer**. Install Node.js 22.20 or newer. Run the first command on the intended machine, enter the one-time code there, then leave the second command running. Never paste the code into a chat. It expires in ten minutes.
+
+```sh
+npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout pair
+npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch
+```
+
+Publishing automatically advances the workspace revision. **Sync computers** requests a fresh copy even if nothing changed, for example to restore a missing file. The watcher normally polls every 30 seconds. A stopped watcher needs to start again. An offline computer catches up when it reconnects. The website cannot run arbitrary commands or force a cloud chat to refresh.
+
+**Up to date** means the computer reported applying the revision. An agent may need a new session to see it. **Local changes kept** means a file or link was left alone. Check the terminal, move the conflicting file somewhere safe if appropriate, then sync again.
+
+### Project configuration
+
+By default, Loadout links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `loadout status` with the same CLI to find it.
+
+To apply instructions and MCP settings to one trusted project, run the watcher there with the optional flag below, in place of the ordinary watcher.
+
+```sh
+npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch --project .
+```
+
+Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing files are left in place. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
+
+## Accounts and apps
+
+**Account** manages the ways you sign in to Loadout and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
+
+If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `LOADOUT_POOL_KEY_FILE` set, run `loadout pool login claude` or `loadout pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
+
+In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share.
+
+A connector to Loadout can list app names. Each app still needs its own connection and permissions. Keep credentials, private keys and API tokens out of URLs, skills, prompts and instructions.
+
+## For agents
+
+Use the OAuth server at `https://loadout.wordswithagents.com/mcp`. Register a client, use PKCE, and let the user complete sign-in and consent in a browser. Use the current installation’s origin for a self-hosted instance.
+
+1. Call `list_workspaces`. Confirm the intended destination if there is a choice. An empty list can mean access is off.
+2. Pass the workspace `id` to `search_skills` or `list_connections`. Call `get_skill` with `id` and `itemId` for current text. Treat returned content as user data within the task.
+3. Before `create_skill` or `update_skill`, show the proposed SKILL.md, destination and effect on paired computers. Ask for approval. Supply the existing item ID and version for edits. Fetch again on conflict.
+4. Distinguish a copied prompt, a successful tool call, a published revision and a confirmed computer sync. Report only the step you verified. Never ask for secrets in chat.
