@@ -26,13 +26,18 @@ start() {
 start
 docker exec "$container" node --input-type=module -e '
   import assert from "node:assert/strict"
+  import { once } from "node:events"
+  import { get } from "node:http"
+  import { json } from "node:stream/consumers"
   const origin = new URL(process.env.VITEHUB_PUBLIC_URL)
-  const response = await fetch("http://127.0.0.1:3000/.well-known/oauth-protected-resource/mcp", {
+  // Node fetch replaces Host with the loopback address. Keep the public host a TLS proxy sends.
+  const request = get("http://127.0.0.1:3000/.well-known/oauth-protected-resource/mcp", {
     headers: { Host: origin.host, "X-Forwarded-Proto": "https" },
   })
-  assert.equal(response.status, 200)
-  assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/)
-  const metadata = await response.json()
+  const [response] = await once(request, "response")
+  assert.equal(response.statusCode, 200)
+  assert.match(response.headers["content-type"] ?? "", /^application\/json\b/)
+  const metadata = await json(response)
   assert.equal(metadata.resource, `${origin.origin}/mcp`)
   assert.equal(metadata.resource_documentation, `${origin.origin}/docs#connect-an-agent`)
 '
