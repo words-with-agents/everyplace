@@ -8,5 +8,5 @@
   "files": ["bin", "src"],
   "engines": { "node": ">=22.20.0" },
   "dependencies": { "fleethosts": "0.3.0" },
-  "scripts": { "test": "node --test ../test/cli.test.ts ../test/tailscale.test.ts" }
+  "scripts": { "test": "node --test ../test/cli.test.ts ../test/pool.test.ts ../test/tailscale.test.ts" }
 }

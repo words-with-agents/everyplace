@@ -120,7 +120,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (!command || values.help) {
     log(HELP)
+    if (env.LOADOUT_POOL_KEY_FILE) log("  loadout pool login <claude|codex>                         add an account on this computer")
     return 0
+  }
+
+  if (command === "pool" && env.LOADOUT_POOL_KEY_FILE) {
+    if (arg !== "login" || positionals.length !== 3) throw new Error("Run loadout pool login <claude|codex>.")
+    const { login } = await import("./pool.mjs")
+    return login(positionals[2], env.LOADOUT_POOL_KEY_FILE, output)
   }
 
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
