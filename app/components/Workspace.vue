@@ -1,4 +1,6 @@
 <script lang="ts">
+import type { Machine } from "../../server/utils/loadout"
+
 export type Kind = "skill" | "connection" | "script" | "instruction"
 export interface Item {
   id: string
@@ -14,22 +16,13 @@ export interface TailscalePeer {
   name: string
   online: boolean
 }
-export interface Machine {
-  id: string
-  name: string
-  lastSeen: number
-  revision: number
-  conflict: boolean
-  diskFree: number | null
-  memoryFree: number | null
-  jobs: string[]
-  tailscale: { checkedAt: number | null; peers: TailscalePeer[] | null } | null
-}
+export type { Machine }
 export interface WorkspaceDetail {
   id: string
   name: string
   revision: number
   items: Item[]
+  primaryMachineId: string | null
   machines: Machine[]
 }
 export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "doctor" | "feedback"
@@ -39,7 +32,12 @@ export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" |
 // The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
 // view, since each workspace owns its own skills, connections, scripts, instructions and computers.
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { resolvePromptItemId } from "../utils/action-prompt"
+import { hasNewRelease, latestRelease } from "../utils/releases"
 import "./loadout/workspace.css"
+import Changelog from "./loadout/Changelog.vue"
+import CopyPrompt from "./loadout/CopyPrompt.vue"
+import UpdateReady from "./loadout/UpdateReady.vue"
 import HomeView from "./loadout/HomeView.vue"
 import SkillsView from "./loadout/SkillsView.vue"
 import ItemsView from "./loadout/ItemsView.vue"
@@ -53,14 +51,33 @@ const emit = defineEmits<{ account: []; logout: [] }>()
 
 const requestFetch = useRequestFetch()
 const toast = useToast()
+const colorMode = useColorMode()
 const route = useRoute()
 const router = useRouter()
+
+const seenVersion = useCookie("loadout-seen-version", { maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
+const unread = computed(() => hasNewRelease(seenVersion.value || "0.0.0", latestRelease.version))
+const changelogOpen = computed({
+  get: () => route.query.changelog === "1",
+  set: (open: boolean) => {
+    void router.replace({ path: route.path, query: { ...route.query, changelog: open ? "1" : undefined } })
+  },
+})
+function markRead() {
+  if (changelogOpen.value && unread.value) seenVersion.value = latestRelease.version
+}
+onMounted(markRead)
+watch(changelogOpen, markRead)
+const versionButton = ref<HTMLButtonElement>()
 
 const { data: list, refresh: refreshList } = await useAsyncData(`loadout-workspaces-${props.user.id}`, () =>
   requestFetch<{ workspaces: { id: string; name: string }[] }>("/api/workspaces"),
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("loadout-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
+watch(() => route.query.workspace, (id) => {
+  if (typeof id === "string" && workspaces.value.some((w) => w.id === id)) savedId.value = id
+}, { immediate: true })
 const workspaceId = computed(
   () => workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
 )
@@ -83,8 +100,10 @@ const view = computed<View>(() => {
   const value = String(route.query.view ?? "")
   return VIEWS.includes(value as View) ? (value as View) : "home"
 })
+const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
+const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item]))
 const main = ref<HTMLElement>()
-watch(view, () => main.value?.scrollTo(0, 0))
+watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
 
 const desktop = useMediaQuery("(min-width: 1024px)", { ssrWidth: 1280 })
 const sidebarOpen = ref(false)
@@ -97,35 +116,38 @@ watch(sidebarOpen, async (open) => {
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
 function go(next: View) {
-  const target = { path: route.path, query: { ...route.query, view: next === "home" ? undefined : next } }
-  if (next === "add-skill") void router.push(target)
-  else void router.replace(target)
+  const query = {
+    ...route.query,
+    workspace: route.query.workspace ? workspaceId.value : undefined,
+    view: next === "home" ? undefined : next,
+    item: undefined,
+  }
+  const target = { path: route.path, query }
   sidebarOpen.value = false
+  return next === "add-skill" ? router.push(target) : router.replace(target)
+}
+
+async function followBreadcrumb(next: "home" | "skills") {
+  if (await go(next)) return
+  await nextTick()
+  main.value?.querySelector("h1")?.focus({ preventScroll: true })
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
 const library = computed(() => [
-  { view: "skills" as const, label: "Skills", icon: "i-lucide-book-open", count: count("skill") },
-  { view: "connections" as const, label: "Connections", icon: "i-lucide-plug", count: count("connection") },
-  { view: "scripts" as const, label: "Scripts", icon: "i-lucide-square-terminal", count: count("script") },
-  { view: "instructions" as const, label: "Instructions", icon: "i-lucide-scroll-text", count: count("instruction") },
+  { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },
+  { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: count("connection") },
+  { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
+  { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ])
 const machineCount = computed(() => workspace.value?.machines.length ?? 0)
-const titles: Record<View, string> = {
-  home: "Home",
-  skills: "Skills",
-  "add-skill": "Add skill",
-  connections: "Connections",
-  scripts: "Scripts",
-  instructions: "Instructions",
-  computers: "Computers",
-  doctor: "Doctor",
-  feedback: "Feedback",
-}
 
 // Machines report in on their own, so the page asks again while it is visible.
 const visible = useDocumentVisibility()
-useIntervalFn(() => visible.value === "visible" && workspaceId.value && refresh(), 20_000)
+const checking = computed(() => view.value === "doctor" && workspace.value?.machines.some(m =>
+  m.doctor && !m.doctor.result && Date.now() - m.doctor.requestedAt < 90_000,
+))
+useIntervalFn(() => visible.value === "visible" && workspaceId.value && refresh(), () => checking.value ? 4000 : 20_000)
 
 const newOpen = ref(false)
 const newName = ref("")
@@ -148,24 +170,25 @@ async function createWorkspace() {
   }
 }
 
-const switcherItems = computed(() => [
-  workspaces.value.map((w) => ({
-    label: w.name,
-    icon: w.name === "Personal" ? "i-lucide-house" : "i-lucide-briefcase",
-    checked: w.id === workspaceId.value,
-    type: "checkbox" as const,
-    onSelect: (): void => {
-      savedId.value = w.id
-      go("home")
-    },
-  })),
-  [{ label: "New workspace", icon: "i-lucide-plus", onSelect: (): void => { newOpen.value = true } }],
-])
 const userItems = computed(() => [
-  [{ label: props.user.email, type: "label" as const }],
   [
-    { label: "Account", icon: "i-lucide-user-round", onSelect: () => emit("account") },
-    { label: "Sign out", icon: "i-lucide-log-out", onSelect: () => emit("logout") },
+    { label: "Workspaces", type: "label" as const },
+    ...workspaces.value.map((w) => ({
+      label: w.name,
+      icon: w.name === "Personal" ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
+      checked: w.id === workspaceId.value,
+      type: "checkbox" as const,
+      onSelect: () => {
+        savedId.value = w.id
+        go("home")
+      },
+    })),
+    { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
+  ],
+  [
+    { label: props.user.email, type: "label" as const },
+    { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") },
+    { label: "Sign out", icon: "i-mingcute-exit-line", onSelect: () => emit("logout") },
   ],
 ])
 </script>
@@ -180,6 +203,7 @@ const userItems = computed(() => [
       @click="sidebarOpen = false"
     />
     <aside
+      id="loadout-sidebar"
       class="loadout-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200 lg:static lg:translate-x-0"
       :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
       ref="sidebar"
@@ -187,21 +211,26 @@ const userItems = computed(() => [
       aria-label="Sidebar"
       @keydown.esc="sidebarOpen = false"
     >
-      <div class="flex h-14 items-center gap-2.5 px-4">
-        <span class="grid size-7 place-items-center rounded-full bg-inverted text-inverted">
-          <UIcon name="i-lucide-layers" class="size-4" />
-        </span>
-        <div class="leading-tight">
-          <p class="text-sm font-semibold tracking-tight">Loadout</p>
-          <p class="text-[11px] text-muted">by Words With Agents</p>
-        </div>
-        <UButton
-          class="ml-auto lg:hidden"
-          icon="i-lucide-x"
-          color="neutral"
+      <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
+        <span aria-hidden="true" class="loadout-mark size-5" />
+        <span class="font-semibold tracking-tight">Loadout</span>
+        <UiTooltip text="What's new">
+          <button
+            ref="versionButton"
+            type="button"
+            class="group rounded-md font-mono text-[11px] text-muted hover:text-highlighted"
+            :aria-label="`What's new in Loadout v${latestRelease.version}`"
+            aria-haspopup="dialog"
+            @click="changelogOpen = true"
+          >
+            <span class="rounded-md bg-elevated px-1.5 py-0.5 group-hover:bg-accented">v{{ latestRelease.version }}</span>
+          </button>
+        </UiTooltip>
+        <UiButton
+          class="-mr-3 ml-auto min-h-11 min-w-11 lg:hidden"
+          icon="i-mingcute-close-line"
           variant="ghost"
           size="sm"
-          square
           aria-label="Close sidebar"
           @click="sidebarOpen = false"
         />
@@ -209,7 +238,7 @@ const userItems = computed(() => [
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
         <button type="button" class="loadout-nav" :aria-current="view === 'home' ? 'page' : undefined" @click="go('home')">
-          <UIcon name="i-lucide-house" class="size-4" /> <span>Home</span>
+          <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
         </button>
         <button
           type="button"
@@ -217,7 +246,7 @@ const userItems = computed(() => [
           :aria-current="view === 'computers' ? 'page' : undefined"
           @click="go('computers')"
         >
-          <UIcon name="i-lucide-monitor-smartphone" class="size-4" /> <span>Computers</span>
+          <UiIcon name="i-mingcute-computer-line" /> <span>Computers</span>
           <span v-if="machineCount" class="loadout-count">{{ machineCount }}</span>
         </button>
 
@@ -230,7 +259,7 @@ const userItems = computed(() => [
           :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
           @click="go(link.view)"
         >
-          <UIcon :name="link.icon" class="size-4" /> <span>{{ link.label }}</span>
+          <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
           <span v-if="link.count" class="loadout-count">{{ link.count }}</span>
         </button>
 
@@ -241,7 +270,7 @@ const userItems = computed(() => [
             :aria-current="view === 'doctor' ? 'page' : undefined"
             @click="go('doctor')"
           >
-            <UIcon name="i-lucide-stethoscope" class="size-4" /> <span>Doctor</span>
+            <UiIcon name="i-mingcute-stethoscope-line" /> <span>Doctor</span>
           </button>
           <button
             type="button"
@@ -249,124 +278,151 @@ const userItems = computed(() => [
             :aria-current="view === 'feedback' ? 'page' : undefined"
             @click="go('feedback')"
           >
-            <UIcon name="i-lucide-message-square-text" class="size-4" /> <span>Feedback</span>
+            <UiIcon name="i-mingcute-comment-line" /> <span>Feedback</span>
           </button>
         </div>
       </nav>
 
-      <div class="flex shrink-0 flex-col gap-2 border-t border-default p-3">
-        <UDropdownMenu :items="switcherItems" :content="{ align: 'start', side: 'top' }" :ui="{ content: 'w-58' }">
+      <div class="shrink-0 px-3 pb-3">
+        <button
+          v-if="unread"
+          type="button"
+          class="loadout-nav mb-1"
+          aria-haspopup="dialog"
+          :title="latestRelease.title"
+          @click="versionButton?.focus(); changelogOpen = true"
+        >
+          <UiIcon name="i-mingcute-gift-line" />
+          <span>What's new</span>
+          <span class="ml-auto size-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+        </button>
+        <UpdateReady />
+        <div class="flex items-center gap-1">
+          <UiDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }">
+            <button
+              type="button"
+              class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented/60 active:bg-accented"
+            >
+              <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" aria-hidden="true" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-medium">{{ user.name }}</span>
+                <span class="block truncate text-xs text-muted">
+                  <span class="sr-only">Workspace </span>{{ current?.name ?? "No workspace" }}
+                </span>
+              </span>
+              <UiIcon name="i-mingcute-selector-vertical-line" class="text-dimmed" />
+            </button>
+          </UiDropdownMenu>
           <button
             type="button"
-            class="flex h-11 w-full cursor-pointer items-center gap-2 rounded-full border border-default bg-default px-3 text-left text-sm font-medium shadow-xs outline-none hover:bg-elevated/50 focus-visible:ring-2 focus-visible:ring-inverted/40"
+            class="grid size-9 shrink-0 place-items-center rounded-full text-muted hover:bg-elevated hover:text-default"
+            @click="colorMode.preference = colorMode.value === 'dark' ? 'light' : 'dark'"
           >
-            <UIcon :name="current?.name === 'Personal' ? 'i-lucide-house' : 'i-lucide-briefcase'" class="size-4 text-muted" />
-            <span class="truncate">{{ current?.name ?? "No workspace" }}</span>
-            <UIcon name="i-lucide-chevrons-up-down" class="ml-auto size-4 text-dimmed" />
-          </button>
-        </UDropdownMenu>
-        <UDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }" :ui="{ content: 'w-58' }">
-          <button
-            type="button"
-            class="flex h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-left text-sm outline-none hover:bg-accented/60 focus-visible:ring-2 focus-visible:ring-inverted/40"
-          >
-            <UAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate font-medium">{{ user.name }}</span>
-              <span class="block truncate text-xs text-muted">{{ user.email }}</span>
+            <span class="hidden items-center dark:flex">
+              <UiIcon name="i-mingcute-sun-line" />
+              <span class="sr-only">Switch to light mode</span>
             </span>
-            <UIcon name="i-lucide-chevrons-up-down" class="size-4 text-dimmed" />
+            <span class="flex items-center dark:hidden">
+              <UiIcon name="i-mingcute-moon-line" />
+              <span class="sr-only">Switch to dark mode</span>
+            </span>
           </button>
-        </UDropdownMenu>
+        </div>
       </div>
     </aside>
 
-    <div :inert="sidebarOpen" class="flex min-w-0 flex-1 flex-col">
-      <header class="flex h-14 shrink-0 items-center gap-2 border-b border-default px-4 lg:px-8">
-        <UButton
-          class="-ml-2 lg:hidden"
-          icon="i-lucide-panel-left"
-          color="neutral"
-          variant="ghost"
-          square
-          ref="openMenu"
-          aria-label="Open sidebar"
-          @click="sidebarOpen = true"
-        />
-        <nav class="flex min-w-0 items-center gap-1.5 text-sm" aria-label="Breadcrumb">
-          <span class="truncate text-muted">{{ current?.name }}</span>
-          <UIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 text-dimmed" />
-          <span class="truncate font-medium">{{ titles[view] }}</span>
-        </nav>
-      </header>
-
-      <main ref="main" class="min-h-0 flex-1 overflow-y-auto">
-        <div class="mx-auto w-full max-w-6xl px-4 py-8 lg:px-8 lg:py-10">
-          <div v-if="error" class="loadout-empty">
-            <UIcon name="i-lucide-cloud-off" class="size-6 text-muted" />
-            <p class="font-medium">This workspace didn't load</p>
-            <p class="text-sm text-muted">Check your connection, then try again.</p>
-            <UButton class="rounded-full" color="neutral" variant="outline" label="Try again" @click="refresh()" />
-          </div>
-          <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading workspace…</p>
-          <div v-else-if="!workspace" class="loadout-empty">
-            <UIcon name="i-lucide-layers" class="size-6 text-muted" />
-            <p class="font-medium">Create a workspace to start</p>
-            <p class="text-sm text-muted">A workspace keeps its own skills, connections and computers.</p>
-            <UButton class="rounded-full" color="neutral" label="New workspace" icon="i-lucide-plus" @click="newOpen = true" />
-          </div>
-          <template v-else>
-            <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
-            <SkillsView
-              v-else-if="view === 'skills' || view === 'add-skill'"
-              :key="`s-${workspace.id}`"
-              :workspace="workspace"
-              :adding="view === 'add-skill'"
-              @go="go"
-              @refresh="refresh"
-            />
-            <ConnectionsView
-              v-else-if="view === 'connections'"
-              :key="`c-${workspace.id}`"
-              :workspace="workspace"
-              @refresh="refresh"
-            />
-            <ItemsView
-              v-else-if="view === 'scripts' || view === 'instructions'"
-              :key="`${view}-${workspace.id}`"
-              :kind="view === 'scripts' ? 'script' : 'instruction'"
-              :workspace="workspace"
-              @refresh="refresh"
-            />
-            <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" @refresh="refresh" />
-            <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" @go="go" />
-            <FeedbackView v-else />
-          </template>
+    <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
+      <div class="mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12">
+        <div class="mb-2 flex items-center gap-1.5" :class="view === 'home' && 'lg:hidden'">
+          <UiButton
+            ref="openMenu"
+            class="-ml-3 min-h-11 min-w-11 lg:hidden"
+            icon="i-mingcute-layout-leftbar-open-line"
+            variant="ghost"
+            aria-label="Open sidebar"
+            aria-controls="loadout-sidebar"
+            :aria-expanded="sidebarOpen"
+            @click="sidebarOpen = true"
+          />
+          <nav v-if="view !== 'home' && current" class="flex min-w-0 items-center gap-1.5 text-[13px] text-dimmed" aria-label="Breadcrumb">
+            <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
+            <template v-if="view === 'add-skill'">
+              <UiIcon name="i-mingcute-right-line" />
+              <button type="button" class="hover:text-default" @click="followBreadcrumb('skills')">Skills</button>
+            </template>
+          </nav>
         </div>
-      </main>
-    </div>
 
-    <UModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
+        <div v-if="error" class="loadout-empty">
+          <UiIcon name="i-mingcute-wifi-off-line" class="text-xl text-muted" />
+          <p class="font-medium">This workspace didn't load</p>
+          <p class="text-sm text-muted">Check your connection, then try again.</p>
+          <UiButton class="rounded-full" variant="outline" label="Try again" @click="refresh()" />
+        </div>
+        <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading workspace…</p>
+        <div v-else-if="!workspace" class="loadout-empty">
+          <UiIcon name="i-mingcute-layers-line" class="text-xl text-muted" />
+          <p class="font-medium">Create a workspace to start</p>
+          <p class="text-sm text-muted">A workspace keeps its own skills, connections and computers.</p>
+          <UiButton class="rounded-full" label="New workspace" icon="i-mingcute-add-line" @click="newOpen = true" />
+        </div>
+        <template v-else>
+          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
+          <SkillsView
+            v-else-if="view === 'skills' || view === 'add-skill'"
+            :key="`s-${workspace.id}-${itemTargetKey}`"
+            :workspace="workspace"
+            :item-id="itemId"
+            :adding="view === 'add-skill'"
+            @go="go"
+            @refresh="refresh"
+          />
+          <ConnectionsView
+            v-else-if="view === 'connections'"
+            :key="`c-${workspace.id}-${itemTargetKey}`"
+            :workspace="workspace"
+            :item-id="itemId"
+            @refresh="refresh"
+          />
+          <ItemsView
+            v-else-if="view === 'scripts' || view === 'instructions'"
+            :key="`${view}-${workspace.id}-${itemTargetKey}`"
+            :kind="view === 'scripts' ? 'script' : 'instruction'"
+            :workspace="workspace"
+            :item-id="itemId"
+            @refresh="refresh"
+          />
+          <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
+          <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
+          <FeedbackView v-else :workspace="workspace" />
+        </template>
+      </div>
+    </main>
+
+    <Changelog v-model:open="changelogOpen" />
+    <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>
         <form id="loadout-new-workspace" class="flex flex-col gap-2" @submit.prevent="createWorkspace">
           <label for="loadout-workspace-name" class="text-sm font-medium">Name</label>
-          <UInput id="loadout-workspace-name" v-model="newName" placeholder="Client project" autofocus maxlength="60" />
+          <UiInput id="loadout-workspace-name" v-model="newName" placeholder="Client project" autofocus maxlength="60" />
         </form>
       </template>
       <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton class="rounded-full" color="neutral" variant="ghost" label="Cancel" @click="newOpen = false" />
-          <UButton
-            class="rounded-full"
-            color="neutral"
-            type="submit"
-            form="loadout-new-workspace"
-            label="Create workspace"
-            :loading="creating"
-            :disabled="!newName.trim()"
-          />
+        <div class="flex w-full flex-wrap items-center gap-2">
+          <CopyPrompt action="create-workspace" />
+          <div class="ml-auto flex gap-2">
+            <UiButton class="rounded-full" variant="ghost" label="Cancel" @click="newOpen = false" />
+            <UiButton
+              class="rounded-full"
+              type="submit"
+              form="loadout-new-workspace"
+              label="Create workspace"
+              :loading="creating"
+              :disabled="!newName.trim()"
+            />
+          </div>
         </div>
       </template>
-    </UModal>
+    </UiModal>
   </div>
 </template>

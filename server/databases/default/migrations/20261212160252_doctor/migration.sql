@@ -1,0 +1,1 @@
+ALTER TABLE `loadout_machines` ADD `doctor` text;

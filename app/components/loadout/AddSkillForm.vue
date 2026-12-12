@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 // Four ways in: write a task in your own words, paste a SKILL.md, upload files, or import from npm, GitHub or a skill
 // index. Imports show a preview first, with the skills that would replace one of the same name marked.
 import { useFileDialog } from "@vueuse/core"
@@ -170,24 +172,21 @@ async function save() {
 </script>
 
 <template>
-  <section class="flex w-full max-w-2xl flex-col gap-6">
-    <div>
-      <h1 class="text-3xl font-semibold tracking-tight">Add skill</h1>
-      <p class="mt-1.5 text-sm text-muted">Adding a skill syncs it to every computer in {{ workspace.name }}.</p>
-    </div>
+  <section class="flex max-w-[45rem] flex-col gap-6">
+    <PageHeader title="Add skill" />
 
     <form class="flex flex-col gap-6" @submit.prevent="submit" @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit">
       <fieldset class="flex min-w-0 flex-col gap-5" :disabled="saving || loading">
         <div class="loadout-segment self-start max-sm:w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1" role="group" aria-label="How to add">
           <button v-for="w in ways" :key="w.value" type="button" :aria-pressed="way === w.value" @click="way = w.value">
-            <UIcon :name="w.icon" class="mr-1 hidden size-3.5 align-[-2px] sm:inline-block" />{{ w.label }}
+            <UiIcon :name="w.icon" class="mr-1 align-[-2px] max-sm:hidden!" />{{ w.label }}
           </button>
         </div>
 
         <div v-if="way === 'write'" class="flex flex-col gap-4">
           <div class="flex flex-col gap-1.5">
             <label for="skill-title" class="text-sm font-medium">What should your agent do?</label>
-            <UInput id="skill-title" v-model="title" placeholder="Turn meeting notes into decisions" />
+            <UiInput id="skill-title" v-model="title" placeholder="Turn meeting notes into decisions" />
             <p class="font-mono text-xs text-muted">
               {{ writeName || "skill-name" }}
               <span v-if="existing(writeName)" class="font-sans text-error">· already in this workspace</span>
@@ -195,11 +194,11 @@ async function save() {
           </div>
           <div class="flex flex-col gap-1.5">
             <label for="skill-when" class="text-sm font-medium">When should it use this?</label>
-            <UInput id="skill-when" v-model="when" placeholder="When I paste notes from a meeting" />
+            <UiInput id="skill-when" v-model="when" placeholder="When I paste notes from a meeting" />
           </div>
           <div class="flex flex-col gap-1.5">
             <label for="skill-steps" class="text-sm font-medium">Steps, one per line</label>
-            <UTextarea
+            <UiTextarea
               id="skill-steps"
               v-model="steps"
               :rows="5"
@@ -211,29 +210,29 @@ async function save() {
 
         <div v-else-if="way === 'paste'" class="flex flex-col gap-3">
           <label for="skill-pasted" class="text-sm font-medium">SKILL.md</label>
-          <UTextarea id="skill-pasted" v-model="pasted" :rows="10" class="font-mono" placeholder="---&#10;name: meeting-notes&#10;description: …&#10;---" />
+          <UiTextarea id="skill-pasted" v-model="pasted" :rows="10" class="font-mono" placeholder="---&#10;name: meeting-notes&#10;description: …&#10;---" />
         </div>
 
         <div v-else-if="way === 'file'" class="flex flex-col gap-3">
-          <UButton class="self-start rounded-full" color="neutral" variant="outline" icon="i-lucide-upload" label="Choose SKILL.md files" @click="pickFiles()" />
+          <UiButton class="self-start rounded-full" variant="outline" icon="i-lucide-upload" label="Choose SKILL.md files" @click="pickFiles()" />
           <p class="text-sm text-muted">Each file becomes a skill. Loadout uses the name in the file when available.</p>
         </div>
 
         <div v-else class="flex flex-col gap-2">
           <label for="skill-source" class="text-sm font-medium">Source</label>
-          <UInput id="skill-source" v-model="importSource" autocomplete="off" spellcheck="false" placeholder="github:owner/repo/path" :ui="{ base: 'font-mono' }" />
+          <UiInput id="skill-source" v-model="importSource" autocomplete="off" spellcheck="false" placeholder="github:owner/repo/path" class="font-mono" />
           <div class="flex flex-wrap gap-1.5">
             <button v-for="source in sources" :key="source.label" type="button" class="loadout-chip inline-flex items-center gap-2" @click="importSource = source.example">
-              <UIcon :name="source.icon" class="size-4" /> {{ source.label }}
+              <UiIcon :name="source.icon" /> {{ source.label }}
             </button>
           </div>
         </div>
 
         <p v-if="failure" class="text-sm text-error" role="alert">{{ failure }}</p>
 
-        <ul v-if="way !== 'write' && candidates.length" class="max-h-72 divide-y divide-default overflow-y-auto border-y border-default">
+        <ul v-if="way !== 'write' && candidates.length" class="max-h-72 overflow-y-auto px-1">
           <li v-for="(candidate, index) in candidates" :key="index" class="flex items-start gap-3 py-3">
-            <UCheckbox v-model="candidate.selected" class="mt-0.5" :aria-label="`Include ${candidate.name}`" />
+            <UiCheckbox v-model="candidate.selected" class="mt-0.5" :aria-label="`Include ${candidate.name}`" />
             <div class="min-w-0 flex-1">
               <input
                 v-model="candidate.name" maxlength="64"
@@ -249,7 +248,7 @@ async function save() {
                 <pre class="mt-2 font-mono whitespace-pre-wrap wrap-anywhere">{{ candidate.body }}</pre>
               </details>
             </div>
-            <UBadge
+            <UiBadge
               v-if="existing(candidate.name)"
               :label="`Replaces v${existing(candidate.name)!.version}`"
               color="warning"
@@ -260,11 +259,12 @@ async function save() {
           </li>
         </ul>
       </fieldset>
-      <div class="flex w-full justify-end gap-2">
-        <UButton class="rounded-full" color="neutral" variant="ghost" label="Cancel" @click="emit('cancel')" :disabled="saving" />
-        <UButton
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <p class="mr-auto text-[13px] text-dimmed max-sm:w-full">Syncs to every computer in this workspace.</p>
+        <CopyPrompt :action="way === 'write' ? 'skill' : 'import'" :workspace="workspace" />
+        <UiButton class="rounded-full" variant="ghost" label="Cancel" @click="emit('cancel')" :disabled="saving" />
+        <UiButton
           class="rounded-full"
-          color="neutral"
           type="submit"
           :label="action.label"
           :disabled="action.disabled"

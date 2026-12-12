@@ -1,7 +1,7 @@
-import { and, asc, eq, gt, isNull } from "drizzle-orm"
+import { and, asc, eq, exists, gt, isNull } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { TailscaleBody } from "./loadout-schemas.ts"
+import type { SyncBody, TailscaleBody } from "./loadout-schemas.ts"
 import { HTTPError } from "h3"
 import { loadoutItems, loadoutMachines, loadoutPairings, loadoutWorkspaces } from "../databases/default/loadout.ts"
 
@@ -27,6 +27,7 @@ export interface Machine {
   conflict: boolean
   diskFree: number | null
   memoryFree: number | null
+  doctor: typeof loadoutMachines.$inferSelect.doctor
   jobs: string[]
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
@@ -38,14 +39,7 @@ export interface ItemInput {
   source?: string
   version?: number
 }
-export interface DeviceReport {
-  applied: number
-  since: number
-  conflict?: boolean
-  diskFree?: number | null
-  memoryFree?: number | null
-  jobs?: string[]
-}
+export type DeviceReport = InferOutput<typeof SyncBody>
 
 export const DEFAULT_WORKSPACES = ["Personal", "Work"]
 export const PAIRING_TTL_MS = 10 * 60 * 1000
@@ -135,6 +129,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
     id: workspace.id,
     name: workspace.name,
     revision: workspace.revision,
+    primaryMachineId: workspace.primaryMachineId,
     items,
     machines: machines.map(
       (m): Machine => ({
@@ -145,6 +140,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
         conflict: m.conflict,
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
+        doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
         tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
       }),
@@ -215,6 +211,22 @@ export async function createPairing(db: Db, userId: string, workspaceId: string)
   return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt }
 }
 
+export async function setPrimary(db: Db, userId: string, workspaceId: string, machineId: string | null, previous: string | null) {
+  await ownWorkspace(db, userId, workspaceId)
+  const current = loadoutWorkspaces.primaryMachineId
+  const [updated] = await db.update(loadoutWorkspaces)
+    .set({ primaryMachineId: machineId })
+    .where(and(
+      eq(loadoutWorkspaces.id, workspaceId),
+      previous === null ? isNull(current) : eq(current, previous),
+      machineId === null ? undefined : exists(db.select({ id: loadoutMachines.id }).from(loadoutMachines)
+        .where(and(eq(loadoutMachines.workspaceId, workspaceId), eq(loadoutMachines.id, machineId)))),
+    ))
+    .returning({ primaryMachineId: current })
+  if (!updated) throw new HTTPError({ status: 409, message: "The computer list changed. Check the current primary and try again." })
+  return updated
+}
+
 export async function removeMachine(db: Db, userId: string, workspaceId: string, machineId: string) {
   await ownWorkspace(db, userId, workspaceId)
   const deleted = await db
@@ -258,6 +270,16 @@ export async function machineFromToken(db: Db, authorization: string | null | un
   return machine
 }
 
+/** One outstanding read-only check per computer. A new request supersedes any previous one. */
+export async function requestDoctor(db: Db, userId: string, workspaceId: string) {
+  await ownWorkspace(db, userId, workspaceId)
+  const doctor = { id: newId("dc_"), requestedAt: Date.now() }
+  const queued = await db.update(loadoutMachines).set({ doctor })
+    .where(eq(loadoutMachines.workspaceId, workspaceId))
+    .returning({ id: loadoutMachines.id })
+  return { ...doctor, computers: queued.length }
+}
+
 /**
  * One poll: records what the computer applied and how it is doing, then returns every item when the
  * workspace moved past `since`. A computer sends `since: -1` on start and after a lost connection.
@@ -277,7 +299,16 @@ export async function deviceSync(db: Db, machine: typeof loadoutMachines.$inferS
     })
     .where(eq(loadoutMachines.id, machine.id))
   const items = report.since === revision ? null : await itemsOf(db, machine.workspaceId)
-  return machine.discoveryId ? { revision, items, discoveryId: machine.discoveryId } : { revision, items }
+  const response = machine.discoveryId ? { revision, items, discoveryId: machine.discoveryId } : { revision, items }
+  const check = machine.doctor
+  if (!check || check.result) return response
+  if (report.doctor?.id !== check.id) return { ...response, doctorId: check.id }
+
+  // Match both the authenticated machine and its pending request, even if another run started during this poll.
+  await db.update(loadoutMachines)
+    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed } } })
+    .where(and(eq(loadoutMachines.id, machine.id), eq(loadoutMachines.doctor, check)))
+  return response
 }
 
 export async function setDiscovery(db: Db, userId: string, workspaceId: string, machineId: string, enabled: boolean) {

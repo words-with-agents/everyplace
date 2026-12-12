@@ -1,15 +1,21 @@
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import { test } from "node:test"
-import { directServers, searchCatalog } from "../app/utils/connection-catalog.ts"
+import { directServers, logoStyle, logosPerSheet, searchCatalog } from "../app/utils/connection-catalog.ts"
 import catalog from "../public/executor-catalog.json" with { type: "json" }
 
-test("the public Executor snapshot keeps the catalog order and only local icon names", () => {
+test("the public Executor snapshot keeps the catalog order with one local logo per app", () => {
   assert.ok(catalog.length > 1800)
   assert.equal(new Set(catalog.map(app => app.id)).size, catalog.length)
   assert.deepEqual(catalog.slice(0, 3).map(app => app.id), ["gmail", "google-calendar", "google-drive"])
-  for (const app of catalog) {
-    if (app.icon) assert.match(app.icon, /^[a-z0-9]+$/)
+  for (const [index, app] of catalog.entries()) {
+    assert.equal(app.icon, index)
+    const sheet = Math.floor(index / logosPerSheet)
+    assert.equal(logoStyle(app.icon).backgroundImage, `url(/executor-logos-${sheet}.webp)`)
+    if (index % logosPerSheet === 0) assert.ok(existsSync(new URL(`../public/executor-logos-${sheet}.webp`, import.meta.url)))
   }
+  assert.equal(logoStyle(logosPerSheet - 1).backgroundPosition, "-11em -11em")
+  assert.equal(logoStyle(logosPerSheet).backgroundPosition, "-0em -0em")
 })
 
 test("catalog search combines names, IDs and categories with the active filter", () => {
