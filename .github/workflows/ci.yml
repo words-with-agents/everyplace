@@ -28,8 +28,10 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm typecheck
-      - run: pnpm build
+      - name: Build and verify the Cloudflare worker
+        run: |
+          pnpm build
+          pnpm smoke:mcp
         env:
           LOADOUT_HOST: cloudflare
           VITEHUB_HOST: cloudflare
-      - run: pnpm smoke:mcp
