@@ -1,8 +1,7 @@
 import { createHmac } from "node:crypto"
 import { isIP } from "node:net"
 import { createInterface } from "node:readline/promises"
-import { standardPlaces, tailnet } from "fleethosts"
-import { exec, program } from "fleethosts/exec"
+import { sshRun, standardPlaces, tailnet } from "fleethosts"
 
 // Scoped to the reporting computer so Loadout never gets a Tailscale node ID.
 const peerId = (token, id) => createHmac("sha256", token).update(id).digest("hex").slice(0, 32)
@@ -67,20 +66,13 @@ export async function pairPeer({ input, output, log, server, selected, token }) 
     throw new Error("That computer is no longer available. Run loadout pair --tailscale again.")
   }
 
-  // fleethosts.sshRun writes "fleet" to stdin. The peer's CLI needs the one-time code instead.
-  const { command, prefix } = program("LOADOUT_SSH", "ssh")
   const cli = `npx --yes --package=${server}/loadout.tgz loadout`
-  const result = await exec(command, [
-    ...prefix, "-T",
-    "-o", "BatchMode=yes",
-    "-o", "StrictHostKeyChecking=yes",
-    "-o", "ConnectTimeout=10",
-    "-o", "ForwardAgent=no",
-    "-o", "ClearAllForwardings=yes",
-    "--", peer.ip, `${cli} pair --server ${server}`,
-  ], { input: code + "\n", timeoutMs: 120_000 })
-  if (result.timedOut) throw new Error("Pairing timed out. Check Computers in Loadout before trying again.")
-  if (result.spawnError || result.code === 255) {
+  const tried = await sshRun(standardPlaces("loadout"), peer.ip, `${cli} pair --server ${server}`, 120_000, {
+    once: { input: code + "\n", connectTimeoutMs: 10_000 },
+  })
+  const result = "run" in tried ? tried.run : undefined
+  if (result?.timedOut) throw new Error("Pairing timed out. Check Computers in Loadout before trying again.")
+  if (!result || result.spawnError || result.code === 255) {
     throw new Error(`SSH couldn't connect to ${peer.label}. Use a computer you already reach over SSH, or run loadout pair there.`)
   }
   if (result.code === 2) {

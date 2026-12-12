@@ -7,6 +7,6 @@
   "bin": { "loadout": "./bin/loadout.mjs" },
   "files": ["bin", "src"],
   "engines": { "node": ">=22.20.0" },
-  "dependencies": { "fleethosts": "0.3.0" },
+  "dependencies": { "fleethosts": "https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@2d3071062f2520f8b641d227c4bf8d79deb13b31" },
   "scripts": { "test": "node --test ../test/cli.test.ts ../test/tailscale.test.ts" }
 }

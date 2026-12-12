@@ -47,7 +47,7 @@
     "comark-ui": "0.15.3",
     "drizzle-orm": "1.0.0-rc.6",
     "evlog": "2.37.1",
-    "fleethosts": "0.3.0",
+    "fleethosts": "https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@2d3071062f2520f8b641d227c4bf8d79deb13b31",
     "h3": "2.0.8",
     "is-mcp-ok": "0.3.0",
     "nanotar": "^0.3.0",

@@ -140,8 +140,8 @@ importers:
         specifier: 2.37.1
         version: 2.37.1(@nuxt/kit-nightly@5.0.0-2611241632-f471666(@nuxt/schema-nightly@5.0.0-2611241632-f471666)(confbox@0.3.2)(dotenv@16.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.4.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))))(ai@7.1.4(zod@4.6.7))(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2))(nitro@3.0.261103-rc)(ofetch@1.5.1)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       fleethosts:
-        specifier: 0.3.0
-        version: 0.3.0
+        specifier: https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@2d3071062f2520f8b641d227c4bf8d79deb13b31
+        version: https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@2d3071062f2520f8b641d227c4bf8d79deb13b31
       h3:
         specifier: 2.0.8
         version: 2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)
@@ -4464,8 +4464,9 @@ packages:
   file-uri-to-path@1.0.0:
     resolution: {integrity: sha512-0Zt+s3L7Vf1biwWZ29aARiVYLx7iMGnEUl9x33fbB/j3jR81u/O2LbqK+Bm1CDSNDKVtJ/YjwY7TUd5SkeLQLw==}
 
-  fleethosts@0.3.0:
-    resolution: {integrity: sha512-ijo1B+S3c72/m6Wx9LCVX0dPksqgqP09po8WYchZeLBOzT5kkr8IBcWYIXFTiJ/xJlXCuXtEWv8qbgLr/gPWUA==}
+  fleethosts@https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@2d3071062f2520f8b641d227c4bf8d79deb13b31:
+    resolution: {integrity: sha512-go1PREuSU8D+xICCf0fYZDLqjtbQGZDGqmh6ckB/9e7/j5CLZMrMkd0NK1dCfO1PLqu4VuCLuT6svwLkRDMdPw==, tarball: https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@2d3071062f2520f8b641d227c4bf8d79deb13b31}
+    version: 0.3.0
     engines: {node: '>=22.20.0'}
 
   flru@1.0.2:
@@ -10349,7 +10350,7 @@ snapshots:
 
   file-uri-to-path@1.0.0: {}
 
-  fleethosts@0.3.0: {}
+  fleethosts@https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@2d3071062f2520f8b641d227c4bf8d79deb13b31: {}
 
   flru@1.0.2: {}
 
