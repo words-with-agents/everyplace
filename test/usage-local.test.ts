@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { collect, recent, summary } from "../cli/src/usage/index.mjs"
+import { collect, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
 import { label } from "../cli/src/usage/parse.mjs"
 
@@ -127,17 +127,39 @@ test("waits for partial lines and never double counts replays, truncation or rot
   assert.deepEqual(summary(data, { now: NOW }), full)
 })
 
-test("keeps 30 days of detail and drops older events", async (t) => {
+test("backfills old files and keeps local history after rotation while sharing only 30 UTC days", async (t) => {
   const { home, data, write } = setup(t)
-  const old = new Date(NOW - 40 * 86_400_000).toISOString()
-  write(join(data, "usage", "inbox", "p.jsonl"), jsonl([{ ...proxyCalls[0], id: "old", ts: old }, proxyCalls[1]]))
+  const dayMs = 86_400_000
+  const old = new Date(NOW - 800 * dayMs)
+  const file = join(data, "usage", "inbox", "archive.jsonl")
+  write(file, jsonl([{ ...proxyCalls[0], id: "old", ts: old.toISOString() }]))
+  utimesSync(file, old, old)
+  write(join(data, "usage", "inbox", "current.jsonl"), jsonl([proxyCalls[1]]))
   await collect({ home, data, now: NOW })
-  assert.equal(row(summary(data, { now: NOW }), "mcp", "publish", "drop").calls, 1)
-  const later = NOW + 31 * 86_400_000
+  assert.equal(summary(data)[0].day, old.toISOString().slice(0, 10))
+  assert.equal(sharedSummary(data, NOW).length, 1)
+  rmSync(file)
+  const later = NOW + 400 * dayMs
   await collect({ home, data, now: later })
-  assert.deepEqual(summary(data, { now: later }), [])
-  assert.deepEqual(recent(data, 10), [])
+  assert.equal(summary(data, { now: later }).length, 3)
+  assert.equal(recent(data, 10).length, 3)
+  assert.deepEqual(sharedSummary(data, later), [])
   assert.deepEqual(summary(join(home, "missing"), { now: NOW }), [])
+})
+
+test("upgrading a 30-day cursor replays a mixed-age file just once", async (t) => {
+  const { home, data, write } = setup(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  write(join(data, "usage", "inbox", "mixed.jsonl"), jsonl([
+    { ...proxyCalls[0], id: "old", ts: NOW - 400 * 86_400_000 }, proxyCalls[1],
+  ]))
+  await collect({ home, data })
+  const db = new DatabaseSync(join(data, "usage", "usage.db"))
+  db.exec("PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
+  db.close()
+  assert.equal((await collect({ home, data })).lines, 2)
+  assert.equal((await collect({ home, data })).lines, 0)
+  assert.equal(recent(data).length, 3)
 })
 
 test("failed writes leave the cursor in place and idle polls don't write", async (t) => {
@@ -173,4 +195,30 @@ test("a proxy can report a native call without doubling the session or the tool"
   assert.equal(rows.filter((r: any) => r.kind === "session").length, 1)
   assert.equal(row(rows, "mcp", "create_issue", "github").calls, 1)
   assert.equal(row(rows, "mcp", "create_issue", "github").durationMs, 1800)
+})
+
+test("Codex item_completed corrects an earlier generic call even after archiving the rollout", async (t) => {
+  const { home, data, write } = setup(t)
+  const file = join(home, ".codex", "sessions", "rollout-active.jsonl")
+  write(file, jsonl([
+    codexSession[0]!,
+    { timestamp: at(0), type: "response_item", payload: { type: "function_call", call_id: "c1", name: "search" } },
+    { timestamp: at(500), type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "Wall time: 0.5 seconds" } },
+  ]))
+  await collect({ home, data })
+  const archive = join(home, ".codex", "archived_sessions")
+  mkdirSync(archive)
+  const moved = join(archive, "rollout-archived.jsonl")
+  renameSync(file, moved)
+  appendFileSync(moved, jsonl([
+    { timestamp: at(550), type: "event_msg", payload: { type: "item_completed", item: {
+      type: "McpToolCall", id: "c1", server: "github", tool: "search", status: "failed",
+      duration: { secs: 0, nanos: 80_000_000 }, arguments: { password: "private-sentinel" }, error: { message: "private-sentinel" },
+    } } },
+  ]))
+  await collect({ home, data })
+  assert.deepEqual(summary(data).filter((r: any) => r.kind !== "session"), [
+    { day, kind: "mcp", server: "github", name: "search", calls: 1, durationMs: 80, timed: 1, errors: 1 },
+  ])
+  assert.ok(!readFileSync(join(data, "usage", "usage.db")).includes("private-sentinel"))
 })

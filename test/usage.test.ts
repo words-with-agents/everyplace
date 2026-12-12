@@ -7,7 +7,8 @@ import { loadoutMachines, loadoutUsage } from "../server/databases/default/loado
 import { claimPairing, createPairing, listWorkspaces, machineFromToken, removeMachine, type Db } from "../server/utils/loadout.ts"
 import { UsageBody } from "../server/utils/loadout-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
-import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
+import { setAgentAccess } from "../server/utils/agent-library.ts"
+import { saveUsage, usagePage, workspaceUsage } from "../server/utils/usage.ts"
 import { testDb } from "./helpers.ts"
 
 const now = Date.parse("2026-12-12T12:00:00Z")
@@ -121,4 +122,27 @@ test("logs keep the usage route and row count, never names", () => {
   const odd: WideEvent = { timestamp: "", level: "info", environment: "test", service: "loadout", path: "/", usageRows: "secret" }
   scrubEvent(odd)
   assert.equal(odd.usageRows, undefined)
+})
+
+test("Console and OAuth page through shared summaries under their own permissions", async () => {
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "owner")
+  const id = ws!.id
+  const machine = await pair(db, "owner", id, "Studio")
+  await saveUsage(db, machine.id, day([tool], now, "2026-12-11"), now)
+  await saveUsage(db, machine.id, day([mcp]), now)
+  await assert.rejects(usagePage(db, "owner", { id }, "oauth", now), { status: 404 })
+  const first = await usagePage(db, "owner", { id }, "console", now)
+  assert.equal(first.nextPage, 2)
+  assert.deepEqual(first.snapshot, { day: "2026-12-11", machineId: machine.id, rows: [tool] })
+  await setAgentAccess(db, "owner", id, "read")
+  assert.deepEqual(await usagePage(db, "owner", { id }, "oauth", now), first)
+  const last = await usagePage(db, "owner", { id, page: 2 }, "oauth", now)
+  assert.deepEqual(last, { snapshot: { day: "2026-12-12", machineId: machine.id, rows: [mcp] }, nextPage: null })
+  assert.deepEqual(await usagePage(db, "owner", { id, day: "2026-12-12", machineId: machine.id }, "console", now), last)
+  assert.equal((await usagePage(db, "owner", { id, machineId: "mc_missing" }, "oauth", now)).snapshot, null)
+  for (const surface of ["oauth", "console"] as const)
+    await assert.rejects(usagePage(db, "other", { id }, surface, now), { status: 404 })
+  await setAgentAccess(db, "owner", id, "off")
+  await assert.rejects(usagePage(db, "owner", { id }, "oauth", now), { status: 404 })
 })

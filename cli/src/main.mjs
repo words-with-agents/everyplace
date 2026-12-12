@@ -13,7 +13,8 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
   loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
-  loadout usage [--json]                                     review this computer's last 30 days locally
+  loadout usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
+  loadout mcp [--share-usage]                               serve local usage over stdio (read only by default)
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
 
@@ -108,6 +109,15 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   return revision
 }
 
+async function uploadUsage(where, config) {
+  const { collect, sharedSummary } = await import("./usage/index.mjs")
+  const { shareUsage } = await import("./share-usage.mjs")
+  await collect(where)
+  if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  await shareUsage(where.data, config.machineId, sharedSummary(where.data), body =>
+    post(config.server, "/api/device/usage", body, config.token))
+}
+
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -120,6 +130,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
       json: { type: "boolean" },
+      from: { type: "string" },
+      to: { type: "string" },
+      page: { type: "string" },
       "share-usage": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
@@ -171,13 +184,21 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
+  if (command === "mcp") {
+    const { serveUsage } = await import("./usage/mcp.mjs")
+    const config = values["share-usage"] ? readConfig(where.config) : null
+    if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
+    await serveUsage(input, output, where, config ? () => uploadUsage(where, config) : undefined)
+    return 0
+  }
+
   if (command === "usage") {
-    const { collect, recent, summary } = await import("./usage/index.mjs")
-    await collect(where)
-    const days = summary(where.data)
-    if (values.json) log(JSON.stringify({ days, recent: recent(where.data) }))
+    const { localUsage } = await import("./usage/index.mjs")
+    const report = await localUsage(where, { from: values.from, to: values.to, page: values.page === undefined ? undefined : Number(values.page) })
+    if (values.json) log(JSON.stringify(report))
     else {
-      log("Local activity · last 30 UTC days · all projects")
+      const { days } = report
+      log("Local activity · UTC · all projects")
       if (!days.length) log("No Claude Code, Codex or proxy activity found.")
       for (const row of days.reverse()) {
         const name = row.server ? row.server + "/" + row.name : row.name
@@ -236,11 +257,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures = 0
         if (values["share-usage"]) {
           try {
-            const { collect, summary } = await import("./usage/index.mjs")
-            const { shareUsage } = await import("./share-usage.mjs")
-            await collect(where)
-            await shareUsage(where.data, config.machineId, summary(where.data), body =>
-              post(config.server, "/api/device/usage", body, config.token))
+            await uploadUsage(where, config)
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error
             log("Couldn't share usage. Run sync --share-usage again to retry.")

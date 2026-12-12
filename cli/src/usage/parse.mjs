@@ -77,6 +77,16 @@ export function codexLine(o, ctx, emit) {
   if (!session) return
   const base = { source: "codex", session }
   emit({ ...base, key: `session:${session}`, kind: "session", name: "codex", server: "", ts, endTs: ts })
+  if (o.type === "event_msg" && p.type === "item_completed" && p.item?.type === "McpToolCall") {
+    const item = p.item
+    const key = opaque(item.id)
+    if (key) emit({
+      ...base, key, kind: "mcp", server: label(item.server), name: label(item.tool), endTs: ts,
+      durationMs: codexDuration(item.duration), error: item.status === "failed" || item.result?.isError === true,
+      measured: true,
+    })
+    return
+  }
   const id = opaque(p.call_id)
   if (!id) return
   if (o.type === "response_item") {
@@ -91,7 +101,7 @@ export function codexLine(o, ctx, emit) {
     }
   } else if (o.type === "event_msg") {
     const inv = p.invocation
-    const mcp = inv ? { kind: "mcp", server: label(inv.server), name: label(inv.tool) } : {}
+    const mcp = inv ? { kind: "mcp", measured: true, server: label(inv.server), name: label(inv.tool) } : {}
     if (p.type === "mcp_tool_call_begin") emit({ ...base, key: id, ...mcp, ts })
     else if (p.type === "mcp_tool_call_end") emit({ ...base, key: id, ...mcp, endTs: ts, durationMs: codexDuration(p.duration), error: mcpError(p.result) })
     else if (p.type === "exec_command_end") emit({ ...base, key: id, endTs: ts, durationMs: codexDuration(p.duration), error: Number.isInteger(p.exit_code) && p.exit_code !== 0 })

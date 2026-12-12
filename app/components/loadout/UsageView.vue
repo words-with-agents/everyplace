@@ -2,9 +2,18 @@
 import { errorRate, formatDuration, formatPercent, machineIds, shortDay, summarize, totalTime } from "../../../shared/usage-view"
 import type { Ranked, UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import { useClipboard } from "@vueuse/core"
+import { cliPrefix } from "../../utils/action-prompt"
+import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
+const cli = cliPrefix(useRequestURL().origin)
+const { copy, copied, text: copiedText } = useClipboard({ legacy: true })
+const commands = [
+  { title: "Review local history", command: `${cli} usage` },
+  { title: "Share daily totals", command: `${cli} sync --watch --share-usage` },
+]
 const intro = { icon: "i-mingcute-chart-line-line", text: "See which skills and MCP tools your agents use, and how long they take. Only daily totals leave your computer." }
 const now = useClock(60_000)
 const rows = ref<UsageRow[]>()
@@ -59,6 +68,7 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
 <template>
   <div class="flex flex-col gap-8" :class="!hasRows && !failed && rows ? 'my-auto py-8' : 'max-w-[45rem]'">
     <PageHeader title="Usage" :intro="!hasRows && !failed && rows ? intro : undefined">
+      <CopyPrompt action="usage" :workspace="workspace" />
       <UiButton icon="i-lucide-refresh-cw" label="Refresh" variant="outline" :loading="loading" @click="load" />
     </PageHeader>
 
@@ -72,11 +82,15 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
       <UiSkeleton class="h-32 w-full" />
     </div>
 
-    <section v-else-if="rows && !hasRows" class="mx-auto max-w-[44ch] space-y-3 text-sm text-muted">
-      <p class="text-center text-balance">Run the first command on a paired computer to review its activity locally. Run the second to share daily summaries here.</p>
-      <pre class="overflow-x-auto rounded-md bg-elevated p-3 text-[13px] text-default"><code>loadout usage
-loadout sync --watch --share-usage</code></pre>
-      <p class="text-center text-xs text-balance">This shares names, counts, errors and timings across all projects on that computer for the last 30 days. Prompts and responses stay local.</p>
+    <section v-else-if="rows && !hasRows" class="mx-auto w-full max-w-xl space-y-4 text-sm">
+      <div v-for="step in commands" :key="step.title" class="space-y-1">
+        <h2 class="font-medium">{{ step.title }}</h2>
+        <div class="flex items-center gap-2 rounded-md bg-elevated p-2">
+          <code class="min-w-0 flex-1 text-xs wrap-anywhere">{{ step.command }}</code>
+          <UiButton size="sm" variant="ghost" :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy command to ${step.title.toLowerCase()}`" @click="copy(step.command)" />
+        </div>
+      </div>
+      <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to the paired workspace, including activity before pairing. Authorized agents with read access can see those totals.</p>
     </section>
 
     <template v-else-if="rows">

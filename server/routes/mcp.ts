@@ -8,7 +8,8 @@ import { useServerEnv } from "vite-hub/env"
 import { isMember } from "../utils/access"
 import { agentLibrary } from "../utils/agent-library"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules"
-import { ItemParams, WorkspaceParams } from "../utils/loadout-schemas"
+import { usagePage } from "../utils/usage"
+import { ItemParams, UsageQuery, WorkspaceParams } from "../utils/loadout-schemas"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,
@@ -69,6 +70,20 @@ export default defineHandler(async event => {
         name: "list_connections", description: "List saved connection names. Each service needs its own authorization.",
         annotations: read, inputSchema: toStandardJsonSchema(WorkspaceParams),
         handler: async ({ id }) => result(await library.list(id, "connections")),
+      }),
+      defineTool({
+        name: "get_usage", description: "Read shared daily totals for an enabled workspace. Filter by machineId or UTC day (YYYY-MM-DD). Pass nextPage as page for more.",
+        annotations: read, inputSchema: toStandardJsonSchema(UsageQuery),
+        async handler(args) {
+          const query = v.safeParse(UsageQuery, args)
+          if (!query.success) return result("Invalid usage filters.", true)
+          try {
+            return result(await usagePage(db, user.id, query.output, "oauth"))
+          } catch (error) {
+            if (error instanceof HTTPError && error.status === 404) return result("Workspace unavailable.", true)
+            throw error
+          }
+        },
       }),
       defineTool({
         name: "create_skill", description: "After explicit approval, publish a new SKILL.md to all paired computers in workspace id.",

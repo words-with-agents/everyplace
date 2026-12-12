@@ -16,6 +16,7 @@ const tasks = {
   config: ["connections", "config", "Prepare the MCP configuration for my agent. Ask which client I use and show the proposed change before writing any file. Keep private URLs out of chat."],
   edit: ["home", "save", "Ask what to change in the published item. Do not assume you can see an unsaved draft."],
   remove: ["home", "remove", "Review the selected entry and remove it from this workspace and its paired computers."],
+  usage: ["usage", "usage", "Review shared daily totals. Follow nextPage, report frequent skills, slow MCP calls and errors by computer. Leave sharing settings unchanged."],
   doctor: ["doctor", "run-doctor", "Request a read-only check of every paired computer. Read loadout.doctor for this request, identify pending computers and suggest fixes. Do not edit any files."],
   feedback: ["feedback", "feedback", "Ask what happened and draft a short message to the Loadout team. Leave out personal data and secrets."],
 } as const
@@ -49,11 +50,13 @@ export function supportsTailscalePairing(origin: string) {
   return origin === "https://loadout.wordswithagents.com"
 }
 
+export const cliPrefix = (origin: string) => `npx --yes --package=${origin}/loadout.tgz loadout`
+
 export function pairingCommand(origin: string, tailscale?: boolean, peerId?: string) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)
     ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
     : `--server ${origin}`
-  return `npx --yes --package=${origin}/loadout.tgz loadout pair ${args}`
+  return `${cliPrefix(origin)} pair ${args}`
 }
 
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
@@ -73,7 +76,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   ]
   if (item?.id) lines.push(`Read loadout.item first. Stop if version ${item.version} has changed. Preserve the source and version when editing.`)
   if (command === "save") lines.push(`Use kind "${item?.kind ?? action}". Show the proposed changes before publishing to every paired computer.`)
-  const cli = `npx --yes --package=${origin}/loadout.tgz loadout`
+  const cli = cliPrefix(origin)
   if (action === "pair") {
     lines.push(
       "Only issue the code if you can pass it privately. Otherwise ask me to enter one from Pair computer.",

@@ -98,6 +98,13 @@ function isCalendarDay(day: string) {
   const time = Date.parse(day)
   return !Number.isNaN(time) && new Date(time).toISOString().startsWith(day)
 }
+export const UsageQuery = v.object({
+  ...WorkspaceParams.entries,
+  machineId: v.optional(MachineParams.entries.machineId),
+  day: v.optional(v.pipe(v.string(), v.isoDate(), v.check(isCalendarDay))),
+  page: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1_000_000))),
+})
+
 export const UsageBody = v.strictObject({
   day: v.pipe(v.string(), v.isoDate(), v.check(isCalendarDay, "Not a calendar day.")),
   updatedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),

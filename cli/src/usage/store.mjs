@@ -4,7 +4,6 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
 export const DAY = 86_400_000
-export const RETAIN_DAYS = 30
 
 const dbPath = (data) => join(data, "usage", "usage.db")
 
@@ -15,10 +14,7 @@ export function open(data, { create = true } = {}) {
   mkdirSync(join(data, "usage"), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(file, create ? {} : { readOnly: true })
   if (!create) return db
-  if (fresh) {
-    chmodSync(file, 0o600)
-    db.exec("PRAGMA auto_vacuum = INCREMENTAL")
-  }
+  if (fresh) chmodSync(file, 0o600)
   db.exec(`
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -29,6 +25,11 @@ export function open(data, { create = true } = {}) {
     );
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
   `)
+  // The original collector advanced cursors past events older than 30 days.
+  // Replay those files once. Event IDs are stable, including across upgrades.
+  if (!db.prepare("PRAGMA user_version").get().user_version) {
+    db.exec("BEGIN IMMEDIATE; DELETE FROM files; PRAGMA user_version = 1; COMMIT")
+  }
   return db
 }
 
@@ -46,30 +47,25 @@ const UPSERT = `
   VALUES (:id, :source, :session, :kind, :name, :server, :ts, :endTs, :durationMs, :error)
   ON CONFLICT (id) DO UPDATE SET
     session = coalesce(events.session, excluded.session),
-    kind = coalesce(events.kind, excluded.kind),
-    name = coalesce(events.name, excluded.name),
-    server = coalesce(events.server, excluded.server),
+    kind = coalesce(CASE WHEN :measured THEN excluded.kind END, events.kind, excluded.kind),
+    name = coalesce(CASE WHEN :measured THEN excluded.name END, events.name, excluded.name),
+    server = coalesce(CASE WHEN :measured THEN excluded.server END, events.server, excluded.server),
     ts = coalesce(min(events.ts, excluded.ts), events.ts, excluded.ts),
     end_ts = coalesce(max(events.end_ts, excluded.end_ts), events.end_ts, excluded.end_ts),
-    duration_ms = coalesce(events.duration_ms, excluded.duration_ms),
+    duration_ms = coalesce(CASE WHEN :measured THEN excluded.duration_ms END, events.duration_ms, excluded.duration_ms),
     error = max(events.error, excluded.error)`
 
 export const writer = (db) => {
   const stmt = db.prepare(UPSERT)
   return (r) => stmt.run({
-    id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
+    measured: r.measured ? 1 : 0, id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
     ts: r.ts ?? null, endTs: r.endTs ?? null, durationMs: r.durationMs ?? null, error: r.error ? 1 : 0,
   })
 }
 
-export function prune(db, oldest) {
-  const { changes } = db.prepare("DELETE FROM events WHERE coalesce(ts, end_ts) < ?").run(oldest)
-  if (changes) db.exec("PRAGMA incremental_vacuum")
-}
-
 // A tool row's duration is the explicit one, or the gap between its call and its result.
 const ROWS = `
-  SELECT coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
+  SELECT rowid, coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
     CASE WHEN duration_ms IS NOT NULL THEN duration_ms WHEN end_ts > ts THEN end_ts - ts END AS dur
   FROM events WHERE kind IS NOT NULL AND name IS NOT NULL`
 
@@ -77,6 +73,6 @@ export const summaryQuery = `
   SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
     count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS durationMs
   FROM (${ROWS}) WHERE at >= ? AND at < ?
-  GROUP BY day, kind, name, server ORDER BY day, kind, name, server`
+  GROUP BY day, kind, name, server ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
 
-export const recentQuery = `SELECT * FROM (${ROWS}) ORDER BY at DESC LIMIT ?`
+export const recentQuery = `SELECT * FROM (${ROWS}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`

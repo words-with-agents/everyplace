@@ -2,7 +2,7 @@ import { and, asc, eq, gte, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { loadoutMachines, loadoutUsage } from "../databases/default/loadout.ts"
-import type { UsageBody } from "./loadout-schemas.ts"
+import type { UsageBody, UsageQuery } from "./loadout-schemas.ts"
 import { ownWorkspace, type Db } from "./loadout.ts"
 
 const USAGE_DAYS = 30
@@ -34,13 +34,33 @@ export async function saveUsage(db: Db, machineId: string, body: InferOutput<typ
   return { stored: stored.length > 0 }
 }
 
-export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now()) {
-  await ownWorkspace(db, userId, workspaceId)
-  const days = await db
-    .select({ machineId: loadoutUsage.machineId, day: loadoutUsage.day, rows: loadoutUsage.rows })
+type Query = InferOutput<typeof UsageQuery>
+
+function snapshots(db: Db, { id, machineId, day }: Query, now: number) {
+  return db.select({ machineId: loadoutUsage.machineId, day: loadoutUsage.day, rows: loadoutUsage.rows })
     .from(loadoutUsage)
     .innerJoin(loadoutMachines, eq(loadoutMachines.id, loadoutUsage.machineId))
-    .where(and(eq(loadoutMachines.workspaceId, workspaceId), gte(loadoutUsage.day, usageWindow(now).first)))
+    .where(and(
+      eq(loadoutMachines.workspaceId, id),
+      gte(loadoutUsage.day, usageWindow(now).first),
+      machineId ? eq(loadoutUsage.machineId, machineId) : undefined,
+      day ? eq(loadoutUsage.day, day) : undefined,
+    ))
     .orderBy(asc(loadoutUsage.day), asc(loadoutUsage.machineId))
+}
+
+export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now()) {
+  await ownWorkspace(db, userId, workspaceId)
+  const days = await snapshots(db, { id: workspaceId }, now)
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
+}
+
+// Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.
+export async function usagePage(db: Db, userId: string, query: Query, surface: "console" | "oauth", now = Date.now()) {
+  const workspace = await ownWorkspace(db, userId, query.id)
+  if (surface === "oauth" && workspace.agentAccess === "off")
+    throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  const page = query.page ?? 1
+  const [snapshot, next] = await snapshots(db, query, now).limit(2).offset(page - 1)
+  return { snapshot: snapshot ?? null, nextPage: next ? page + 1 : null }
 }

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { PassThrough, Readable } from "node:stream"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
@@ -62,4 +63,67 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.equal(rows.length, 3)
   assert.equal(rows.find(r => r.kind === "mcp")?.durationMs, 1000)
   assert.equal(rows.find(r => r.kind === "mcp")?.errors, 1)
+})
+
+test("stdio and CLI page through the same local dates, and only the startup flag enables sharing", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "loadout-mcp-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const folder = join(data, "usage", "inbox")
+  mkdirSync(folder, { recursive: true })
+  const archive = Array.from({ length: 51 }, (_, i) => ({
+    v: 1, id: "old-" + i, ts: "2020-06-01T22:00:00Z", kind: "tool", name: "old_" + i,
+  }))
+  const current = { v: 1, id: "new", ts: Date.now(), kind: "skill", name: "today" }
+  writeFileSync(join(folder, "proxy.jsonl"), [...archive, current].map(r => JSON.stringify(r)).join("\n") + "\n")
+  writeFileSync(join(data, "config.json"), JSON.stringify({ token: "secret", machineId: "mc_1", server: "https://example.test" }))
+  const bodies: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, "https://example.test/api/device/usage")
+    bodies.push(String(init.body))
+    return Response.json({ stored: true })
+  })
+  const send = async (requests: object[], ...flags: string[]) => {
+    const input = Readable.from(requests.map(r => JSON.stringify({ jsonrpc: "2.0", ...r }) + "\n"))
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    assert.equal(await main(["mcp", ...flags], { env, input, output }), 0)
+    assert.doesNotMatch(text, /secret|example.test|proxy.jsonl/)
+    return text.trim().split("\n").map(line => JSON.parse(line))
+  }
+  const date = "2020-06-01"
+  const call = (id: number, args: object) => ({ id, method: "tools/call", params: { name: "get_local_usage", arguments: args } })
+  const share = { id: 8, method: "tools/call", params: { name: "share_usage" } }
+  const replies = await send([
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
+    { method: "notifications/initialized" }, { id: 2, method: "tools/list" },
+    call(3, { from: date, to: date }), call(4, { from: date, to: date, page: 2 }),
+    call(5, { from: "2020-02-31" }), call(6, { page: 0 }), call(7, { path: home }), share,
+  ])
+  assert.equal(replies.length, 8)
+  assert.equal(replies[0].result.protocolVersion, "2025-11-25")
+  assert.deepEqual(replies[1].result.tools.map((tool: any) => tool.name), ["get_local_usage"])
+  const first = JSON.parse(replies[2].result.content[0].text)
+  const second = JSON.parse(replies[3].result.content[0].text)
+  assert.equal(first.nextPage, 2)
+  assert.equal(second.nextPage, null)
+  for (const key of ["days", "recent"]) {
+    assert.equal(new Set([...first[key], ...second[key]].map(r => r.name)).size, 51)
+    assert.equal(second[key].length, 1)
+  }
+  assert.equal(replies[4].result.isError, true)
+  assert.equal(replies[5].result.isError, true)
+  assert.equal(replies[6].error.code, -32602)
+  assert.equal(replies[7].error.code, -32602)
+  const logs: string[] = []
+  await main(["usage", "--json", "--from", date, "--to", date, "--page", "2"], { env, log: (s: string) => logs.push(s) })
+  assert.deepEqual(JSON.parse(logs[0]!), second)
+  assert.equal(bodies.length, 0)
+  const [shared] = await send([share], "--share-usage")
+  assert.equal(JSON.parse(shared.result.content[0].text).synced, true)
+  assert.equal(bodies.length, 1)
+  assert.match(bodies[0]!, /today/)
+  assert.doesNotMatch(bodies[0]!, /old_|2020|secret/)
 })
