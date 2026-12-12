@@ -166,6 +166,9 @@ importers:
       h3-mcp:
         specifier: 0.2.0
         version: 0.2.0(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2))
+      is-mcp-ok:
+        specifier: 0.3.0
+        version: 0.3.0
       nanotar:
         specifier: ^0.3.0
         version: 0.3.0
@@ -4426,6 +4429,11 @@ packages:
 
   is-emoji-supported@0.0.5:
     resolution: {integrity: sha512-WOlXUhDDHxYqcSmFZis+xWhhqXiK2SU0iYiqmth5Ip0FHLZQAt9rKL5ahnilE8/86WH8tZ3bmNNNC+bTzamqlw==}
+
+  is-mcp-ok@0.3.0:
+    resolution: {integrity: sha512-mOPSEI/mUtD1F2fkZHsMpVPSuCj8hcQuNCxUh6latSbPz+M9jrC9/3n71wOqwtB0fzYaQv/2P+evw9FFBxL4iw==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
 
   is-stream@2.0.1:
     resolution: {integrity: sha512-hFoiJiTl63nn+kstHGBtewWSKnQLpyb155KHheA1l39uvtO9nWIop1p3udqPcUd/xbF1VLMO4n7OI6p7RbngDg==}
@@ -9769,6 +9777,8 @@ snapshots:
       uint8array-extras: 1.6.0
 
   is-emoji-supported@0.0.5: {}
+
+  is-mcp-ok@0.3.0: {}
 
   is-stream@2.0.1: {}
 
