@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
 import { useClipboard, useIntervalFn } from "@vueuse/core"
+import { pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -8,6 +9,8 @@ const props = defineProps<{ workspace: WorkspaceDetail; target?: { peer: Tailsca
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const { copy, copied, text: copiedText } = useClipboard({ legacy: true, copiedDuring: 1500 })
+const origin = useRequestURL().origin
+const supportsTailscale = supportsTailscalePairing(origin)
 
 const methods = [
   { label: "Directly", icon: "i-lucide-laptop", value: "local" },
@@ -54,14 +57,13 @@ watch(joined, (machine) => {
   open.value = false
 })
 
-const origin = useRequestURL().origin
 const prefix = `npx --yes --package=${origin}/loadout.tgz loadout`
 const commands = computed(() => [
   props.target
-    ? { label: `Pair ${props.target.peer.name} from ${props.target.source}`, command: `${prefix} pair --tailscale --peer ${props.target.peer.id}` }
+    ? { label: `Pair ${props.target.peer.name} from ${props.target.source}`, command: pairingCommand(origin, true, props.target.peer.id) }
     : method.value === "tailscale"
-      ? { label: "Find computers on Tailscale", command: `${prefix} pair --tailscale` }
-      : { label: "Pair this computer", command: `${prefix} pair` },
+      ? { label: "Find computers on Tailscale", command: pairingCommand(origin, true) }
+      : { label: "Pair this computer", command: pairingCommand(origin) },
   { label: "Keep syncing on the paired computer", command: `${prefix} sync --watch` },
 ])
 </script>
@@ -71,7 +73,7 @@ const commands = computed(() => [
     <template #body>
       <div class="flex flex-col gap-5">
         <div class="space-y-3">
-          <UiTabs v-if="!target" v-model="method" :items="methods" />
+          <UiTabs v-if="!target && supportsTailscale" v-model="method" :items="methods" />
           <p v-if="target" class="text-sm text-muted">
             On {{ target.source }}, run the first command. Check that you trust {{ target.peer.name }} and already have SSH access.
             Type yes to confirm, then paste the code.

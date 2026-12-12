@@ -56,7 +56,10 @@ const stats = computed(() => [
 </script>
 
 <template>
-  <div class="flex max-w-[45rem] flex-col gap-9">
+  <div
+    class="mx-auto flex w-full flex-col gap-9"
+    :class="machines.length ? 'max-w-[45rem]' : 'my-auto max-w-[38rem]'"
+  >
     <PageHeader :title="workspace.name">
       <CopyPrompt action="home" :workspace="workspace" />
     </PageHeader>
