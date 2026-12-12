@@ -1,0 +1,112 @@
+import assert from "node:assert/strict"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { apply } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+import { createPairing, getWorkspace, listWorkspaces, removeMachine, saveItem } from "../server/utils/loadout.ts"
+import { deviceServer, testDb } from "./helpers.ts"
+
+const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
+const temp = (t: TestContext) => {
+  const home = mkdtempSync(join(tmpdir(), "loadout-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  return { home, store: join(home, "store") }
+}
+
+test("writes skills and links them into each agent folder, never over an existing one", (t) => {
+  const { home, store } = temp(t)
+  mkdirSync(join(home, ".claude", "skills", "mine"), { recursive: true })
+  writeFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "my own")
+  const report = apply({ items: [item("skill", "mine", "from loadout"), item("skill", "pdf-tools", "pdf")], store, home })
+  assert.equal(readFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "utf8"), "my own")
+  assert.ok(report.kept.includes(join(home, ".claude", "skills", "mine")))
+  assert.equal(readFileSync(join(home, ".agents", "skills", "mine", "SKILL.md"), "utf8"), "from loadout")
+  assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
+  assert.ok(lstatSync(join(home, ".claude", "skills", "pdf-tools")).isSymbolicLink())
+})
+
+test("keeps a file edited on this computer and removes only untouched ones", (t) => {
+  const { home, store } = temp(t)
+  apply({ items: [item("skill", "a", "a1"), item("skill", "b", "b1")], store, home })
+  writeFileSync(join(store, "skills", "a", "SKILL.md"), "edited here")
+  const second = apply({ items: [item("skill", "a", "a2")], store, home })
+  assert.equal(readFileSync(join(store, "skills", "a", "SKILL.md"), "utf8"), "edited here")
+  assert.ok(second.kept.includes(join(store, "skills", "a", "SKILL.md")))
+  assert.ok(!existsSync(join(store, "skills", "b")))
+  assert.ok(!existsSync(join(home, ".claude", "skills", "b")))
+  writeFileSync(join(store, "skills", "a", "SKILL.md"), "a1")
+  apply({ items: [item("skill", "a", "a3")], store, home })
+  assert.equal(readFileSync(join(store, "skills", "a", "SKILL.md"), "utf8"), "a3")
+})
+
+test("scripts are plain files, unsafe names are skipped, connections are listed", (t) => {
+  const { home, store } = temp(t)
+  const report = apply({
+    items: [item("script", "deploy.sh", "touch pwned"), item("skill", "../evil", "x"), item("connection", "Linear", "https://mcp.linear.app/sse")],
+    store,
+    home,
+  })
+  assert.equal(statSync(join(store, "scripts", "deploy.sh")).mode & 0o111, 0)
+  assert.ok(!existsSync(join(home, "pwned")))
+  assert.deepEqual(report.skipped, ["../evil"])
+  assert.deepEqual(JSON.parse(readFileSync(join(store, "connections.json"), "utf8")), [{ name: "Linear", url: "https://mcp.linear.app/sse", source: "" }])
+})
+
+test("pair fetches everything, sync picks up changes, removal stops the computer", async (t) => {
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf-tools", body: "pdf" })
+  const { home } = temp(t)
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
+  const server = await deviceServer(db)
+  try {
+    const { code } = await createPairing(db, "u1", ws!.id)
+    assert.equal(await run("pair", code, "--name", "test-box", "--server", server.url), 0)
+    assert.equal(statSync(join(home, "data", "config.json")).mode & 0o777, 0o600)
+    assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
+    const view = await getWorkspace(db, "u1", ws!.id)
+    assert.equal(view.machines[0]!.revision, view.revision)
+
+    await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
+    assert.equal(await run("sync"), 0)
+    assert.equal(readFileSync(join(home, "data", "workspace", "instructions", "style.md"), "utf8"), "Be brief.")
+
+    const path = join(home, "data", "workspace", "instructions", "style.md")
+    writeFileSync(path, "Keep this change.")
+    assert.equal(await run("sync"), 2)
+    const [blocked] = (await getWorkspace(db, "u1", ws!.id)).machines
+    assert.equal(blocked!.conflict, true)
+    assert.equal(blocked!.revision, -1)
+    assert.equal(readFileSync(path, "utf8"), "Keep this change.")
+    writeFileSync(path, "Be brief.")
+    await run("sync")
+    assert.equal((await getWorkspace(db, "u1", ws!.id)).machines[0]!.conflict, false)
+
+    await assert.rejects(run("pair", code, "--server", server.url), /Already paired/)
+    await removeMachine(db, "u1", ws!.id, view.machines[0]!.id)
+    assert.equal(await run("sync"), 1)
+    assert.match(log.at(-1)!, /removed/)
+    assert.equal(await run("unpair"), 0)
+    assert.equal(existsSync(join(home, ".claude", "skills", "pdf-tools")), false)
+    const backup = readdirSync(join(home, "data")).find(name => name.startsWith("backup-"))
+    assert.equal(readFileSync(join(home, "data", backup!, "instructions", "style.md"), "utf8"), "Be brief.")
+    assert.equal(existsSync(join(home, "data", "config.json")), false)
+  } finally {
+    await server.close()
+  }
+})
+
+test("a local file named like a temporary download survives sync", (t) => {
+  const { home, store } = temp(t)
+  const sibling = join(store, "scripts", "release.sh.loadout-tmp")
+  mkdirSync(join(store, "scripts"), { recursive: true })
+  writeFileSync(sibling, "my local file")
+  apply({ items: [item("script", "release.sh", "echo hello")], store, home })
+  assert.equal(readFileSync(sibling, "utf8"), "my local file")
+})

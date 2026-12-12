@@ -1,0 +1,38 @@
+import { readdirSync, readFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { DatabaseSync } from "node:sqlite"
+import { drizzle } from "drizzle-orm/node-sqlite"
+import { claimPairing, deviceSync, machineFromToken, type Db } from "../server/utils/loadout.ts"
+
+/** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
+export function testDb(): Db {
+  const sqlite = new DatabaseSync(":memory:")
+  sqlite.exec("PRAGMA foreign_keys = ON")
+  const root = new URL("../server/databases/default/migrations/", import.meta.url)
+  const dirs = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory())
+  for (const dir of dirs.map(entry => entry.name).sort()) {
+    sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
+  }
+  return drizzle({ client: sqlite })
+}
+
+/** Serves the two device routes over HTTP, so the CLI talks to the real logic. */
+export async function deviceServer(db: Db) {
+  const server = createServer(async (req, res) => {
+    let body = ""
+    for await (const chunk of req) body += chunk
+    try {
+      const input = JSON.parse(body)
+      const result =
+        req.url === "/api/device/pair"
+          ? await claimPairing(db, input.code, input.name)
+          : await deviceSync(db, await machineFromToken(db, req.headers.authorization), input)
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
+    } catch (error: any) {
+      res.writeHead(error.status ?? 500, { "content-type": "application/json" }).end(JSON.stringify({ message: error.message }))
+    }
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as { port: number }
+  return { url: `http://127.0.0.1:${port}`, close: () => new Promise((resolve) => server.close(resolve)) }
+}

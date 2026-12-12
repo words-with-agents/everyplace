@@ -1,0 +1,173 @@
+/* Loadout's shell: Geist, Drop's neutral sidebar rows, mono counts, and the few shapes Tailwind classes can't say. */
+.loadout {
+  font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+.loadout :is(button, a, input, textarea, select) {
+  touch-action: manipulation;
+}
+
+.loadout-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  height: 2.25rem;
+  width: 100%;
+  padding: 0 0.625rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--ui-text-muted);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 120ms, color 120ms;
+}
+.loadout-nav > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .loadout-nav:hover {
+    background: color-mix(in oklch, var(--ui-bg-accented) 60%, transparent);
+    color: var(--ui-text-highlighted);
+  }
+}
+.loadout-nav:focus-visible {
+  outline: 2px solid var(--ui-border-inverted);
+  outline-offset: -2px;
+}
+.loadout-nav[aria-current="page"] {
+  background: var(--ui-bg-accented);
+  color: var(--ui-text-highlighted);
+  font-weight: 500;
+}
+.loadout-count {
+  margin-left: auto;
+  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-dimmed);
+}
+.loadout-section {
+  margin: 1.25rem 0 0.375rem;
+  padding: 0 0.625rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ui-text-dimmed);
+}
+
+.loadout-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.loadout-empty > :last-child {
+  margin-top: 0.5rem;
+}
+
+/* Pill segments: Drop's tab pill without a sliding indicator. */
+.loadout-segment {
+  display: inline-flex;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border-radius: 999px;
+  background: var(--ui-bg-elevated);
+}
+.loadout-segment > button {
+  height: 1.875rem;
+  padding: 0 0.875rem;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  outline: none;
+}
+.loadout-segment > button[aria-pressed="true"] {
+  background: var(--ui-bg);
+  color: var(--ui-text-highlighted);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 0 0 1px rgb(0 0 0 / 0.04);
+}
+.loadout-segment > button:focus-visible {
+  outline: 2px solid var(--ui-border-inverted);
+}
+
+.loadout-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  outline: none;
+}
+.loadout-chip[aria-pressed="true"] {
+  border-color: var(--ui-border-inverted);
+  background: var(--ui-bg-inverted);
+  color: var(--ui-text-inverted);
+}
+.loadout-chip:focus-visible {
+  outline: 2px solid var(--ui-border-inverted);
+  outline-offset: 2px;
+}
+
+/* The visual editor's fields grow with their text. */
+.loadout-grow {
+  field-sizing: content;
+  width: 100%;
+  resize: none;
+  background: transparent;
+  outline: none;
+  overflow: hidden;
+}
+.loadout-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.loadout-dot[data-state="online"] {
+  background: oklch(0.72 0.17 150);
+  box-shadow: 0 0 0 3px oklch(0.72 0.17 150 / 0.18);
+}
+.loadout-dot[data-state="offline"] {
+  background: var(--ui-text-dimmed);
+}
+
+/* Job map: computers on the left, a hairline into each job they run. */
+.loadout-jobs {
+  display: grid;
+  grid-template-columns: minmax(9rem, 14rem) 2.5rem 1fr;
+  row-gap: 0.75rem;
+  align-items: center;
+}
+.loadout-jobs-wire {
+  position: relative;
+  align-self: stretch;
+}
+.loadout-jobs-wire::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px dashed var(--ui-border-accented);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loadout *,
+  .loadout *::before {
+    transition: none !important;
+    animation: none !important;
+  }
+}

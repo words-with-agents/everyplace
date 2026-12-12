@@ -1,0 +1,300 @@
+import { and, asc, eq, gt, isNull } from "drizzle-orm"
+import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
+import type { InferOutput } from "valibot"
+import type { TailscaleBody } from "./loadout-schemas.ts"
+import { HTTPError } from "h3"
+import { loadoutItems, loadoutMachines, loadoutPairings, loadoutWorkspaces } from "../databases/default/loadout.ts"
+
+// Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
+// conditional statement (`WHERE version = ?`, `WHERE used_at IS NULL`).
+export type Db = SQLiteAsyncDatabase<"async" | "sync", unknown>
+
+export type ItemKind = "skill" | "connection" | "script" | "instruction"
+export interface Item {
+  id: string
+  kind: ItemKind
+  name: string
+  body: string
+  source: string
+  version: number
+  updatedAt: number
+}
+export interface Machine {
+  id: string
+  name: string
+  lastSeen: number
+  revision: number
+  conflict: boolean
+  diskFree: number | null
+  memoryFree: number | null
+  jobs: string[]
+  tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
+}
+export interface ItemInput {
+  id?: string
+  kind: ItemKind
+  name: string
+  body: string
+  source?: string
+  version?: number
+}
+export interface DeviceReport {
+  applied: number
+  since: number
+  conflict?: boolean
+  diskFree?: number | null
+  memoryFree?: number | null
+  jobs?: string[]
+}
+
+export const DEFAULT_WORKSPACES = ["Personal", "Work"]
+export const PAIRING_TTL_MS = 10 * 60 * 1000
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+const notFound = () => new HTTPError({ status: 404, message: "No workspace with that id." })
+
+export function newId(prefix: string): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12))
+  return prefix + Array.from(bytes, (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 20)
+}
+
+export async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+/** Upper-cases and drops dashes and spaces, so `abcd-efgh` and `ABCDEFGH` claim the same code. */
+export function normalizeCode(code: string): string {
+  return code.toUpperCase().replace(/[^A-Z0-9]/g, "")
+}
+
+const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
+
+/** Lists the user's workspaces, creating Personal and Work the first time. */
+export async function listWorkspaces(db: Db, userId: string) {
+  const find = () =>
+    db
+      .select({ id: loadoutWorkspaces.id, name: loadoutWorkspaces.name })
+      .from(loadoutWorkspaces)
+      .where(eq(loadoutWorkspaces.userId, userId))
+      .orderBy(asc(loadoutWorkspaces.createdAt), asc(loadoutWorkspaces.name))
+  const found = await find()
+  if (found.length) return found
+  const now = Date.now()
+  await db
+    .insert(loadoutWorkspaces)
+    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, createdAt: now + i })))
+    .onConflictDoNothing()
+  return find()
+}
+
+export async function createWorkspace(db: Db, userId: string, name: string) {
+  const row = { id: newId("ws_"), userId, name, createdAt: Date.now() }
+  try {
+    await db.insert(loadoutWorkspaces).values(row)
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
+    throw error
+  }
+  return { id: row.id, name: row.name }
+}
+
+/** Every read and write goes through this, so another user's workspace id is a 404, never a 403. */
+export async function ownWorkspace(db: Db, userId: string, workspaceId: string) {
+  const [row] = await db
+    .select()
+    .from(loadoutWorkspaces)
+    .where(and(eq(loadoutWorkspaces.id, workspaceId), eq(loadoutWorkspaces.userId, userId)))
+  if (!row) throw notFound()
+  return row
+}
+
+async function itemsOf(db: Db, workspaceId: string): Promise<Item[]> {
+  return db
+    .select({
+      id: loadoutItems.id,
+      kind: loadoutItems.kind,
+      name: loadoutItems.name,
+      body: loadoutItems.body,
+      source: loadoutItems.source,
+      version: loadoutItems.version,
+      updatedAt: loadoutItems.updatedAt,
+    })
+    .from(loadoutItems)
+    .where(eq(loadoutItems.workspaceId, workspaceId))
+    .orderBy(asc(loadoutItems.kind), asc(loadoutItems.name))
+}
+
+export async function getWorkspace(db: Db, userId: string, workspaceId: string) {
+  const workspace = await ownWorkspace(db, userId, workspaceId)
+  const [items, machines] = await Promise.all([
+    itemsOf(db, workspaceId),
+    db.select().from(loadoutMachines).where(eq(loadoutMachines.workspaceId, workspaceId)).orderBy(asc(loadoutMachines.createdAt)),
+  ])
+  return {
+    id: workspace.id,
+    name: workspace.name,
+    revision: workspace.revision,
+    items,
+    machines: machines.map(
+      (m): Machine => ({
+        id: m.id,
+        name: m.name,
+        lastSeen: m.lastSeen,
+        revision: m.revision,
+        conflict: m.conflict,
+        diskFree: m.diskFree,
+        memoryFree: m.memoryFree,
+        jobs: JSON.parse(m.jobs),
+        tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
+      }),
+    ),
+  }
+}
+
+/** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
+export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
+  await ownWorkspace(db, userId, workspaceId)
+  const now = Date.now()
+  const source = input.source ?? ""
+  let saved: Item | undefined
+  try {
+    if (!input.id) {
+      const row = { id: newId("it_"), workspaceId, kind: input.kind, name: input.name, body: input.body, source, version: 1, updatedAt: now }
+      await db.insert(loadoutItems).values(row)
+      saved = { id: row.id, kind: row.kind, name: row.name, body: row.body, source, version: 1, updatedAt: now }
+    } else {
+      if (input.version === undefined) throw new HTTPError({ status: 400, message: "Pass the version you edited." })
+      const [row] = await db
+        .update(loadoutItems)
+        .set({ kind: input.kind, name: input.name, body: input.body, source, version: input.version + 1, updatedAt: now })
+        .where(and(eq(loadoutItems.id, input.id), eq(loadoutItems.workspaceId, workspaceId), eq(loadoutItems.version, input.version)))
+        .returning()
+      if (!row) {
+        const [current] = await db
+          .select()
+          .from(loadoutItems)
+          .where(and(eq(loadoutItems.id, input.id), eq(loadoutItems.workspaceId, workspaceId)))
+        if (!current) throw new HTTPError({ status: 404, message: "No item with that id." })
+        throw new HTTPError({
+          status: 409,
+          message: "Someone saved this item after you opened it.",
+          data: { current: toItem(current) },
+        })
+      }
+      saved = toItem(row)
+    }
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: `This workspace already has a ${input.kind} named ${input.name}.` })
+    throw error
+  }
+  return saved
+}
+
+function toItem(row: typeof loadoutItems.$inferSelect): Item {
+  return { id: row.id, kind: row.kind, name: row.name, body: row.body, source: row.source, version: row.version, updatedAt: row.updatedAt }
+}
+
+export async function deleteItem(db: Db, userId: string, workspaceId: string, itemId: string) {
+  await ownWorkspace(db, userId, workspaceId)
+  const deleted = await db
+    .delete(loadoutItems)
+    .where(and(eq(loadoutItems.id, itemId), eq(loadoutItems.workspaceId, workspaceId)))
+    .returning({ id: loadoutItems.id })
+  if (!deleted.length) throw new HTTPError({ status: 404, message: "No item with that id." })
+  return { ok: true as const }
+}
+
+/** A code shown once, as `ABCD-EFGH`. Only its hash is stored. */
+export async function createPairing(db: Db, userId: string, workspaceId: string) {
+  await ownWorkspace(db, userId, workspaceId)
+  const bytes = crypto.getRandomValues(new Uint8Array(8))
+  const raw = Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("")
+  const expiresAt = Date.now() + PAIRING_TTL_MS
+  await db.insert(loadoutPairings).values({ codeHash: await sha256(raw), workspaceId, expiresAt })
+  return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt }
+}
+
+export async function removeMachine(db: Db, userId: string, workspaceId: string, machineId: string) {
+  await ownWorkspace(db, userId, workspaceId)
+  const deleted = await db
+    .delete(loadoutMachines)
+    .where(and(eq(loadoutMachines.id, machineId), eq(loadoutMachines.workspaceId, workspaceId)))
+    .returning({ id: loadoutMachines.id })
+  if (!deleted.length) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  return { ok: true as const }
+}
+
+/** Claims a pairing code once and returns the machine's token. The token is never shown again. */
+export async function claimPairing(db: Db, code: string, name: string) {
+  const now = Date.now()
+  const [pairing] = await db
+    .update(loadoutPairings)
+    .set({ usedAt: now })
+    .where(and(eq(loadoutPairings.codeHash, await sha256(normalizeCode(code))), isNull(loadoutPairings.usedAt), gt(loadoutPairings.expiresAt, now)))
+    .returning()
+  if (!pairing) throw new HTTPError({ status: 400, message: "That code is wrong, used or expired. Make a new one in Loadout." })
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const token = "lo_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  const machineId = newId("mc_")
+  await db.insert(loadoutMachines).values({
+    id: machineId,
+    workspaceId: pairing.workspaceId,
+    name,
+    tokenHash: await sha256(token),
+    lastSeen: now,
+    createdAt: now,
+  })
+  const [workspace] = await db.select({ name: loadoutWorkspaces.name }).from(loadoutWorkspaces).where(eq(loadoutWorkspaces.id, pairing.workspaceId))
+  return { token, machineId, workspaceId: pairing.workspaceId, workspaceName: workspace!.name }
+}
+
+/** Reads `Authorization: Bearer lo_...`. A removed computer gets 401 and must pair again. */
+export async function machineFromToken(db: Db, authorization: string | null | undefined) {
+  const token = authorization?.match(/^Bearer\s+(lo_[A-Za-z0-9_-]+)$/)?.[1]
+  if (!token) throw new HTTPError({ status: 401, message: "Pair this computer first." })
+  const [machine] = await db.select().from(loadoutMachines).where(eq(loadoutMachines.tokenHash, await sha256(token)))
+  if (!machine) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+  return machine
+}
+
+/**
+ * One poll: records what the computer applied and how it is doing, then returns every item when the
+ * workspace moved past `since`. A computer sends `since: -1` on start and after a lost connection.
+ */
+export async function deviceSync(db: Db, machine: typeof loadoutMachines.$inferSelect, report: DeviceReport) {
+  const [workspace] = await db.select({ revision: loadoutWorkspaces.revision }).from(loadoutWorkspaces).where(eq(loadoutWorkspaces.id, machine.workspaceId))
+  const revision = workspace!.revision
+  await db
+    .update(loadoutMachines)
+    .set({
+      lastSeen: Date.now(),
+      revision: Math.min(report.applied, revision),
+      conflict: report.conflict,
+      diskFree: report.diskFree ?? null,
+      memoryFree: report.memoryFree ?? null,
+      jobs: JSON.stringify(report.jobs ?? []),
+    })
+    .where(eq(loadoutMachines.id, machine.id))
+  const items = report.since === revision ? null : await itemsOf(db, machine.workspaceId)
+  return machine.discoveryId ? { revision, items, discoveryId: machine.discoveryId } : { revision, items }
+}
+
+export async function setDiscovery(db: Db, userId: string, workspaceId: string, machineId: string, enabled: boolean) {
+  await ownWorkspace(db, userId, workspaceId)
+  const [updated] = await db.update(loadoutMachines)
+    .set({ discoveryId: enabled ? newId("ts_") : null, tailscale: null })
+    .where(and(eq(loadoutMachines.id, machineId), eq(loadoutMachines.workspaceId, workspaceId)))
+    .returning({ id: loadoutMachines.id })
+  if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  return updated
+}
+
+// A late poll must not restore a list after disconnect, even if discovery has since been re-enabled.
+export async function reportTailscale(db: Db, machineId: string, report: InferOutput<typeof TailscaleBody>) {
+  const [updated] = await db.update(loadoutMachines)
+    .set({ tailscale: { checkedAt: Date.now(), peers: report.peers } })
+    .where(and(eq(loadoutMachines.id, machineId), eq(loadoutMachines.discoveryId, report.discoveryId)))
+    .returning({ id: loadoutMachines.id })
+  return { shared: !!updated }
+}
