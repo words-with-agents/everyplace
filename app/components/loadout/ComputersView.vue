@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // The computers paired with this workspace, each with what it last reported: revision, free disk and memory, jobs.
-import type { Machine, WorkspaceDetail } from "../Workspace.vue"
+import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import JobMap from "./JobMap.vue"
 import MachineStatus from "./MachineStatus.vue"
+import TailscalePeers from "./TailscalePeers.vue"
 import PairModal from "./PairModal.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -10,6 +11,11 @@ const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 
 const pairing = ref(false)
+const target = ref<{ peer: TailscalePeer; source: string }>()
+function pair(peer?: TailscalePeer, source = "") {
+  target.value = peer ? { peer, source } : undefined
+  pairing.value = true
+}
 const bytes = (value: number | null) => {
   if (value == null) return "–"
   const units = ["B", "KB", "MB", "GB", "TB"]
@@ -42,36 +48,43 @@ async function remove() {
 
 <template>
   <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-end justify-between gap-4">
-      <div>
+    <header class="flex flex-wrap items-center justify-between gap-4">
+      <div class="min-w-0 flex-1 basis-72">
         <h1 class="text-3xl font-semibold tracking-tight">Computers</h1>
-        <p class="mt-1.5 text-sm text-muted">
-          Every computer here runs revision {{ workspace.revision }} of {{ workspace.name }}, or catches up when it's back online.
+        <p v-if="workspace.machines.length" class="mt-1.5 text-sm text-muted">
+          Offline computers get the latest changes when they reconnect.
+        </p>
+        <p v-else class="mt-1.5 text-sm text-muted">
+          Pair a computer to sync your skills, connections, scripts and instructions.
         </p>
       </div>
-      <UButton v-if="workspace.machines.length" class="rounded-full" color="neutral" icon="i-lucide-plus" label="Pair computer" @click="pairing = true" />
-    </div>
+      <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Pair computer" @click="pair()" />
+    </header>
 
-    <div v-if="!workspace.machines.length" class="loadout-empty">
-      <UIcon name="i-lucide-monitor-smartphone" class="size-6 text-muted" />
-      <p class="font-medium">No computers in {{ workspace.name }} yet</p>
-      <p class="max-w-md text-sm text-muted">
-        Pair the computers you use with an agent. Each one gets this workspace's skills, connections, scripts and instructions.
-      </p>
-      <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Pair your first computer" @click="pairing = true" />
-    </div>
-
-    <ul v-else class="grid gap-3 md:grid-cols-2">
-      <li v-for="machine in workspace.machines" :key="machine.id" class="loadout-card flex flex-col gap-4 p-5">
-        <div class="flex items-start gap-3">
-          <span class="grid size-10 shrink-0 place-items-center rounded-xl border border-default bg-muted">
-            <UIcon name="i-lucide-monitor" class="size-5" />
-          </span>
-          <div class="min-w-0 flex-1">
+    <ul v-if="workspace.machines.length" class="divide-y divide-default border-t border-default">
+      <li v-for="machine in workspace.machines" :key="machine.id" class="py-5">
+        <div class="grid grid-cols-[auto_1fr_auto] items-center gap-3 md:grid-cols-[auto_1fr_minmax(18rem,40%)_auto]">
+          <UIcon name="i-lucide-monitor" class="size-5 text-muted" />
+          <div class="min-w-0">
             <p class="truncate font-medium">{{ machine.name }}</p>
             <MachineStatus class="mt-1" :machine="machine" :revision="workspace.revision" />
           </div>
+          <dl class="col-span-full grid grid-cols-3 gap-3 pl-8 md:col-span-1 md:pl-0 text-sm">
+            <div>
+              <dt class="text-xs text-muted">Revision</dt>
+              <dd class="font-mono tabular-nums">{{ machine.revision < 0 ? "–" : `r${machine.revision}` }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">Free disk</dt>
+              <dd class="tabular-nums">{{ bytes(machine.diskFree) }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-muted">Free memory</dt>
+              <dd class="tabular-nums">{{ bytes(machine.memoryFree) }}</dd>
+            </div>
+          </dl>
           <UButton
+            class="col-start-3 row-start-1 md:col-start-4"
             color="neutral"
             variant="ghost"
             square
@@ -81,26 +94,13 @@ async function remove() {
             @click="removing = machine"
           />
         </div>
-        <dl class="grid grid-cols-3 gap-3 border-t border-default pt-4 text-sm">
-          <div>
-            <dt class="text-xs text-muted">Revision</dt>
-            <dd class="font-mono tabular-nums">{{ machine.revision < 0 ? "–" : `r${machine.revision}` }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">Free disk</dt>
-            <dd class="tabular-nums">{{ bytes(machine.diskFree) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">Free memory</dt>
-            <dd class="tabular-nums">{{ bytes(machine.memoryFree) }}</dd>
-          </div>
-        </dl>
+        <TailscalePeers :workspace="workspace" :machine="machine" @refresh="emit('refresh')" @pair="pair($event, machine.name)" />
       </li>
     </ul>
 
     <JobMap :machines="workspace.machines" />
 
-    <PairModal v-model:open="pairing" :workspace="workspace" @refresh="emit('refresh')" />
+    <PairModal v-model:open="pairing" :target="target" :workspace="workspace" @refresh="emit('refresh')" />
 
     <UModal
       :open="!!removing"

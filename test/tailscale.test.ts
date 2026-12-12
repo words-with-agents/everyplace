@@ -12,8 +12,8 @@ const status = {
   Self: { PublicKey: "here" },
   Peer: {
     self: { ...peer, PublicKey: "here", DNSName: "self." },
-    asleep: { ...peer, Online: false, DNSName: "asleep." },
-    invalid: { ...peer, TailscaleIPs: ["-oInvalid"], DNSName: "invalid." },
+    asleep: { ...peer, ID: "offline", Online: false, DNSName: "asleep." },
+    invalid: { ...peer, ID: "invalid", TailscaleIPs: ["-oInvalid"], DNSName: "invalid." },
     laptop: { ...peer, ID: "lap", DNSName: "laptop.", TailscaleIPs: ["100.64.0.1"] },
     desk: peer,
   },
@@ -55,18 +55,18 @@ function fixture(t: TestContext) {
     process.argv = [process.execPath, "loadout", ...process.argv.at(-1).split(" loadout ")[1].split(" ")]
     await import(${JSON.stringify(cli.href)})
   `)
-  const run = (input: string, extra = {}) => spawnSync(process.execPath, [fileURLToPath(cli), "pair", "--tailscale"], {
+  const run = (input: string, extra = {}, args: string[] = []) => spawnSync(process.execPath, [fileURLToPath(cli), "pair", "--tailscale", ...args], {
     cwd, env: { ...env, ...extra }, input, encoding: "utf8", timeout: 10_000,
   })
-  return { cwd, run }
+  return { cwd, run, env }
 }
 
 test("lists online Tailscale peers and pairs only the selected one over trusted SSH with a code on stdin", (t) => {
   const { cwd, run } = fixture(t)
   const { stdout, stderr, status } = run("2\nABCD-EFGH\n")
   assert.equal(status, 0, stderr)
-  assert.match(stdout, /1\. laptop .*\n +2\. desk /)
-  assert.doesNotMatch(stdout + stderr, /self|asleep|invalid|ABCD-EFGH|peer-token/)
+  assert.match(stdout, /1\. laptop\n +2\. desk/)
+  assert.doesNotMatch(stdout + stderr, /self|asleep|invalid|ABCD-EFGH|peer-token|100\.64/)
   const args: string[] = JSON.parse(readFileSync(join(cwd, "args"), "utf8"))
   assert.ok(args.includes("StrictHostKeyChecking=yes") && args.includes("BatchMode=yes"))
   assert.equal(args.at(-2), "100.64.0.2")
@@ -110,4 +110,46 @@ test("a remote conflict reports that the machine paired but kept local work", (t
   assert.equal(result.status, 2, result.stderr)
   assert.match(result.stdout, /kept local changes/)
   assert.equal(readFileSync(join(instructions, "notes.md"), "utf8"), "mine")
+})
+
+test("discovery requires both opt-ins and sends only bounded, anonymized peer records", (t) => {
+  const { cwd, run, env } = fixture(t)
+  mkdirSync(env.LOADOUT_HOME)
+  writeFileSync(join(env.LOADOUT_HOME, "config.json"), JSON.stringify({ token: "local-token", server: "https://example.test" }))
+  writeFileSync(join(cwd, "sync.mjs"), `
+    globalThis.fetch = async (url, init) => {
+      if (init.headers.authorization !== "Bearer local-token") throw new Error("Missing token")
+      if (url.pathname === "/api/device/sync") return Response.json({ revision: 1, discoveryId: process.env.ENABLED })
+      if (url.pathname !== "/api/device/tailscale") throw new Error("Unexpected route")
+      console.log(init.body)
+      return Response.json({ shared: true })
+    }
+    await import(${JSON.stringify(cli.href)})
+  `)
+  function sync(enabled: boolean, local: boolean, snapshot: unknown = status) {
+    const result = spawnSync(process.execPath, ["sync.mjs", "sync", ...(local ? ["--tailscale"] : [])], {
+      cwd, env: { ...env, STATUS: JSON.stringify(snapshot), ENABLED: enabled ? "ts_abc" : "" }, encoding: "utf8", timeout: 10_000,
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  assert.equal(sync(true, false), "")
+  assert.equal(sync(false, true), "")
+  const report = sync(true, true)
+  assert.doesNotMatch(report, /100\.64|example\.ts|self|invalid|local-token/)
+  const { peers, discoveryId } = JSON.parse(report)
+  assert.equal(discoveryId, "ts_abc")
+  assert.deepEqual(peers.map(({ name, online }: any) => [name, online]), [["laptop", true], ["desk", true], ["asleep", false]])
+  assert.match(peers[1].id, /^[a-f0-9]{32}$/)
+  assert.equal(JSON.parse(sync(true, true, { Peer: Object.fromEntries(Array.from({ length: 110 }, (_, i) => [i, { ...peer, ID: String(i) }])) })).peers.length, 100)
+  assert.match(sync(true, true, { BackendState: "NeedsLogin" }), /"peers":null/)
+  const args = ["--peer", peers[1].id]
+  assert.equal(run("no\nABCD-EFGH\n", {}, args).status, 0)
+  assert.equal(run("yes\nABCD-EFGH\n", {}, ["--peer", peers[2].id]).status, 1)
+  assert.ok(!existsSync(join(cwd, "args")))
+  const confirmed = run("yes\nABCD-EFGH\n", {}, args)
+  assert.equal(confirmed.status, 0, confirmed.stderr)
+  assert.match(confirmed.stdout, /Trust desk/)
+  assert.doesNotMatch(confirmed.stdout, /100\.64|ABCD-EFGH|local-token/)
+  assert.equal(JSON.parse(readFileSync(join(cwd, "args"), "utf8")).at(-2), "100.64.0.2")
 })

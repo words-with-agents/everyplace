@@ -7,7 +7,7 @@ const busy = computed(() => props.machines.filter((machine) => machine.jobs.leng
 </script>
 
 <template>
-  <section v-if="busy.length" class="loadout-card p-5">
+  <section v-if="busy.length">
     <div class="mb-4 flex items-baseline justify-between gap-4">
       <h2 class="text-sm font-semibold">Running jobs</h2>
       <p class="text-xs text-muted">From each computer's last report</p>
@@ -23,7 +23,7 @@ const busy = computed(() => props.machines.filter((machine) => machine.jobs.leng
           <li
             v-for="job in machine.jobs"
             :key="job"
-            class="inline-flex items-center gap-1.5 rounded-full bg-elevated px-3 py-1.5 font-mono text-xs"
+            class="inline-flex items-center gap-1.5 wrap-anywhere rounded-full bg-elevated px-3 py-1.5 font-mono text-xs"
           >
             <UIcon name="i-lucide-loader-circle" class="size-3.5 animate-spin text-muted motion-reduce:animate-none" />
             {{ job }}

@@ -1,3 +1,4 @@
 {
-  "20261212000710_initial": "0000_initial.sql"
+  "20261212000710_initial": "0000_initial.sql",
+  "20261212094624_tailscale": "0001_tailscale.sql"
 }

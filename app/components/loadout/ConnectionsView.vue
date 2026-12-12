@@ -1,7 +1,6 @@
 <script setup lang="ts">
-// Connections are MCP servers by URL. The workspace stores the address only; each computer signs in on its own, so no
-// credential ever passes through Loadout. Popular servers come first so most people add one in a click.
 import { useClipboard } from "@vueuse/core"
+import { directServers, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -9,16 +8,6 @@ const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
-const POPULAR = [
-  { name: "GitHub", url: "https://api.githubcopilot.com/mcp/", icon: "i-simple-icons-github", text: "Issues, pull requests and code" },
-  { name: "Linear", url: "https://mcp.linear.app/mcp", icon: "i-simple-icons-linear", text: "Issues, projects and cycles" },
-  { name: "Notion", url: "https://mcp.notion.com/mcp", icon: "i-simple-icons-notion", text: "Pages and databases" },
-  { name: "Sentry", url: "https://mcp.sentry.dev/mcp", icon: "i-simple-icons-sentry", text: "Errors and releases" },
-  { name: "Figma", url: "https://mcp.figma.com/mcp", icon: "i-simple-icons-figma", text: "Designs and components" },
-  { name: "Stripe", url: "https://mcp.stripe.com", icon: "i-simple-icons-stripe", text: "Payments and customers" },
-  { name: "Vercel", url: "https://mcp.vercel.com", icon: "i-simple-icons-vercel", text: "Deployments and logs" },
-  { name: "Supabase", url: "https://mcp.supabase.com/mcp", icon: "i-simple-icons-supabase", text: "Database and auth" },
-]
 const host = (url: string) => {
   try {
     return new URL(url).host
@@ -26,13 +15,37 @@ const host = (url: string) => {
     return url
   }
 }
-const iconFor = (url: string) => POPULAR.find((p) => host(p.url) === host(url))?.icon ?? "i-lucide-plug"
-
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
 const query = ref("")
 const filtered = computed(() => connections.value.filter(c => [c.name,host(c.body)].join(" ").toLowerCase().includes(query.value.toLowerCase().trim())))
-const suggestions = computed(() => POPULAR.filter((p) => !connections.value.some((c) => host(c.body) === host(p.url))))
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
+
+const { data: catalog, error, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", { server: false, deep: false })
+const search = ref("")
+const category = ref("All categories")
+const categories = computed(() => {
+  const values = new Set(catalog.value?.map(app => app.category))
+  return ["All categories", "Direct MCP", ...Array.from(values).sort()]
+})
+const available = computed(() => {
+  const names = new Set(connections.value.map(c => c.name))
+  const hosts = new Set(connections.value.map(c => host(c.body)))
+  return (catalog.value ?? []).filter(app => {
+    const url = directServers.get(app.id)
+    return !names.has(app.name) && (!url || !hosts.has(host(url)))
+  })
+})
+const matches = computed(() => searchCatalog(available.value, search.value, category.value))
+const pageSize = 12
+const limit = ref(pageSize)
+watch([search, category], () => { limit.value = pageSize })
+const suggestions = computed(() => matches.value.slice(0, limit.value).map(app => ({ ...app, url: directServers.get(app.id) })))
+const iconFor = (item: Item) => {
+  const hostname = host(item.body)
+  const direct = [...directServers].find(([, url]) => host(url) === hostname)
+  const icon = direct?.[0] ?? catalog.value?.find(app => app.name === item.name)?.icon
+  return icon ? `i-simple-icons-${icon}` : "i-lucide-plug"
+}
 
 const busy = ref<string | null>(null)
 async function save(entry: { id?: string; version?: number; name: string; url: string }) {
@@ -75,19 +88,23 @@ async function copyConfig(items: Item[]) {
   toast.add({ title: "Configuration copied", description: "Paste it into any MCP client's settings." })
 }
 
-const form = reactive({ open: false, id: "", version: 0, name: "", url: "" })
+const form = reactive({ open: false, executorApp: "", id: "", version: 0, name: "", url: "" })
 const urlError = computed(() => {
   if (!form.url) return ""
   try {
     const url = new URL(form.url)
     if (url.username || url.password) return "Remove credentials before sharing this address."
-    return url.protocol === "https:" ? "" : "Use an https:// address"
+    if (url.protocol !== "https:") return "Use an https:// address"
+    if (form.executorApp && (url.pathname !== "/mcp" || [...url.searchParams.keys()].some(key => key !== "connection" && key !== "elicitation_mode"))) {
+      return "Choose Copy MCP URL on your connection in Executor."
+    }
+    return ""
   } catch {
     return "Enter the full address, starting with https://"
   }
 })
-function edit(item?: Item) {
-  Object.assign(form, { open: true, id: item?.id ?? "", version: item?.version ?? 0, name: item?.name ?? "", url: item?.body ?? "" })
+function edit(item?: Item, executorApp = "") {
+  Object.assign(form, { open: true, executorApp, id: item?.id ?? "", version: item?.version ?? 0, name: item?.name ?? executorApp, url: item?.body ?? "" })
 }
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
@@ -104,8 +121,8 @@ const actions = (item: Item) => [
 
 <template>
   <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-end justify-between gap-4">
-      <div>
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <div class="min-w-0 flex-1 basis-72">
         <h1 class="text-3xl font-semibold tracking-tight">Connections</h1>
         <p class="mt-1.5 text-sm text-muted">Apps your agent can use through MCP. Addresses sync to every computer in {{ workspace.name }}.</p>
       </div>
@@ -126,10 +143,10 @@ const actions = (item: Item) => [
     <section v-if="connections.length" class="flex flex-col gap-3">
       <UInput v-if="connections.length > 3 || query" v-model="query" aria-label="Search connections" placeholder="Search connections" icon="i-lucide-search" />
       <p v-if="!filtered.length" class="text-sm text-muted">No connections match your search.</p>
-      <ul v-else class="loadout-card divide-y divide-default">
-        <li v-for="item in filtered" :key="item.id" class="flex items-center gap-4 px-5 py-4">
-          <span class="grid size-10 shrink-0 place-items-center rounded-xl border border-default bg-muted">
-            <UIcon :name="iconFor(item.body)" class="size-5" />
+      <ul v-else class="divide-y divide-default border-t border-default">
+        <li v-for="item in filtered" :key="item.id" class="flex items-center gap-4 py-3">
+          <span class="grid size-7 shrink-0 place-items-center">
+            <UIcon :name="iconFor(item)" class="size-5" />
           </span>
           <div class="min-w-0 flex-1">
             <p class="truncate text-sm font-medium">{{ item.name }}</p>
@@ -155,55 +172,89 @@ const actions = (item: Item) => [
       </p>
     </section>
 
-    <section v-if="suggestions.length" class="flex flex-col gap-3">
-      <div>
-        <h2 class="text-sm font-semibold">{{ connections.length ? "Add another" : "Start with an app you use" }}</h2>
-        <p v-if="!connections.length" class="mt-0.5 text-sm text-muted">Choose a service to add its address.</p>
+    <section class="flex flex-col gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">Browse apps</h2>
+        <span v-if="catalog" role="status" class="text-xs text-muted tabular-nums">
+          {{ matches.length.toLocaleString("en-US") }} {{ matches.length === 1 ? "app" : "apps" }}
+        </span>
       </div>
-      <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div class="flex flex-col gap-2 sm:flex-row">
+        <UInput v-model="search" class="flex-1" type="search" aria-label="Search apps" placeholder="Search apps" icon="i-lucide-search" />
+        <USelectMenu v-model="category" aria-label="Filter apps" :items="categories" class="sm:w-64" />
+      </div>
+      <div v-if="error" class="flex items-center gap-2 text-sm text-muted">
+        Couldn’t load the app catalog.
+        <UButton label="Try again" color="neutral" variant="link" @click="refresh()" />
+      </div>
+      <p v-else-if="!catalog" class="text-sm text-muted">Loading apps…</p>
+      <p v-else-if="!matches.length" class="text-sm text-muted">No available apps match these filters.</p>
+      <div v-else class="grid gap-x-8 sm:grid-cols-2 xl:grid-cols-3">
         <button
           v-for="app in suggestions"
-          :key="app.url"
+          :key="app.id"
           type="button"
-          class="loadout-card group flex cursor-pointer items-center gap-3 p-4 text-left outline-none transition-colors hover:bg-elevated/40 focus-visible:ring-2 focus-visible:ring-inverted/40 disabled:cursor-wait"
-          :disabled="busy === app.url"
-          @click="save({ name: app.name, url: app.url })"
+          class="group flex min-w-0 cursor-pointer items-center gap-3 border-b border-default py-3 text-left outline-none transition-colors hover:bg-elevated/40 focus-visible:ring-2 focus-visible:ring-inverted/40 disabled:cursor-wait"
+          :disabled="!!busy"
+          :aria-label="app.url ? `Add ${app.name} directly via MCP` : `Set up ${app.name} via Executor`"
+          @click="app.url ? save({ name: app.name, url: app.url }) : edit(undefined, app.name)"
         >
-          <span class="grid size-10 shrink-0 place-items-center rounded-xl border border-default bg-muted">
-            <UIcon :name="app.icon" class="size-5" />
+          <span class="grid size-7 shrink-0 place-items-center">
+            <UIcon v-if="app.icon" :name="`i-simple-icons-${app.icon}`" class="size-5" />
+            <span v-else class="text-sm font-semibold">{{ app.name.slice(0, 2).toUpperCase() }}</span>
           </span>
           <span class="min-w-0 flex-1">
-            <span class="block text-sm font-medium">{{ app.name }}</span>
-            <span class="block text-xs text-muted">{{ app.text }}</span>
+            <span class="block text-sm font-medium wrap-anywhere">{{ app.name }}</span>
+            <span class="block truncate text-xs text-muted">{{ app.url ? "Direct MCP" : "Via Executor" }} · {{ app.category }}</span>
           </span>
           <UIcon
-            :name="busy === app.url ? 'i-lucide-loader-circle' : 'i-lucide-plus'"
-            class="size-4 text-dimmed group-hover:text-highlighted"
+            :name="busy === app.url ? 'i-lucide-loader-circle' : app.url ? 'i-lucide-plus' : 'i-lucide-chevron-right'"
+            class="size-4 shrink-0 text-dimmed group-hover:text-highlighted"
             :class="busy === app.url && 'animate-spin'"
           />
         </button>
       </div>
+      <UButton
+        v-if="matches.length > limit"
+        class="self-center rounded-full"
+        color="neutral"
+        variant="outline"
+        label="Show more apps"
+        @click="limit += pageSize"
+      />
     </section>
 
     <UModal
       v-model:open="form.open"
-      :title="form.id ? `Edit ${form.name}` : 'Add connection'"
-      description="Any MCP server reachable over https. Sign-in happens on each computer, never here."
+      :title="form.executorApp ? `Set up ${form.executorApp} via Executor` : form.id ? `Edit ${form.name}` : 'Add connection'"
+      description="Each computer signs in separately. Loadout syncs the server address."
     >
       <template #body>
         <form id="loadout-connection" class="flex flex-col gap-4" @submit.prevent="submit">
+          <ol v-if="form.executorApp" class="list-decimal space-y-2 pl-5 text-sm text-muted">
+            <li>
+              Open <a href="https://app.executor.sh/login" target="_blank" rel="noreferrer" class="text-default underline">Executor</a>
+              and go to Apps → Add app → Browse app catalog. Add {{ form.executorApp }} and connect your account if needed.
+            </li>
+            <li>
+              Go to Connections → New connection. Select {{ form.executorApp }}, choose the tools to allow and create the
+              <a href="https://executor.sh/docs/mcp/scoped-connections" target="_blank" rel="noreferrer" class="text-default underline">scoped connection</a>.
+            </li>
+            <li>Choose Copy MCP URL from the connection menu and paste the HTTPS address below.</li>
+          </ol>
           <div class="flex flex-col gap-1.5">
             <label for="connection-name" class="text-sm font-medium">Name</label>
-            <UInput id="connection-name" v-model="form.name" placeholder="Documentation" autofocus />
+            <UInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!form.executorApp" />
           </div>
           <div class="flex flex-col gap-1.5">
             <label for="connection-url" class="text-sm font-medium">Server address</label>
             <UInput
               id="connection-url"
               v-model="form.url"
+              :autofocus="!!form.executorApp"
               type="url"
               inputmode="url"
-              placeholder="https://mcp.example.com/mcp"
+              :placeholder="form.executorApp ? 'Paste your Executor MCP URL' : 'https://mcp.example.com/mcp'"
               :ui="{ base: 'font-mono' }"
               :aria-invalid="!!urlError"
             />

@@ -1,5 +1,7 @@
 import { and, asc, eq, gt, isNull } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
+import type { InferOutput } from "valibot"
+import type { TailscaleBody } from "./loadout-schemas.ts"
 import { HTTPError } from "h3"
 import { loadoutItems, loadoutMachines, loadoutPairings, loadoutWorkspaces } from "../databases/default/loadout.ts"
 
@@ -26,6 +28,7 @@ export interface Machine {
   diskFree: number | null
   memoryFree: number | null
   jobs: string[]
+  tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
 export interface ItemInput {
   id?: string
@@ -143,6 +146,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
         jobs: JSON.parse(m.jobs),
+        tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
       }),
     ),
   }
@@ -272,6 +276,25 @@ export async function deviceSync(db: Db, machine: typeof loadoutMachines.$inferS
       jobs: JSON.stringify(report.jobs ?? []),
     })
     .where(eq(loadoutMachines.id, machine.id))
-  if (report.since === revision) return { revision, items: null }
-  return { revision, items: await itemsOf(db, machine.workspaceId) }
+  const items = report.since === revision ? null : await itemsOf(db, machine.workspaceId)
+  return machine.discoveryId ? { revision, items, discoveryId: machine.discoveryId } : { revision, items }
+}
+
+export async function setDiscovery(db: Db, userId: string, workspaceId: string, machineId: string, enabled: boolean) {
+  await ownWorkspace(db, userId, workspaceId)
+  const [updated] = await db.update(loadoutMachines)
+    .set({ discoveryId: enabled ? newId("ts_") : null, tailscale: null })
+    .where(and(eq(loadoutMachines.id, machineId), eq(loadoutMachines.workspaceId, workspaceId)))
+    .returning({ id: loadoutMachines.id })
+  if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  return updated
+}
+
+// A late poll must not restore a list after disconnect, even if discovery has since been re-enabled.
+export async function reportTailscale(db: Db, machineId: string, report: InferOutput<typeof TailscaleBody>) {
+  const [updated] = await db.update(loadoutMachines)
+    .set({ tailscale: { checkedAt: Date.now(), peers: report.peers } })
+    .where(and(eq(loadoutMachines.id, machineId), eq(loadoutMachines.discoveryId, report.discoveryId)))
+    .returning({ id: loadoutMachines.id })
+  return { shared: !!updated }
 }

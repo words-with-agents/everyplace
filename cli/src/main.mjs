@@ -11,12 +11,13 @@ const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
 const HELP = `loadout: your Loadout skills, scripts, instructions and connections on this computer
 
   loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
-  loadout pair --tailscale                                  choose an online computer you trust over SSH
-  loadout sync [--watch] [--interval <seconds>] [--jobs]             fetch everything now, and keep polling with --watch
+  loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
+  loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
 
 Add --jobs to share running fleetjobs project names with your workspace.
+Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
@@ -74,11 +75,21 @@ async function machineState(home, jobs) {
 }
 
 /** One poll. Returns the workspace revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   const state = await machineState(home, jobs)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state }, config.token)
+  if (tailscale && res.discoveryId) {
+    try {
+      const { discoverPeers } = await import("./tailscale.mjs")
+      const peers = await discoverPeers(config.token)
+      await post(config.server, "/api/device/tailscale", { discoveryId: res.discoveryId, peers }, config.token)
+      if (!peers) log("Start Tailscale and sign in to share computers.")
+    } catch {
+      log("Couldn't update the Tailscale list. Library sync will continue.")
+    }
+  }
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   if (!res.items) return res.revision
   const report = apply({ items: res.items, store, home })
@@ -94,6 +105,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     args: argv,
     allowPositionals: true,
     options: {
+      peer: { type: "string" },
       name: { type: "string" },
       server: { type: "string" },
       tailscale: { type: "boolean" },
@@ -111,11 +123,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
+  if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
+    throw new Error("Copy the pair command from Computers in Loadout.")
+  }
   if (command === "pair") {
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run loadout pair --tailscale and enter the code when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, server: DEFAULT_SERVER })
+      return pairPeer({ input, output, log, server: DEFAULT_SERVER, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
       throw new Error("Already paired. Run loadout unpair before switching workspaces.")
@@ -181,7 +196,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let failures = 0
     while (true) {
       try {
-        applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs })
+        applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale })
         failures = 0
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {

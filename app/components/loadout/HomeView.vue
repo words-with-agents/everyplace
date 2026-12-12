@@ -26,12 +26,12 @@ const steps = computed(() => [
     title: "Add a skill",
     text: "Write a task in your own words or import skills you already use.",
     action: "Add skill",
-    view: "skills" as const,
+    view: "add-skill" as const,
   },
   {
     done: count("connection") > 0,
     title: "Connect an app",
-    text: "Add the address of a service like GitHub or Notion.",
+    text: "Browse apps or add an MCP server address.",
     action: "Add connection",
     view: "connections" as const,
   },
@@ -63,12 +63,12 @@ const stats = computed(() => [
       <p class="mt-1.5 text-sm text-muted">Publish a skill once and every computer in this workspace gets it.</p>
     </div>
 
-    <div v-if="machines.length" class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <div v-if="machines.length" class="grid grid-cols-2 gap-y-4 border-y border-default py-4 sm:grid-cols-4">
       <button
         v-for="stat in stats"
         :key="stat.label"
         type="button"
-        class="loadout-card flex cursor-pointer flex-col items-start gap-1 p-4 text-left outline-none transition-colors hover:bg-elevated/40 focus-visible:ring-2 focus-visible:ring-inverted/40"
+        class="flex cursor-pointer flex-col items-start gap-1 text-left outline-none transition-colors hover:text-highlighted focus-visible:ring-2 focus-visible:ring-inverted/40"
         @click="emit('go', stat.view)"
       >
         <span class="text-xs text-muted">{{ stat.label }}</span>
@@ -77,13 +77,13 @@ const stats = computed(() => [
       </button>
     </div>
 
-    <section v-if="remaining" class="loadout-card overflow-hidden">
-      <div class="flex items-baseline justify-between gap-4 border-b border-default px-5 py-4">
+    <section v-if="remaining" class="flex flex-col gap-3">
+      <div class="flex items-baseline justify-between gap-4">
         <h2 class="text-sm font-semibold">Set up {{ workspace.name }}</h2>
         <span class="text-xs text-muted tabular-nums">{{ 3 - remaining }} of 3 done</span>
       </div>
-      <ol class="divide-y divide-default">
-        <li v-for="(step, index) in steps" :key="step.title" class="flex items-center gap-4 px-5 py-4">
+      <ol class="divide-y divide-default border-t border-default">
+        <li v-for="(step, index) in steps" :key="step.title" class="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 py-4 sm:grid-cols-[auto_1fr_auto]">
           <span
             class="grid size-7 shrink-0 place-items-center rounded-full text-xs font-medium tabular-nums"
             :class="step.done ? 'bg-inverted text-inverted' : 'border border-default text-muted'"
@@ -97,7 +97,7 @@ const stats = computed(() => [
           </div>
           <UButton
             v-if="!step.done"
-            class="rounded-full"
+            class="justify-self-start rounded-full max-sm:col-start-2"
             color="neutral"
             variant="outline"
             size="sm"
@@ -113,8 +113,8 @@ const stats = computed(() => [
         <h2 class="text-sm font-semibold">Computers</h2>
         <UButton class="rounded-full" color="neutral" variant="ghost" size="sm" label="Manage" @click="emit('go', 'computers')" />
       </div>
-      <ul class="loadout-card divide-y divide-default">
-        <li v-for="machine in machines" :key="machine.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">
+      <ul class="divide-y divide-default border-t border-default">
+        <li v-for="machine in machines" :key="machine.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 py-3.5">
           <UIcon name="i-lucide-monitor" class="size-4 text-muted" />
           <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ machine.name }}</span>
           <MachineStatus :machine="machine" :revision="workspace.revision" />

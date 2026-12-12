@@ -46,6 +46,7 @@
     "comark": "0.10.0",
     "comark-ui": "0.15.3",
     "drizzle-orm": "1.0.0-rc.6",
+    "evlog": "2.37.1",
     "fleethosts": "0.3.0",
     "h3": "2.0.8",
     "is-mcp-ok": "0.3.0",

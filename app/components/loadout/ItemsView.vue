@@ -11,11 +11,9 @@ const copy = computed(() =>
   props.kind === "script"
     ? {
         title: "Scripts",
-        lead: "Shell scripts your agent can call. Each computer saves a copy. You choose when to run it.",
+        lead: "Save scripts on every computer. You choose when to run them.",
         add: "New script",
         icon: "i-lucide-square-terminal",
-        empty: "No scripts yet",
-        emptyText: "Save a command you run on every computer, like setting up a project or cleaning caches.",
         starter: "#!/usr/bin/env bash\nset -euo pipefail\n\n",
         name: "new-script.sh",
       }
@@ -24,8 +22,6 @@ const copy = computed(() =>
         lead: "Shared guidance for your agents, such as an AGENTS.md file.",
         add: "New instructions",
         icon: "i-lucide-scroll-text",
-        empty: "No instructions yet",
-        emptyText: "Tell your agents which tests to run or how to write commit messages.",
         starter: "# How we work\n\n- \n",
         name: "AGENTS.md",
       },
@@ -59,23 +55,16 @@ function deleted() {
 
 <template>
   <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-end justify-between gap-4">
-      <div>
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <div class="min-w-0 flex-1 basis-72">
         <h1 class="text-3xl font-semibold tracking-tight">{{ copy.title }}</h1>
         <p class="mt-1.5 max-w-2xl text-sm text-muted">{{ copy.lead }}</p>
       </div>
-      <UButton v-if="items.length && !draft" class="rounded-full" color="neutral" icon="i-lucide-plus" :label="copy.add" @click="create" />
+      <UButton v-if="!draft" class="rounded-full" color="neutral" icon="i-lucide-plus" :label="copy.add" @click="create" />
     </div>
 
-    <div v-if="!items.length && !draft" class="loadout-empty">
-      <UIcon :name="copy.icon" class="size-6 text-muted" />
-      <p class="font-medium">{{ copy.empty }}</p>
-      <p class="max-w-md text-sm text-muted">{{ copy.emptyText }}</p>
-      <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" :label="copy.add" @click="create" />
-    </div>
-
-    <div v-else class="grid items-start gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
-      <ul class="loadout-card p-1.5" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
+    <div v-if="items.length || draft" class="grid items-start gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
+      <ul class="lg:border-r lg:border-default lg:pr-5" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
         <li v-if="draft">
           <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">
             <UIcon :name="copy.icon" class="size-4 text-muted" />

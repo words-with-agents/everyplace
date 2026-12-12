@@ -68,15 +68,11 @@ const startup = computed(() => {
 
     <section class="flex flex-col gap-3">
       <h2 class="text-sm font-semibold">Findings</h2>
-      <div v-if="!findings.length" class="loadout-empty">
-        <UIcon name="i-lucide-circle-check" class="size-6 text-muted" />
-        <p class="font-medium">Nothing needs attention</p>
-        <p class="text-sm text-muted">
-          {{ workspace.machines.length ? "No problems in the latest reports." : "Pair a computer to check its disk, memory and sync." }}
-        </p>
-      </div>
-      <ul v-else class="loadout-card divide-y divide-default">
-        <li v-for="finding in findings" :key="finding.title" class="flex flex-wrap items-start gap-x-4 gap-y-2 px-5 py-4">
+      <p v-if="!findings.length" class="text-sm text-muted">
+        {{ workspace.machines.length ? "No problems in the latest reports." : "Pair a computer to check its disk, memory and sync." }}
+      </p>
+      <ul v-else class="divide-y divide-default border-t border-default">
+        <li v-for="finding in findings" :key="finding.title" class="flex flex-wrap items-start gap-x-4 gap-y-2 py-4">
           <UIcon :name="finding.icon" class="mt-0.5 size-4 shrink-0" :class="finding.level === 'act' ? 'text-warning' : 'text-muted'" />
           <div class="min-w-0 flex-1 basis-60">
             <p class="text-sm font-medium">{{ finding.title }}</p>
@@ -92,7 +88,7 @@ const startup = computed(() => {
         <h2 class="text-sm font-semibold">Context at startup</h2>
         <p class="text-xs text-muted tabular-nums">About {{ startup.total.toLocaleString("en") }} tokens before the first message</p>
       </div>
-      <div class="loadout-card flex flex-col gap-2.5 p-5">
+      <div class="flex flex-col gap-2.5">
         <div v-for="row in startup.rows" :key="row.kind + row.name" class="grid grid-cols-[minmax(0,10rem)_1fr_4rem] items-center gap-3 text-sm">
           <span class="truncate" :class="row.kind === 'skill' && 'font-mono text-[13px]'">{{ row.name }}</span>
           <span class="h-2 overflow-hidden rounded-full bg-elevated" aria-hidden="true">

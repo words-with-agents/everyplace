@@ -57,3 +57,14 @@ export const SyncBody = v.object({
   memoryFree: v.optional(Bytes),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
 })
+
+export const DiscoveryBody = v.object({ enabled: v.boolean() })
+const Peer = v.strictObject({
+  id: v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/)),
+  name: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,62}$/i)),
+  online: v.boolean(),
+})
+export const TailscaleBody = v.strictObject({
+  discoveryId: Id("ts_"),
+  peers: v.nullable(v.pipe(v.array(Peer), v.maxLength(100), v.check((peers) => new Set(peers.map(p => p.id)).size === peers.length))),
+})

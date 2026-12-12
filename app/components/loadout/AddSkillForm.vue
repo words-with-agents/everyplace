@@ -5,9 +5,8 @@ import { useFileDialog } from "@vueuse/core"
 import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
-const open = defineModel<boolean>("open", { required: true })
 const props = defineProps<{ workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ created: [item: Item]; refresh: [] }>()
+const emit = defineEmits<{ created: [item: Item]; refresh: []; cancel: [] }>()
 const toast = useToast()
 
 type Way = "write" | "paste" | "file" | "import"
@@ -42,15 +41,9 @@ const candidates = ref<Candidate[]>([])
 const loading = ref(false)
 const failure = ref("")
 
-watch(way, () => {
+watch([way, pasted, importSource], () => {
   candidates.value = []
   failure.value = ""
-})
-watch(open, (value) => {
-  if (value) return
-  title.value = when.value = steps.value = pasted.value = importSource.value = failure.value = ""
-  candidates.value = []
-  way.value = "write"
 })
 
 const describe = (body: string) => body.match(/^description:\s*(.*)$/m)?.[1]?.replace(/^["']|["']$/g, "") || "No description"
@@ -65,6 +58,7 @@ function previewPaste() {
 const { open: pickFiles, onChange } = useFileDialog({ accept: ".md,.markdown,text/markdown", multiple: true, reset: true })
 onChange(async (files) => {
   if (!files?.length) return
+  candidates.value = []
   failure.value = ""
   if (Array.from(files).some(file => file.size > 256 * 1024)) {
     failure.value = "Each skill file must be 256 KB or smaller."
@@ -111,6 +105,17 @@ const canSave = computed(() =>
 )
 
 const saving = ref(false)
+const action = computed(() => {
+  if (!candidates.value.length && way.value === "paste")
+    return { label: "Preview", disabled: !pasted.value.trim(), run: previewPaste }
+  if (!candidates.value.length && way.value === "import")
+    return { label: "Look up", disabled: !importSource.value.trim(), run: lookUp }
+  const label = way.value === "write" ? "Create skill" : chosen.value.length > 1 ? `Add ${chosen.value.length} skills` : "Add skill"
+  return { label, disabled: !canSave.value, run: save }
+})
+function submit() {
+  if (!saving.value && !loading.value && !action.value.disabled) return action.value.run()
+}
 async function save() {
   const batch =
     way.value === "write"
@@ -160,25 +165,29 @@ async function save() {
   emit("refresh")
   if (failed) toast.add({ title: `${failed} of ${batch.length} didn't save`, description: "The rest are in your library.", color: "error" })
   else toast.add({ title: batch.length === 1 ? `Added ${batch[0]!.name}` : `Added ${batch.length} skills` })
-  if (last) emit("created", last)
-  if (!failed) open.value = false
+  if (!failed && last) emit("created", last)
 }
 </script>
 
 <template>
-  <UModal v-model:open="open" title="Add skill" description="Skills reach every computer in this workspace once you publish." :ui="{ content: 'sm:max-w-2xl' }">
-    <template #body>
-      <div class="flex flex-col gap-5">
-        <div class="loadout-segment self-start" role="group" aria-label="How to add">
+  <section class="flex w-full max-w-2xl flex-col gap-6">
+    <div>
+      <h1 class="text-3xl font-semibold tracking-tight">Add skill</h1>
+      <p class="mt-1.5 text-sm text-muted">Adding a skill syncs it to every computer in {{ workspace.name }}.</p>
+    </div>
+
+    <form class="flex flex-col gap-6" @submit.prevent="submit" @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit">
+      <fieldset class="flex min-w-0 flex-col gap-5" :disabled="saving || loading">
+        <div class="loadout-segment self-start max-sm:w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1" role="group" aria-label="How to add">
           <button v-for="w in ways" :key="w.value" type="button" :aria-pressed="way === w.value" @click="way = w.value">
-            <UIcon :name="w.icon" class="mr-1 size-3.5 align-[-2px]" />{{ w.label }}
+            <UIcon :name="w.icon" class="mr-1 hidden size-3.5 align-[-2px] sm:inline-block" />{{ w.label }}
           </button>
         </div>
 
-        <form v-if="way === 'write'" id="loadout-add-skill" class="flex flex-col gap-4" @submit.prevent="canSave && save()">
+        <div v-if="way === 'write'" class="flex flex-col gap-4">
           <div class="flex flex-col gap-1.5">
             <label for="skill-title" class="text-sm font-medium">What should your agent do?</label>
-            <UInput id="skill-title" v-model="title" placeholder="Turn meeting notes into decisions" autofocus />
+            <UInput id="skill-title" v-model="title" placeholder="Turn meeting notes into decisions" />
             <p class="font-mono text-xs text-muted">
               {{ writeName || "skill-name" }}
               <span v-if="existing(writeName)" class="font-sans text-error">· already in this workspace</span>
@@ -197,49 +206,38 @@ async function save() {
               autoresize
               placeholder="List every decision with its owner&#10;Add a deadline when the notes give one&#10;End with open questions"
             />
-            <p class="text-xs text-dimmed">You can refine it in the visual editor before anyone else sees it.</p>
           </div>
-        </form>
+        </div>
 
         <div v-else-if="way === 'paste'" class="flex flex-col gap-3">
-          <UTextarea v-model="pasted" :rows="10" class="font-mono" placeholder="---&#10;name: meeting-notes&#10;description: …&#10;---" aria-label="SKILL.md" />
-          <UButton class="self-start rounded-full" color="neutral" variant="outline" label="Preview" :disabled="!pasted.trim()" @click="previewPaste" />
+          <label for="skill-pasted" class="text-sm font-medium">SKILL.md</label>
+          <UTextarea id="skill-pasted" v-model="pasted" :rows="10" class="font-mono" placeholder="---&#10;name: meeting-notes&#10;description: …&#10;---" />
         </div>
 
         <div v-else-if="way === 'file'" class="flex flex-col gap-3">
-          <button
-            type="button"
-            class="flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed border-default px-6 py-10 text-center outline-none hover:bg-elevated/40 focus-visible:ring-2 focus-visible:ring-inverted/40"
-            @click="pickFiles()"
-          >
-            <UIcon name="i-lucide-upload" class="size-5 text-muted" />
-            <span class="text-sm font-medium">Choose SKILL.md files</span>
-            <span class="text-xs text-muted">Each file becomes one skill. Its frontmatter name wins over the file name.</span>
-          </button>
+          <UButton class="self-start rounded-full" color="neutral" variant="outline" icon="i-lucide-upload" label="Choose SKILL.md files" @click="pickFiles()" />
+          <p class="text-sm text-muted">Each file becomes a skill. Loadout uses the name in the file when available.</p>
         </div>
 
-        <form v-else class="flex flex-col gap-2" @submit.prevent="lookUp">
+        <div v-else class="flex flex-col gap-2">
           <label for="skill-source" class="text-sm font-medium">Source</label>
-          <div class="flex gap-2">
-            <UInput id="skill-source" v-model="importSource" class="min-w-0 flex-1" placeholder="github:owner/repo/path" @update:model-value="candidates = []" :ui="{ base: 'font-mono' }" />
-            <UButton class="rounded-full" color="neutral" variant="outline" type="submit" label="Look up" :loading="loading" />
-          </div>
+          <UInput id="skill-source" v-model="importSource" autocomplete="off" spellcheck="false" placeholder="github:owner/repo/path" :ui="{ base: 'font-mono' }" />
           <div class="flex flex-wrap gap-1.5">
-            <button v-for="source in sources" :key="source.label" type="button" class="loadout-chip inline-flex items-center gap-2" @click="importSource = source.example; candidates = []; failure = ''">
+            <button v-for="source in sources" :key="source.label" type="button" class="loadout-chip inline-flex items-center gap-2" @click="importSource = source.example">
               <UIcon :name="source.icon" class="size-4" /> {{ source.label }}
             </button>
           </div>
-        </form>
+        </div>
 
         <p v-if="failure" class="text-sm text-error" role="alert">{{ failure }}</p>
 
-        <ul v-if="way !== 'write' && candidates.length" class="max-h-72 divide-y divide-default overflow-y-auto rounded-xl border border-default">
-          <li v-for="(candidate, index) in candidates" :key="index" class="flex items-start gap-3 px-4 py-3">
+        <ul v-if="way !== 'write' && candidates.length" class="max-h-72 divide-y divide-default overflow-y-auto border-y border-default">
+          <li v-for="(candidate, index) in candidates" :key="index" class="flex items-start gap-3 py-3">
             <UCheckbox v-model="candidate.selected" class="mt-0.5" :aria-label="`Include ${candidate.name}`" />
             <div class="min-w-0 flex-1">
               <input
                 v-model="candidate.name" maxlength="64"
-                class="w-full bg-transparent font-mono text-sm font-medium outline-none"
+                class="w-full bg-transparent font-mono text-sm font-medium"
                 spellcheck="false"
                 aria-label="Skill name"
               />
@@ -261,20 +259,18 @@ async function save() {
             />
           </li>
         </ul>
-      </div>
-    </template>
-    <template #footer>
+      </fieldset>
       <div class="flex w-full justify-end gap-2">
-        <UButton class="rounded-full" color="neutral" variant="ghost" label="Cancel" @click="open = false" />
+        <UButton class="rounded-full" color="neutral" variant="ghost" label="Cancel" @click="emit('cancel')" :disabled="saving" />
         <UButton
           class="rounded-full"
           color="neutral"
-          :label="way === 'write' ? 'Create skill' : chosen.length > 1 ? `Add ${chosen.length} skills` : 'Add skill'"
-          :disabled="!canSave"
-          :loading="saving"
-          @click="save"
+          type="submit"
+          :label="action.label"
+          :disabled="action.disabled"
+          :loading="saving || loading"
         />
       </div>
-    </template>
-  </UModal>
+    </form>
+  </section>
 </template>
