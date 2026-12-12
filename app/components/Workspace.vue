@@ -331,7 +331,7 @@ const userItems = computed(() => [
             :workspace="workspace"
             @refresh="refresh"
           />
-          <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" @refresh="refresh" />
+          <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
         </template>

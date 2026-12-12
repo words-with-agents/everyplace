@@ -8,8 +8,7 @@ import MachineStatus from "./MachineStatus.vue"
 import TailscalePeers from "./TailscalePeers.vue"
 import PairModal from "./PairModal.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ refresh: [] }>()
+const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const toast = useToast()
 
 const pairing = ref(false)
@@ -33,6 +32,7 @@ const bytes = (value: number | null) => {
 const removing = ref<Machine | null>(null)
 const busy = ref(false)
 async function changePrimary(id: string) {
+  if (busy.value) return
   const previous = props.workspace.primaryMachineId
   busy.value = true
   try {
@@ -43,19 +43,22 @@ async function changePrimary(id: string) {
   } catch {
     toast.add({ title: "Couldn't change the primary computer", description: "Review the current selection and try again.", color: "error" })
   } finally {
-    busy.value = false
-    emit("refresh")
+    try {
+      await props.refresh()
+    } finally {
+      busy.value = false
+    }
   }
 }
 
 async function remove() {
-  if (!removing.value) return
+  if (busy.value || !removing.value) return
   busy.value = true
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${removing.value.id}`, { method: "DELETE" })
     toast.add({ title: `Removed ${removing.value.name}`, description: "It stops receiving updates from this workspace." })
     removing.value = null
-    emit("refresh")
+    await props.refresh()
   } catch {
     toast.add({ title: "Couldn't remove the computer", description: "Try again in a moment.", color: "error" })
   } finally {
@@ -103,6 +106,7 @@ async function remove() {
             size="sm"
             icon="i-lucide-trash-2"
             :aria-label="`Remove ${machine.name}`"
+            :disabled="busy"
             @click="removing = machine"
           />
         </div>
@@ -114,13 +118,13 @@ async function remove() {
           />
           <CopyPrompt :action="workspace.primaryMachineId === machine.id ? 'clear-primary' : 'primary'" :workspace="workspace" :machine-id="machine.id" />
         </div>
-        <TailscalePeers :workspace="workspace" :machine="machine" @refresh="emit('refresh')" @pair="pair($event, machine.name)" />
+        <TailscalePeers :workspace="workspace" :machine="machine" @refresh="refresh()" @pair="pair($event, machine.name)" />
       </li>
     </ul>
 
     <JobMap :machines="workspace.machines" />
 
-    <PairModal v-model:open="pairing" :target="target" :workspace="workspace" @refresh="emit('refresh')" />
+    <PairModal v-model:open="pairing" :target="target" :workspace="workspace" @refresh="refresh()" />
 
     <UiModal
       :open="!!removing"
