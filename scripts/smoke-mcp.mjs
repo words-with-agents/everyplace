@@ -1,16 +1,18 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { randomBytes } from "node:crypto"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { request } from "node:https"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { workerOrigin } from "./worker-origin.mjs"
 
 const target = process.argv[2]
 const local = target === "--local"
 const port = Number(process.env.SMOKE_PORT || 48731)
-const origin = local ? "https://loadout.wordswithagents.com" : new URL(target).origin
+const config = ".output/server/wrangler.json"
+const origin = local ? workerOrigin(JSON.parse(readFileSync(config, "utf8"))) : new URL(target).origin
 
 function send(path, { method = "GET", body } = {}) {
   const url = new URL(path, origin)
@@ -68,7 +70,7 @@ const data = local ? mkdtempSync(join(tmpdir(), "loadout-smoke-")) : undefined
 try {
   if (local) {
     server = spawn("node_modules/.bin/wrangler", [
-      "dev", "-c", ".output/server/wrangler.json", "--local", "--local-protocol", "https",
+      "dev", "-c", config, "--local", "--local-protocol", "https",
       "--ip", "127.0.0.1", "--port", String(port), "--persist-to", data,
       "--var", `BETTER_AUTH_SECRET:${randomBytes(32).toString("hex")}`,
     ], { stdio: "ignore", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } })
