@@ -47,3 +47,24 @@ A blocked skill stops the run before anything is written. The file holds up to 1
 Open Personal or Work in Everyplace, choose **Connections → Import from Executor** and open the file. Review each skill and select the ones to save. Existing items stay untouched. Paired computers then receive them through sync. Everyplace keeps any existing local skill folder with the same name, so remove or rename the old copy once the synced one works.
 
 To undo, delete the imported skills in Everyplace. Local folders, links and agent config were never changed.
+
+## Split skills between profiles
+
+Save a local `profiles.json` with a list of skill folder names for each destination. Use the exact profile name when you run the command.
+
+```json
+{
+  "Work": ["triage", "release-notes"],
+  "Personal": ["travel-notes"]
+}
+```
+
+```sh
+everyplace migrate --profiles profiles.json --profile Work --json
+everyplace migrate --profiles profiles.json --profile Work --all --out work.json
+everyplace migrate --profiles profiles.json --profile Personal --skill travel-notes --out personal.json
+```
+
+The report still lists every local skill and MCP server. Skills outside the selected profile and skills missing from the file appear as blocked. `--all` takes only ready skills in the selected profile. Naming a blocked skill stops the entire export, including with `--with-sidecars`. Each skill can appear only once in the file.
+
+Use both flags on every export. Omitting both restores the unfiltered behavior. The profile only selects skills locally. Check the destination workspace before importing each file, since the bundle carries no profile information. Keep separate home directories and `EVERYPLACE_HOME` values when syncing both profiles on one computer.

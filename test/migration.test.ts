@@ -269,3 +269,74 @@ test("migration refuses attachments the local importer cannot copy", async t => 
   await assert.rejects(run(env, "migrate", "--skill", "with-script", "--with-sidecars", "--out", out), /cannot be imported/)
   assert.ok(!existsSync(out))
 })
+
+test("migrate --all bundles only ready skills assigned to the selected profile", async t => {
+  const { home, env } = fixture(t)
+  const profiles = join(home, "profiles.json")
+  write(profiles, JSON.stringify({ Work: ["team-review", "leaky"], Travel: ["plain-notes"] }))
+  for (const [profile, expected] of [["Work", "team-review"], ["Travel", "plain-notes"]] as const) {
+    const out = join(home, profile + ".json")
+    const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", profile, "--all", "--out", out)
+    assert.match(text, /Choose the destination workspace in Everyplace/)
+    const rows = executorImport(JSON.parse(readFileSync(out, "utf8")))
+    assert.deepEqual(rows.map(row => row.name), [expected])
+  }
+})
+
+test("migrate accepts a profile JSON file with a BOM and carriage-return whitespace", async t => {
+  const { home, env } = fixture(t)
+  const profiles = join(home, "profiles.json")
+  write(profiles, '\uFEFF{\r"Work"\r:\r["team-review"]\r}')
+  const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", "Work", "--json")
+  assert.equal(JSON.parse(text).profile, "Work")
+})
+
+test("migrate explains exclusions and refuses a mixed bundle even with local files enabled", async t => {
+  const { home, env } = fixture(t)
+  const profiles = join(home, "profiles.json")
+  write(profiles, JSON.stringify({ Personal: ["plain-notes"], Work: ["with-script"] }))
+  const args = ["migrate", "--profile", "Personal", "--profiles", profiles]
+  const { text } = await run(env, ...args, "--json")
+  const report = JSON.parse(text)
+  assert.equal(report.profile, "Personal")
+  assert.deepEqual(leaks(text), [])
+  assert.match((await run(env, ...args)).text, /ready skills for Personal/)
+
+  const out = join(home, "skills.json")
+  for (const [name, reason] of [["with-script", /assigned to another profile/], ["linked-out", /not assigned/]] as const) {
+    const row = report.skills.find((skill: { name: string }) => skill.name === name)
+    assert.match(row.problems.join(), reason)
+    await assert.rejects(run(env, ...args, "--skill", "plain-notes", "--skill", name, "--with-sidecars", "--out", out), reason)
+    assert.ok(!existsSync(out))
+  }
+  await run(env, "migrate", "--profiles", profiles, "--profile", "Work", "--skill", "with-script", "--with-sidecars", "--out", out)
+  const [row] = JSON.parse(readFileSync(out, "utf8"))
+  assert.equal(row.name, "with-script")
+  assert.equal(typeof row.localFiles, "string")
+  assert.equal(Object.hasOwn(row, "profile"), false)
+})
+
+test("migrate rejects partial, repeated or ambiguous profile selections before writing", async t => {
+  const { home, env } = fixture(t)
+  const out = join(home, "skills.json")
+  const profiles = join(home, "profiles.json")
+  const args = ["migrate", "--all", "--out", out]
+  const both = ["--profiles", profiles, "--profile", "Work"]
+  await assert.rejects(run(env, "sync", ...both), /only to everyplace migrate/)
+  for (const flags of [["--profile", "Work"], ["--profiles", profiles], [...both, "--profile", "Personal"], [...both, "--profiles", profiles]]) {
+    await assert.rejects(run(env, ...args, ...flags), /together, once each/)
+  }
+  await assert.rejects(run(env, ...args, ...both), /--profiles/)
+  for (const data of [
+    '{"Work": ["plain-notes"], "Personal": ["plain-notes"]}',
+    '{"Work": ["team-review", "team-review"]}', '{"Work": [], "Work": ["team-review"]}',
+    '{"Work": [], "W\\u006frk": ["team-review"]}',
+    '{"Work": ["team-review"], 10: ["team-review"], "10": ["plain-notes"]}',
+    '{"Work": ["team-review"],}',
+    '{"Personal": ["plain-notes"]}', '{"Work": "team-review"}', '{"Work": ["../plain-notes"]}', '{',
+  ]) {
+    write(profiles, data)
+    await assert.rejects(run(env, ...args, ...both), /--profiles/)
+    assert.ok(!existsSync(out))
+  }
+})

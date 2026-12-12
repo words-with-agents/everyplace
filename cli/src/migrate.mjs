@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 import { parseMcpFile } from "skillrc/definitions"
-import { readConfigFile, readTargetManifest, readText, readTomlTable } from "skillrc/io"
+import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, manifestFile, SKILL_NAME } from "./files.mjs"
@@ -28,9 +28,36 @@ const SECRET_TEXT = [
   /\baccount[_-]?id\b["']?\s*[:=]\s*["']?[\w-]{6,}/i,
 ]
 
+function readProfiles(file, profile) {
+  const text = withoutBom(readText(file) ?? "")
+  const invalid = "Expected a JSON object with unique profile names in --profiles."
+  let root
+  try {
+    root = JSON.parse(text)
+  } catch {
+    throw new Error(invalid)
+  }
+  // Reject duplicate profile keys instead of letting the last assignment win.
+  if (!isRecord(root) || parseDocument(text.replace(/\r\n?/g, "\n"), { schema: "json", logLevel: "silent" }).errors.length) {
+    throw new Error(invalid)
+  }
+  const owners = new Map()
+  for (const [owner, names] of Object.entries(root)) {
+    if (!owner.trim() || owner.trim() !== owner || !isStringList(names) || names.some(name => name.length > 64 || !SKILL_NAME.test(name))) {
+      throw new Error("Each profile must have a name and a list of skill names in --profiles.")
+    }
+    for (const name of names) {
+      if (owners.has(name)) throw new Error(`${name} is listed more than once in --profiles.`)
+      owners.set(name, owner)
+    }
+  }
+  if (!Object.hasOwn(root, profile)) throw new Error(`Unknown profile ${profile} in --profiles.`)
+  return owners
+}
 
 /** Reads the skills in the agents' user folders and the MCP servers in Claude Code's and Codex's user config. Writes nothing. */
-export function inventory({ home, store, env = {}, withSidecars = false }) {
+export function inventory({ home, store, env = {}, withSidecars = false, profile, profiles }) {
+  const owners = profiles && readProfiles(profiles, profile)
   const show = (path) => (path === home || path.startsWith(home + sep) ? join("~", relative(home, path)) : path)
   const stateHome = env.XDG_STATE_HOME?.startsWith("/") ? env.XDG_STATE_HOME : join(home, ".local", "state")
   const configHome = env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(home, ".config")
@@ -71,6 +98,8 @@ export function inventory({ home, store, env = {}, withSidecars = false }) {
     if (new Set(locations.map(at => attachmentDigest(at.sidecars))).size > 1) problems.add("local file lists differ between agents")
     skill.sensitive = [...new Set(locations.flatMap((at) => at.sensitive))]
     if (skill.sidecars.length && !withSidecars) problems.add("has sidecar files; see docs/skill-sidecars.md before importing")
+    if (owners && !owners.has(name)) problems.add("not assigned to a profile")
+    else if (owners && owners.get(name) !== profile) problems.add("assigned to another profile")
     skill.problems = [...problems]
     // The body never reaches the report, only a bundle the user asked for.
     Object.defineProperty(skill, "body", { value: locations[0].body, enumerable: false })
@@ -78,7 +107,7 @@ export function inventory({ home, store, env = {}, withSidecars = false }) {
   }).sort((a, b) => a.name.localeCompare(b.name))
 
   const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems)]
-  return { skills, mcp, problems }
+  return { skills, mcp, problems, profile }
 }
 
 function readSkill(path, name, at, state) {
@@ -220,6 +249,8 @@ export function describeInventory(report) {
     lines.push(`  ${server.agent} ${server.scope} ${server.name} (${server.transport}${where})${auth}`)
   }
   for (const problem of report.problems) lines.push(problem)
-  lines.push("Nothing was changed. Bundle ready skills with: everyplace migrate --skill <name> --out <file>")
+  lines.push(report.profile
+    ? `Nothing was changed. To bundle ready skills for ${report.profile}, repeat this command with --skill <name> --out <file>.`
+    : "Nothing was changed. Bundle ready skills with: everyplace migrate --skill <name> --out <file>")
   return lines
 }
