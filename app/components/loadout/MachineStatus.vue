@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // One computer's state in words: online or when it was last seen, and whether it runs the workspace's latest revision.
-import { useNow, useTimeAgo } from "@vueuse/core"
+import { useTimeAgo } from "@vueuse/core"
 import type { Machine } from "../Workspace.vue"
 
 const props = defineProps<{ machine: Machine; revision: number }>()
-const now = useNow({ interval: 15_000 })
+const now = useClock(15_000)
 const online = computed(() => now.value.getTime() - props.machine.lastSeen < 120_000)
 const seen = useTimeAgo(() => props.machine.lastSeen)
 const sync = computed(() => {

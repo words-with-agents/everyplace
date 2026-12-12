@@ -9,7 +9,8 @@ export function testDb(): Db {
   const sqlite = new DatabaseSync(":memory:")
   sqlite.exec("PRAGMA foreign_keys = ON")
   const root = new URL("../server/databases/default/migrations/", import.meta.url)
-  for (const dir of readdirSync(root).sort()) {
+  const dirs = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory())
+  for (const dir of dirs.map(entry => entry.name).sort()) {
     sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
   }
   return drizzle({ client: sqlite })

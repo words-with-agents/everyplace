@@ -2,12 +2,11 @@
 // Doctor reads only what the workspace already knows, what computers last reported and what the library holds, and
 // ranks what needs a person first. Context cost estimates tokens as characters / 4.
 import LocalReport from "./LocalReport.vue"
-import { useNow } from "@vueuse/core"
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ go: [view: View] }>()
-const now = useNow({ interval: 30_000 })
+const now = useClock(30_000)
 
 const GB = 1024 ** 3
 const hours = (ms: number) => {

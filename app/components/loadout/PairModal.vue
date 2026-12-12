@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useClipboard, useIntervalFn, useNow } from "@vueuse/core"
+import { useClipboard, useIntervalFn } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -17,7 +17,7 @@ const pairing = ref<{ code: string; expiresAt: number } | null>(null)
 const loading = ref(false)
 const failed = ref(false)
 const known = ref(new Set<string>())
-const now = useNow({ interval: 1000 })
+const now = useClock(1000)
 const left = computed(() => (pairing.value ? Math.max(0, pairing.value.expiresAt - now.value.getTime()) : 0))
 const expired = computed(() => !!pairing.value && left.value === 0)
 const clock = computed(() => {

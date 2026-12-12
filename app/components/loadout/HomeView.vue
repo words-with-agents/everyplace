@@ -1,6 +1,5 @@
 <script setup lang="ts">
 // Home answers two questions: is every computer current, and what's left to set up in this workspace.
-import { useNow } from "@vueuse/core"
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 import MachineStatus from "./MachineStatus.vue"
 import JobMap from "./JobMap.vue"
@@ -8,7 +7,7 @@ import JobMap from "./JobMap.vue"
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ go: [view: View] }>()
 
-const now = useNow({ interval: 15_000 })
+const now = useClock(15_000)
 const machines = computed(() => props.workspace.machines)
 const online = computed(() => machines.value.filter((m) => now.value.getTime() - m.lastSeen < 120_000).length)
 const current = computed(() => machines.value.filter((m) => m.revision >= props.workspace.revision).length)

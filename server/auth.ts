@@ -18,7 +18,7 @@ const PasskeySignup = v.pipe(
   }),
 )
 
-function signupFrom(context: string | null) {
+function signupFrom(context: string | null | undefined) {
   const parsed = v.safeParse(PasskeySignup, context ?? "")
   if (!parsed.success) throw new APIError("BAD_REQUEST", { message: "Enter your name and a valid email." })
   return parsed.output
@@ -114,7 +114,10 @@ export default defineAuth(({ env, requestOrigin }) => {
             if (ctx.context.session?.user) return
             const { name, email } = signupFrom(context)
             await assertEmailFree(email)
-            const created = await ctx.context.internalAdapter.createUser({ name, email, emailVerified: false })
+            const created = await ctx.context.internalAdapter.createUser(
+              { name, email, emailVerified: false },
+              { method: "passkey" },
+            )
             if (!created) throw new APIError("FORBIDDEN", { message: "This Loadout is invite only." })
             return { userId: created.id }
           },

@@ -146,12 +146,12 @@ const switcherItems = computed(() => [
     icon: w.name === "Personal" ? "i-lucide-house" : "i-lucide-briefcase",
     checked: w.id === workspaceId.value,
     type: "checkbox" as const,
-    onSelect: () => {
+    onSelect: (): void => {
       savedId.value = w.id
       go("home")
     },
   })),
-  [{ label: "New workspace", icon: "i-lucide-plus", onSelect: () => (newOpen.value = true) }],
+  [{ label: "New workspace", icon: "i-lucide-plus", onSelect: (): void => { newOpen.value = true } }],
 ])
 const userItems = computed(() => [
   [{ label: props.user.email, type: "label" as const }],
