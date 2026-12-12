@@ -162,10 +162,9 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
 
   if (stream) {
     if (!upstream.body) throw new HttpError(502, "api_error", "upstream sent no stream")
-    const source = closeOnReadFailure(upstream.body)
     const events = from === "messages"
-      ? writeMessagesStream(translateStream("responses", "messages", readResponsesStream(source)))
-      : writeResponsesStream(translateStream("messages", "responses", readMessagesStream(source)))
+      ? writeMessagesStream(translateStream("responses", "messages", endOnUpstreamStreamFailure(readResponsesStream(upstream.body))))
+      : writeResponsesStream(translateStream("messages", "responses", endOnUpstreamStreamFailure(readMessagesStream(upstream.body))))
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
     await pipeline(Readable.fromWeb(events as NodeReadableStream), res)
     return
@@ -180,30 +179,13 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
   json(res, 200, reply)
 }
 
-/** Treats an upstream transport failure as EOF so the translator can detect a missing terminator. */
-function closeOnReadFailure(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  const reader = body.getReader()
-  let cancelled = false
-  return new ReadableStream({
-    async pull(controller) {
-      const chunk = await reader.read().catch(() => undefined)
-      if (cancelled) return
-      if (chunk && !chunk.done) {
-        controller.enqueue(chunk.value)
-      } else {
-        reader.releaseLock()
-        controller.close()
-      }
-    },
-    async cancel(reason: unknown) {
-      cancelled = true
-      try {
-        await reader.cancel(reason)
-      } finally {
-        reader.releaseLock()
-      }
-    },
-  })
+/** Treats upstream read and decode failures as EOF so the translator can detect a missing terminator. */
+async function* endOnUpstreamStreamFailure<Event>(events: AsyncIterable<Event>): AsyncGenerator<Event> {
+  try {
+    yield* events
+  } catch {
+    return
+  }
 }
 
 /** Sends one request upstream with the configured credential. Refuses redirects and aborts when the client leaves. */

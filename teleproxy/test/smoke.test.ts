@@ -113,10 +113,17 @@ async function upstream(req: IncomingMessage, res: ServerResponse) {
       res.writeHead(200, { "content-type": "text/event-stream" })
       return res.end(sse(events.slice(0, 3)))
     case "drop":
-      dropUpstream = () => res.destroy()
+    case "drop-utf8":
+    case "truncate-utf8": {
       res.writeHead(200, { "content-type": "text/event-stream" })
-      res.write(sse(events.slice(0, 3)))
+      const prefix = body.model !== "drop"
+        ? Buffer.concat([Buffer.from(sse(events.slice(0, 3)) + 'data: {"text":"'), Buffer.from("€").subarray(0, 2)])
+        : sse(events.slice(0, 3))
+      if (body.model === "truncate-utf8") return res.end(prefix)
+      dropUpstream = () => res.destroy()
+      res.write(prefix)
       return
+    }
   }
   if (body?.stream === true) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
@@ -374,16 +381,19 @@ describe("teleproxy pilot smoke", () => {
     assert.equal(JSON.parse(failed.text).error.message, "mock exploded")
   })
 
-  test("reports an upstream socket drop as a translated SSE error in both formats", { timeout: 5000 }, async () => {
-    const onFirstChunk = () => dropUpstream()
-    const messages = await call(messagesViaResponses.url, "/v1/messages", { body: { ...ask, model: "drop", stream: true }, onFirstChunk })
-    assert.equal((await events(readMessagesStream, messages.text)).at(-1)?.type, "error")
-
-    const responses = await call(responsesViaMessages.url, "/v1/responses", { body: { ...askResponses, model: "drop", stream: true }, onFirstChunk })
+  test("reports an upstream socket drop or truncated UTF-8 as a translated SSE error in both formats", { timeout: 5000 }, async () => {
     const truncated = await call(responsesViaMessages.url, "/v1/responses", { body: { ...askResponses, model: "truncate", stream: true } })
-    const types = (await events(readResponsesStream, responses.text)).map((event) => event.type)
-    assert.deepEqual(types, (await events(readResponsesStream, truncated.text)).map((event) => event.type))
-    assert.notEqual(types.at(-1), "response.completed")
+    const expectedTypes = (await events(readResponsesStream, truncated.text)).map((event) => event.type)
+    assert.equal(expectedTypes.at(-1), "response.failed")
+    for (const model of ["drop", "drop-utf8", "truncate-utf8"]) {
+      const onFirstChunk = model === "truncate-utf8" ? undefined : () => dropUpstream()
+      const messages = await call(messagesViaResponses.url, "/v1/messages", { body: { ...ask, model, stream: true }, onFirstChunk })
+      assert.equal((await events(readMessagesStream, messages.text)).at(-1)?.type, "error", model)
+
+      const responses = await call(responsesViaMessages.url, "/v1/responses", { body: { ...askResponses, model, stream: true }, onFirstChunk })
+      const types = (await events(readResponsesStream, responses.text)).map((event) => event.type)
+      assert.deepEqual(types, expectedTypes, model)
+    }
   })
 
   test("rolls back within seconds, even with a stream open", async () => {
