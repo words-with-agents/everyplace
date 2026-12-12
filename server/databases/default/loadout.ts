@@ -1,3 +1,4 @@
+import { user } from "./auth.ts"
 import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
@@ -77,3 +78,12 @@ export const loadoutPairings = sqliteTable(
   },
   (table) => [index("loadout_pairings_workspace_idx").on(table.workspaceId)],
 )
+
+export const consoleLinks = sqliteTable("console_links", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().unique().references(() => user.id, { onDelete: "cascade" }),
+  userEmail: text("user_email").notNull(),
+  consoleEmail: text("console_email").notNull(),
+  consoleId: text("console_id").unique(),
+  expiresAt: integer("expires_at").notNull(),
+})

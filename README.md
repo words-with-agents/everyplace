@@ -55,7 +55,9 @@ To see other computers in Loadout, choose **Link Tailscale** on a paired compute
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
 
-ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console and the same verified email in Loadout. With a passkey-only account, use the browser link in the prompt or link a provider with that verified email in Account, then sign out of Loadout and sign back in through that provider before retrying. Confirm passkeys and provider consent yourself on your device.
+ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console. If your verified email matches your Loadout account, you already have access. For a passkey-only account, connect a provider with the same email in Account, then sign out and back in through that provider to verify it.
+
+If your verified addresses differ, open **Account → ViteHub Console** in Loadout and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP or `pnpm vitehub loadout link-console <loadout-email> --url https://loadout.wordswithagents.com`. This grants CLI and MCP access to all your workspaces. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. A Console account with its own matching verified Loadout account cannot link to another one.
 
 From this checkout, sign in and inspect your workspaces.
 
