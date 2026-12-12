@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs"
+import http from "node:http"
 import { setTimeout as sleep } from "node:timers/promises"
+
+function supportsPoolStatus(version) {
+  const match = /^v?8\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[\w.-]+)?$/.exec(version ?? "")
+  return match && (Number(match[1]) > 1 || (match[1] === "1" && Number(match[2]) >= 23))
+}
 
 export async function login(provider, keyFile, output) {
   if (provider !== "claude" && provider !== "codex") throw new Error("Run loadout pool login <claude|codex>.")
@@ -9,13 +15,31 @@ export async function login(provider, keyFile, output) {
 
   // The local service handles the callback and owns the account store.
   async function request(path) {
-    const response = await fetch(`http://127.0.0.1:8317/v0/management/${path}`, {
-      headers: { authorization: `Bearer ${key}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
+    const response = await new Promise((resolve, reject) => {
+      http.get({
+        hostname: "127.0.0.1",
+        port: 8317,
+        path: `/v0/management/${path}`,
+        agent: false,
+        headers: { authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(10_000),
+      }, resolve).once("error", reject)
     })
-    if (!response.ok) throw new Error(`Pool sign-in failed (HTTP ${response.status}). Check the local service and management key.`)
-    return response.json().catch(() => { throw new Error("Invalid response from the local Pool service.") })
+    try {
+      if (response.statusCode < 200 || response.statusCode >= 300)
+        throw new Error(`Pool sign-in failed (HTTP ${response.statusCode}). Check the local service and management key.`)
+      if (!supportsPoolStatus(response.headers["x-cpa-version"]))
+        throw new Error("Pool requires a stable CLIProxyAPI 8.x release (8.1.23 or later).")
+      try {
+        let body = ""
+        for await (const chunk of response.setEncoding("utf8")) body += chunk
+        return JSON.parse(body)
+      } catch {
+        throw new Error("Invalid response from the local Pool service.")
+      }
+    } finally {
+      response.destroy()
+    }
   }
 
   const claude = provider === "claude"

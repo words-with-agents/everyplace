@@ -31,6 +31,12 @@ To see other computers in Loadout, choose **Link Tailscale** on a paired compute
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Loadout keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
 - `unpair` disconnects the computer, removes the links Loadout created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
 
+## Add local pool accounts
+
+Pool sign-in requires a stable CLIProxyAPI 8.x release (8.1.23 or later) running on `127.0.0.1:8317`. Set `LOADOUT_POOL_KEY_FILE` to a private management key file outside the synced library to enable the CLI command.
+
+In a private terminal, run `loadout pool login claude` or `loadout pool login codex` and open the printed link on the same computer. Run the command again for each account you want to add. CLIProxyAPI handles the OAuth callback and stores the accounts locally.
+
 ## See activity
 
 In Cloudflare Workers Logs for `wwa-loadout`, filter for `loadout` (server requests) or `loadout-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.

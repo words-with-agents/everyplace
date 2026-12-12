@@ -1,10 +1,35 @@
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import http from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+
+function localService(t: TestContext) {
+  const requests: string[] = []
+  const replies: { body?: unknown, version?: string | null, status?: number }[] = []
+  const request = t.mock.method(http, "get", (options: http.RequestOptions, respond: (response: Readable) => void) => {
+    assert.equal(options.hostname, "127.0.0.1")
+    assert.equal(options.port, 8317)
+    assert.equal(options.agent, false)
+    assert.deepEqual(options.headers, { authorization: "Bearer local-secret" })
+    requests.push(options.path!)
+    const reply = replies.shift()
+    assert.ok(reply, "unexpected request")
+    const { body, version = "v8.1.23", status = 200 } = reply
+    const response = Object.assign(Readable.from(body === undefined ? [] : [JSON.stringify(body)]), {
+      statusCode: status,
+      headers: version === null ? {} : { "x-cpa-version": version },
+    })
+    queueMicrotask(() => respond(response))
+    return new EventEmitter()
+  })
+  return { requests, replies, request }
+}
 
 function pool(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "loadout-pool-"))
@@ -21,7 +46,7 @@ function pool(t: TestContext) {
 test("Pool stays hidden by default and only starts sign-in in a terminal", async (t) => {
   const { run, output, env, lines } = pool(t)
   const log = (line: string) => lines.push(line)
-  const request = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected request"))
+  const { request } = localService(t)
   await main(["--help"], { env: {}, log })
   assert.equal(await main(["pool", "login", "claude"], { env: {}, log }), 1)
   assert.doesNotMatch(lines.join(""), /pool/i)
@@ -35,22 +60,15 @@ test("Pool stays hidden by default and only starts sign-in in a terminal", async
 
 test("each login uses a fresh browser session and leaves the accounts with the local service", async (t) => {
   const { run, home, lines } = pool(t)
-  const base = "http://127.0.0.1:8317/v0/management/"
-  const requests: string[] = []
-  const replies: unknown[] = []
-  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
-    assert.equal(new Headers(init.headers).get("authorization"), "Bearer local-secret")
-    assert.equal(init.redirect, "error")
-    requests.push(url)
-    return Response.json(replies.shift())
-  })
+  const base = "/v0/management/"
+  const { requests, replies } = localService(t)
   for (const [index, provider] of ["claude", "codex", "codex"].entries()) {
     const host = provider === "claude" ? "claude.ai" : "auth.openai.com"
     const state = "login-" + index
     const url = `https://${host}/oauth/authorize?state=${state}`
-    replies.push({ state, url })
-    if (index === 0) replies.push({ status: "wait" })
-    replies.push({ status: "ok", auth_id: "private-account" })
+    replies.push({ body: { state, url } })
+    if (index === 0) replies.push({ body: { status: "wait" } })
+    replies.push({ body: provider === "claude" ? { status: "ok" } : { status: "ok", auth_id: "private-account" } })
     assert.equal(await run(provider), 0)
     assert.deepEqual(requests.splice(0), [
       base + (provider === "claude" ? "anthropic" : "codex") + "-auth-url?is_webui=true",
@@ -65,16 +83,41 @@ test("each login uses a fresh browser session and leaves the accounts with the l
 test("rejects a mismatched link and never relays service errors or account data", async (t) => {
   const { run, lines } = pool(t)
   const url = "https://claude.ai/oauth/authorize?state=good"
-  const replies = [
-    { state: "bad", url },
-    { state: "good", url: url.replace("claude.ai", "example.org") },
-    { state: "good", url },
-    { status: "error", error: "private-account" },
-  ]
-  t.mock.method(globalThis, "fetch", () => Response.json(replies.shift()))
+  const { replies } = localService(t)
+  replies.push(
+    { body: { state: "bad", url } },
+    { body: { state: "good", url: url.replace("claude.ai", "example.org") } },
+    { body: { state: "good", url } },
+    { body: { status: "error", error: "private-account" } },
+  )
   await assert.rejects(run("claude"), /invalid sign-in link/)
   await assert.rejects(run("claude"), /invalid sign-in link/)
   assert.deepEqual(lines, [])
   await assert.rejects(run("claude"), { message: "Sign-in failed. Start a new Pool login." })
   assert.doesNotMatch(lines.join(""), /private-account|Signed in/)
+})
+
+test("rejects a service whose status cannot confirm whether the login was saved", async (t) => {
+  const { run, lines } = pool(t)
+  const { replies } = localService(t)
+  const start = { state: "lost", url: "https://claude.ai/oauth/authorize?state=lost" }
+  for (const version of ["v7.0.0", "8.1.22", "8.1.23-rc.1", null]) {
+    replies.push({ body: start, version })
+    await assert.rejects(run("claude"), /requires a stable CLIProxyAPI 8\.x/)
+  }
+  assert.deepEqual(lines, [])
+  replies.push({ body: start }, { body: { status: "ok" }, version: "v7.0.0" })
+  await assert.rejects(run("claude"), /requires a stable CLIProxyAPI 8\.x/)
+  replies.push({ body: start }, { body: { status: "error", error: "unknown state" } })
+  await assert.rejects(run("claude"), /Sign-in failed/)
+  assert.doesNotMatch(lines.join(""), /Signed in/)
+})
+
+test("rejects redirects from the loopback service without another request", async (t) => {
+  const { run, lines } = pool(t)
+  const { replies, requests } = localService(t)
+  replies.push({ status: 302 })
+  await assert.rejects(run("codex"), /HTTP 302/)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(lines, [])
 })
