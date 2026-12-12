@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { executorImport, importSource, importStatus } from "../app/utils/executor-import.ts"
+import { executorImport, importSource, importStatus, reviewImport } from "../app/utils/executor-import.ts"
 import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
 import { testDb } from "./helpers.ts"
 
@@ -57,4 +57,28 @@ test("the same skill text with a different local file requirement is a name conf
   assert.equal(importStatus(row, [{ ...skill, source: "file:skillrc-local" }]), "Name in use")
   assert.equal(importStatus(row, [{ ...skill, source: `file:skillrc-local:${"b".repeat(64)}` }]), "Name in use")
   assert.equal(importStatus(row, [{ ...skill, source: importSource(row) }]), "Saved")
+})
+
+test("self-hosted scopes require a separately chosen HTTPS origin, independent of hosted scopes", () => {
+  const team = { ...scope, name: "Team", selfHosted: true }
+  for (const origin of ["", "http://intranet", "https://a:b@team.example", "https://team.example/mcp", "https://team.example?key=value", "https://team.example/#x"]) {
+    const [row] = executorImport([team], origin)
+    assert.equal(importStatus(row!, []), "Needs setup")
+    assert.equal(row!.body, "")
+  }
+  assert.throws(() => executorImport([{ ...team, origin: "https://file.example" }]))
+  const [work, hosted] = executorImport([team, scope], "https://TEAM.example:8443/")
+  assert.equal(work!.body, "https://team.example:8443/mcp?connection=inbox-1")
+  assert.equal(hosted!.body, "https://mcp.executor.sh/mcp?connection=inbox-1")
+  assert.equal(importStatus(work!, [hosted!]), "Available")
+  assert.equal(importStatus(work!, [work!]), "Saved")
+})
+
+test("review isolates malformed rows by number and never exposes their contents", () => {
+  const report = reviewImport([app, { kind: "skill", name: "Bad name", body: "private" }, { ...scope, token: "secret" }, scope])
+  assert.deepEqual(report.skipped, [2, 3])
+  assert.deepEqual(report.rows, executorImport([app, scope]))
+  assert.doesNotMatch(JSON.stringify(report), /private|secret/)
+  assert.throws(() => reviewImport(Array(201).fill(app)))
+  assert.throws(() => reviewImport([app, null, app]))
 })

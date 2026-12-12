@@ -15,6 +15,7 @@ export function inspectSidecars(source, visit) {
     for (const entry of readdirSync(join(source, rel), { withFileTypes: true })) {
       const file = rel ? `${rel}/${entry.name}` : entry.name
       const stat = lstatSync(join(source, file))
+      if (stat.isDirectory() && entry.name === "__pycache__") continue
       if (stat.isFile()) budget.file(stat.size)
       visit(file, stat)
       if (stat.isDirectory()) walk(file)

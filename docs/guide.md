@@ -82,7 +82,11 @@ Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTT
 
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `LOADOUT_POOL_KEY_FILE` set, run `loadout pool login claude` or `loadout pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
-In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share.
+In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
+
+### Check an MCP server
+
+If you build an MCP server, open **Developer tools** in Connections and choose a saved `tools/list` response as JSON. [is-mcp-ok](https://ismcpok.dev/docs) lists what each MCP client drops, cuts or rewrites, worst first, with the fix. With more than one connection, pick the one the file belongs to, since some clients count the server name in a tool’s name. Loadout reads only that file and never contacts the server, so the check can’t show whether sign-in or a live call works.
 
 A connector to Loadout can list app names. Each app still needs its own connection and permissions. Keep credentials, private keys and API tokens out of URLs, skills, prompts and instructions.
 

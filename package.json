@@ -57,6 +57,7 @@
     "fleethosts": "0.4.0",
     "h3": "2.0.8",
     "h3-mcp": "0.2.0",
+    "is-mcp-ok": "0.3.0",
     "nanotar": "^0.3.0",
     "nuxt": "npm:nuxt-nightly@5.0.0-2611241632-f471666",
     "reka-ui": "2.11.0",

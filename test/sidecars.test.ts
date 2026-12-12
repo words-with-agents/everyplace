@@ -210,3 +210,15 @@ test("refresh handles file/directory changes and applies a mode-only update", t 
   assert.deepEqual(sync("scripts/fill.sh").conflicts, [])
   assert.equal(readFileSync(installed, "utf8"), "new file")
 })
+
+test("Python cache files do not change which attachments a paired computer needs", t => {
+  const { home, from, store, dir } = setup(t)
+  const cache = join(from, "pdf", "scripts", "__pycache__")
+  mkdirSync(cache)
+  writeFileSync(join(cache, "fill.cpython-314.pyc"), PNG)
+  importSidecars({ from, dir, home, store })
+  const items = [{ ...skill(), source: required() }]
+  assert.deepEqual(apply({ items, store, home, sidecars: dir }).conflicts, [])
+  assert.ok(!existsSync(join(dir, "pdf", "scripts", "__pycache__")))
+  assert.ok(existsSync(join(cache, "fill.cpython-314.pyc")))
+})
