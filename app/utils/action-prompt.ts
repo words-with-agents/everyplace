@@ -12,7 +12,7 @@ const tasks = {
   refresh: ["skills", "item", "Compare the published skill with its origin using loadout.preview or a local index. Show the diff before publishing with loadout.save."],
   script: ["scripts", "save", "Prepare a script as a plain file. Do not run it."],
   instruction: ["instructions", "save", "Help me write instructions for all the computers in this workspace."],
-  connection: ["connections", "save", "Configure an MCP connection. Look up the app in loadout.catalog. Use its direct endpoint or ask me to set up a scoped Executor MCP URL. Keep credentials out of the URL."],
+  connection: ["connections", "save", "Configure an MCP connection. Use the custom HTTPS server address I provide. If I only give you an app name, check loadout.catalog for a direct endpoint or help me set up a scoped Executor MCP URL. Keep credentials out of the URL."],
   config: ["connections", "config", "Prepare the MCP configuration for my agent. Ask which client I use and show the proposed change before writing any file. Keep private URLs out of chat."],
   edit: ["home", "save", "Ask what to change in the published item. Do not assume you can see an unsaved draft."],
   remove: ["home", "remove", "Review the selected entry and remove it from this workspace and its paired computers."],

@@ -19,12 +19,18 @@ const host = (url: string) => {
 }
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
 const query = ref("")
-const filtered = computed(() => connections.value.filter(c => [c.name, host(c.body)].join(" ").toLowerCase().includes(query.value.toLowerCase().trim())))
+const term = computed(() => query.value.trim())
+const filtered = computed(() => connections.value.filter(c => [c.name, host(c.body)].join(" ").toLowerCase().includes(term.value.toLowerCase())))
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
-const { data: catalog, error, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", { server: false, deep: false })
-const search = ref("")
+const { data: catalog, error, status, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", {
+  server: false, deep: false, immediate: connections.value.length > 0,
+})
 const category = ref("All categories")
+watch(term, value => {
+  if (!value) category.value = "All categories"
+  else if (status.value === "idle") refresh()
+})
 const categories = computed(() => {
   const values = new Set(catalog.value?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
@@ -37,11 +43,11 @@ const available = computed(() => {
     return !names.has(app.name) && (!url || !hosts.has(host(url)))
   })
 })
-const matches = computed(() => searchCatalog(available.value, search.value, category.value))
+const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
 const page = ref(1)
 const pages = computed(() => Math.ceil(matches.value.length / pageSize))
-watch([search, category], () => { page.value = 1 })
+watch([term, category], () => { page.value = 1 })
 watch(pages, count => { page.value = Math.max(1, Math.min(page.value, count)) })
 const suggestions = computed(() => matches.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const browse = useTemplateRef("browse")
@@ -123,6 +129,10 @@ function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; 
   selectedApp.value = app
   form.name = item?.name ?? app?.name ?? ""
   form.url = item?.body ?? (app && directServers.get(app.id)) ?? ""
+  if (!item && !app) {
+    if (/^https?:\/\//i.test(term.value)) form.url = term.value
+    else form.name = term.value
+  }
   form.removing = removing
   form.open = true
 }
@@ -132,7 +142,10 @@ onMounted(() => {
 })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, name: form.name.trim(), url: form.url.trim() })) form.open = false
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, name: form.name.trim(), url: form.url.trim() })) {
+    form.open = false
+    query.value = ""
+  }
 }
 const actions = (item: Item) => [
   [
@@ -147,13 +160,21 @@ const actions = (item: Item) => [
   <div class="flex flex-col gap-8">
     <PageHeader title="Connections">
       <CopyPrompt action="connection" :workspace="workspace" />
-      <UiButton icon="i-lucide-plus" label="Add connection" @click="edit()" />
+      <UiButton v-if="connections.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </PageHeader>
 
-    <section v-if="connections.length" class="flex flex-col gap-3">
-      <UiInput v-if="connections.length > 3 || query" v-model="query" aria-label="Search connections" placeholder="Search connections" icon="i-lucide-search" />
-      <p v-if="!filtered.length" class="text-sm text-muted">No connections match your search.</p>
-      <ul v-else>
+    <UiInput v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search connections and apps" icon="i-lucide-search" />
+
+    <div v-if="!connections.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
+      <UiIcon name="i-lucide-plug" class="mb-1 text-2xl text-dimmed" />
+      <h2 class="font-medium">No connections yet</h2>
+      <p class="max-w-sm text-sm text-muted">Search for an app or add your own MCP server. Your saved connections will appear here.</p>
+      <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+    </div>
+
+    <section v-if="filtered.length" class="flex flex-col gap-3">
+      <h2 v-if="term" class="text-sm font-semibold">Saved connections</h2>
+      <ul>
         <li v-for="item in filtered" :key="item.id" class="flex items-center gap-4 py-3">
           <span class="grid size-7 shrink-0 place-items-center text-sm">
             <span v-if="connectedLogo(item)" class="brand" :style="connectedLogo(item)" aria-hidden="true" />
@@ -173,7 +194,7 @@ const actions = (item: Item) => [
           </UiDropdownMenu>
         </li>
       </ul>
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <div v-if="!term" class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-[13px] text-dimmed">
           {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
           Copy the configuration into your agent to use it.
@@ -185,17 +206,14 @@ const actions = (item: Item) => [
       </div>
     </section>
 
-    <section class="flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-2">
-        <h2 ref="browse" tabindex="-1" class="scroll-mt-20 text-sm font-semibold">Browse apps</h2>
+    <section v-if="term" class="flex flex-col gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 ref="browse" tabindex="-1" class="scroll-mt-20 text-sm font-semibold">Apps</h2>
         <span v-if="catalog" role="status" class="text-xs text-muted tabular-nums">
           <span v-if="pages > 1">{{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, matches.length) }} of </span>
-          {{ matches.length.toLocaleString("en-US") }} {{ matches.length === 1 ? "app" : "apps" }}
+          {{ matches.length.toLocaleString("en-US") }}
         </span>
-      </div>
-      <div class="flex flex-col gap-2 sm:flex-row">
-        <UiInput v-model="search" class="flex-1" type="search" aria-label="Search apps" placeholder="Search apps" icon="i-lucide-search" />
-        <select v-model="category" aria-label="Filter apps" data-slot="select-trigger" class="cursor-pointer sm:w-64 pointer-coarse:min-h-11 pointer-coarse:text-base">
+        <select v-if="catalog" v-model="category" aria-label="Filter apps" data-slot="select-trigger" class="ml-auto cursor-pointer sm:w-64 pointer-coarse:min-h-11 pointer-coarse:text-base">
           <option v-for="name in categories" :key="name">{{ name }}</option>
         </select>
       </div>
@@ -205,8 +223,8 @@ const actions = (item: Item) => [
       </div>
       <p v-else-if="!catalog" class="text-sm text-muted">Loading apps…</p>
       <div v-else-if="!matches.length" class="flex flex-wrap items-center gap-2 text-sm text-muted">
-        No available apps match these filters.
-        <UiButton label="Clear filters" variant="link" @click="search = ''; category = 'All categories'" />
+        <p role="status">No matching apps.</p>
+        <UiButton v-if="category !== 'All categories'" label="Clear filter" variant="link" @click="category = 'All categories'" />
       </div>
       <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-x-9">
         <button
@@ -234,11 +252,12 @@ const actions = (item: Item) => [
         </select>
         <UiButton variant="ghost" icon="i-lucide-chevron-right" aria-label="Next page" :disabled="page === pages" @click="changePage(page + 1)" />
       </nav>
+      <UiButton class="self-start" variant="outline" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </section>
 
     <UiModal
       v-model:open="form.open"
-      :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add connection'"
+      :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom MCP'"
       :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Loadout syncs the server address.'"
     >
       <template v-if="!form.removing" #body>
