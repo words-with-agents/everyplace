@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { directServers, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import PageHeader from "./PageHeader.vue"
@@ -148,8 +149,14 @@ async function submit() {
     query.value = ""
   }
 }
+function addToClaude(item: Item) {
+  const address = item.body.trim()
+  if (window.confirm(`Share this server address with Claude to set up a connector?\n\n${address}`))
+    window.open(claudeConnector(item.name, address), "_blank", "noopener,noreferrer")
+}
 const actions = (item: Item) => [
   [
+    { label: "Add to Claude", icon: "i-simple-icons-claude", onSelect: () => addToClaude(item) },
     { label: "Copy configuration", icon: "i-lucide-copy", onSelect: () => copyConfig([item]) },
     { label: "Edit", icon: "i-lucide-pencil", onSelect: () => edit({ item }) },
   ],

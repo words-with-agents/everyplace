@@ -38,7 +38,7 @@ async function run(kind: Pending, action: () => Promise<{ error?: { code?: strin
 }
 
 const withProvider = (provider: "github" | "google") =>
-  run(provider, () => $auth.signIn.social({ provider, callbackURL: "/", errorCallbackURL: "/?auth_error=1" }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
+  run(provider, () => $auth.signIn.social({ provider, callbackURL: url.pathname === "/oauth" ? "/oauth" + url.search : "/", errorCallbackURL: "/?auth_error=1" }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
 
 const withPasskey = () => run("passkey", () => $auth.signIn.passkey(), "That passkey didn't work. Try another one.")
 
@@ -63,6 +63,7 @@ const signUp = () =>
       <h1 class="mt-4 mb-8 text-center text-2xl font-semibold tracking-tight text-highlighted">
         {{ mode === "signin" ? "Sign in to Loadout" : "Create your account" }}
       </h1>
+      <p class="mb-5 text-center text-sm text-muted"><a href="/docs" class="underline">How to use Loadout in chats and on computers</a></p>
 
       <div v-if="mode === 'signin'" class="space-y-3">
         <UiButton

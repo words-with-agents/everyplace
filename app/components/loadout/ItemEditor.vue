@@ -5,11 +5,13 @@ import CopyPrompt from "./CopyPrompt.vue"
 import { useTimeAgo } from "@vueuse/core"
 import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
+const setup = ref<InstanceType<typeof ChatSetup>>()
 const toast = useToast()
 
 const draft = ref(props.item.body)
@@ -316,6 +318,11 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         label="Remove"
         @click="confirmDelete = true"
       />
+      <template v-if="!dirty && item.kind !== 'script'">
+        <UiButton size="sm" class="rounded-full" variant="outline" label="Use in Claude" @click="setup?.open('Claude')" />
+        <UiButton size="sm" class="rounded-full" variant="outline" label="Use in ChatGPT" @click="setup?.open('ChatGPT')" />
+        <ChatSetup ref="setup" :workspace="workspace" :item="item" @refresh="emit('refresh')" />
+      </template>
       <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
         <CopyPrompt :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
         <UiButton v-if="dirty" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />

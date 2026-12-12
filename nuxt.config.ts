@@ -42,7 +42,7 @@ export default defineNuxtConfig({
     console: true,
     comments: { overlay: { presence: false } },
     rateLimit: true,
-    sameOriginWrites: { exclude: ["/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale"] },
+    sameOriginWrites: { exclude: ["/mcp", "/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale"] },
     env: {
       server: {
         auth: {
@@ -74,6 +74,8 @@ export default defineNuxtConfig({
     },
   },
   routeRules: {
+    "/oauth": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } },
+    "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
     "/": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } },
   },

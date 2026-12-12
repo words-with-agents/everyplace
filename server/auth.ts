@@ -1,3 +1,4 @@
+import { mcpOAuth } from "vite-hub/auth/mcp"
 import { passkey } from "@better-auth/passkey"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
@@ -94,6 +95,7 @@ export default defineAuth(({ env, requestOrigin }) => {
       },
     },
     plugins: [
+      ...mcpOAuth({ resource: `${requestOrigin}/mcp`, loginPage: "/oauth" }),
       passkey({
         rpName: "Loadout",
         rpID: new URL(requestOrigin).hostname,

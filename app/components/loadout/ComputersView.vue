@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The computers paired with this workspace, each with what it last reported: revision, free disk and memory, jobs.
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import SyncButton from "./SyncButton.vue"
 import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import JobMap from "./JobMap.vue"
@@ -71,6 +72,7 @@ async function remove() {
 <template>
   <div class="flex flex-col gap-8" :class="workspace.machines.length ? 'max-w-3xl' : 'my-auto py-8'">
     <PageHeader title="Computers" :intro="workspace.machines.length ? undefined : intro">
+      <SyncButton v-if="workspace.machines.length" :workspace-id="workspace.id" @refresh="refresh" />
       <CopyPrompt action="pair" :workspace="workspace" />
       <UiButton icon="i-lucide-plus" label="Pair computer" @click="pair()" />
     </PageHeader>

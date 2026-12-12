@@ -1,3 +1,4 @@
+import { createAuthSqliteSchema } from "vite-hub/auth/schema"
 // Better Auth's tables (user, session, account, verification) and its passkey plugin's, in Drop's conventions:
 // snake_case columns, millisecond timestamps. The app's own tables sit beside these in the database's schema.
 import { sql } from "drizzle-orm"
@@ -97,5 +98,9 @@ export const passkey = sqliteTable(
   (table) => [index("passkey_userId_idx").on(table.userId), index("passkey_credentialID_idx").on(table.credentialID)],
 )
 
+const { jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion } = createAuthSqliteSchema({})
+
 /** Spread into the app's `defineDatabase({ schema })`; Better Auth finds its models there by these names. */
-export const authSchema = { user, session, account, verification, passkey }
+export const authSchema = { user, session, account, verification, passkey,
+  jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion,
+}
