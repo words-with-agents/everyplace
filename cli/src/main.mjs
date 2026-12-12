@@ -18,6 +18,7 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout status                                            show the workspace and where files go
   loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
 
+Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
@@ -124,6 +125,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       watch: { type: "boolean" },
       interval: { type: "string" },
       skill: { type: "string", multiple: true },
+      profile: { type: "string", multiple: true },
+      profiles: { type: "string", multiple: true },
       all: { type: "boolean" },
       out: { type: "string" },
       json: { type: "boolean" },
@@ -142,6 +145,13 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (env.LOADOUT_POOL_KEY_FILE) log("  loadout pool login <claude|codex>                         add an account on this computer")
     if (keyFile) log("  loadout teleproxy login <claude|codex>                   add an account on the primary server")
     return 0
+  }
+
+  if (values.profile || values.profiles) {
+    if (command !== "migrate") throw new Error("--profile and --profiles apply only to loadout migrate.")
+    if (values.profile?.length !== 1 || values.profiles?.length !== 1 || !values.profile[0].trim() || !values.profiles[0]) {
+      throw new Error("Specify --profile <name> and --profiles <file.json> together, once each.")
+    }
   }
 
   if (command === "teleproxy" || (command === "pool" && env.LOADOUT_POOL_KEY_FILE)) {
@@ -228,13 +238,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values["with-sidecars"] && !values.skill) throw new Error("Name each skill with --skill when including local files.")
     if (values.all && values.skill) throw new Error("Choose either --all or --skill.")
     const { describeInventory, inventory, writeBundle } = await import("./migrate.mjs")
-    const report = inventory({ home: where.home, store: where.store, env, withSidecars: values["with-sidecars"] })
+    const report = inventory({
+      home: where.home, store: where.store, env, withSidecars: values["with-sidecars"],
+      profile: values.profile?.[0], profiles: values.profiles?.[0],
+    })
     const selected = values.all ? report.skills.filter((skill) => !skill.problems.length).map((skill) => skill.name) : values.skill ?? []
     if (values.out && !values.skill && !values.all) throw new Error("Choose skills with --skill <name> or --all.")
     if (selected.length && !values.out) throw new Error("Choose where to write the bundle with --out <file>.")
     if (values.out) {
       const out = resolve(values.out)
-      log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. Open it in Loadout → Import from Executor in Personal or Work.`)
+      log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. Open it in Loadout → Import from Executor in ${report.profile ?? "Personal or Work"}.`)
       return 0
     }
     for (const line of values.json ? [JSON.stringify(report, null, 2)] : describeInventory(report)) log(line)
