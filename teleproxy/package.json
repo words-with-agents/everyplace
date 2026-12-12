@@ -19,7 +19,7 @@
   "peerDependencies": { "ai-protocols": "0.0.0" },
   "devDependencies": {
     "@types/node": "24.19.5",
-    "ai-protocols": "file:vendor/ai-protocols-0.0.0.tgz",
+    "ai-protocols": "https://pkg.pr.new/onmax/ai-protocols/ai-protocols@7f3cdb654cc8566bdf97577eb8b63a7d67055e1e",
     "oxlint": "1.97.0",
     "typescript": "6.0.3"
   }

@@ -4,24 +4,16 @@ A loopback proxy in TypeScript, for testing a replacement for the CLIProxyAPI se
 
 This pilot does not replace the Loadout sign-in flow, the OAuth panel or the account files. It reads its settings from its own environment and writes nothing to disk.
 
-## Install ai-protocols locally
+## Install
 
-Building from source requires Node.js 22.13 or newer for `pnpm@11.18.0`. The offline smoke runner does not use pnpm.
-
-ai-protocols has no npm release yet, so the pilot declares it as a peer dependency. Pack it from an ai-protocols checkout (PR #2, `b82aef2` or later) into `vendor/`, then install. Create the directory first.
+Use Node.js 24 and pnpm 11. From the `teleproxy` directory, run the following commands.
 
 ```sh
-mkdir -p /path/to/loadout/teleproxy/vendor
-cd /path/to/ai-protocols
-pnpm install --frozen-lockfile && pnpm build
-npm pack --ignore-scripts --pack-destination /path/to/loadout/teleproxy/vendor
-
-cd /path/to/loadout/teleproxy
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
 ```
 
-`vendor/` is ignored by Git. When the tarball changes, run `pnpm install` again so the lockfile picks up its new hash.
+The development dependency pins the [ai-protocols preview](https://github.com/onmax/ai-protocols/pull/2) by commit on pkg.pr.new. To update it, copy the new commit URL into `package.json`, run `pnpm install` and commit the updated lockfile. The offline archive packs the installed copy. Its runner only needs Node.js and npm.
 
 ## Run
 

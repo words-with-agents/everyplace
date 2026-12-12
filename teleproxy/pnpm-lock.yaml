@@ -12,8 +12,8 @@ importers:
         specifier: 24.19.5
         version: 24.19.5
       ai-protocols:
-        specifier: file:vendor/ai-protocols-0.0.0.tgz
-        version: file:vendor/ai-protocols-0.0.0.tgz
+        specifier: https://pkg.pr.new/onmax/ai-protocols/ai-protocols@7f3cdb654cc8566bdf97577eb8b63a7d67055e1e
+        version: https://pkg.pr.new/onmax/ai-protocols/ai-protocols@7f3cdb654cc8566bdf97577eb8b63a7d67055e1e
       oxlint:
         specifier: 1.97.0
         version: 1.97.0
@@ -148,8 +148,8 @@ packages:
   '@types/node@24.19.5':
     resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
 
-  ai-protocols@file:vendor/ai-protocols-0.0.0.tgz:
-    resolution: {integrity: sha512-IkRVpPgPdPvhZ3aSkeuu5imrv78brUamwo9QVf5HARP8RYLvyaO03msNNpi+U6e9JDopMhyKfJhE0CbdrvJp5g==, tarball: file:vendor/ai-protocols-0.0.0.tgz}
+  ai-protocols@https://pkg.pr.new/onmax/ai-protocols/ai-protocols@7f3cdb654cc8566bdf97577eb8b63a7d67055e1e:
+    resolution: {integrity: sha512-QnXthQaOvFyjd8sHUaX1OwpKQeKG40C7rtHfZNLF4HCOJNqLE0RCAK1wcbqtsDKsNvD/FucxWVVVmRmbo7g0ww==, tarball: https://pkg.pr.new/onmax/ai-protocols/ai-protocols@7f3cdb654cc8566bdf97577eb8b63a7d67055e1e}
     version: 0.0.0
 
   oxlint@1.97.0:
@@ -236,7 +236,7 @@ snapshots:
     dependencies:
       undici-types: 7.24.6
 
-  ai-protocols@file:vendor/ai-protocols-0.0.0.tgz: {}
+  ai-protocols@https://pkg.pr.new/onmax/ai-protocols/ai-protocols@7f3cdb654cc8566bdf97577eb8b63a7d67055e1e: {}
 
   oxlint@1.97.0:
     optionalDependencies:
