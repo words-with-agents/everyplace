@@ -222,3 +222,14 @@ test("Codex item_completed corrects an earlier generic call even after archiving
   ])
   assert.ok(!readFileSync(join(data, "usage", "usage.db")).includes("private-sentinel"))
 })
+
+test("rotation with the same long header and inode still imports replaced lines", async (t) => {
+  const { home, data, write } = setup(t)
+  const file = join(data, "usage", "inbox", "archive.jsonl")
+  const header = { v: 1, ignored: "x".repeat(1500) }
+  write(file, jsonl([header, proxyCalls[0]!]))
+  await collect({ home, data })
+  write(file, jsonl([header, { ...proxyCalls[0], id: "replacement" }, proxyCalls[1]!]))
+  await collect({ home, data })
+  assert.equal(row(summary(data), "mcp", "publish", "drop").calls, 3)
+})

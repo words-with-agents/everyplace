@@ -8,7 +8,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
-const cli = cliPrefix(useRequestURL().origin)
+const cli = cliPrefix(useRequestURL().origin, useRuntimeConfig().public.loadoutCliArchive || undefined)
 const { copy, copied, text: copiedText } = useClipboard({ legacy: true })
 const commands = [
   { title: "Review local history", command: `${cli} usage` },

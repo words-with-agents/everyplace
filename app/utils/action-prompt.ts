@@ -50,7 +50,7 @@ export function supportsTailscalePairing(origin: string) {
   return origin === "https://loadout.wordswithagents.com"
 }
 
-export const cliPrefix = (origin: string) => `npx --yes --package=${origin}/loadout.tgz loadout`
+export const cliPrefix = (origin: string, archive = "loadout.tgz") => `npx --yes --package=${origin}/${archive} loadout`
 
 export function pairingCommand(origin: string, tailscale?: boolean, peerId?: string) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)

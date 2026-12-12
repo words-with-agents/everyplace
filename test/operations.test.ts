@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { OperationContext } from "vite-hub/operations"
-import { actionPrompt, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, cliPrefix, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
 import operations from "../server/operations/loadout.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
@@ -58,6 +58,11 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
       assert.equal(link.searchParams.get("item"), item.id)
     }
   }
+})
+
+test("usage commands use the current installation and its versioned CLI", () => {
+  assert.equal(cliPrefix("https://preview.example", "loadout-cli/abc.tgz"), "npx --yes --package=https://preview.example/loadout-cli/abc.tgz loadout")
+  assert.equal(cliPrefix("https://preview.example"), "npx --yes --package=https://preview.example/loadout.tgz loadout")
 })
 
 test("pairing prompts use the current server and only use the hosted Tailscale shortcut", () => {

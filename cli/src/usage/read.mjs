@@ -20,10 +20,16 @@ export function* walk(root, match, depth = 8) {
   }
 }
 
-function headHash(fd, length) {
+function hashBlock(fd, length, start = 0) {
   const buf = Buffer.alloc(length)
-  const n = readSync(fd, buf, 0, length, 0)
+  const n = readSync(fd, buf, 0, length, start)
   return createHash("sha256").update(buf.subarray(0, n)).digest("hex")
+}
+
+// Rotation can keep the same inode and first line while replacing the rest of the file.
+function beforeOffset(fd, offset) {
+  const size = Math.min(HEAD, offset)
+  return hashBlock(fd, size, offset - size)
 }
 
 export function readNew(path, stat, cursor, onLine) {
@@ -34,7 +40,8 @@ export function readNew(path, stat, cursor, onLine) {
     const headLen = Math.min(HEAD, stat.size)
     let offset = cursor?.offset ?? 0
     let ctx = cursor?.ctx ?? {}
-    const same = cursor && cursor.ino === ino && stat.size >= offset && headHash(fd, cursor.headLen) === cursor.head
+    const same = cursor && cursor.ino === ino && stat.size >= offset
+      && hashBlock(fd, cursor.headLen) === cursor.head && beforeOffset(fd, offset) === cursor.tail
     if (!same) {
       offset = 0
       ctx = {}
@@ -53,7 +60,7 @@ export function readNew(path, stat, cursor, onLine) {
       let start = 0
       let end
       while ((end = data.indexOf(10, start)) !== -1) {
-        if (!skipping) onLine(data.toString("utf8", start, end), ctx)
+        if (!skipping && end - start <= MAX_LINE) onLine(data.toString("utf8", start, end), ctx)
         skipping = false
         start = end + 1
         done = start0 + start
@@ -65,7 +72,7 @@ export function readNew(path, stat, cursor, onLine) {
         carry = null
       } else carry = rest ? Buffer.from(data.subarray(start)) : null
     }
-    return { ino, size: stat.size, mtime: stat.mtimeMs, offset: done, headLen, head: headHash(fd, headLen), ctx }
+    return { ino, size: stat.size, mtime: stat.mtimeMs, offset: done, headLen, head: hashBlock(fd, headLen), tail: beforeOffset(fd, done), ctx }
   } finally {
     closeSync(fd)
   }

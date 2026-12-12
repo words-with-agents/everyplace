@@ -24,7 +24,7 @@ For each new server, copy its configuration from **Connections** into your agent
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
+For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions, app names and shared daily usage totals. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
 
 The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/loadout`. The plugin targets the hosted Loadout server. Web clients may require administrator approval or restrict plugin installation.
 
@@ -86,17 +86,31 @@ For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or lat
 
 ## Review agent usage
 
-Run `loadout usage` on the computer that runs your agents. This reads Claude Code project logs and Codex session rollouts locally, across **all projects** in the current OS account. It works offline without pairing. Use `loadout usage --json` for the daily totals and 50 most recent events, including timestamps and hashed session IDs. Ordinary pairing and sync leave these logs alone.
+Use the commands in **Usage** on the computer running your agents. With Node.js 22.20 or newer, run the downloadable CLI directly. The second command is optional and requires pairing.
+
+```sh
+npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout usage
+npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch --share-usage
+```
+
+The shorter commands below assume `loadout` is on your PATH. Once installed, `loadout usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Ordinary pairing and sync leave these logs alone.
+
+Use `loadout usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Events include timestamps and hashed session IDs.
 
 To share the last 30 UTC days with the paired workspace, run `loadout sync --share-usage`. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Check `loadout status` before sharing, especially after changing workspaces. Sharing covers the whole computer account, including activity before pairing.
 
 - The CLI selects names, times and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `$XDG_DATA_HOME/loadout/usage/usage.db` (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
-- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. Both views cover 30 UTC days. Local collection prunes older events and uploads clean up expired server rows in batches.
+- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows the last 30 UTC days. Uploads clean up expired server rows in batches.
 - Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
+
+### Query usage from an agent
+
+- For local history, configure a trusted MCP client with command `loadout` and arguments `["mcp"]` over stdio. The `get_local_usage` tool accepts `from`, `to` and `page`, using the same dates and pagination as the CLI. The client can see the returned details and may send them to its model provider. Only starting the server with `loadout mcp --share-usage` enables `share_usage`, which uploads changed summaries once per call to the existing pairing.
+- For shared totals, use `pnpm vitehub loadout usage <workspace-id>` or the ViteHub MCP read operation `loadout.usage`. On the Loadout OAuth connector, `get_usage` requires read or publish access in the workspace. All three take `id`, optional `machineId`, `day` and `page`. Each page holds one computer's daily snapshot. Pass `nextPage` as `page` until it is null. Hosted tools cannot read local events or enable sharing.
 
 ### Local proxy input
 
-The proxy on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Loadout data directory. Run the CLI there. This is a local input contract. The proxy writer is separate. Use private files, rotate them on the producer and never include request bodies or credentials.
+An adapter at the tool executor on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Loadout data directory. Run the CLI there. This is a local input contract. The writer is separate. An inference request or a proposed tool call does not confirm execution. Emit only completed calls observed by the executor. Use private files, rotate them on the producer and never include request bodies or credentials.
 
 ```json
 {"v":1,"id":"call-42","ts":"2026-12-12T10:00:00Z","kind":"mcp","server":"github","name":"search","session":"s1","durationMs":84,"error":false}
