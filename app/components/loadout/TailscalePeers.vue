@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
 import { useClipboard, useTimeAgo } from "@vueuse/core"
+import { supportsTailscalePairing } from "../../utils/action-prompt"
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machine: Machine }>()
 const emit = defineEmits<{ refresh: []; pair: [peer: TailscalePeer] }>()
 const toast = useToast()
 const { copy, copied } = useClipboard({ legacy: true })
-const command = `npx --yes --package=${useRequestURL().origin}/loadout.tgz loadout sync --tailscale --watch`
+const origin = useRequestURL().origin
+const canPairPeers = supportsTailscalePairing(origin)
+const command = `npx --yes --package=${origin}/loadout.tgz loadout sync --tailscale --watch`
 const discovery = computed(() => props.machine.tailscale)
 const checked = useTimeAgo(() => discovery.value?.checkedAt ?? 0)
 const now = useClock(15_000)
@@ -55,7 +58,7 @@ async function toggle() {
         <li v-for="peer in discovery.peers" :key="peer.id" class="flex min-h-9 items-center gap-2">
           <span class="truncate text-sm text-default">{{ peer.name }}</span>
           <span>{{ stale ? "Unknown" : peer.online ? "Online" : "Offline" }}</span>
-          <UiButton v-if="peer.online && !stale" class="ml-auto rounded-full" size="xs" variant="subtle" label="Pair" :aria-label="`Pair ${peer.name}`" @click="emit('pair', peer)" />
+          <UiButton v-if="canPairPeers && peer.online && !stale" class="ml-auto rounded-full" size="xs" variant="subtle" label="Pair" :aria-label="`Pair ${peer.name}`" @click="emit('pair', peer)" />
         </li>
       </ul>
     </template>

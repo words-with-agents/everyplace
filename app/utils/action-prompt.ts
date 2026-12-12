@@ -32,17 +32,42 @@ export interface PromptContext {
 
 const pages = { skill: "skills", script: "scripts", instruction: "instructions", connection: "connections" }
 
+export function resolvePromptItemId(
+  workspace: { id: string; items: readonly Pick<NonNullable<PromptContext["item"]>, "id" | "kind">[] } | null,
+  workspaceQuery: unknown,
+  itemQuery: unknown,
+  view: string,
+) {
+  if (itemQuery === undefined) return undefined
+  if (workspace && workspace.id === workspaceQuery && typeof itemQuery === "string") {
+    return workspace.items.find(item => item.id === itemQuery && pages[item.kind] === view)?.id ?? ""
+  }
+  return ""
+}
+
+export function supportsTailscalePairing(origin: string) {
+  return origin === "https://loadout.wordswithagents.com"
+}
+
+export function pairingCommand(origin: string, tailscale?: boolean, peerId?: string) {
+  const args = supportsTailscalePairing(origin) && (peerId || tailscale)
+    ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
+    : `--server ${origin}`
+  return `npx --yes --package=${origin}/loadout.tgz loadout pair ${args}`
+}
+
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
 export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string) {
   const [page, command, task] = tasks[action]
   const link = new URL("/", origin)
   link.searchParams.set("view", item?.id ? pages[item.kind] : page)
   if (workspace) link.searchParams.set("workspace", workspace.id)
+  if (workspace && item?.id) link.searchParams.set("item", item.id)
   const target = { id: workspace?.id, itemId: item?.id || undefined, machineId, appId }
   const lines = [
     task,
     `Loadout target ${JSON.stringify(target)}. Verify the workspace before proceeding.`,
-    `Find loadout.${command} with list_operations in ViteHub MCP for ${origin}. Use read_operation for reads and request my approval before any write.`,
+    `Find loadout.${command} with list_operations in ViteHub MCP for ${origin}. Use read_operation for reads. For all MCP writes, call run_destructive_operation with confirm: true after I approve the proposed change.`,
     `Or run pnpm vitehub loadout ${command} --help in the Loadout checkout and pass --url ${origin} when calling it.`,
     `Without Console access, open ${link.href} in my signed-in browser.`,
   ]
@@ -50,10 +75,9 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   if (command === "save") lines.push(`Use kind "${item?.kind ?? action}". Show the proposed changes before publishing to every paired computer.`)
   const cli = `npx --yes --package=${origin}/loadout.tgz loadout`
   if (action === "pair") {
-    const flags = peerId ? ` --tailscale --peer ${peerId}` : tailscale ? " --tailscale" : ""
     lines.push(
       "Only issue the code if you can pass it privately. Otherwise ask me to enter one from Pair computer.",
-      `Run ${cli} pair${flags}. Enter a fresh one-use code only at the terminal prompt. Never put it in chat, logs or command arguments.`,
+      `Run \`${pairingCommand(origin, tailscale, peerId)}\`. Enter a fresh one-use code only at the terminal prompt. Never put it in chat, logs or command arguments.`,
       `On the paired computer verify with ${cli} status and offer to start sync --watch.`,
     )
   }

@@ -40,7 +40,10 @@ export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" |
 // The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
 // view, since each workspace owns its own skills, connections, scripts, instructions and computers.
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { resolvePromptItemId } from "../utils/action-prompt"
+import { hasNewRelease, latestRelease } from "../utils/releases"
 import "./loadout/workspace.css"
+import Changelog from "./loadout/Changelog.vue"
 import CopyPrompt from "./loadout/CopyPrompt.vue"
 import UpdateReady from "./loadout/UpdateReady.vue"
 import HomeView from "./loadout/HomeView.vue"
@@ -54,11 +57,25 @@ import FeedbackView from "./loadout/FeedbackView.vue"
 const props = defineProps<{ user: { id: string; name: string; email: string; image?: string | null } }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
 
-const { buildId } = useRuntimeConfig().app
 const requestFetch = useRequestFetch()
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
+
+const seenVersion = useCookie("loadout-seen-version", { maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
+const unread = computed(() => hasNewRelease(seenVersion.value || "0.0.0", latestRelease.version))
+const changelogOpen = computed({
+  get: () => route.query.changelog === "1",
+  set: (open: boolean) => {
+    void router.replace({ path: route.path, query: { ...route.query, changelog: open ? "1" : undefined } })
+  },
+})
+function markRead() {
+  if (changelogOpen.value && unread.value) seenVersion.value = latestRelease.version
+}
+onMounted(markRead)
+watch(changelogOpen, markRead)
+const versionButton = ref<HTMLButtonElement>()
 
 const { data: list, refresh: refreshList } = await useAsyncData(`loadout-workspaces-${props.user.id}`, () =>
   requestFetch<{ workspaces: { id: string; name: string }[] }>("/api/workspaces"),
@@ -90,6 +107,8 @@ const view = computed<View>(() => {
   const value = String(route.query.view ?? "")
   return VIEWS.includes(value as View) ? (value as View) : "home"
 })
+const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
+const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item]))
 const main = ref<HTMLElement>()
 watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
 
@@ -108,11 +127,17 @@ function go(next: View) {
     ...route.query,
     workspace: route.query.workspace ? workspaceId.value : undefined,
     view: next === "home" ? undefined : next,
+    item: undefined,
   }
   const target = { path: route.path, query }
-  if (next === "add-skill") void router.push(target)
-  else void router.replace(target)
   sidebarOpen.value = false
+  return next === "add-skill" ? router.push(target) : router.replace(target)
+}
+
+async function followBreadcrumb(next: "home" | "skills") {
+  if (await go(next)) return
+  await nextTick()
+  main.value?.querySelector("h1")?.focus({ preventScroll: true })
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
@@ -193,9 +218,18 @@ const userItems = computed(() => [
       <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="loadout-mark size-5" />
         <span class="font-semibold tracking-tight">Loadout</span>
-        <span class="font-mono text-[11px] text-dimmed" :title="buildId">
-          <span class="sr-only">Build </span>{{ buildId.slice(0, 7) }}
-        </span>
+        <UiTooltip text="What's new">
+          <button
+            ref="versionButton"
+            type="button"
+            class="group rounded-md font-mono text-[11px] text-muted hover:text-highlighted"
+            :aria-label="`What's new in Loadout v${latestRelease.version}`"
+            aria-haspopup="dialog"
+            @click="changelogOpen = true"
+          >
+            <span class="rounded-md bg-elevated px-1.5 py-0.5 group-hover:bg-accented">v{{ latestRelease.version }}</span>
+          </button>
+        </UiTooltip>
         <UiButton
           class="-mr-3 ml-auto min-h-11 min-w-11 lg:hidden"
           icon="i-mingcute-close-line"
@@ -254,6 +288,18 @@ const userItems = computed(() => [
       </nav>
 
       <div class="shrink-0 px-3 pb-3">
+        <button
+          v-if="unread"
+          type="button"
+          class="loadout-nav mb-1"
+          aria-haspopup="dialog"
+          :title="latestRelease.title"
+          @click="versionButton?.focus(); changelogOpen = true"
+        >
+          <UiIcon name="i-mingcute-gift-line" />
+          <span>What's new</span>
+          <span class="ml-auto size-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+        </button>
         <UpdateReady />
         <UiDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }">
           <button
@@ -274,7 +320,10 @@ const userItems = computed(() => [
     </aside>
 
     <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
-      <div class="mx-auto w-full max-w-6xl px-5 pt-2 pb-10 lg:px-10 lg:py-12">
+      <div
+        class="mx-auto w-full max-w-6xl px-5 pt-2 pb-10 lg:px-10 lg:py-12"
+        :class="view === 'home' && 'flex min-h-full flex-col'"
+      >
         <div class="mb-2 flex items-center gap-1.5" :class="view === 'home' && 'lg:hidden'">
           <UiButton
             ref="openMenu"
@@ -287,10 +336,10 @@ const userItems = computed(() => [
             @click="sidebarOpen = true"
           />
           <nav v-if="view !== 'home' && current" class="flex min-w-0 items-center gap-1.5 text-[13px] text-dimmed" aria-label="Breadcrumb">
-            <button type="button" class="truncate hover:text-default" @click="go('home')">{{ current.name }}</button>
+            <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
             <template v-if="view === 'add-skill'">
               <UiIcon name="i-mingcute-right-line" />
-              <button type="button" class="hover:text-default" @click="go('skills')">Skills</button>
+              <button type="button" class="hover:text-default" @click="followBreadcrumb('skills')">Skills</button>
             </template>
           </nav>
         </div>
@@ -312,23 +361,26 @@ const userItems = computed(() => [
           <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
-            :key="`s-${workspace.id}`"
+            :key="`s-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
+            :item-id="itemId"
             :adding="view === 'add-skill'"
             @go="go"
             @refresh="refresh"
           />
           <ConnectionsView
             v-else-if="view === 'connections'"
-            :key="`c-${workspace.id}`"
+            :key="`c-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
+            :item-id="itemId"
             @refresh="refresh"
           />
           <ItemsView
             v-else-if="view === 'scripts' || view === 'instructions'"
-            :key="`${view}-${workspace.id}`"
+            :key="`${view}-${workspace.id}-${itemTargetKey}`"
             :kind="view === 'scripts' ? 'script' : 'instruction'"
             :workspace="workspace"
+            :item-id="itemId"
             @refresh="refresh"
           />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
@@ -338,6 +390,7 @@ const userItems = computed(() => [
       </div>
     </main>
 
+    <Changelog v-model:open="changelogOpen" />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>
         <form id="loadout-new-workspace" class="flex flex-col gap-2" @submit.prevent="createWorkspace">

@@ -35,7 +35,7 @@ To see other computers in Loadout, choose **Link Tailscale** on a paired compute
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
 
-ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console and the same verified email in Loadout. With a passkey-only account, use the browser link in the prompt or link a verified provider in Account. Confirm passkeys and provider consent yourself on your device.
+ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console and the same verified email in Loadout. With a passkey-only account, use the browser link in the prompt or link a provider with that verified email in Account, then sign out of Loadout and sign back in through that provider before retrying. Confirm passkeys and provider consent yourself on your device.
 
 From this checkout, sign in and inspect your workspaces.
 
@@ -46,7 +46,7 @@ pnpm vitehub loadout workspaces --url https://loadout.wordswithagents.com
 pnpm vitehub loadout show <workspace-id> --url https://loadout.wordswithagents.com
 ```
 
-With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `loadout.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. Use `run_operation` to create a workspace or send feedback. Publishing, removing an entry, issuing a pairing code, revoking a computer and changing Tailscale sharing require `run_destructive_operation` with confirmation. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
+With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `loadout.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. For every write, including workspace creation and feedback, ask the user to approve the change, then call `run_destructive_operation` with `confirm: true`. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
 
 To edit, read `loadout.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `loadout.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
 
@@ -88,4 +88,12 @@ LOADOUT_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
-The Cloudflare build includes the CLI tarball. Set `LOADOUT_BUILD_ID` to the short commit SHA for manual builds. The sidebar displays it and offers to reload when Nuxt detects a newer manifest. Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+The Cloudflare build includes the CLI tarball. Set `LOADOUT_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
+
+## Publish release notes
+
+Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the release date and the user-visible changes. Deploy it with the app. A new version shows **What's new** in the sidebar until the notes are opened in that browser. Selecting the version beside Loadout always reopens [the changelog](https://loadout.wordswithagents.com/?changelog=1) and shows the running build. A new commit alone does not trigger an unread notification.
+
+## Deploy
+
+Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
