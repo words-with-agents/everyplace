@@ -12,6 +12,14 @@ Review a skill before publishing it. The editor offers visual and Markdown views
 
 **Connections** lists the public Executor catalog. Search by app or category. Choose **Direct MCP** to add a known server in one click. For other apps, create a scoped connection in Executor and paste its MCP URL. Copy the configuration into your agent and sign in to the service there. Loadout syncs the server address. Your Executor account and credentials stay with Executor. Keep tokens and private keys out of the library, including the URLs. Scripts arrive as plain files. Instructions are saved alongside them for your project to reference.
 
+## Import from Executor
+
+Choose **Import from Executor** during setup or in **Connections**. Copy the prompt into an agent that already has Executor access. The [migration skill](skills/migrate-from-executor/SKILL.md) asks before checking the last 30 days of activity or reviewing skills and instructions. It writes a local `loadout-executor.json` file.
+
+Open that file in the import dialog. Check the permissions and text for each item before you select it. Loadout builds the addresses from its direct server list and hosted Executor connection IDs. You can keep a shared scope intact. Add self-hosted servers manually. The browser sends only selected items to the workspace. Reopen the file to pick up where you left off. Existing items stay untouched.
+
+For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
+
 ## Pair a computer
 
 Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the command on that computer and enter the one-time code at the prompt. Codes expire in ten minutes.

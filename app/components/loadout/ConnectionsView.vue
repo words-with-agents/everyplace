@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExecutorImport from "./ExecutorImport.vue"
 import { useClipboard } from "@vueuse/core"
 import { directServers, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
@@ -126,7 +127,8 @@ const actions = (item: Item) => [
         <h1 class="text-3xl font-semibold tracking-tight">Connections</h1>
         <p class="mt-1.5 text-sm text-muted">Apps your agent can use through MCP. Addresses sync to every computer in {{ workspace.name }}.</p>
       </div>
-      <div class="flex gap-2">
+      <div class="flex flex-wrap gap-2">
+        <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
         <UButton
           v-if="connections.length"
           class="rounded-full"

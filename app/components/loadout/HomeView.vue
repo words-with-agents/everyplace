@@ -2,10 +2,11 @@
 // Home answers two questions: is every computer current, and what's left to set up in this workspace.
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 import MachineStatus from "./MachineStatus.vue"
+import ExecutorImport from "./ExecutorImport.vue"
 import JobMap from "./JobMap.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ go: [view: View] }>()
+const emit = defineEmits<{ go: [view: View]; refresh: [] }>()
 
 const now = useClock(15_000)
 const machines = computed(() => props.workspace.machines)
@@ -77,7 +78,7 @@ const stats = computed(() => [
       </button>
     </div>
 
-    <section v-if="remaining" class="flex flex-col gap-3">
+    <section v-show="remaining" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between gap-4">
         <h2 class="text-sm font-semibold">Set up {{ workspace.name }}</h2>
         <span class="text-xs text-muted tabular-nums">{{ 3 - remaining }} of 3 done</span>
@@ -106,6 +107,10 @@ const stats = computed(() => [
           />
         </li>
       </ol>
+      <div v-show="!count('connection')" class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
+        <p class="text-sm text-muted">Already using Executor? Bring over your apps and skills.</p>
+        <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
+      </div>
     </section>
 
     <section v-if="machines.length" class="flex flex-col gap-3">

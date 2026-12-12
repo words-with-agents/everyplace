@@ -316,7 +316,7 @@ const userItems = computed(() => [
             <UButton class="rounded-full" color="neutral" label="New workspace" icon="i-lucide-plus" @click="newOpen = true" />
           </div>
           <template v-else>
-            <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
+            <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" @refresh="refresh" />
             <SkillsView
               v-else-if="view === 'skills' || view === 'add-skill'"
               :key="`s-${workspace.id}`"

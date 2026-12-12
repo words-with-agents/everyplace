@@ -1,0 +1,57 @@
+import * as v from "valibot"
+import { FILE_NAME, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
+import { directServers } from "./connection-catalog.ts"
+
+const slug = v.pipe(v.string(), v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/))
+const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64))
+const recent = v.optional(v.boolean(), false)
+const body = v.pipe(v.string(), v.maxLength(MAX_BODY), v.check(text => !!text.trim()))
+const entry = v.variant("kind", [
+  v.strictObject({ kind: v.literal("app"), name, recent, slug }),
+  v.strictObject({
+    kind: v.literal("scope"), name, recent,
+    id: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,64}$/)),
+    access: v.pipe(v.record(slug, v.picklist(["readOnly", "selected", "all"])), v.minEntries(1)),
+  }),
+  v.strictObject({ kind: v.literal("skill"), name: v.pipe(name, v.regex(SKILL_NAME)), body }),
+  v.strictObject({
+    kind: v.literal("instruction"), name: v.pipe(name, v.regex(FILE_NAME), v.check(s => !s.includes(".."))), body,
+  }),
+])
+
+function preview(item: v.InferOutput<typeof entry>) {
+  const { name } = item
+  if (item.kind === "skill" || item.kind === "instruction")
+    return { kind: item.kind, name, body: item.body, recent: false, detail: item.kind === "skill" ? "Skill" : "Instruction" }
+
+  const connection = { kind: "connection" as const, name, recent: item.recent }
+  if (item.kind === "app") {
+    const body = directServers.get(item.slug) ?? ""
+    return { ...connection, body, detail: body ? "Direct MCP · Sign in again" : "Create a scoped connection in Executor" }
+  }
+  const access = Object.entries(item.access).map(([app, permission]) => `${app} (${permission})`).join(", ")
+  return { ...connection, body: `https://mcp.executor.sh/mcp?connection=${item.id}`, detail: `Via Executor · ${access}` }
+}
+
+type LibraryItem = { kind: string; name: string; body: string }
+
+export function importStatus(row: LibraryItem, items: LibraryItem[]) {
+  if (!row.body) return "Needs setup"
+  if (items.some(item => item.kind === row.kind && item.body === row.body && (item.kind === "connection" || item.name === row.name)))
+    return "Saved"
+  if (items.some(item => item.kind === row.kind && item.name.toLowerCase() === row.name.toLowerCase())) return "Name in use"
+  return "Available"
+}
+
+export function executorImport(input: unknown) {
+  const rows = v.parse(v.pipe(v.array(entry), v.minLength(1), v.maxLength(200)), input).map(preview)
+  const names = new Set<string>()
+  const addresses = new Set<string>()
+  for (const row of rows) {
+    const key = row.kind + ":" + row.name.toLowerCase()
+    if (names.has(key) || (row.kind === "connection" && addresses.has(row.body))) throw new Error("Duplicate import entry")
+    names.add(key)
+    if (row.kind === "connection" && row.body) addresses.add(row.body)
+  }
+  return rows.sort((a, b) => Number(b.recent) - Number(a.recent))
+}
