@@ -12,6 +12,7 @@ export const loadoutWorkspaces = sqliteTable(
     name: text("name").notNull(),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
+    agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],

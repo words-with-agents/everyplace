@@ -21,6 +21,7 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired workspace. Plain sync never collects usage.
+Use --workspace <id> and --server <url> together to require a specific pairing for usage sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
@@ -44,9 +45,10 @@ export class ApiError extends Error {
   }
 }
 
-async function post(server, path, body, token) {
+async function post(server, path, body, token, redirect) {
   const res = await fetch(new URL(path, server), {
     method: "POST",
+    redirect,
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   })
@@ -115,7 +117,7 @@ async function uploadUsage(where, config) {
   await collect(where)
   if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   await shareUsage(where.data, config.machineId, sharedSummary(where.data), body =>
-    post(config.server, "/api/device/usage", body, config.token))
+    post(config.server, "/api/device/usage", body, config.token, "error"))
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
@@ -128,6 +130,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       machine: { type: "string" },
       name: { type: "string" },
       server: { type: "string" },
+      workspace: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
       json: { type: "boolean" },
@@ -252,11 +255,18 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "sync") {
+    const expectedWorkspace = values.workspace
+    const expectedServer = values.server
+    const bound = expectedWorkspace !== undefined || expectedServer !== undefined
+    if (bound && (!values["share-usage"] || !expectedWorkspace || !expectedServer))
+      throw new Error("Use both --workspace and --server with sync --share-usage.")
     const config = readConfig(where.config)
     if (!config) {
       log("Not paired. Run: loadout pair")
       return 1
     }
+    if (bound && (config.workspaceId !== expectedWorkspace || new URL(config.server).origin !== new URL(expectedServer).origin))
+      throw new Error("The saved pairing does not match this workspace and server. Check loadout status and copy the command from the paired workspace.")
     if (values.project) where.project = resolve(values.project)
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
@@ -272,7 +282,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
             await uploadUsage(where, config)
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error
-            log("Couldn't share usage. Run sync --share-usage again to retry.")
+            log("Couldn't share usage. Run the same command again to retry.")
             if (!values.watch) return 1
           }
         }

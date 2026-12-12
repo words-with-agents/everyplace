@@ -34,7 +34,7 @@ If your provider supports custom skills, select a single skill, paste the prompt
 Open either chat option on Home and expand **Connect for live access**. Set **Agent access** for this workspace. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Loadout connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and a matching verified email in both services.
 
 - **Off** is the default. The connector cannot see this workspace. Copying a prompt and syncing computers still work.
-- **Read only** lets agents read published skills, instructions, connection names and shared daily usage totals. Start here.
+- **Read only** lets agents read published skills, instructions and connection names. Start here. To also give your authorized connectors access to shared daily totals, opt in on the **Usage** page.
 - **Read and publish** also allows agents to create or replace skills. This is standing permission. A change can reach all paired computers. Turn it off when you finish.
 
 ### Claude on the web

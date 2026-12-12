@@ -11,6 +11,7 @@ import { claimPairing, createPairing, listWorkspaces, machineFromToken } from ".
 import { UsageBody } from "../server/utils/loadout-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
 import { testDb } from "./helpers.ts"
+import { usageShareCommand } from "../app/utils/action-prompt.ts"
 
 test("usage stays local until a paired sync explicitly shares it", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "loadout-cli-"))
@@ -55,8 +56,15 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.match(lines.at(-1)!, /search/)
   assert.doesNotMatch(lines.join(" "), /private-/)
   assert.equal(uploads, 0)
-  assert.equal(await run("sync", "--share-usage"), 1)
-  assert.equal(await run("sync", "--share-usage"), 0)
+  assert.equal(usageShareCommand("https://example.test", pairing.workspaceId, "versioned.tgz"),
+    `npx --yes --package=https://example.test/versioned.tgz loadout sync --watch --share-usage --workspace '${pairing.workspaceId}' --server 'https://example.test'`)
+  const shareTo = (workspaceId: string, origin: string) => ["sync", "--share-usage", "--workspace", workspaceId, "--server", origin]
+  await assert.rejects(run(...shareTo("ws_other", "https://example.test")), /does not match/)
+  await assert.rejects(run(...shareTo(pairing.workspaceId, "https://other.example.test")), /does not match/)
+  await assert.rejects(run("sync", "--share-usage", "--workspace", pairing.workspaceId), /both/)
+  assert.equal(uploads, 0)
+  assert.equal(await run(...shareTo(pairing.workspaceId, "https://example.test")), 1)
+  assert.equal(await run(...shareTo(pairing.workspaceId, "https://example.test")), 0)
   assert.equal(await run("sync", "--share-usage"), 0)
   assert.equal(uploads, 2)
   const { rows } = await workspaceUsage(db, "owner", ws!.id)
@@ -104,6 +112,8 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   ])
   assert.equal(replies.length, 8)
   assert.equal(replies[0].result.protocolVersion, "2025-11-25")
+  const [legacy] = await send([{ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }])
+  assert.equal(legacy.result.protocolVersion, "2025-06-18")
   assert.deepEqual(replies[1].result.tools.map((tool: any) => tool.name), ["get_local_usage"])
   const first = JSON.parse(replies[2].result.content[0].text)
   const second = JSON.parse(replies[3].result.content[0].text)

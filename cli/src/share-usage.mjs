@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { label } from "./usage/parse.mjs"
 
 const MAX_ROWS = 256
 const KINDS = ["tool", "skill", "mcp"]
@@ -8,7 +9,7 @@ const rowKey = (row) => `${row.kind}\0${row.server}\0${row.name}`
 
 // Only the fields the server accepts leave this computer.
 function pick({ kind, name, server, calls, errors, timed, durationMs }) {
-  return { kind, name, server, calls, errors, timed, durationMs }
+  return { kind, name: label(name), server: kind === "mcp" ? label(server) : "", calls, errors, timed, durationMs }
 }
 
 function add(into, row) {
@@ -71,7 +72,8 @@ export async function shareUsage(data, machineId, summary, send) {
       continue
     }
     try {
-      await send({ day, updatedAt, rows })
+      const response = await send({ day, updatedAt, rows })
+      if (response?.stored !== true) throw new Error("The server did not store this usage snapshot.")
       sent[day] = hash
     } catch (error) {
       if (error.status === 401) throw error

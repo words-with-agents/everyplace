@@ -7,8 +7,8 @@ import { loadoutMachines, loadoutUsage } from "../server/databases/default/loado
 import { claimPairing, createPairing, listWorkspaces, machineFromToken, removeMachine, type Db } from "../server/utils/loadout.ts"
 import { UsageBody } from "../server/utils/loadout-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
-import { setAgentAccess } from "../server/utils/agent-library.ts"
-import { saveUsage, usagePage, workspaceUsage } from "../server/utils/usage.ts"
+import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
+import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage } from "../server/utils/usage.ts"
 import { testDb } from "./helpers.ts"
 
 const now = Date.parse("2026-12-12T12:00:00Z")
@@ -136,6 +136,10 @@ test("Console and OAuth page through shared summaries under their own permission
   assert.equal(first.nextPage, 2)
   assert.deepEqual(first.snapshot, { day: "2026-12-11", machineId: machine.id, rows: [tool] })
   await setAgentAccess(db, "owner", id, "read")
+  assert.deepEqual(await agentLibrary(db, "owner").workspaces(), [{ id, name: ws!.name, access: "read" }])
+  await assert.rejects(usagePage(db, "owner", { id }, "oauth", now), { status: 404 })
+  await assert.rejects(setAgentUsageAccess(db, "other", id, true), { status: 404 })
+  assert.deepEqual(await setAgentUsageAccess(db, "owner", id, true), { enabled: true })
   assert.deepEqual(await usagePage(db, "owner", { id }, "oauth", now), first)
   const last = await usagePage(db, "owner", { id, page: 2 }, "oauth", now)
   assert.deepEqual(last, { snapshot: { day: "2026-12-12", machineId: machine.id, rows: [mcp] }, nextPage: null })
@@ -145,4 +149,8 @@ test("Console and OAuth page through shared summaries under their own permission
     await assert.rejects(usagePage(db, "other", { id }, surface, now), { status: 404 })
   await setAgentAccess(db, "owner", id, "off")
   await assert.rejects(usagePage(db, "owner", { id }, "oauth", now), { status: 404 })
+  await setAgentAccess(db, "owner", id, "publish")
+  await setAgentUsageAccess(db, "owner", id, false)
+  await assert.rejects(usagePage(db, "owner", { id }, "oauth", now), { status: 404 })
+  assert.deepEqual(await usagePage(db, "owner", { id }, "console", now), first)
 })

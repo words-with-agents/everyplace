@@ -1,7 +1,7 @@
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { initLogger, log } from "evlog"
-import { claudeLine, codexLine, digest, proxyLine } from "./parse.mjs"
+import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { readNew, walk } from "./read.mjs"
 import { DAY, hasher, open, recentQuery, summaryQuery, writer } from "./store.mjs"
 
@@ -35,7 +35,11 @@ export async function collect({ home, data, now = Date.now() }) {
     log.info({ usage: batch })
     // evlog catches drain errors. Write outside the drain so a failure rolls the cursor back too.
     if (sanitized?.length !== batch.length) throw new Error("Usage batch was not delivered.")
-    for (const record of sanitized) write(record)
+    for (const record of sanitized) write({
+      ...record,
+      name: record.name == null ? record.name : label(record.name),
+      server: record.server ? label(record.server) : record.server,
+    })
     stats.records += sanitized.length
     batch = []
   }

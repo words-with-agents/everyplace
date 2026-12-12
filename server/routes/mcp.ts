@@ -72,7 +72,7 @@ export default defineHandler(async event => {
         handler: async ({ id }) => result(await library.list(id, "connections")),
       }),
       defineTool({
-        name: "get_usage", description: "Read shared daily totals for an enabled workspace. Filter by machineId or UTC day (YYYY-MM-DD). Pass nextPage as page for more.",
+        name: "get_usage", description: "Read shared daily totals for a workspace that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass nextPage as page for more.",
         annotations: read, inputSchema: toStandardJsonSchema(UsageQuery),
         async handler(args) {
           const query = v.safeParse(UsageQuery, args)

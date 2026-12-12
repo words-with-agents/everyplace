@@ -22,6 +22,7 @@ export interface WorkspaceDetail {
   name: string
   revision: number
   agentAccess: "off" | "read" | "publish"
+  agentUsageAccess: boolean
   items: Item[]
   primaryMachineId: string | null
   machines: Machine[]
@@ -406,7 +407,7 @@ const userItems = computed(() => [
           />
           <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
-          <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" />
+          <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
         </template>

@@ -3,17 +3,39 @@ import { errorRate, formatDuration, formatPercent, machineIds, shortDay, summari
 import type { Ranked, UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import { useClipboard } from "@vueuse/core"
-import { cliPrefix } from "../../utils/action-prompt"
+import { cliPrefix, usageShareCommand } from "../../utils/action-prompt"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
-const cli = cliPrefix(useRequestURL().origin, useRuntimeConfig().public.loadoutCliArchive || undefined)
+const emit = defineEmits<{ refresh: [] }>()
+const origin = useRequestURL().origin
+const archive = useRuntimeConfig().public.loadoutCliArchive || undefined
+const cli = cliPrefix(origin, archive)
 const { copy, copied, text: copiedText } = useClipboard({ legacy: true })
 const commands = [
   { title: "Review local history", command: `${cli} usage` },
-  { title: "Share daily totals", command: `${cli} sync --watch --share-usage` },
+  { title: "Share daily totals", command: usageShareCommand(origin, props.workspace.id, archive) },
 ]
+const toast = useToast()
+const savingAccess = ref(false)
+const allowed = ref(props.workspace.agentUsageAccess)
+watch(() => props.workspace.agentUsageAccess, enabled => { allowed.value = enabled })
+
+async function changeAccess() {
+  savingAccess.value = true
+  try {
+    const { enabled } = await $fetch<{ enabled: boolean }>(`/api/workspaces/${props.workspace.id}/usage-access`, {
+      method: "POST", body: { enabled: !allowed.value },
+    })
+    allowed.value = enabled
+    emit("refresh")
+  } catch {
+    toast.add({ title: "Couldn't change connector usage access. Try again.", color: "error" })
+  } finally {
+    savingAccess.value = false
+  }
+}
 const intro = { icon: "i-mingcute-chart-line-line", text: "See which skills and MCP tools your agents use, and how long they take. Only daily totals leave your computer." }
 const now = useClock(60_000)
 const rows = ref<UsageRow[]>()
@@ -72,6 +94,15 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
       <UiButton icon="i-lucide-refresh-cw" label="Refresh" variant="outline" :loading="loading" @click="load" />
     </PageHeader>
 
+    <section class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-default p-3 text-sm">
+      <div class="space-y-1">
+        <h2 class="font-medium">Connector access to usage</h2>
+        <p class="text-muted">Allow all your authorized Loadout connectors to read shared totals, including tool and server names. This does not start uploading from your computers.</p>
+        <p v-if="workspace.agentAccess === 'off'" class="text-muted">Library access is off. Enable it on Home before connectors can read usage.</p>
+      </div>
+      <UiButton variant="outline" :label="allowed ? 'Revoke usage access' : 'Allow usage access'" :loading="savingAccess" :disabled="savingAccess || (!allowed && workspace.agentAccess === 'off')" @click="changeAccess" />
+    </section>
+
     <div v-if="failed" role="alert" class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
       <span class="text-error">Couldn't load usage. {{ rows ? "Showing the last loaded data." : "Check your connection and try again." }}</span>
       <UiButton size="sm" variant="outline" label="Try again" :loading="loading" @click="load" />
@@ -90,7 +121,7 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
           <UiButton size="sm" variant="ghost" :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy command to ${step.title.toLowerCase()}`" @click="copy(step.command)" />
         </div>
       </div>
-      <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to the paired workspace, including activity before pairing. Authorized agents with read access can see those totals.</p>
+      <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to this workspace, including activity before pairing. Loadout connectors need separate usage access to see those totals.</p>
     </section>
 
     <template v-else-if="rows">

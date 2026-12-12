@@ -19,13 +19,14 @@ const share = {
 }
 
 const error = (code, message) => ({ error: { code, message } })
+const versions = ["2025-11-25", "2025-06-18"]
 
 // A local client can neither select a filesystem path nor choose the upload destination.
 export async function serveUsage(input, output, where, upload) {
   const tools = upload ? [getUsage, share] : [getUsage]
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
-      protocolVersion: "2025-11-25", capabilities: { tools: {} },
+      protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0], capabilities: { tools: {} },
       serverInfo: { name: "loadout-usage", version: "1.0.0" },
     } }
     if (method === "ping") return { result: {} }

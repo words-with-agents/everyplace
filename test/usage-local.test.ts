@@ -92,10 +92,16 @@ test("never stores text, arguments, outputs, paths, raw session ids or token-lik
   const { home, data, write } = setup(t)
   write(join(home, ".claude", "projects", "-home-victim-private-project", "a.jsonl"), jsonl(claudeSession))
   write(join(home, ".codex", "sessions", "rollout-x-0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl"), jsonl(codexSession))
-  write(join(data, "usage", "inbox", "p.jsonl"), jsonl([...proxyCalls, { v: 1, id: "p-9", ts: at(0), kind: "tool", name: "sk-ant-api03-PLANTEDsecret1234567890", session: "raw-claude-session-1111" }]))
+  write(join(data, "usage", "inbox", "p.jsonl"), jsonl([
+    ...proxyCalls,
+    { v: 1, id: "p-9", ts: at(0), kind: "tool", name: "sk-ant-api03-PLANTEDsecret1234567890", session: "raw-claude-session-1111" },
+    { v: 1, id: "p-10", ts: at(0), kind: "mcp", name: "search", server: "AKIAABCDEFGHIJKLMNOP" },
+  ]))
   await collect({ home, data, now: NOW })
   const stored = readFileSync(join(data, "usage", "usage.db")).toString("latin1") + JSON.stringify(summary(data, { now: NOW })) + JSON.stringify(recent(data, 1000))
   for (const secret of [...SECRETS, home, "PLANTED", "toolu_", "call_shell", "victim"]) assert.ok(!stored.includes(secret), `stored ${secret}`)
+  assert.doesNotMatch(stored, /AKIA/)
+  assert.equal(row(summary(data, { now: NOW }), "mcp", "search", "other").calls, 1)
   for (const bad of ["sk-ant-x", "ghp_x", "a/b", "../x", "", "x".repeat(65), "abc123def456ghi789jkl0", "has space"]) assert.equal(label(bad), "other")
   for (const good of ["Bash", "create_issue", "plugin:skill", "pdf-tools", "list_issues"]) assert.equal(label(good), good)
 })

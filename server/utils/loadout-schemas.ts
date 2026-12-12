@@ -60,6 +60,7 @@ export const SyncBody = v.object({
 
 const PrimaryId = v.nullable(Id("mc_"))
 export const AccessBody = v.object({ access: v.picklist(["off", "read", "publish"]) })
+export const UsageAccessBody = v.strictObject({ enabled: v.boolean() })
 export const PrimaryBody = v.object({ machineId: PrimaryId, previous: PrimaryId })
 export const DiscoveryBody = v.object({ enabled: v.boolean() })
 const Peer = v.strictObject({

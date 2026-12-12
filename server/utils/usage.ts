@@ -1,7 +1,7 @@
 import { and, asc, eq, gte, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
-import { loadoutMachines, loadoutUsage } from "../databases/default/loadout.ts"
+import { loadoutMachines, loadoutUsage, loadoutWorkspaces } from "../databases/default/loadout.ts"
 import type { UsageBody, UsageQuery } from "./loadout-schemas.ts"
 import { ownWorkspace, type Db } from "./loadout.ts"
 
@@ -55,10 +55,18 @@ export async function workspaceUsage(db: Db, userId: string, workspaceId: string
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
 }
 
+export async function setAgentUsageAccess(db: Db, userId: string, id: string, enabled: boolean) {
+  const [updated] = await db.update(loadoutWorkspaces).set({ agentUsageAccess: enabled })
+    .where(and(eq(loadoutWorkspaces.id, id), eq(loadoutWorkspaces.userId, userId)))
+    .returning({ enabled: loadoutWorkspaces.agentUsageAccess })
+  if (!updated) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  return updated
+}
+
 // Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.
 export async function usagePage(db: Db, userId: string, query: Query, surface: "console" | "oauth", now = Date.now()) {
   const workspace = await ownWorkspace(db, userId, query.id)
-  if (surface === "oauth" && workspace.agentAccess === "off")
+  if (surface === "oauth" && (workspace.agentAccess === "off" || !workspace.agentUsageAccess))
     throw new HTTPError({ status: 404, message: "No workspace with that id." })
   const page = query.page ?? 1
   const [snapshot, next] = await snapshots(db, query, now).limit(2).offset(page - 1)
