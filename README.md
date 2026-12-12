@@ -35,7 +35,7 @@ To see other computers in Loadout, choose **Link Tailscale** on a paired compute
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
 
-ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console and the same verified email in Loadout. With a passkey-only account, use the browser link in the prompt or link a verified provider in Account. Confirm passkeys and provider consent yourself on your device.
+ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console and the same verified email in Loadout. With a passkey-only account, use the browser link in the prompt or link a provider with that verified email in Account, then sign out of Loadout and sign back in through that provider before retrying. Confirm passkeys and provider consent yourself on your device.
 
 From this checkout, sign in and inspect your workspaces.
 
@@ -46,7 +46,7 @@ pnpm vitehub loadout workspaces --url https://loadout.wordswithagents.com
 pnpm vitehub loadout show <workspace-id> --url https://loadout.wordswithagents.com
 ```
 
-With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `loadout.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. Use `run_operation` to create a workspace or send feedback. Publishing, removing an entry, issuing a pairing code, revoking a computer and changing Tailscale sharing require `run_destructive_operation` with confirmation. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
+With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `loadout.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. For every write, including workspace creation and feedback, ask the user to approve the change, then call `run_destructive_operation` with `confirm: true`. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
 
 To edit, read `loadout.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `loadout.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
 

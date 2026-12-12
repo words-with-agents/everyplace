@@ -39,6 +39,7 @@ export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" |
 // The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
 // view, since each workspace owns its own skills, connections, scripts, instructions and computers.
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { resolvePromptItemId } from "../utils/action-prompt"
 import "./loadout/workspace.css"
 import CopyPrompt from "./loadout/CopyPrompt.vue"
 import UpdateReady from "./loadout/UpdateReady.vue"
@@ -89,6 +90,7 @@ const view = computed<View>(() => {
   const value = String(route.query.view ?? "")
   return VIEWS.includes(value as View) ? (value as View) : "home"
 })
+const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const main = ref<HTMLElement>()
 watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
 
@@ -107,11 +109,17 @@ function go(next: View) {
     ...route.query,
     workspace: route.query.workspace ? workspaceId.value : undefined,
     view: next === "home" ? undefined : next,
+    item: undefined,
   }
   const target = { path: route.path, query }
-  if (next === "add-skill") void router.push(target)
-  else void router.replace(target)
   sidebarOpen.value = false
+  return next === "add-skill" ? router.push(target) : router.replace(target)
+}
+
+async function followBreadcrumb(next: "home" | "skills") {
+  if (await go(next)) return
+  await nextTick()
+  main.value?.querySelector("h1")?.focus({ preventScroll: true })
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
@@ -286,10 +294,10 @@ const userItems = computed(() => [
             @click="sidebarOpen = true"
           />
           <nav v-if="view !== 'home' && current" class="flex min-w-0 items-center gap-1.5 text-[13px] text-dimmed" aria-label="Breadcrumb">
-            <button type="button" class="truncate hover:text-default" @click="go('home')">{{ current.name }}</button>
+            <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
             <template v-if="view === 'add-skill'">
               <UiIcon name="i-mingcute-right-line" />
-              <button type="button" class="hover:text-default" @click="go('skills')">Skills</button>
+              <button type="button" class="hover:text-default" @click="followBreadcrumb('skills')">Skills</button>
             </template>
           </nav>
         </div>
@@ -311,23 +319,26 @@ const userItems = computed(() => [
           <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
-            :key="`s-${workspace.id}`"
+            :key="`s-${workspace.id}-${itemId ?? 'default'}`"
             :workspace="workspace"
+            :item-id="itemId"
             :adding="view === 'add-skill'"
             @go="go"
             @refresh="refresh"
           />
           <ConnectionsView
             v-else-if="view === 'connections'"
-            :key="`c-${workspace.id}`"
+            :key="`c-${workspace.id}-${itemId ?? 'default'}`"
             :workspace="workspace"
+            :item-id="itemId"
             @refresh="refresh"
           />
           <ItemsView
             v-else-if="view === 'scripts' || view === 'instructions'"
-            :key="`${view}-${workspace.id}`"
+            :key="`${view}-${workspace.id}-${itemId ?? 'default'}`"
             :kind="view === 'scripts' ? 'script' : 'instruction'"
             :workspace="workspace"
+            :item-id="itemId"
             @refresh="refresh"
           />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" @refresh="refresh" />

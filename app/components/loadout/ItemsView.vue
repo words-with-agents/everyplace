@@ -6,7 +6,7 @@ import { formatTimeAgo } from "@vueuse/core"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ItemEditor from "./ItemEditor.vue"
 
-const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail }>()
+const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail; itemId?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 
 const copy = computed(() =>
@@ -33,7 +33,7 @@ const items = computed(() =>
   props.workspace.items.filter((item) => item.kind === props.kind).sort((a, b) => a.name.localeCompare(b.name)),
 )
 const draft = ref<Item | null>(null)
-const selectedId = ref<string | null>(items.value[0]?.id ?? null)
+const selectedId = ref<string | null>(props.itemId ?? items.value[0]?.id ?? null)
 const selected = computed(() => draft.value ?? items.value.find((item) => item.id === selectedId.value) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
 

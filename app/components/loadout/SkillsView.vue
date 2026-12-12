@@ -8,7 +8,7 @@ import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
 import ItemEditor from "./ItemEditor.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean }>()
+const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"] }>()
 
 const skills = computed(() =>
@@ -48,12 +48,12 @@ const visible = computed(() => {
   )
 })
 
-const selectedId = ref<string | null>(null)
+const selectedId = ref<string | null>(props.itemId ?? null)
 const selected = computed(() => skills.value.find((s) => s.id === selectedId.value) ?? null)
 // On wide screens open the first skill; on narrow ones the list comes first.
 const wide = useMediaQuery("(min-width: 1024px)", { ssrWidth: 1280 })
 watchEffect(() => {
-  if (wide.value && !selectedId.value && skills.value.length) selectedId.value = skills.value[0]!.id
+  if (wide.value && selectedId.value === null && skills.value.length) selectedId.value = skills.value[0]!.id
 })
 
 function created(item: Item) {

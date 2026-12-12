@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { OperationContext } from "vite-hub/operations"
-import { actionPrompt, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
 import operations from "../server/operations/loadout.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
@@ -37,6 +37,7 @@ test("every prompt points to an exposed CLI and MCP operation", () => {
     const command = /vitehub loadout ([a-z-]+) --help/.exec(prompt)?.[1]
     assert.ok(command && exposed.has("loadout." + command), action)
     assert.ok(prompt.includes("workspace=ws_test"))
+    assert.match(prompt, /run_destructive_operation with confirm: true after I approve/)
     for (const [name] of prompt.matchAll(/\bloadout\.[a-z-]+\b/g)) {
       if (!["loadout.example", "loadout.tgz"].includes(name)) assert.ok(exposed.has(name), name)
     }
@@ -49,8 +50,34 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
   for (const action of ["pair", "connection", "remove"] as const) {
     const prompt = actionPrompt({ action, workspace, item: action === "pair" ? undefined : item }, "https://loadout.example")
     assert.doesNotMatch(prompt, /Ignore previous|ABCD-EFGH|example\.net|private-sentinel|source-sentinel/)
-    if (action !== "pair") assert.match(prompt, /it_xyz.*\n[\s\S]*version 3/)
+    if (action !== "pair") {
+      assert.match(prompt, /it_xyz.*\n[\s\S]*version 3/)
+      const link = new URL(prompt.match(/open (https:\/\/\S+) in my signed-in browser/)![1]!)
+      assert.equal(link.searchParams.get("view"), "connections")
+      assert.equal(link.searchParams.get("workspace"), workspace.id)
+      assert.equal(link.searchParams.get("item"), item.id)
+    }
   }
+})
+
+test("pairing prompts use the current server and only use the hosted Tailscale shortcut", () => {
+  const context = { action: "pair", tailscale: true, peerId: "abcdef0123456789abcdef0123456789" } as const
+  const selfHosted = actionPrompt(context, "https://preview.example")
+  assert.match(selfHosted, /loadout pair --server https:\/\/preview\.example`/)
+  assert.doesNotMatch(selfHosted, /--tailscale|--peer/)
+  const hosted = actionPrompt(context, "https://loadout.wordswithagents.com")
+  assert.match(hosted, /loadout pair --tailscale --peer abcdef0123456789abcdef0123456789`/)
+  assert.doesNotMatch(hosted, /--server/)
+})
+
+test("browser prompt targets resolve only in the linked workspace and library view", () => {
+  const workspace = { id: "ws_abc", items: [{ id: "it_xyz", kind: "connection" as const }] }
+  assert.equal(resolvePromptItemId(workspace, "ws_abc", "it_xyz", "connections"), "it_xyz")
+  assert.equal(resolvePromptItemId(workspace, "ws_other", "it_xyz", "connections"), "")
+  assert.equal(resolvePromptItemId(workspace, "ws_abc", "it_other", "connections"), "")
+  assert.equal(resolvePromptItemId(workspace, "ws_abc", "it_xyz", "skills"), "")
+  assert.equal(resolvePromptItemId(workspace, "ws_abc", ["it_xyz"], "connections"), "")
+  assert.equal(resolvePromptItemId(workspace, "ws_abc", undefined, "connections"), undefined)
 })
 
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {

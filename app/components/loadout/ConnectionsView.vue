@@ -5,7 +5,7 @@ import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail }>()
+const props = defineProps<{ workspace: WorkspaceDetail; itemId?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
@@ -126,6 +126,10 @@ function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; 
   form.removing = removing
   form.open = true
 }
+onMounted(() => {
+  const item = connections.value.find(item => item.id === props.itemId)
+  if (item) edit({ item })
+})
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
   if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, name: form.name.trim(), url: form.url.trim() })) form.open = false
