@@ -124,8 +124,9 @@ export function apply({ items, store, home, project, sidecars }) {
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
     const previous = oldFiles.filter(rel => rel.startsWith(prefix))
+    const hadAttachments = previous.some(rel => rel !== skillPath)
     const { files: extra, conflict: importConflict } = sidecarFiles(sidecars, name, body, requirement)
-    if (!importConflict && !extra.length && !requirement && !previous.some(rel => rel !== skillPath)) {
+    if (!importConflict && !extra.length && !requirement && !hadAttachments) {
       linkable.add(name)
       continue
     }
@@ -142,7 +143,9 @@ export function apply({ items, store, home, project, sidecars }) {
         if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
       }
       if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
-      if (requirement === undefined || (oldRequirements[name] && previous.every(rel => regularFile(store, rel)))) keepLinks.add(name)
+      // Loadout tracked the installed files before manifests recorded sidecar requirements.
+      const installed = hadAttachments && previous.includes(skillPath) && previous.every(rel => regularFile(store, rel))
+      if (requirement === undefined || installed) keepLinks.add(name)
     } else {
       linkable.add(name)
       if (requirement) nextRequirements[name] = requirement

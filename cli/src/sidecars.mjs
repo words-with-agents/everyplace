@@ -5,8 +5,19 @@ import { linkOnPath, skillBudget } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 
 const INDEX = ".everyplace-sidecars.json"
-const safeAttachment = (rel) => rel !== "SKILL.md" && rel !== INDEX && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
+const LEGACY_INDEX = ".loadout-sidecars.json"
+export const isSidecarIndex = (rel) => rel === INDEX || rel === LEGACY_INDEX
+const safeAttachment = (rel) => rel !== "SKILL.md" && !isSidecarIndex(rel) && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
 export const attachmentDigest = (paths) => hash(JSON.stringify([...paths].sort()))
+
+function indexFile(dir, name) {
+  if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, name)).isDirectory()) return
+  for (const file of [INDEX, LEGACY_INDEX]) {
+    const path = join(dir, name, file)
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat) return stat.isFile() ? path : undefined
+  }
+}
 
 export function inspectSidecars(source, visit) {
   const budget = skillBudget()
@@ -43,7 +54,7 @@ export function importSidecars({ from, dir, home, store, refresh = false }) {
     if (!entry.isDirectory()) refuse("is not a folder; links are not followed")
     else if (!SKILL_NAME.test(name)) refuse("its name is not a safe skill name")
     else if (lexists(join(dir, name)) && !refresh) {
-      if (!lexists(join(dir, name, INDEX))) refuse("incomplete import, use --refresh-sidecars to keep a backup and retry")
+      if (!indexFile(dir, name)) refuse("incomplete import, use --refresh-sidecars to keep a backup and retry")
       continue
     }
     else if (!lstatSync(join(root, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) refuse("has no SKILL.md file")
@@ -71,7 +82,7 @@ function copySkill(source, dir, name, links) {
   try {
     mkdirSync(stage, { recursive: true, mode: 0o700 })
     inspectSidecars(source, (file, stat) => {
-      if (file === INDEX) throw new Error("contains a reserved file name")
+      if (isSidecarIndex(file)) throw new Error("contains a reserved file name")
       if (stat.isSymbolicLink()) links.push(`${name}/${file}`)
       else if (stat.isDirectory()) mkdirSync(join(stage, file), { mode: 0o700 })
       else if ((file === "SKILL.md" && stat.isFile()) || isAttachment(file, stat)) {
@@ -109,8 +120,9 @@ export function sidecarFiles(dir, name, body, requirement) {
     return { files: [] }
   }
   try {
-    if (lstatSync(dir).isSymbolicLink() || linkOnPath(dir, `${name}/${INDEX}`)) throw new Error("unexpected link")
-    const kept = JSON.parse(readFileSync(join(dir, name, INDEX), "utf8"))
+    const index = indexFile(dir, name)
+    if (!index) throw new Error("missing or invalid index")
+    const kept = JSON.parse(readFileSync(index, "utf8"))
     return matchingFiles(dir, name, body, kept, requirement)
   } catch {
     return { files: [], conflict: `${name} as they were: unreadable local files, reimport with --refresh-sidecars` }

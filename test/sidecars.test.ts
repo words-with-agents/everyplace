@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -55,6 +55,80 @@ test("keeps a skill's full folder beside a matching published SKILL.md, without 
   assert.deepEqual(importSidecars({ from, dir, home, store }).imported, [])
   const again = apply({ items: [skill()], store, home, sidecars: dir })
   assert.deepEqual([again.written, again.kept, again.conflicts], [[], [], []])
+})
+
+function loadoutInstall(t: TestContext) {
+  const paths = setup(t)
+  const { home, store, dir } = paths
+  importSidecars(paths)
+  apply({ items: [skill()], store, home, sidecars: dir })
+  // Loadout recorded only file hashes and links, even for skills with required attachments.
+  const current = join(store, ".everyplace-manifest.json")
+  const { files, links } = JSON.parse(readFileSync(current, "utf8"))
+  const manifest = join(store, ".loadout-manifest.json")
+  writeFileSync(manifest, JSON.stringify({ files, links }))
+  rmSync(current)
+  renameSync(join(dir, "pdf/.everyplace-sidecars.json"), join(dir, "pdf/.loadout-sidecars.json"))
+  const sync = (source: string) => apply({ items: [{ ...skill(), source }], store, home, sidecars: dir })
+  return { paths, sync, manifest }
+}
+
+test("a pending Loadout re-export preserves both existing links across retries", t => {
+  const { paths, sync } = loadoutInstall(t)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const report = sync("file:skillrc-local")
+    assert.match(report.conflicts[0], /re-export/)
+    assert.deepEqual([report.written, report.linked, report.removed], [[], [], []])
+    for (const agent of [".agents", ".claude"]) {
+      const link = join(paths.home, agent, "skills/pdf")
+      assert.ok(lstatSync(link).isSymbolicLink())
+      assert.deepEqual(readFileSync(join(link, "assets/logo.png")), PNG)
+    }
+  }
+})
+
+test("a re-export validates the Loadout index and adopts its digest without reinstalling", t => {
+  const { paths, sync, manifest } = loadoutInstall(t)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const report = sync(required())
+    assert.deepEqual([report.conflicts, report.written, report.linked, report.removed], [[], [], [], []])
+    assert.equal(JSON.parse(readFileSync(manifest, "utf8")).sidecarRequirements.pdf, required().split(":").at(-1))
+    const again = importSidecars(paths)
+    assert.deepEqual([again.refused, again.imported], [[], []])
+  }
+  assert.ok(!existsSync(join(paths.store, ".everyplace-manifest.json")))
+  assert.ok(!existsSync(join(paths.dir, "pdf/.everyplace-sidecars.json")))
+})
+
+test("a conflict never recreates missing links or exposes an incomplete Loadout installation", t => {
+  const { paths, sync } = loadoutInstall(t)
+  const removed = join(paths.home, ".claude/skills/pdf")
+  const remaining = join(paths.home, ".agents/skills/pdf")
+  rmSync(removed)
+  const report = sync(required(["other.sh"]))
+  assert.match(report.conflicts[0], /required file list/)
+  assert.ok(!existsSync(removed))
+  assert.ok(existsSync(remaining))
+  rmSync(join(remaining, "scripts/fill.sh"))
+  assert.deepEqual(sync("file:skillrc-local").removed, [remaining])
+  assert.ok(!existsSync(remaining))
+})
+
+test("a broken Everyplace index cannot fall back to Loadout or follow an index link", t => {
+  const { paths, sync } = loadoutInstall(t)
+  const current = join(paths.dir, "pdf/.everyplace-sidecars.json")
+  writeFileSync(current, "{")
+  assert.match(sync(required()).conflicts[0], /unreadable/)
+  rmSync(current)
+  symlinkSync(".loadout-sidecars.json", current)
+  assert.match(sync(required()).conflicts[0], /unreadable/)
+  assert.equal(importSidecars(paths).refused.length, 1)
+})
+
+test("a source skill cannot supply its own Loadout index", t => {
+  const paths = setup(t)
+  writeFileSync(join(paths.from, "pdf/.loadout-sidecars.json"), "{}")
+  assert.match(importSidecars(paths).refused[0].reason, /reserved/)
 })
 
 test("default sync without an import writes SKILL.md only", (t) => {
