@@ -140,9 +140,6 @@ async function save() {
           </div>
         </template>
         <template v-else>
-          <p v-if="skipped.length" role="alert" class="text-warning">
-            Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
-          </p>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
           <p class="text-muted">Loadout cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
           <p v-if="rows.some(row => row.status === 'Name in use')" class="text-muted">
@@ -165,6 +162,9 @@ async function save() {
           </ul>
           <p v-if="saved" class="text-muted">Saved servers still need a sign-in check. Copy the configuration from Connections and test a familiar task in your agent. Use OAuth for each Executor scope.</p>
         </template>
+        <p v-if="skipped.length" role="alert" class="text-warning">
+          Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
+        </p>
         <p v-if="failure && !rows.length" role="alert" class="text-error">{{ failure }}</p>
         <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>
