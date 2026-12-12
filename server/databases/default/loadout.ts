@@ -47,6 +47,11 @@ export const loadoutMachines = sqliteTable(
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
+    doctor: text("doctor", { mode: "json" }).$type<{
+      id: string
+      requestedAt: number
+      result?: { completedAt: number; changed: number | null }
+    }>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{
       checkedAt: number

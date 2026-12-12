@@ -83,6 +83,8 @@ test("browser prompt targets resolve only in the linked workspace and library vi
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
   for (const command of ["save", "remove", "unpair", "pair", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "loadout." + command)?.kind, "destructive")
+  assert.equal(operations.find(o => o.name === "loadout.run-doctor")?.kind, "write")
+  assert.equal(operations.find(o => o.name === "loadout.doctor")?.kind, "read")
   const primary = operations.find(o => o.name === "loadout.primary")!
   const validate = (input: unknown) => primary.input["~standard"].validate(input)
   assert.ok((await validate({ id: "ws_test", machineId: "mc_a" })).issues)

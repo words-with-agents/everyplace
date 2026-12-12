@@ -5,6 +5,17 @@ const emit = defineEmits<{ logout: [] }>()
 
 const $auth = useAuthClient()
 const toast = useToast()
+const colorMode = useColorMode()
+const sections = [
+  { title: "Account", icon: "i-mingcute-user-3-line" },
+  { title: "Appearance", icon: "i-mingcute-palette-line" },
+]
+const section = ref("Account")
+const themes = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+]
 
 interface Passkey {
   id: string
@@ -25,7 +36,11 @@ const { data, pending, refresh } = useAsyncData(
   },
   { server: false, immediate: false },
 )
-watch(open, (isOpen) => isOpen && refresh(), { immediate: true })
+watch(open, (isOpen) => {
+  if (!isOpen) return
+  section.value = "Account"
+  refresh()
+}, { immediate: true })
 
 const passkeys = computed(() => data.value?.passkeys ?? [])
 const linked = computed(() => [
@@ -90,61 +105,82 @@ const added = (date?: string | Date | null) =>
 </script>
 
 <template>
-  <UiModal v-model:open="open" title="Account" description="Manage how you sign in.">
-    <template #body>
-      <div class="flex items-center gap-3">
-        <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="lg" class="rounded-lg" />
-        <div class="min-w-0">
-          <p class="truncate text-sm font-medium text-highlighted">{{ user.name }}</p>
-          <p class="truncate text-sm text-muted">{{ user.email }}</p>
-        </div>
-      </div>
-
-      <section class="mt-8">
-        <div class="flex items-center justify-between gap-3">
-          <h3 class="text-sm font-semibold text-highlighted">Passkeys</h3>
-          <UiButton size="sm" variant="outline" class="rounded-full" icon="i-lucide-plus" label="Add passkey" :loading="busy === 'add'" @click="addPasskey" />
-        </div>
-
-        <ul class="mt-4 space-y-4">
-          <li v-if="pending && !data"><UiSkeleton class="h-5 w-1/2" /></li>
-          <li v-else-if="!passkeys.length" class="text-sm text-muted">No passkeys yet.</li>
-          <li v-for="passkey in passkeys" :key="passkey.id" class="flex items-center gap-3">
-            <UiIcon name="i-lucide-fingerprint" class="shrink-0 text-muted" />
-            <form v-if="renaming === passkey.id" class="min-w-0 flex-1" @submit.prevent="saveRename(passkey.id)">
-              <UiInput v-model="draft" size="sm" class="w-full" autofocus aria-label="Passkey name" @blur="saveRename(passkey.id)" @keydown.esc="renaming = null" />
-            </form>
-            <div v-else class="min-w-0 flex-1">
-              <p class="truncate text-sm text-highlighted">{{ passkey.name || "Passkey" }}</p>
-              <p class="text-xs text-muted">{{ added(passkey.createdAt) }}{{ passkey.deviceType === "multiDevice" ? " · Synced" : "" }}</p>
-            </div>
-            <UiButton v-if="renaming !== passkey.id" size="sm" variant="ghost" icon="i-lucide-pencil" aria-label="Rename passkey" @click="startRename(passkey)" />
-            <UiTooltip :text="waysIn <= 1 ? 'Add another way in before removing this one' : 'Remove passkey'">
-              <UiButton size="sm" variant="ghost" icon="i-lucide-trash-2" aria-label="Remove passkey" :disabled="waysIn <= 1" :loading="busy === passkey.id" @click="removePasskey(passkey.id)" />
-            </UiTooltip>
-          </li>
-        </ul>
-      </section>
-
-      <section class="mt-8">
-        <h3 class="text-sm font-semibold text-highlighted">Connected accounts</h3>
-        <ul class="mt-4 space-y-4">
-          <li v-for="provider in linked" :key="provider.id" class="flex items-center gap-3">
-            <UiIcon :name="provider.icon" class="shrink-0" />
-            <span class="flex-1 text-sm text-highlighted">{{ provider.label }}</span>
-            <UiBadge v-if="provider.connected" size="sm" variant="subtle" class="rounded-full" icon="i-lucide-check" label="Connected" />
-            <UiBadge v-else-if="!provider.available" size="sm" variant="outline" class="rounded-full" label="Not set up" />
-            <UiButton v-else size="sm" variant="outline" class="rounded-full" label="Connect" :loading="busy === provider.id" @click="connect(provider.id)" />
-          </li>
-        </ul>
-      </section>
+  <UiModal v-model:open="open" title="Settings" description="Manage your account and appearance.">
+    <template #navigation>
+      <nav aria-label="Settings" class="flex gap-1 px-3 pb-3 md:flex-col">
+        <button
+          v-for="item in sections" :key="item.title" type="button"
+          class="loadout-nav max-md:!w-auto" :aria-current="section === item.title ? 'page' : undefined"
+          @click="section = item.title"
+        >
+          <UiIcon :name="item.icon" /> {{ item.title }}
+        </button>
+      </nav>
     </template>
-
-    <template #footer>
-      <div class="flex w-full justify-between gap-2">
-        <UiButton variant="ghost" icon="i-lucide-log-out" label="Sign out" @click="emit('logout')" />
-        <UiButton variant="outline" class="rounded-full" label="Done" @click="open = false" />
+    <template #body>
+      <h2 class="mb-7 text-xl font-semibold tracking-tight text-highlighted">{{ section }}</h2>
+      <div v-if="section === 'Appearance'" class="flex flex-wrap items-center justify-between gap-4">
+        <div class="text-sm">
+          <h3 class="font-medium">Theme</h3>
+          <p class="mt-1 text-muted">System follows your device’s appearance.</p>
+        </div>
+        <div class="loadout-segment" role="group" aria-label="Theme">
+          <button
+            v-for="theme in themes" :key="theme.value" type="button"
+            :aria-pressed="colorMode.preference === theme.value"
+            @click="colorMode.preference = theme.value"
+          >{{ theme.label }}</button>
+        </div>
       </div>
+      <template v-else>
+        <div class="flex items-center gap-3">
+          <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="lg" class="rounded-lg" />
+          <div class="min-w-0">
+            <p class="truncate text-sm font-medium text-highlighted">{{ user.name }}</p>
+            <p class="truncate text-sm text-muted">{{ user.email }}</p>
+          </div>
+        </div>
+
+        <section class="mt-8">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-sm font-semibold text-highlighted">Passkeys</h3>
+            <UiButton size="sm" variant="outline" class="rounded-full" icon="i-lucide-plus" label="Add passkey" :loading="busy === 'add'" @click="addPasskey" />
+          </div>
+
+          <ul class="mt-4 space-y-4">
+            <li v-if="pending && !data"><UiSkeleton class="h-5 w-1/2" /></li>
+            <li v-else-if="!passkeys.length" class="text-sm text-muted">No passkeys yet.</li>
+            <li v-for="passkey in passkeys" :key="passkey.id" class="flex items-center gap-3">
+              <UiIcon name="i-lucide-fingerprint" class="shrink-0 text-muted" />
+              <form v-if="renaming === passkey.id" class="min-w-0 flex-1" @submit.prevent="saveRename(passkey.id)">
+                <UiInput v-model="draft" size="sm" class="w-full" autofocus aria-label="Passkey name" @blur="saveRename(passkey.id)" @keydown.esc="renaming = null" />
+              </form>
+              <div v-else class="min-w-0 flex-1">
+                <p class="truncate text-sm text-highlighted">{{ passkey.name || "Passkey" }}</p>
+                <p class="text-xs text-muted">{{ added(passkey.createdAt) }}{{ passkey.deviceType === "multiDevice" ? " · Synced" : "" }}</p>
+              </div>
+              <UiButton v-if="renaming !== passkey.id" size="sm" variant="ghost" icon="i-lucide-pencil" aria-label="Rename passkey" @click="startRename(passkey)" />
+              <UiTooltip :text="waysIn <= 1 ? 'Add another way in before removing this one' : 'Remove passkey'">
+                <UiButton size="sm" variant="ghost" icon="i-lucide-trash-2" aria-label="Remove passkey" :disabled="waysIn <= 1" :loading="busy === passkey.id" @click="removePasskey(passkey.id)" />
+              </UiTooltip>
+            </li>
+          </ul>
+        </section>
+
+        <section class="mt-8">
+          <h3 class="text-sm font-semibold text-highlighted">Connected accounts</h3>
+          <ul class="mt-4 space-y-4">
+            <li v-for="provider in linked" :key="provider.id" class="flex items-center gap-3">
+              <UiIcon :name="provider.icon" class="shrink-0" />
+              <span class="flex-1 text-sm text-highlighted">{{ provider.label }}</span>
+              <UiBadge v-if="provider.connected" size="sm" variant="subtle" class="rounded-full" icon="i-lucide-check" label="Connected" />
+              <UiBadge v-else-if="!provider.available" size="sm" variant="outline" class="rounded-full" label="Not set up" />
+              <UiButton v-else size="sm" variant="outline" class="rounded-full" label="Connect" :loading="busy === provider.id" @click="connect(provider.id)" />
+            </li>
+          </ul>
+        </section>
+        <UiButton class="mt-8" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
+      </template>
     </template>
   </UiModal>
 </template>

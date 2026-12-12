@@ -1,3 +1,4 @@
+import { estimateTokens } from "@loadsheet/core"
 import type { Item, Machine } from "../server/utils/loadout.ts"
 
 type Report = { revision: number; items: Item[]; machines: Machine[] }
@@ -23,6 +24,11 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "act", icon: "i-lucide-refresh-cw", title: `${m.name} is online but behind`, detail: `It runs r${m.revision}; the workspace is at r${workspace.revision}. Restart loadout sync --watch on it.`, view: "computers", action: "Open computers" })
     else if (!online && away > 7 * 86_400_000)
       list.push({ level: "watch", icon: "i-lucide-moon", title: `${m.name} has been away for ${hours(away)}`, detail: "It catches up when it reconnects. Remove it if you no longer use it.", view: "computers", action: "Open computers" })
+    const result = m.doctor?.result
+    if (result?.changed === null)
+      list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Loadout can read its workspace folder, then run Doctor again.", view: "computers", action: "Open computers" })
+    else if (result?.changed && !m.conflict)
+      list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} has changes on disk`, detail: `${result.changed} ${result.changed === 1 ? "file or link differs" : "files or links differ"} from the last sync. Back up your edits before syncing again.`, view: "computers", action: "Open computers" })
     if (m.diskFree != null && m.diskFree < 10 * GB)
       list.push({ level: m.diskFree < 2 * GB ? "act" : "watch", icon: "i-lucide-hard-drive", title: `${m.name} is low on disk`, detail: `${(m.diskFree / GB).toFixed(1)} GB free. Builds and caches start failing near zero.`, view: "computers", action: "Open computers" })
     if (m.memoryFree != null && m.memoryFree < GB)
@@ -32,7 +38,7 @@ export function diagnose(workspace: Report, t = Date.now()) {
     if (item.kind === "skill" && !descriptionOf(item.body))
       list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
     if (item.kind === "skill" && item.body.length > 40_000)
-      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(item.body.length / 4 / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
+      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(item.body.length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
   }
   return list.sort((a, b) => (a.level === b.level ? 0 : a.level === "act" ? -1 : 1))
 }
@@ -44,9 +50,9 @@ export function startupCost(workspace: Report) {
     .map((item) => ({
       name: item.name,
       kind: item.kind,
-      tokens: Math.ceil((item.kind === "skill" ? descriptionOf(item.body).length + item.name.length : item.body.length) / 4),
+      tokens: estimateTokens(item.kind === "skill" ? descriptionOf(item.body).length + item.name.length : item.body.length),
     }))
     .sort((a, b) => b.tokens - a.tokens)
   const total = rows.reduce((sum, row) => sum + row.tokens, 0)
-  return { rows: rows.slice(0, 8), total, max: rows[0]?.tokens ?? 1, more: Math.max(0, rows.length - 8) }
+  return { rows: rows.slice(0, 8), total, max: Math.max(1, rows[0]?.tokens ?? 0), more: Math.max(0, rows.length - 8) }
 }

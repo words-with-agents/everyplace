@@ -2,7 +2,7 @@
 
 Give your agents the same skills and connections on all your computers.
 
-Sign in to [Loadout](https://loadout.wordswithagents.com) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one from your user menu at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers.
+Sign in to [Loadout](https://loadout.wordswithagents.com) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one from your user menu at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers. Switch between light and dark beside your avatar. In **Settings → Appearance**, choose **System** to follow your device.
 
 ## Publish a skill
 
@@ -26,7 +26,7 @@ You can also run the first command with `pair --tailscale` on a computer that al
 To see other computers in Loadout, choose **Link Tailscale** on a paired computer, then run the watcher on that computer with `sync --tailscale --watch`. The workspace can see up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. Choose an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the pairing code. **Disconnect** clears the list and rejects late reports. This leaves Tailscale itself connected.
 
 - Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
-- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map. Doctor reads Loadsheet and MCP JSON reports locally in the browser.
+- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map.
 - `status` prints the workspace and local path. Loadout uses `$XDG_DATA_HOME/loadout`, defaulting to `~/.local/share/loadout`. Keep its private config file safe. The workspace folder contains skills, scripts, instructions and connections.json.
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Loadout keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
 - `unpair` disconnects the computer, removes the links Loadout created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
@@ -47,6 +47,8 @@ pnpm vitehub loadout show <workspace-id> --url https://loadout.wordswithagents.c
 ```
 
 With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `loadout.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. For every write, including workspace creation and feedback, ask the user to approve the change, then call `run_destructive_operation` with `confirm: true`. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
+
+In **Doctor**, choose **Run checks**. In the CLI or MCP, request the same check with the write operation `loadout.run-doctor`, then read `loadout.doctor` with the same workspace ID. Each paired computer checks disk space, free memory, managed files and skill links on its next sync. Offline computers respond when they reconnect. Only counts and resource measurements come back from the check. It never uploads files, runs your scripts or repairs local changes. If you were already running an older watcher, restart it with the latest `sync --watch` command above.
 
 To edit, read `loadout.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `loadout.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
 

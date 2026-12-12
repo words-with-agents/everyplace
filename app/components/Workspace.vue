@@ -1,4 +1,6 @@
 <script lang="ts">
+import type { Machine } from "../../server/utils/loadout"
+
 export type Kind = "skill" | "connection" | "script" | "instruction"
 export interface Item {
   id: string
@@ -14,17 +16,7 @@ export interface TailscalePeer {
   name: string
   online: boolean
 }
-export interface Machine {
-  id: string
-  name: string
-  lastSeen: number
-  revision: number
-  conflict: boolean
-  diskFree: number | null
-  memoryFree: number | null
-  jobs: string[]
-  tailscale: { checkedAt: number | null; peers: TailscalePeer[] | null } | null
-}
+export type { Machine }
 export interface WorkspaceDetail {
   id: string
   name: string
@@ -59,6 +51,7 @@ const emit = defineEmits<{ account: []; logout: [] }>()
 
 const requestFetch = useRequestFetch()
 const toast = useToast()
+const colorMode = useColorMode()
 const route = useRoute()
 const router = useRouter()
 
@@ -151,7 +144,10 @@ const machineCount = computed(() => workspace.value?.machines.length ?? 0)
 
 // Machines report in on their own, so the page asks again while it is visible.
 const visible = useDocumentVisibility()
-useIntervalFn(() => visible.value === "visible" && workspaceId.value && refresh(), 20_000)
+const checking = computed(() => view.value === "doctor" && workspace.value?.machines.some(m =>
+  m.doctor && !m.doctor.result && Date.now() - m.doctor.requestedAt < 90_000,
+))
+useIntervalFn(() => visible.value === "visible" && workspaceId.value && refresh(), () => checking.value ? 4000 : 20_000)
 
 const newOpen = ref(false)
 const newName = ref("")
@@ -191,7 +187,7 @@ const userItems = computed(() => [
   ],
   [
     { label: props.user.email, type: "label" as const },
-    { label: "Account", icon: "i-mingcute-user-3-line", onSelect: () => emit("account") },
+    { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") },
     { label: "Sign out", icon: "i-mingcute-exit-line", onSelect: () => emit("logout") },
   ],
 ])
@@ -301,29 +297,42 @@ const userItems = computed(() => [
           <span class="ml-auto size-1.5 rounded-full bg-blue-500" aria-hidden="true" />
         </button>
         <UpdateReady />
-        <UiDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }">
+        <div class="flex items-center gap-1">
+          <UiDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }">
+            <button
+              type="button"
+              class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented/60 active:bg-accented"
+            >
+              <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" aria-hidden="true" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-medium">{{ user.name }}</span>
+                <span class="block truncate text-xs text-muted">
+                  <span class="sr-only">Workspace </span>{{ current?.name ?? "No workspace" }}
+                </span>
+              </span>
+              <UiIcon name="i-mingcute-selector-vertical-line" class="text-dimmed" />
+            </button>
+          </UiDropdownMenu>
           <button
             type="button"
-            class="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented/60 active:bg-accented"
+            class="grid size-9 shrink-0 place-items-center rounded-full text-muted hover:bg-elevated hover:text-default"
+            @click="colorMode.preference = colorMode.value === 'dark' ? 'light' : 'dark'"
           >
-            <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" aria-hidden="true" />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate font-medium">{{ user.name }}</span>
-              <span class="block truncate text-xs text-muted">
-                <span class="sr-only">Workspace </span>{{ current?.name ?? "No workspace" }}
-              </span>
+            <span class="hidden items-center dark:flex">
+              <UiIcon name="i-mingcute-sun-line" />
+              <span class="sr-only">Switch to light mode</span>
             </span>
-            <UiIcon name="i-mingcute-selector-vertical-line" class="text-dimmed" />
+            <span class="flex items-center dark:hidden">
+              <UiIcon name="i-mingcute-moon-line" />
+              <span class="sr-only">Switch to dark mode</span>
+            </span>
           </button>
-        </UiDropdownMenu>
+        </div>
       </div>
     </aside>
 
     <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
-      <div
-        class="mx-auto w-full max-w-6xl px-5 pt-2 pb-10 lg:px-10 lg:py-12"
-        :class="view === 'home' && 'flex min-h-full flex-col'"
-      >
+      <div class="mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12">
         <div class="mb-2 flex items-center gap-1.5" :class="view === 'home' && 'lg:hidden'">
           <UiButton
             ref="openMenu"
@@ -384,7 +393,7 @@ const userItems = computed(() => [
             @refresh="refresh"
           />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
-          <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" @go="go" />
+          <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
         </template>
       </div>

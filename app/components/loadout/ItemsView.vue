@@ -15,15 +15,15 @@ const copy = computed(() =>
         title: "Scripts",
         lead: "Save scripts on every computer. You choose when to run them.",
         add: "New script",
-        icon: "i-lucide-square-terminal",
+        icon: "i-mingcute-terminal-box-line",
         starter: "#!/usr/bin/env bash\nset -euo pipefail\n\n",
         name: "new-script.sh",
       }
     : {
         title: "Instructions",
-        lead: "Shared guidance for your agents, such as an AGENTS.md file.",
+        lead: "Share project conventions and working agreements with your agents in AGENTS.md.",
         add: "New instructions",
-        icon: "i-lucide-scroll-text",
+        icon: "i-mingcute-document-line",
         starter: "# How we work\n\n- \n",
         name: "AGENTS.md",
       },
@@ -33,6 +33,7 @@ const items = computed(() =>
   props.workspace.items.filter((item) => item.kind === props.kind).sort((a, b) => a.name.localeCompare(b.name)),
 )
 const draft = ref<Item | null>(null)
+const intro = computed(() => !items.value.length && !draft.value ? { icon: copy.value.icon, text: copy.value.lead } : undefined)
 const selectedId = ref<string | null>(props.itemId ?? items.value[0]?.id ?? null)
 const selected = computed(() => draft.value ?? items.value.find((item) => item.id === selectedId.value) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
@@ -56,16 +57,15 @@ function deleted() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8" :class="!items.length && !draft && 'max-w-[45rem]'">
-    <PageHeader :title="copy.title">
+  <div class="flex flex-col gap-8" :class="intro && 'my-auto py-8'">
+    <PageHeader :title="copy.title" :intro="intro">
       <template v-if="!draft">
         <CopyPrompt :action="kind" :workspace="workspace" />
         <UiButton icon="i-lucide-plus" :label="copy.add" @click="create" />
       </template>
     </PageHeader>
 
-    <p v-if="!items.length && !draft" class="text-sm text-muted">{{ copy.lead }}</p>
-    <div v-else class="grid items-start gap-8 lg:grid-cols-[16rem_minmax(0,1fr)]">
+    <div v-if="!intro" class="grid items-start gap-8 lg:grid-cols-[16rem_minmax(0,1fr)]">
       <ul class="min-w-0" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
         <li v-if="draft">
           <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">

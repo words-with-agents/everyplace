@@ -16,7 +16,7 @@ const tasks = {
   config: ["connections", "config", "Prepare the MCP configuration for my agent. Ask which client I use and show the proposed change before writing any file. Keep private URLs out of chat."],
   edit: ["home", "save", "Ask what to change in the published item. Do not assume you can see an unsaved draft."],
   remove: ["home", "remove", "Review the selected entry and remove it from this workspace and its paired computers."],
-  doctor: ["doctor", "doctor", "Review sync, memory, disk and startup context. Prioritize the findings and suggest a fix for each. Change nothing."],
+  doctor: ["doctor", "run-doctor", "Request a read-only check of every paired computer. Read loadout.doctor for this request, identify pending computers and suggest fixes. Do not edit any files."],
   feedback: ["feedback", "feedback", "Ask what happened and draft a short message to the Loadout team. Leave out personal data and secrets."],
 } as const
 

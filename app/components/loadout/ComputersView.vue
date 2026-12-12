@@ -11,6 +11,7 @@ import PairModal from "./PairModal.vue"
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const toast = useToast()
 
+const intro = { icon: "i-mingcute-computer-line", text: "Pair your first computer to keep its skills, scripts and instructions in sync." }
 const pairing = ref(false)
 const target = ref<{ peer: TailscalePeer; source: string }>()
 function pair(peer?: TailscalePeer, source = "") {
@@ -68,14 +69,13 @@ async function remove() {
 </script>
 
 <template>
-  <div class="flex max-w-3xl flex-col gap-8">
-    <PageHeader title="Computers">
+  <div class="flex flex-col gap-8" :class="workspace.machines.length ? 'max-w-3xl' : 'my-auto py-8'">
+    <PageHeader title="Computers" :intro="workspace.machines.length ? undefined : intro">
       <CopyPrompt action="pair" :workspace="workspace" />
       <UiButton icon="i-lucide-plus" label="Pair computer" @click="pair()" />
     </PageHeader>
 
-    <p v-if="!workspace.machines.length" class="text-sm text-muted">Pair a computer to sync your library. You can use a code or Tailscale.</p>
-    <ul v-else class="space-y-8">
+    <ul v-if="workspace.machines.length" class="space-y-8">
       <li v-for="machine in workspace.machines" :key="machine.id">
         <div class="grid grid-cols-[auto_1fr_auto] items-center gap-3 md:grid-cols-[auto_1fr_minmax(18rem,40%)_auto]">
           <UiIcon name="i-lucide-monitor" class="text-muted" />

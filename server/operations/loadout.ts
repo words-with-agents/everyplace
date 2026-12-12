@@ -4,7 +4,7 @@ import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
 import { diagnose, startupCost } from "../../shared/doctor.ts"
 import { directServers, searchCatalog } from "../../app/utils/connection-catalog.ts"
-import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, saveItem, setDiscovery, setPrimary } from "../utils/loadout.ts"
+import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/loadout.ts"
 import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, WorkspaceBody, WorkspaceParams } from "../utils/loadout-schemas.ts"
 import { operationUser } from "../utils/operation-user.ts"
 
@@ -119,13 +119,23 @@ export default [
     },
   }),
   defineOperation({
+    name: "loadout.run-doctor", section, kind: "write",
+    description: "Ask all paired computers to check their Loadout files and links at the next sync. Read results with loadout.doctor.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, context) {
+      const { db, user } = await session(context)
+      return requestDoctor(db, user.id, id)
+    },
+  }),
+  defineOperation({
     name: "loadout.doctor", section, kind: "read",
     description: "Check sync, free memory and disk space, skill descriptions and startup context.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
       const report = await getWorkspace(db, user.id, id)
-      return { findings: diagnose(report), startup: startupCost(report) }
+      const computers = report.machines.map(({ id, name, doctor }) => ({ id, name, doctor }))
+      return { computers, findings: diagnose(report), startup: startupCost(report) }
     },
   }),
   defineOperation({

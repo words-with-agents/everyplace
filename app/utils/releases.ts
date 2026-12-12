@@ -1,5 +1,15 @@
 export const releases = [
   {
+    version: "0.1.1",
+    date: "2026-12-12",
+    title: "Check your computers from Loadout",
+    changes: [
+      "Choose Run checks in Doctor to check disk space, memory and synced files. Offline computers respond when they reconnect. If you already have sync running, restart it with the latest CLI.",
+      "Switch between light and dark beside your avatar, or follow your system in Settings → Appearance.",
+      "Empty pages now put the first action in the center, with a prompt you can copy for your agent.",
+    ],
+  },
+  {
     version: "0.1.0",
     date: "2026-12-12",
     title: "One library for all your computers",

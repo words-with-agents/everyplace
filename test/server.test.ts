@@ -11,6 +11,7 @@ import {
   listWorkspaces,
   machineFromToken,
   removeMachine,
+  requestDoctor,
   saveItem,
   setPrimary,
 } from "../server/utils/loadout.ts"
@@ -140,4 +141,38 @@ test("the owner selects one paired primary and a stale choice cannot replace it"
   await removeMachine(db, "u1", id, second)
   assert.equal((await view()).primaryMachineId, null)
   assert.equal((await view()).revision, 0)
+})
+
+test("Doctor requests stay in the owner's workspace and accept each device's current result once", async () => {
+  const db = testDb()
+  const [work, other] = await listWorkspaces(db, "u1")
+  const id = work!.id
+  const pair = async (ws: string, name: string) => {
+    const { code } = await createPairing(db, "u1", ws)
+    const { token } = await claimPairing(db, code, name)
+    return () => machineFromToken(db, "Bearer " + token)
+  }
+  const first = await pair(id, "A")
+  const second = await pair(id, "B")
+  const outside = await pair(other!.id, "Other")
+  const poll = { applied: 0, since: 0 }
+  await rejects(requestDoctor(db, "u2", id), 404)
+  const run = await requestDoctor(db, "u1", id)
+  assert.equal(run.computers, 2)
+  assert.deepEqual(await deviceSync(db, await outside(), poll), { revision: 0, items: null })
+  const before = await first()
+  assert.deepEqual(await deviceSync(db, before, poll), { revision: 0, items: null, doctorId: run.id })
+  const current = await requestDoctor(db, "u1", id)
+  await deviceSync(db, before, { ...poll, doctor: { id: run.id, changed: 5 } })
+  assert.equal((await first()).doctor?.id, current.id)
+  assert.equal((await first()).doctor?.result, undefined)
+  const pending = await first()
+  const doctor = { id: current.id, changed: 1 }
+  assert.ok(!v.safeParse(SyncBody, { ...poll, doctor: { ...doctor, path: "/private" } }).success)
+  assert.ok(!v.safeParse(SyncBody, { ...poll, doctor: { ...doctor, changed: -1 } }).success)
+  await deviceSync(db, pending, v.parse(SyncBody, { ...poll, doctor }))
+  await deviceSync(db, pending, { ...poll, doctor: { ...doctor, changed: 0 } })
+  assert.equal((await first()).doctor?.result?.changed, 1)
+  assert.equal((await second()).doctor?.result, undefined)
+  assert.deepEqual(await deviceSync(db, await first(), poll), { revision: 0, items: null })
 })

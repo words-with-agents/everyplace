@@ -53,6 +53,10 @@ export const SyncBody = v.object({
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
+  doctor: v.optional(v.strictObject({
+    id: Id("dc_"),
+    changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),
+  })),
   diskFree: v.optional(Bytes),
   memoryFree: v.optional(Bytes),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),

@@ -14,6 +14,7 @@ const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"] }>()
 const skills = computed(() =>
   props.workspace.items.filter((item) => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)),
 )
+const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index. It syncs to every paired computer." }
 type Origin = "all" | "written" | "github" | "npm" | "index" | "file"
 const originOf = (item: Item): Exclude<Origin, "all"> => {
   const prefix = item.source.split(":")[0]
@@ -80,14 +81,13 @@ function deleted() {
     @created="created"
     @refresh="emit('refresh')"
   />
-  <div v-else class="flex flex-col gap-8" :class="!skills.length && 'max-w-[45rem]'">
-    <PageHeader title="Skills">
+  <div v-else class="flex flex-col gap-8" :class="!skills.length && 'my-auto py-8'">
+    <PageHeader title="Skills" :intro="skills.length ? undefined : intro">
       <CopyPrompt action="skill" :workspace="workspace" />
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </PageHeader>
 
-    <p v-if="!skills.length" class="text-sm text-muted">Write or import a skill to use it on every computer.</p>
-    <div v-else class="grid items-start gap-8 lg:grid-cols-[19rem_minmax(0,1fr)]">
+    <div v-if="skills.length" class="grid items-start gap-8 lg:grid-cols-[19rem_minmax(0,1fr)]">
       <aside class="flex flex-col min-w-0" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
         <div class="flex flex-col gap-3 pb-3">
           <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />

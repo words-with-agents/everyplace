@@ -17,19 +17,23 @@ watch(open, (visible) => {
       <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
       <DialogContent
         data-slot="dialog-content"
-        class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-1/2 flex-col rounded-xl border border-default bg-default text-default shadow-xl"
+        class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] -translate-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
+        :class="$slots.navigation ? 'h-[min(85dvh,48rem)] max-w-5xl md:flex-row' : 'max-w-lg'"
         @close-auto-focus.prevent="opener?.focus()"
       >
-        <header class="flex shrink-0 items-start gap-3 p-5">
-          <div class="min-w-0 flex-1 wrap-anywhere">
-            <DialogTitle class="font-semibold text-highlighted">{{ title }}</DialogTitle>
-            <DialogDescription class="mt-1 text-sm text-muted">{{ description }}</DialogDescription>
-          </div>
-          <DialogClose as-child>
-            <UiButton class="-m-1" variant="ghost" icon="i-mingcute-close-line" aria-label="Close" />
-          </DialogClose>
-        </header>
-        <div v-if="$slots.body" class="overflow-y-auto overscroll-contain px-5 pt-1 pb-5">
+        <div class="shrink-0" :class="$slots.navigation && 'overflow-auto bg-muted md:w-56'">
+          <header class="flex shrink-0 items-start gap-3 p-5">
+            <div class="min-w-0 flex-1 wrap-anywhere">
+              <DialogTitle class="font-semibold text-highlighted">{{ title }}</DialogTitle>
+              <DialogDescription :class="$slots.navigation ? 'sr-only' : 'mt-1 text-sm text-muted'">{{ description }}</DialogDescription>
+            </div>
+            <DialogClose as-child>
+              <UiButton class="-m-1" :class="$slots.navigation && 'md:absolute md:top-5 md:right-5'" variant="ghost" icon="i-mingcute-close-line" aria-label="Close" />
+            </DialogClose>
+          </header>
+          <slot name="navigation" />
+        </div>
+        <div v-if="$slots.body" class="min-w-0 overflow-y-auto overscroll-contain" :class="$slots.navigation ? 'flex-1 p-5 md:px-12 md:py-10' : 'px-5 pt-1 pb-5'">
           <slot name="body" />
         </div>
         <footer v-if="$slots.footer" class="shrink-0 px-5 pb-5">
