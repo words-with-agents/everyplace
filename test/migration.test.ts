@@ -273,14 +273,22 @@ test("migration refuses attachments the local importer cannot copy", async t => 
 test("migrate --all bundles only ready skills assigned to the selected profile", async t => {
   const { home, env } = fixture(t)
   const profiles = join(home, "profiles.json")
-  write(profiles, JSON.stringify({ Work: ["team-review", "leaky"], Personal: ["plain-notes"] }))
-  for (const [profile, expected] of [["Work", "team-review"], ["Personal", "plain-notes"]] as const) {
+  write(profiles, JSON.stringify({ Work: ["team-review", "leaky"], Travel: ["plain-notes"] }))
+  for (const [profile, expected] of [["Work", "team-review"], ["Travel", "plain-notes"]] as const) {
     const out = join(home, profile + ".json")
     const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", profile, "--all", "--out", out)
-    assert.ok(text.includes("in " + profile + "."))
+    assert.match(text, /Choose the destination workspace in Loadout/)
     const rows = executorImport(JSON.parse(readFileSync(out, "utf8")))
     assert.deepEqual(rows.map(row => row.name), [expected])
   }
+})
+
+test("migrate accepts a profile JSON file with a BOM and carriage-return whitespace", async t => {
+  const { home, env } = fixture(t)
+  const profiles = join(home, "profiles.json")
+  write(profiles, '\uFEFF{\r"Work"\r:\r["team-review"]\r}')
+  const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", "Work", "--json")
+  assert.equal(JSON.parse(text).profile, "Work")
 })
 
 test("migrate explains exclusions and refuses a mixed bundle even with local files enabled", async t => {
@@ -322,6 +330,9 @@ test("migrate rejects partial, repeated or ambiguous profile selections before w
   for (const data of [
     '{"Work": ["plain-notes"], "Personal": ["plain-notes"]}',
     '{"Work": ["team-review", "team-review"]}', '{"Work": [], "Work": ["team-review"]}',
+    '{"Work": [], "W\\u006frk": ["team-review"]}',
+    '{"Work": ["team-review"], 10: ["team-review"], "10": ["plain-notes"]}',
+    '{"Work": ["team-review"],}',
     '{"Personal": ["plain-notes"]}', '{"Work": "team-review"}', '{"Work": ["../plain-notes"]}', '{',
   ]) {
     write(profiles, data)
