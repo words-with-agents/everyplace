@@ -1,0 +1,28 @@
+import { createHash, randomUUID } from "node:crypto"
+import { chmodSync, lstatSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+
+export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
+
+/** Where agents look for user skills. Loadout links its copy into each one that has no skill by that name. */
+export const agentSkillDirs = (home) => [join(home, ".claude", "skills"), join(home, ".agents", "skills")]
+
+export const hash = (text) => createHash("sha256").update(text).digest("hex")
+export const lexists = (path) => {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function writeFile(path, text, mode = 0o600) {
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = join(dirname(path), `.loadout-${randomUUID()}`)
+  // Scripts from the server land as plain files: never executable, never run. Only a skill's own
+  // files, imported from this computer, keep the execute bits they had here.
+  writeFileSync(tmp, text, { flag: "wx", mode: 0o600 })
+  if (mode !== 0o600) chmodSync(tmp, mode)
+  renameSync(tmp, path)
+}

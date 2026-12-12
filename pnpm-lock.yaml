@@ -166,6 +166,9 @@ importers:
       h3-mcp:
         specifier: 0.2.0
         version: 0.2.0(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2))
+      is-mcp-ok:
+        specifier: 0.3.0
+        version: 0.3.0
       nanotar:
         specifier: ^0.3.0
         version: 0.3.0
@@ -175,6 +178,9 @@ importers:
       reka-ui:
         specifier: 2.11.0
         version: 2.11.0(vue@3.5.46(typescript@6.0.3))
+      skillrc:
+        specifier: 0.2.0
+        version: 0.2.0
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
@@ -190,6 +196,9 @@ importers:
       vue-router:
         specifier: 5.5.1
         version: 5.5.1(@vue/compiler-sfc@3.5.47)(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
     devDependencies:
       '@types/node':
         specifier: ^26.6.10
@@ -4271,6 +4280,10 @@ packages:
   file-uri-to-path@1.0.0:
     resolution: {integrity: sha512-0Zt+s3L7Vf1biwWZ29aARiVYLx7iMGnEUl9x33fbB/j3jR81u/O2LbqK+Bm1CDSNDKVtJ/YjwY7TUd5SkeLQLw==}
 
+  fleethosts@0.2.0:
+    resolution: {integrity: sha512-O0BviZbtKKu4Qbon2knM/Jp1c4w+2qdlR2pAR8V8aodXWIjFhLlpDe20vdN5leLQjK0Lrm9l/ywv2u//u63Nug==}
+    engines: {node: '>=22.20.0'}
+
   fleethosts@0.4.0:
     resolution: {integrity: sha512-vkrs/6Mg1EXWbCvZdTOtW5QQOsqkJmUgqzJpbmQhM8MyANT7QR9O5tsB9h+wna42+hMmtPUQwxdG/LIOK5xG6Q==}
     engines: {node: '>=22.20.0'}
@@ -4427,6 +4440,11 @@ packages:
   is-emoji-supported@0.0.5:
     resolution: {integrity: sha512-WOlXUhDDHxYqcSmFZis+xWhhqXiK2SU0iYiqmth5Ip0FHLZQAt9rKL5ahnilE8/86WH8tZ3bmNNNC+bTzamqlw==}
 
+  is-mcp-ok@0.3.0:
+    resolution: {integrity: sha512-mOPSEI/mUtD1F2fkZHsMpVPSuCj8hcQuNCxUh6latSbPz+M9jrC9/3n71wOqwtB0fzYaQv/2P+evw9FFBxL4iw==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
+
   is-stream@2.0.1:
     resolution: {integrity: sha512-hFoiJiTl63nn+kstHGBtewWSKnQLpyb155KHheA1l39uvtO9nWIop1p3udqPcUd/xbF1VLMO4n7OI6p7RbngDg==}
     engines: {node: '>=8'}
@@ -4464,6 +4482,9 @@ packages:
 
   json-schema@0.4.0:
     resolution: {integrity: sha512-es94M3nTIfsEPisRafak+HDLfHXnKBhV3vU5eqPcS3flIWqcxJWgXHXiey3YrpaNsanY5ei1VoYEbOzijuq9BA==}
+
+  jsonc-parser@3.3.1:
+    resolution: {integrity: sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ==}
 
   katex@0.19.1:
     resolution: {integrity: sha512-jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA==}
@@ -5094,6 +5115,19 @@ packages:
   sisteransi@2.0.1:
     resolution: {integrity: sha512-Xeg0ma58PRiVJnAZKotI4Re8LKcjRIvle3ynYviPguyb7NVYgMqnhCf0zQxxkKj26vxL0ZPsC9cicDyRDeZbwA==}
     engines: {node: '>=20'}
+
+  skillrc@0.2.0:
+    resolution: {integrity: sha512-o+u0IBcaHEWe1H5JjV5FUD5h56a/TASMfkyVhNaUeP2SNSa8hFHqIqfoVt7LE90k3TOAsJAroUn8F4bzHbWbnA==}
+    engines: {node: '>=22.20.0'}
+
+  skills@1.9.0:
+    resolution: {integrity: sha512-8p27fa6SnpDLrGIpqbhNIHg8+uukR2lg/0qDoKPk85pU3/zyXiU67tEjvXHLrzybBefIAWpWZ2Oc+enlvSSVqg==}
+    engines: {node: '>=22.20.0'}
+    hasBin: true
+
+  smol-toml@1.9.1:
+    resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
+    engines: {node: '>= 18'}
 
   source-map-js@1.3.0:
     resolution: {integrity: sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==}
@@ -9570,6 +9604,8 @@ snapshots:
 
   file-uri-to-path@1.0.0: {}
 
+  fleethosts@0.2.0: {}
+
   fleethosts@0.4.0: {}
 
   flru@1.0.2: {}
@@ -9770,6 +9806,8 @@ snapshots:
 
   is-emoji-supported@0.0.5: {}
 
+  is-mcp-ok@0.3.0: {}
+
   is-stream@2.0.1: {}
 
   isexe@2.0.0: {}
@@ -9803,6 +9841,8 @@ snapshots:
       argparse: 3.0.4
 
   json-schema@0.4.0: {}
+
+  jsonc-parser@3.3.1: {}
 
   katex@0.19.1:
     dependencies:
@@ -10563,6 +10603,22 @@ snapshots:
       simple-concat: 1.0.1
 
   sisteransi@2.0.1: {}
+
+  skillrc@0.2.0:
+    dependencies:
+      fleethosts: 0.2.0
+      jsonc-parser: 3.3.1
+      skills: 1.9.0
+      smol-toml: 1.9.1
+      tar: 7.5.24
+
+  skills@1.9.0:
+    dependencies:
+      nostics: 1.4.0
+      tar: 7.5.24
+      yaml: 2.9.1
+
+  smol-toml@1.9.1: {}
 
   source-map-js@1.3.0: {}
 

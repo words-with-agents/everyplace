@@ -7,6 +7,9 @@ import { test, type TestContext } from "node:test"
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { main, syncOnce } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { attachmentDigest } from "../cli/src/sidecars.mjs"
+import { executorImport, importSource } from "../app/utils/executor-import.ts"
 import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/loadout.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 
@@ -199,5 +202,35 @@ test("project servers have distinct stable keys and valid URLs even when display
     assert.deepEqual(Object.keys(json.mcpServers), keys)
     const toml = readFileSync(join(project, ".codex/config.toml"), "utf8")
     assert.equal(toml, keys.map(key => `[mcp_servers."${key}"]\nurl = "https://example.org/a%7Fb"\n`).join("\n"))
+  }
+})
+
+test("sync imports local files and unpair backs them up outside the next workspace", async t => {
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "user")
+  const [row] = executorImport([{ kind: "skill", name: "notes", body: "read", localFiles: attachmentDigest(["notes.txt"]) }])
+  assert.ok(row?.kind === "skill")
+  await saveItem(db, "user", ws!.id, { ...row, kind: "skill", source: importSource(row) })
+  const { home } = temp(t)
+  const data = join(home, "data")
+  const from = join(home, "source")
+  mkdirSync(join(from, "notes"), { recursive: true })
+  writeFileSync(join(from, "notes", "SKILL.md"), "read")
+  writeFileSync(join(from, "notes", "notes.txt"), "local only")
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data, PATH: "" }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  const server = await deviceServer(db)
+  try {
+    const { code } = await createPairing(db, "user", ws!.id)
+    await run("pair", code, "--name", "test-box", "--server", server.url)
+    assert.ok(!existsSync(join(home, ".agents/skills/notes")))
+    assert.equal(await run("sync", "--sidecars-from", from), 0)
+    assert.equal(readFileSync(join(home, ".agents/skills/notes/notes.txt"), "utf8"), "local only")
+    assert.equal(await run("unpair"), 0)
+    assert.ok(!existsSync(join(data, "sidecars")))
+    const backup = readdirSync(data).find(name => name.startsWith("backup-sidecars-"))
+    assert.equal(readFileSync(join(data, backup!, "notes/notes.txt"), "utf8"), "local only")
+  } finally {
+    await server.close()
   }
 })

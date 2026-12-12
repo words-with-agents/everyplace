@@ -1,30 +1,79 @@
-import { createHash, randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
+import { linkOnPath } from "skillrc/io"
+import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { sidecarFiles } from "./sidecars.mjs"
 
-const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-
-/** Where agents look for user skills. Loadout links its copy into each one that has no skill by that name. */
-export const agentSkillDirs = (home) => [join(home, ".claude", "skills"), join(home, ".agents", "skills")]
-
-const hash = (text) => createHash("sha256").update(text).digest("hex")
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
-const lexists = (path) => {
-  try {
-    lstatSync(path)
-    return true
-  } catch {
-    return false
+const SIDECAR_SOURCE = "file:skillrc-local"
+
+function sidecarRequirement(source) {
+  if (source === SIDECAR_SOURCE) return ""
+  if (source?.startsWith(`${SIDECAR_SOURCE}:`)) return source.slice(SIDECAR_SOURCE.length + 1)
+}
+
+function regularFile(store, rel) {
+  let path = store
+  const parts = rel.split("/")
+  const file = parts.pop()
+  for (const part of parts) {
+    path = join(path, part)
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return false
+  }
+  return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
+}
+
+function pruneSkillDirs(store, file) {
+  for (let dir = dirname(file); dir.startsWith(join(store, "skills") + "/"); dir = dirname(dir)) {
+    try { rmdirSync(dir) } catch { break }
   }
 }
 
-function writeFile(path, text) {
-  mkdirSync(dirname(path), { recursive: true })
-  const tmp = join(dirname(path), `.loadout-${randomUUID()}`)
-  // Scripts land as plain files: never executable, never run.
-  writeFileSync(tmp, text, { flag: "wx", mode: 0o600 })
-  renameSync(tmp, path)
+function refreshSkill({ store, prefix, desired, previous, previousModes, report }) {
+  const relativeTree = prefix.slice(0, -1)
+  const tree = join(store, relativeTree)
+  const changes = new Map(desired)
+  const removals = []
+  const directories = []
+  function inspect(rel, replacingDirectory = false) {
+    const path = join(store, rel)
+    const stat = lstatSync(path)
+    const wanted = desired.get(rel)
+    if (stat.isDirectory()) {
+      for (const entry of readdirSync(path)) {
+        const conflict = inspect(`${rel}/${entry}`, replacingDirectory || !!wanted)
+        if (conflict) return conflict
+      }
+      if (wanted || replacingDirectory) directories.push(path)
+      return
+    }
+    if (!stat.isFile() || rel === relativeTree) return path
+    const actual = hash(readFileSync(path))
+    const mode = stat.mode & 0o7777
+    if (wanted && actual === hash(wanted[0]) && mode === (wanted[1] ?? mode)) {
+      changes.delete(rel)
+    } else if (previous[rel] !== actual || (previousModes[rel] !== undefined && previousModes[rel] !== mode)) {
+      return path
+    } else if (!wanted) {
+      removals.push(path)
+    }
+  }
+  const parent = join(store, "skills")
+  const conflict = lexists(parent) && !lstatSync(parent).isDirectory() ? parent
+    : lexists(tree) ? inspect(relativeTree) : undefined
+  if (conflict) return conflict
+  for (const path of removals) {
+    rmSync(path)
+    report.removed.push(path)
+  }
+  for (const path of directories) rmdirSync(path)
+  for (const [rel, [data, mode]] of changes) {
+    const path = join(store, rel)
+    writeFile(path, data, mode)
+    report.written.push(path)
+  }
+  for (const path of removals) pruneSkillDirs(store, path)
 }
 
 /** The files and links a workspace's items become, relative to the store. Unsafe names are skipped. */
@@ -53,13 +102,63 @@ export function plan(items) {
  * Writes items into `store` and links skills into the agents' folders under `home`. It only replaces
  * or removes a file it wrote and nobody changed since; anything else is kept and reported.
  */
-export function apply({ items, store, home, project }) {
+export function apply({ items, store, home, project, sidecars }) {
   const manifestPath = join(store, ".loadout-manifest.json")
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const { files, skills, skipped } = plan(items)
-  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped }
+  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
+  // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
+  const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
+  const managedSkills = new Set()
+  const linkable = new Set()
+  const keepLinks = new Set()
+  const nextFiles = {}
+  const nextModes = {}
+  const nextRequirements = {}
+  const oldModes = manifest.modes ?? {}
+  const oldRequirements = manifest.sidecarRequirements ?? {}
+  const oldFiles = Object.keys(manifest.files)
+  for (const name of skills) {
+    const prefix = `skills/${name}/`
+    const skillPath = `${prefix}SKILL.md`
+    const body = files.get(skillPath)
+    const requirement = requirements.get(name)
+    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
+    const { files: extra, conflict: importConflict } = sidecarFiles(sidecars, name, body, requirement)
+    if (!importConflict && !extra.length && !requirement && !previous.some(rel => rel !== skillPath)) {
+      linkable.add(name)
+      continue
+    }
+    managedSkills.add(name)
+    files.delete(skillPath)
+    const desired = new Map([[skillPath, [body]], ...extra.map(([rel, data, mode]) => [rel, [data, mode]])])
+    const blocked = !importConflict && refreshSkill({ store, prefix, desired, previous: manifest.files, previousModes: oldModes, report })
+    const conflict = importConflict || (blocked && `${name} as they were: the installed skill has local changes`)
+    if (conflict) {
+      report.conflicts.push(conflict)
+      if (blocked) report.kept.push(blocked)
+      for (const rel of previous) {
+        nextFiles[rel] = manifest.files[rel]
+        if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
+      }
+      if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
+      if (requirement === undefined || (oldRequirements[name] && previous.every(rel => regularFile(store, rel)))) keepLinks.add(name)
+    } else {
+      linkable.add(name)
+      if (requirement) nextRequirements[name] = requirement
+      for (const [rel, [data, mode]] of desired) {
+        nextFiles[rel] = hash(data)
+        if (mode !== undefined) nextModes[rel] = mode
+      }
+    }
+  }
   const links = agentSkillDirs(home).flatMap(dir =>
-    skills.map(name => [join(dir, name), join(store, "skills", name)]),
+    skills.flatMap(name => {
+      const link = join(dir, name)
+      const target = join(store, "skills", name)
+      if (linkable.has(name)) return [[link, target]]
+      return keepLinks.has(name) && manifest.links[link] === target && lexists(link) ? [[link, target]] : []
+    }),
   )
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
@@ -88,12 +187,16 @@ export function apply({ items, store, home, project }) {
       else add(".codex/config.toml", toml.join("\n"))
     }
   }
-  const nextFiles = {}
-
   for (const [rel, text] of files) {
     const path = join(store, rel)
-    const onDisk = readOrNull(path)
     const ours = manifest.files[rel]
+    // A link in the way, put there on this computer, is never written through.
+    if (linkOnPath(store, rel)) {
+      report.kept.push(path)
+      if (ours) nextFiles[rel] = ours
+      continue
+    }
+    const onDisk = existsSync(path) ? readFileSync(path) : null
     if (onDisk !== null && hash(onDisk) === hash(text)) {
       nextFiles[rel] = hash(text)
     } else if (onDisk !== null && (!ours || hash(onDisk) !== ours)) {
@@ -107,24 +210,26 @@ export function apply({ items, store, home, project }) {
   }
   for (const [rel, ours] of Object.entries(manifest.files)) {
     if (files.has(rel)) continue
+    if (rel.startsWith("skills/") && managedSkills.has(rel.split("/")[1])) continue
     const path = join(store, rel)
-    const onDisk = readOrNull(path)
-    if (onDisk === null) continue
-    if (hash(onDisk) !== ours) {
+    if (!regularFile(store, rel)) {
+      if (lexists(path)) report.kept.push(path)
+      continue
+    }
+    const onDisk = readFileSync(path)
+    if (hash(onDisk) !== ours || (oldModes[rel] !== undefined && (lstatSync(path).mode & 0o7777) !== oldModes[rel])) {
       report.kept.push(path)
       continue
     }
     rmSync(path)
     report.removed.push(path)
-    if (rel.startsWith("skills/")) {
-      try {
-        rmdirSync(dirname(path))
-      } catch {}
-    }
+    // Empty folders a skill's files left, up to its own folder.
+    if (rel.startsWith("skills/")) pruneSkillDirs(store, path)
   }
 
   const nextLinks = {}
   for (const [link, target, projectLink] of links) {
+    if (!lexists(target)) continue
     if (lexists(link)) {
       if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) nextLinks[link] = target
       else if (projectLink && !manifest.links[link]) report.local.push(link)
@@ -137,7 +242,7 @@ export function apply({ items, store, home, project }) {
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks }, null, 2) + "\n")
+  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements }, null, 2) + "\n")
   return report
 }
 
@@ -185,5 +290,6 @@ export function describe(report, store, home) {
   for (const path of report.local) lines.push(`using existing project settings at ${show(path)}`)
   for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Loadout's`)
   for (const name of report.skipped) lines.push(`skipped ${name}: its name is not a safe file name`)
+  for (const conflict of report.conflicts) lines.push(`left the local files of ${conflict}`)
   return lines
 }
