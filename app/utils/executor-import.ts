@@ -57,6 +57,16 @@ export function importSource(row: { localFiles?: true | string }) {
   return typeof row.localFiles === "string" ? `${sourcePrefix}:${row.localFiles}` : row.localFiles ? sourcePrefix : undefined
 }
 
+export function legacySkillUpdate(
+  row: LibraryItem & { localFiles?: true | string },
+  items: (LibraryItem & { id: string; version: number })[],
+  profile?: string,
+) {
+  if (!profile || row.kind !== "skill" || typeof row.localFiles !== "string") return
+  const old = items.find(item => item.kind === "skill" && item.source === sourcePrefix && item.name === row.name && item.body === row.body)
+  if (old) return { id: old.id, version: old.version }
+}
+
 export function importStatus(row: LibraryItem & { localFiles?: true | string }, items: LibraryItem[]) {
   if (!row.body) return "Needs setup"
   if (row.kind === "connection") {

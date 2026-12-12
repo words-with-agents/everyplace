@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import * as v from "valibot"
 import { ItemBody } from "../server/utils/loadout-schemas.ts"
-import { executorImport, importSource, importStatus, reviewImport } from "../app/utils/executor-import.ts"
+import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport } from "../app/utils/executor-import.ts"
 import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
 import { testDb } from "./helpers.ts"
 
@@ -115,4 +115,31 @@ test("every selected skill checks its profile against the owned workspace before
   const saved = await saveItem(db, "user", work.id, item)
   assert.equal(saved.name, "review")
   assert.equal(Object.hasOwn(saved, "profile"), false)
+})
+
+test("a profile export can upgrade an unchanged legacy file marker exactly once", async () => {
+  const db = testDb()
+  const [workspace] = await listWorkspaces(db, "user")
+  assert.ok(workspace)
+  const skill = { kind: "skill" as const, name: "notes", body: "Read.\n" }
+  const old = await saveItem(db, "user", workspace.id, { ...skill, source: "file:skillrc-local" })
+  const bundle = [{ ...skill, profile: workspace.name, localFiles: "a".repeat(64) }]
+  const { rows, profile } = reviewImport(bundle, "", workspace.name)
+  const [row] = rows
+  assert.ok(row?.kind === "skill")
+  const update = legacySkillUpdate(row, [old], profile)
+  assert.deepEqual(update, { id: old.id, version: old.version })
+  assert.equal(legacySkillUpdate(row, [old], undefined), undefined)
+  assert.equal(legacySkillUpdate({ ...row, localFiles: true }, [old], profile), undefined)
+  for (const mismatch of [{ name: "other" }, { body: "Read." }, { source: "" }, { source: "file:skillrc-local:" + "b".repeat(64) }]) {
+    assert.equal(legacySkillUpdate(row, [{ ...old, ...mismatch }], profile), undefined)
+  }
+  const input = v.parse(ItemBody, { ...skill, ...update, source: importSource(row), profile })
+  const saved = await saveItem(db, "user", workspace.id, input)
+  assert.equal(saved.body, old.body)
+  assert.equal(saved.id, old.id)
+  assert.equal(importStatus(row, [saved]), "Saved")
+  assert.equal(legacySkillUpdate(row, [saved], profile), undefined)
+  await assert.rejects(saveItem(db, "user", workspace.id, input), { status: 409 })
+  assert.equal((await getWorkspace(db, "user", workspace.id)).items.length, 1)
 })
