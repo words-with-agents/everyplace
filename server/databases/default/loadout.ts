@@ -46,6 +46,11 @@ export const loadoutMachines = sqliteTable(
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
+    discoveryId: text("discovery_id"),
+    tailscale: text("tailscale", { mode: "json" }).$type<{
+      checkedAt: number
+      peers: { id: string; name: string; online: boolean }[] | null
+    }>(),
     jobs: text("jobs").notNull().default("[]"),
     createdAt: integer("created_at").notNull(),
   },

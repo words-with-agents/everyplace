@@ -1,0 +1,39 @@
+import type { WideEvent } from "evlog"
+import { is } from "valibot"
+import { browserEvent } from "../../shared/telemetry.ts"
+
+const paths = [
+  "/", "/api/session", "/api/workspaces", "/api/import", "/api/feedback", "/api/telemetry",
+  "/api/device/pair", "/api/device/unpair", "/api/device/sync", "/api/device/tailscale",
+  "/api/auth/sign-in/social", "/api/auth/sign-out", "/api/auth/callback/github", "/api/auth/callback/google",
+]
+
+export function routeName(path: string) {
+  if (paths.includes(path)) return path
+  if (path.startsWith("/api/auth/passkey/")) return "/api/auth/passkey"
+  if (path.startsWith("/api/auth/")) return "/api/auth"
+  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair)(\/[^/]+)?)?$/)
+  if (!ws) return "/other"
+  return "/api/workspaces/:workspace" + (ws[1] ? "/" + ws[1] : "") + (ws[2] ? "/:id" : "")
+}
+
+// Replace the raw event before both the Worker console and the OTLP drain see it.
+// Error messages, stacks, headers and request bodies can contain user-written instructions.
+export function scrubEvent(event: WideEvent) {
+  const { timestamp, environment, durationMs, status, method, requestId, visit, kind } = event
+  const browser = is(browserEvent, event.browser) ? event.browser : undefined
+  const path = routeName(String(event.path).split("?")[0]!)
+  const failed = browser && browser.action !== "view"
+  const safe: WideEvent = {
+    timestamp, environment, durationMs, status, path,
+    ...(typeof method === "string" && /^(GET|HEAD|POST|DELETE|PUT|PATCH|OPTIONS)$/.test(method) ? { method } : {}),
+    ...(typeof requestId === "string" && /^(?:[0-9a-f]{16,32}(?:-[A-Z]{3})?|[0-9a-f-]{36})$/i.test(requestId) ? { requestId } : {}),
+    service: browser ? "loadout-browser" : "loadout",
+    level: failed || Number(status) >= 500 ? "error" : Number(status) >= 400 ? "warn" : "info",
+    ...(typeof visit === "string" && /^[0-9a-f-]{36}$/.test(visit) ? { visit } : {}),
+    ...(browser ? { ...browser } : {}),
+    ...(typeof kind === "string" && ["skill", "connection", "script", "instruction"].includes(kind) ? { kind } : {}),
+  }
+  for (const key of Object.keys(event)) delete event[key]
+  Object.assign(event, safe)
+}

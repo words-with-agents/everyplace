@@ -44,7 +44,7 @@ async function inspect(event: Event) {
 <template>
   <section class="flex flex-col gap-3">
     <h2 class="text-sm font-semibold">Check a report</h2>
-    <div class="loadout-card p-5 text-sm">
+    <div class="text-sm">
       <p class="mb-3 text-muted">Open a Loadsheet report or a list of MCP tools. The file stays in this browser.</p>
       <details class="mb-3 text-muted">
         <summary class="cursor-pointer">How to get a report</summary>

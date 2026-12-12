@@ -64,22 +64,11 @@
 .loadout-empty {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.5rem;
-  padding: 3.5rem 1.5rem;
-  border: 1px dashed var(--ui-border);
-  border-radius: 1rem;
-  text-align: center;
-  text-wrap: balance;
 }
 .loadout-empty > :last-child {
-  margin-top: 0.75rem;
-}
-
-.loadout-card {
-  border: 1px solid var(--ui-border);
-  border-radius: 0.875rem;
-  background: var(--ui-bg);
+  margin-top: 0.5rem;
 }
 
 /* Pill segments: Drop's tab pill without a sliding indicator. */

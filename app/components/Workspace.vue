@@ -9,6 +9,11 @@ export interface Item {
   version: number
   updatedAt: number
 }
+export interface TailscalePeer {
+  id: string
+  name: string
+  online: boolean
+}
 export interface Machine {
   id: string
   name: string
@@ -18,6 +23,7 @@ export interface Machine {
   diskFree: number | null
   memoryFree: number | null
   jobs: string[]
+  tailscale: { checkedAt: number | null; peers: TailscalePeer[] | null } | null
 }
 export interface WorkspaceDetail {
   id: string
@@ -26,7 +32,7 @@ export interface WorkspaceDetail {
   items: Item[]
   machines: Machine[]
 }
-export type View = "home" | "skills" | "connections" | "scripts" | "instructions" | "computers" | "doctor" | "feedback"
+export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "doctor" | "feedback"
 </script>
 
 <script setup lang="ts">
@@ -72,14 +78,13 @@ const {
 
 const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
 
-const VIEWS: View[] = ["home", "skills", "connections", "scripts", "instructions", "computers", "doctor", "feedback"]
-const view = computed<View>({
-  get: () => {
-    const value = String(route.query.view ?? "")
-    return VIEWS.includes(value as View) ? (value as View) : "home"
-  },
-  set: (value) => void router.replace({ query: { ...route.query, view: value === "home" ? undefined : value } }),
+const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "doctor", "feedback"]
+const view = computed<View>(() => {
+  const value = String(route.query.view ?? "")
+  return VIEWS.includes(value as View) ? (value as View) : "home"
 })
+const main = ref<HTMLElement>()
+watch(view, () => main.value?.scrollTo(0, 0))
 
 const desktop = useMediaQuery("(min-width: 1024px)", { ssrWidth: 1280 })
 const sidebarOpen = ref(false)
@@ -92,7 +97,9 @@ watch(sidebarOpen, async (open) => {
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
 function go(next: View) {
-  view.value = next
+  const target = { path: route.path, query: { ...route.query, view: next === "home" ? undefined : next } }
+  if (next === "add-skill") void router.push(target)
+  else void router.replace(target)
   sidebarOpen.value = false
 }
 
@@ -107,6 +114,7 @@ const machineCount = computed(() => workspace.value?.machines.length ?? 0)
 const titles: Record<View, string> = {
   home: "Home",
   skills: "Skills",
+  "add-skill": "Add skill",
   connections: "Connections",
   scripts: "Scripts",
   instructions: "Instructions",
@@ -199,19 +207,6 @@ const userItems = computed(() => [
         />
       </div>
 
-      <div class="px-3 pb-2">
-        <UDropdownMenu :items="switcherItems" :content="{ align: 'start' }" :ui="{ content: 'w-58' }">
-          <button
-            type="button"
-            class="flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg border border-default bg-default px-3 text-left text-sm font-medium shadow-xs outline-none hover:bg-elevated/50 focus-visible:ring-2 focus-visible:ring-inverted/40"
-          >
-            <UIcon :name="current?.name === 'Personal' ? 'i-lucide-house' : 'i-lucide-briefcase'" class="size-4 text-muted" />
-            <span class="truncate">{{ current?.name ?? "No workspace" }}</span>
-            <UIcon name="i-lucide-chevrons-up-down" class="ml-auto size-4 text-dimmed" />
-          </button>
-        </UDropdownMenu>
-      </div>
-
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
         <button type="button" class="loadout-nav" :aria-current="view === 'home' ? 'page' : undefined" @click="go('home')">
           <UIcon name="i-lucide-house" class="size-4" /> <span>Home</span>
@@ -232,7 +227,7 @@ const userItems = computed(() => [
           :key="link.view"
           type="button"
           class="loadout-nav"
-          :aria-current="view === link.view ? 'page' : undefined"
+          :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
           @click="go(link.view)"
         >
           <UIcon :name="link.icon" class="size-4" /> <span>{{ link.label }}</span>
@@ -259,7 +254,17 @@ const userItems = computed(() => [
         </div>
       </nav>
 
-      <div class="border-t border-default p-3">
+      <div class="flex shrink-0 flex-col gap-2 border-t border-default p-3">
+        <UDropdownMenu :items="switcherItems" :content="{ align: 'start', side: 'top' }" :ui="{ content: 'w-58' }">
+          <button
+            type="button"
+            class="flex h-11 w-full cursor-pointer items-center gap-2 rounded-full border border-default bg-default px-3 text-left text-sm font-medium shadow-xs outline-none hover:bg-elevated/50 focus-visible:ring-2 focus-visible:ring-inverted/40"
+          >
+            <UIcon :name="current?.name === 'Personal' ? 'i-lucide-house' : 'i-lucide-briefcase'" class="size-4 text-muted" />
+            <span class="truncate">{{ current?.name ?? "No workspace" }}</span>
+            <UIcon name="i-lucide-chevrons-up-down" class="ml-auto size-4 text-dimmed" />
+          </button>
+        </UDropdownMenu>
         <UDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }" :ui="{ content: 'w-58' }">
           <button
             type="button"
@@ -295,7 +300,7 @@ const userItems = computed(() => [
         </nav>
       </header>
 
-      <main class="min-h-0 flex-1 overflow-y-auto">
+      <main ref="main" class="min-h-0 flex-1 overflow-y-auto">
         <div class="mx-auto w-full max-w-6xl px-4 py-8 lg:px-8 lg:py-10">
           <div v-if="error" class="loadout-empty">
             <UIcon name="i-lucide-cloud-off" class="size-6 text-muted" />
@@ -312,7 +317,14 @@ const userItems = computed(() => [
           </div>
           <template v-else>
             <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" />
-            <SkillsView v-else-if="view === 'skills'" :key="`s-${workspace.id}`" :workspace="workspace" @refresh="refresh" />
+            <SkillsView
+              v-else-if="view === 'skills' || view === 'add-skill'"
+              :key="`s-${workspace.id}`"
+              :workspace="workspace"
+              :adding="view === 'add-skill'"
+              @go="go"
+              @refresh="refresh"
+            />
             <ConnectionsView
               v-else-if="view === 'connections'"
               :key="`c-${workspace.id}`"

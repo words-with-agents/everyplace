@@ -1,3 +1,4 @@
+import { useLogger } from "evlog/nitro/v3"
 import { defineValidatedHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { requireUser } from "../../../../utils/user"
@@ -10,6 +11,8 @@ export default defineValidatedHandler({
   async handler(event) {
     const user = await requireUser(event)
     const { id } = await getValidatedRouterParams(event, WorkspaceParams)
-    return saveItem(db, user.id, id, await event.req.json())
+    const input = await event.req.json()
+    useLogger(event).set({ kind: input.kind })
+    return saveItem(db, user.id, id, input)
   },
 })

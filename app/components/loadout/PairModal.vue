@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useClipboard, useIntervalFn } from "@vueuse/core"
-import type { WorkspaceDetail } from "../Workspace.vue"
+import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
 const open = defineModel<boolean>("open", { required: true })
-const props = defineProps<{ workspace: WorkspaceDetail }>()
+const props = defineProps<{ workspace: WorkspaceDetail; target?: { peer: TailscalePeer; source: string } }>()
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const { copy, copied, text: copiedText } = useClipboard({ legacy: true, copiedDuring: 1500 })
@@ -38,7 +38,7 @@ async function newCode() {
 }
 watch(open, (value) => {
   if (!value) return
-  method.value = "local"
+  method.value = props.target ? "tailscale" : "local"
   known.value = new Set(props.workspace.machines.map((m) => m.id))
   pairing.value = null
   newCode()
@@ -56,20 +56,26 @@ watch(joined, (machine) => {
 const origin = useRequestURL().origin
 const prefix = `npx --yes --package=${origin}/loadout.tgz loadout`
 const commands = computed(() => [
-  method.value === "tailscale"
-    ? { label: "Find computers on Tailscale", command: `${prefix} pair --tailscale` }
-    : { label: "Pair this computer", command: `${prefix} pair` },
+  props.target
+    ? { label: `Pair ${props.target.peer.name} from ${props.target.source}`, command: `${prefix} pair --tailscale --peer ${props.target.peer.id}` }
+    : method.value === "tailscale"
+      ? { label: "Find computers on Tailscale", command: `${prefix} pair --tailscale` }
+      : { label: "Pair this computer", command: `${prefix} pair` },
   { label: "Keep syncing on the paired computer", command: `${prefix} sync --watch` },
 ])
 </script>
 
 <template>
-  <UModal v-model:open="open" :title="`Pair a computer with ${workspace.name}`" description="Choose how to connect. You’ll need Node.js 22.20 or newer.">
+  <UModal v-model:open="open" :title="`Pair a computer with ${workspace.name}`" description="You’ll need Node.js 22.20 or newer.">
     <template #body>
       <div class="flex flex-col gap-5">
         <div class="space-y-3">
-          <UTabs v-model="method" :items="methods" :content="false" color="neutral" />
-          <p v-if="method === 'tailscale'" class="text-sm text-muted">
+          <UTabs v-if="!target" v-model="method" :items="methods" :content="false" color="neutral" />
+          <p v-if="target" class="text-sm text-muted">
+            On {{ target.source }}, run the first command. Check that you trust {{ target.peer.name }} and already have SSH access.
+            Type yes to confirm, then paste the code.
+          </p>
+          <p v-else-if="method === 'tailscale'" class="text-sm text-muted">
             Open Terminal here. Run the first command, choose a trusted computer by number and paste the code.
             Both computers need Tailscale and Node.js. SSH access must already work.
           </p>

@@ -165,8 +165,8 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
 </script>
 
 <template>
-  <section class="loadout-card flex min-w-0 flex-col">
-    <header class="flex flex-wrap items-center gap-3 border-b border-default px-5 py-3.5">
+  <section class="flex min-w-0 flex-col">
+    <header class="flex flex-wrap items-center gap-3 border-b border-default py-3.5">
       <UIcon
         :name="item.kind === 'script' ? 'i-lucide-square-terminal' : item.kind === 'instruction' ? 'i-lucide-scroll-text' : 'i-lucide-book-open'"
         class="size-4 shrink-0 text-muted"
@@ -192,7 +192,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <UButton label="Load latest version" color="neutral" variant="outline" class="rounded-full" @click="discard" />
     </div>
 
-    <div class="flex flex-wrap items-center gap-2 border-b border-default px-5 py-2.5">
+    <div class="flex flex-wrap items-center gap-2 border-b border-default py-2.5">
       <div class="loadout-segment" role="group" aria-label="Section">
         <button v-for="t in tabs" :key="t.value" type="button" :aria-pressed="tab === t.value" @click="tab = t.value">
           {{ t.label }}
@@ -204,7 +204,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </div>
 
-    <div class="min-h-80 flex-1 px-5 py-5">
+    <div class="min-h-80 flex-1 py-5">
       <template v-if="tab === 'edit'">
         <textarea
           v-if="item.kind === 'script'"
@@ -251,7 +251,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             <dd class="tabular-nums">v{{ item.version }}, published {{ updated }}</dd>
           </template>
         </dl>
-        <div v-if="checkable && !isNew" class="rounded-xl border border-default p-4">
+        <div v-if="checkable && !isNew" class="border-t border-default pt-4">
           <div class="flex flex-wrap items-center gap-3">
             <p class="min-w-0 flex-1 text-sm">
               <template v-if="upstreamState === 'idle'">Compare this skill with its origin.</template>
@@ -289,15 +289,15 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <div v-else class="flex flex-col gap-4">
         <p class="text-sm text-muted">
           Publishing makes revision {{ workspace.revision + 1 }} of {{ workspace.name }}. Online computers apply it within
-          seconds; offline ones catch up when they reconnect.
+          seconds. Offline ones catch up when they reconnect.
         </p>
-        <p v-if="!workspace.machines.length" class="rounded-xl border border-dashed border-default p-6 text-center text-sm text-muted">
+        <p v-if="!workspace.machines.length" class="text-sm text-muted">
           No computers yet. Pair one from Computers to receive this {{ kindLabel }}.
         </p>
         <template v-else>
           <p class="text-sm font-medium tabular-nums">{{ current }} of {{ workspace.machines.length }} on the latest revision</p>
-          <ul class="divide-y divide-default rounded-xl border border-default">
-            <li v-for="machine in workspace.machines" :key="machine.id" class="flex flex-wrap items-center gap-3 px-4 py-3">
+          <ul class="divide-y divide-default border-t border-default">
+            <li v-for="machine in workspace.machines" :key="machine.id" class="flex flex-wrap items-center gap-3 py-3">
               <UIcon name="i-lucide-monitor" class="size-4 text-muted" />
               <span class="min-w-0 flex-1 truncate text-sm">{{ machine.name }}</span>
               <MachineStatus :machine="machine" :revision="workspace.revision" />
@@ -307,7 +307,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </div>
 
-    <footer class="flex flex-wrap items-center gap-2 border-t border-default px-5 py-3">
+    <footer class="flex flex-wrap items-center gap-2 border-t border-default py-3">
       <UButton
         v-if="!isNew"
         class="rounded-full"

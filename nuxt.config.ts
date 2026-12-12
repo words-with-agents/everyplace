@@ -1,3 +1,4 @@
+import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
 
 const hosted = process.env.LOADOUT_HOST === "cloudflare"
@@ -36,7 +37,7 @@ export default defineNuxtConfig({
     console: true,
     comments: { overlay: { presence: false } },
     rateLimit: true,
-    sameOriginWrites: { exclude: ["/api/device/pair", "/api/device/sync", "/api/device/unpair"] },
+    sameOriginWrites: { exclude: ["/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale"] },
     env: {
       server: {
         auth: {
@@ -51,10 +52,17 @@ export default defineNuxtConfig({
     },
   },
   nitro: {
+    modules: [evlog({
+      env: { service: "loadout" },
+      include: ["/", "/api/**"],
+      pretty: false,
+      errorHandler: false,
+    })],
     cloudflare: {
       wrangler: {
         name: "wwa-loadout",
         workers_dev: false,
+        observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
         preview_urls: false,
         routes: [{ pattern: "loadout.wordswithagents.com", custom_domain: true }],
       },

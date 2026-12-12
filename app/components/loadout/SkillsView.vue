@@ -3,11 +3,11 @@
 // the editor take turns.
 import { useMediaQuery } from "@vueuse/core"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
-import AddSkillModal from "./AddSkillModal.vue"
+import AddSkillForm from "./AddSkillForm.vue"
 import ItemEditor from "./ItemEditor.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ refresh: [] }>()
+const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean }>()
+const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"] }>()
 
 const skills = computed(() =>
   props.workspace.items.filter((item) => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)),
@@ -54,9 +54,11 @@ watchEffect(() => {
   if (wide.value && !selectedId.value && skills.value.length) selectedId.value = skills.value[0]!.id
 })
 
-const adding = ref(false)
 function created(item: Item) {
+  query.value = ""
+  origin.value = "all"
   selectedId.value = item.id
+  emit("go", "skills")
 }
 function saved(item: Item) {
   selectedId.value = item.id
@@ -69,27 +71,25 @@ function deleted() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-end justify-between gap-4">
-      <div>
+  <AddSkillForm
+    v-if="adding"
+    :workspace="workspace"
+    @cancel="emit('go', 'skills')"
+    @created="created"
+    @refresh="emit('refresh')"
+  />
+  <div v-else class="flex flex-col gap-8">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <div class="min-w-0 flex-1 basis-72">
         <h1 class="text-3xl font-semibold tracking-tight">Skills</h1>
-        <p class="mt-1.5 text-sm text-muted">Reusable instructions for your agent. Publish once to update every computer.</p>
+        <p class="mt-1.5 text-sm text-muted">Write or import a skill to use it on every computer.</p>
       </div>
-      <UButton v-if="skills.length" class="rounded-full" color="neutral" icon="i-lucide-plus" label="Add skill" @click="adding = true" />
+      <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </div>
 
-    <div v-if="!skills.length" class="loadout-empty">
-      <UIcon name="i-lucide-book-open" class="size-6 text-muted" />
-      <p class="font-medium">No skills in {{ workspace.name }} yet</p>
-      <p class="max-w-md text-sm text-muted">
-        Describe a task you repeat, like turning meeting notes into decisions, or import the skills you already use.
-      </p>
-      <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Add skill" @click="adding = true" />
-    </div>
-
-    <div v-else class="grid items-start gap-6 lg:grid-cols-[19rem_minmax(0,1fr)]">
-      <aside class="loadout-card flex flex-col overflow-hidden" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
-        <div class="flex flex-col gap-3 border-b border-default p-3">
+    <div v-if="skills.length" class="grid items-start gap-6 lg:grid-cols-[19rem_minmax(0,1fr)]">
+      <aside class="flex flex-col overflow-hidden lg:border-r lg:border-default lg:pr-5" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
+        <div class="flex flex-col gap-3 pb-3">
           <UInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
           <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filter by origin">
             <button
@@ -104,7 +104,7 @@ function deleted() {
             </button>
           </div>
         </div>
-        <ul class="max-h-[60dvh] overflow-y-auto p-1.5">
+        <ul class="max-h-[60dvh] overflow-y-auto">
           <li v-for="skill in visible" :key="skill.id">
             <button
               type="button"
@@ -147,7 +147,5 @@ function deleted() {
         <p class="text-sm text-muted">Choose a skill to edit it.</p>
       </div>
     </div>
-
-    <AddSkillModal v-model:open="adding" :workspace="workspace" @created="created" @refresh="emit('refresh')" />
   </div>
 </template>

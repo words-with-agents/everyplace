@@ -1,24 +1,42 @@
+import { createHmac } from "node:crypto"
 import { isIP } from "node:net"
 import { createInterface } from "node:readline/promises"
 import { standardPlaces, tailnet } from "fleethosts"
 import { exec, program } from "fleethosts/exec"
 
+// Scoped to the reporting computer so Loadout never gets a Tailscale node ID.
+const peerId = (token, id) => createHmac("sha256", token).update(id).digest("hex").slice(0, 32)
+const address = (ips) => ips.find((ip) => isIP(ip) && !ip.includes("%"))
+
+export async function discoverPeers(token) {
+  const net = await tailnet(standardPlaces("loadout"))
+  if ("error" in net) return null
+  const peers = new Map()
+  for (const { id, host, ips, online } of net.peers) {
+    if (!id || !/^[a-z0-9][a-z0-9_-]{0,62}$/i.test(host) || !address(ips)) continue
+    if (!peers.get(id)?.online) peers.set(id, { id: peerId(token, id), name: host, online })
+  }
+  return [...peers.values()].sort((a, b) => Number(b.online) - Number(a.online)).slice(0, 100)
+}
+
 async function computers() {
   const net = await tailnet(standardPlaces("loadout"))
-  if ("error" in net) throw new Error(`Start Tailscale and sign in, or run loadout pair on the other computer.\n${net.error}`)
+  if ("error" in net) throw new Error("Start Tailscale and sign in, or run loadout pair on the other computer.")
   return net.peers.flatMap(({ id, host, ips, online }) => {
-    const ip = ips.find((address) => isIP(address) && !address.includes("%"))
+    const ip = address(ips)
     if (!online || !ip) return []
-    const name = /^[a-z0-9._ -]+$/i.test(host) ? host : "Computer"
-    return [{ id: id ?? host, ip, label: `${name} (${ip})` }]
+    const name = /^[a-z0-9_-]+$/i.test(host) ? host : "Computer"
+    return [{ id, ip, label: name }]
   })
 }
 
-export async function pairPeer({ input, output, log, server }) {
+export async function pairPeer({ input, output, log, server, selected, token }) {
   const peers = await computers()
   if (!peers.length) throw new Error("No other computers are online. Open Tailscale on the computer you want to add and try again.")
-  log("These computers are online in Tailscale. Only choose one you trust with this workspace.")
-  peers.forEach((peer, index) => log(`  ${index + 1}. ${peer.label}`))
+  if (!selected) {
+    log("These computers are online in Tailscale. Only choose one you trust with this workspace.")
+    peers.forEach((peer, index) => log(`  ${index + 1}. ${peer.label}`))
+  }
 
   const rl = createInterface({ input, output })
   const lines = rl[Symbol.asyncIterator]()
@@ -28,10 +46,16 @@ export async function pairPeer({ input, output, log, server }) {
   }
   let peer, code
   try {
-    const choice = await ask("Computer number (Enter to cancel): ")
-    if (!choice) return 0
-    peer = peers[Number(choice) - 1]
-    if (!peer) throw new Error("Choose a computer number from the list.")
+    if (selected) {
+      peer = peers.find(({ id }) => token && id && peerId(token, id) === selected)
+      if (!peer) throw new Error("Peer not found. Run this on the computer sharing the list and check that both are online.")
+      if (await ask(`Trust ${peer.label} with this workspace and pair over SSH? Type yes to continue: `) !== "yes") return 0
+    } else {
+      const choice = await ask("Computer number (Enter to cancel): ")
+      if (!choice) return 0
+      peer = peers[Number(choice) - 1]
+      if (!peer) throw new Error("Choose a computer number from the list.")
+    }
     code = await ask(`Enter the Loadout code to pair ${peer.label}: `)
     if (!code) return 0
   } finally {
@@ -39,7 +63,7 @@ export async function pairPeer({ input, output, log, server }) {
   }
 
   const current = await computers()
-  if (!current.some(({ id, ip }) => id === peer.id && ip === peer.ip)) {
+  if (!current.some(({ id, ip, label }) => id === peer.id && ip === peer.ip && label === peer.label)) {
     throw new Error("That computer is no longer available. Run loadout pair --tailscale again.")
   }
 
