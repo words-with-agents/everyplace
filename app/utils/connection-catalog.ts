@@ -1,3 +1,5 @@
+import { SUPERX_MCP } from "../../shared/connection-url.ts"
+
 export type CatalogApp = { id: string; name: string; category: string; icon?: number; url?: string }
 
 export const logosPerSide = 12
@@ -32,6 +34,7 @@ export const directServers = new Map([
 export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
   return [
     { id: "drop", name: "Drop", category: "Productivity", url: "https://drop.vitehub.dev/mcp" },
+    { id: "superx", name: "SuperX", category: "Social media", url: SUPERX_MCP },
     ...snapshot.map(app => ({ ...app, url: directServers.get(app.id) })),
   ]
 }

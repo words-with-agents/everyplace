@@ -1,4 +1,5 @@
 import * as v from "valibot"
+import { connectionUrlError } from "../../shared/connection-url.ts"
 import { FILE_NAME, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
@@ -26,14 +27,14 @@ export const ItemBody = v.pipe(
     (item) => !["script", "instruction"].includes(item.kind) || (FILE_NAME.test(item.name) && !item.name.includes("..")),
     "Use letters, digits, dots, dashes and underscores for this name.",
   ),
-  v.check((item) => item.kind !== "connection" || isHttps(item.body), "A connection is an https URL."),
+  v.check((item) => item.kind !== "connection" || isConnectionUrl(item.body), "Use a public HTTPS server address without credentials."),
   v.check((item) => item.kind === "connection" || item.body.trim().length > 0, "Write something first."),
 )
 
-function isHttps(value: string) {
+function isConnectionUrl(value: string) {
   try {
     const url = new URL(value.trim())
-    return url.protocol === "https:" && !url.username && !url.password
+    return !connectionUrlError(url)
   } catch {
     return false
   }

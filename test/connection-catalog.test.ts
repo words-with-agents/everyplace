@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
 import { test } from "node:test"
+import { safeParse } from "valibot"
+import { ItemBody } from "../server/utils/loadout-schemas.ts"
 import { connectionCatalog, directServers, logoStyle, logosPerSheet, searchCatalog } from "../app/utils/connection-catalog.ts"
 import catalog from "../public/executor-catalog.json" with { type: "json" }
 
@@ -27,7 +29,7 @@ test("catalog search combines names, IDs and categories with the active filter",
 
 test("only services with known MCP addresses support direct setup", () => {
   const direct = searchCatalog(connectionCatalog(catalog), "", "Direct MCP")
-  assert.deepEqual(new Set(direct.map(app => app.id)), new Set(["drop", ...directServers.keys()]))
+  assert.deepEqual(new Set(direct.map(app => app.id)), new Set(["drop", "superx", ...directServers.keys()]))
   assert.equal(directServers.get("github"), "https://api.githubcopilot.com/mcp/")
   assert.equal(directServers.has("gmail"), false)
 })
@@ -54,4 +56,15 @@ test("hosted Drop can be added directly without mapping a custom Executor slug",
   assert.equal(directServers.has("drop"), false)
   assert.equal(searchCatalog(apps, "drop", "All categories")[0], drop)
   assert.equal(searchCatalog(apps, "dropbox", "Direct MCP").length, 0)
+})
+
+test("SuperX only saves the public server address and leaves sign-in to the local client", () => {
+  const [app] = searchCatalog(connectionCatalog(catalog), "superx", "Direct MCP")
+  const url = "https://api.superx.so/v1/mcp"
+  assert.equal(app?.url, url)
+  assert.equal(directServers.has("superx"), false)
+  const accepts = (body: string) => safeParse(ItemBody, { kind: "connection", name: "SuperX", body }).success
+  assert.ok(accepts(url))
+  for (const suffix of ["/example", "?key=example", "#example"]) assert.ok(!accepts(url + suffix))
+  assert.ok(accepts("https://team.example/mcp?connection=123"))
 })

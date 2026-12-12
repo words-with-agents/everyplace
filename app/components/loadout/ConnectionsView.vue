@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { connectionUrlError, SUPERX_MCP } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionCatalog, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
@@ -117,8 +118,8 @@ const urlError = computed(() => {
   if (!form.url) return ""
   try {
     const url = new URL(form.url)
-    if (url.username || url.password) return "Remove credentials before sharing this address."
-    if (url.protocol !== "https:") return "Use an https:// address"
+    const error = connectionUrlError(url)
+    if (error) return error
     if (executorApp.value && (url.pathname !== "/mcp" || [...url.searchParams.keys()].some(key => key !== "connection" && key !== "elicitation_mode"))) {
       return "Choose Copy MCP URL on your connection in Executor."
     }
@@ -298,7 +299,8 @@ const actions = (item: Item) => [
           </ol>
           <p v-if="directApp" class="text-sm text-muted">
             Add <strong class="text-default">{{ host(form.url) }}</strong> to {{ workspace.name }}.
-            Sign in when your agent first connects.
+            <template v-if="form.url === SUPERX_MCP">Set the API key in your agent on each computer. Keep it out of the server address.</template>
+            <template v-else>Sign in when your agent first connects.</template>
           </p>
           <button v-if="directApp" type="button" class="self-start text-sm underline" :aria-expanded="advanced" :disabled="!!urlError || !form.name.trim() || !form.url" @click="advanced = !advanced">
             {{ advanced ? "Hide settings" : "Advanced settings" }}
