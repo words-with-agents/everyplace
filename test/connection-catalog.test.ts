@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
 import { test } from "node:test"
-import { directServers, logoStyle, logosPerSheet, searchCatalog } from "../app/utils/connection-catalog.ts"
+import { connectionCatalog, directServers, logoStyle, logosPerSheet, searchCatalog } from "../app/utils/connection-catalog.ts"
 import catalog from "../public/executor-catalog.json" with { type: "json" }
 
 test("the public Executor snapshot keeps the catalog order with one local logo per app", () => {
@@ -26,8 +26,32 @@ test("catalog search combines names, IDs and categories with the active filter",
 })
 
 test("only services with known MCP addresses support direct setup", () => {
-  const direct = searchCatalog(catalog, "", "Direct MCP")
-  assert.equal(direct.length, directServers.size)
+  const direct = searchCatalog(connectionCatalog(catalog), "", "Direct MCP")
+  assert.deepEqual(new Set(direct.map(app => app.id)), new Set(["drop", ...directServers.keys()]))
   assert.equal(directServers.get("github"), "https://api.githubcopilot.com/mcp/")
   assert.equal(directServers.has("gmail"), false)
+})
+
+test("official hosted apps are searchable by name under Direct MCP", () => {
+  for (const [name, url] of [
+    ["Airtable", "https://mcp.airtable.com/mcp"],
+    ["Cloudflare", "https://mcp.cloudflare.com/mcp"],
+    ["PostHog", "https://mcp.posthog.com/mcp"],
+    ["Vercel", "https://mcp.vercel.com"],
+  ] as const) {
+    const [app] = searchCatalog(connectionCatalog(catalog), name, "Direct MCP")
+    assert.equal(app?.name, name)
+    assert.equal(app?.url, url)
+  }
+})
+
+test("hosted Drop can be added directly without mapping a custom Executor slug", () => {
+  const apps = connectionCatalog(catalog)
+  const [drop] = searchCatalog(apps, "drop", "Direct MCP")
+  assert.equal(drop?.name, "Drop")
+  assert.equal(drop?.url, "https://drop.vitehub.dev/mcp")
+  assert.equal(drop?.icon, undefined)
+  assert.equal(directServers.has("drop"), false)
+  assert.equal(searchCatalog(apps, "drop", "All categories")[0], drop)
+  assert.equal(searchCatalog(apps, "dropbox", "Direct MCP").length, 0)
 })

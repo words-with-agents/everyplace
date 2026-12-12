@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
-import { directServers, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import { connectionCatalog, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
 import PageHeader from "./PageHeader.vue"
@@ -28,7 +28,7 @@ const filtered = computed(() => connections.value.filter(c => [c.name, host(c.bo
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
 const { data: catalog, error, status, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", {
-  server: false, deep: false, immediate: connections.value.length > 0,
+  server: false, deep: false, transform: connectionCatalog, immediate: connections.value.length > 0,
 })
 const category = ref("All categories")
 watch(term, value => {
@@ -42,10 +42,7 @@ const categories = computed(() => {
 const available = computed(() => {
   const names = new Set(connections.value.map(c => c.name))
   const hosts = new Set(connections.value.map(c => host(c.body)))
-  return (catalog.value ?? []).filter(app => {
-    const url = directServers.get(app.id)
-    return !names.has(app.name) && (!url || !hosts.has(host(url)))
-  })
+  return (catalog.value ?? []).filter(app => !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
 })
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
@@ -63,9 +60,9 @@ function changePage(next: number) {
 
 function connectedLogo(item: Item) {
   const hostname = host(item.body)
-  const direct = [...directServers].find(([, url]) => host(url) === hostname)
-  const app = catalog.value?.find(app => direct ? app.id === direct[0] : app.name === item.name)
-  return app && logoStyle(app.icon)
+  const app = catalog.value?.find(app => app.url && host(app.url) === hostname)
+    ?? catalog.value?.find(app => app.name === item.name)
+  if (app?.icon !== undefined) return logoStyle(app.icon)
 }
 
 const busy = ref<string | null>(null)
@@ -114,8 +111,8 @@ const form = reactive({ open: false, name: "", url: "", removing: false })
 const selectedItem = shallowRef<Item>()
 const selectedApp = shallowRef<CatalogApp>()
 const advanced = ref(false)
-const directApp = computed(() => selectedApp.value && directServers.has(selectedApp.value.id))
-const executorApp = computed(() => selectedApp.value && !directServers.has(selectedApp.value.id) ? selectedApp.value.name : "")
+const directApp = computed(() => selectedApp.value?.url)
+const executorApp = computed(() => directApp.value ? "" : selectedApp.value?.name)
 const urlError = computed(() => {
   if (!form.url) return ""
   try {
@@ -135,7 +132,7 @@ function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; 
   selectedItem.value = item
   selectedApp.value = app
   form.name = item?.name ?? app?.name ?? ""
-  form.url = item?.body ?? (app && directServers.get(app.id)) ?? ""
+  form.url = item?.body ?? app?.url ?? ""
   if (!item && !app) {
     if (/^https?:\/\//i.test(term.value)) form.url = term.value
     else form.name = term.value
@@ -256,10 +253,11 @@ const actions = (item: Item) => [
           :key="app.id"
           type="button"
           class="loadout-row group min-h-11 min-w-0 gap-2.5 py-1.5"
-          :aria-label="`Add ${app.name} via ${directServers.has(app.id) ? 'direct MCP' : 'Executor'}`"
+          :aria-label="`Add ${app.name} via ${app.url ? 'direct MCP' : 'Executor'}`"
           @click="edit({ app })"
         >
-          <span class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
+          <span v-if="app.icon !== undefined" class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
+          <UiIcon v-else name="i-lucide-plug" />
           <span class="min-w-0 flex-1 wrap-anywhere">{{ app.name }}</span>
           <span class="text-xs font-medium text-dimmed group-hover:text-highlighted">Add</span>
         </button>
