@@ -68,9 +68,12 @@ test("initialize, tools/list and ping speak MCP over stdio", async () => {
   assert.equal(replies.length, 3)
   assert.equal(replies[0].result.protocolVersion, "2025-06-18")
   assert.ok(replies[0].result.capabilities.tools)
-  assert.deepEqual(replies[1].result.tools.map((tool: { name: string }) => tool.name), ["github_identity", "github_repo", "github_last_commit"])
+  assert.deepEqual(replies[1].result.tools.map((tool: { name: string }) => tool.name), ["github_identity", "github_repo", "github_last_commit", "github_open_pulls", "github_pull"])
   for (const tool of replies[1].result.tools) {
-    assert.deepEqual(tool.inputSchema, { type: "object", properties: {}, additionalProperties: false })
+    const integer = { type: "integer", minimum: 1 }
+    const fields = tool.name === "github_pull" ? { properties: { number: integer }, required: ["number"] }
+      : { properties: tool.name === "github_open_pulls" ? { page: integer } : {} }
+    assert.deepEqual(tool.inputSchema, { type: "object", ...fields, additionalProperties: false })
     assert.equal(tool.annotations.readOnlyHint, true)
     assert.equal(typeof tool.annotations.title, "string")
     assert.equal(tool.title, undefined)
@@ -198,7 +201,7 @@ const readFile = (id: number, path: unknown) => call(id, "github_read_file", { p
 
 test("without --file the file tool does not exist and behaviour is unchanged", async () => {
   const { replies, calls } = await session([rpc(1, "tools/list"), readFile(2, "README.md")])
-  assert.equal(replies[0].result.tools.length, 3)
+  assert.ok(!replies[0].result.tools.some((tool: { name: string }) => tool.name === "github_read_file"))
   assert.equal(replies[1].error.code, -32602)
   assert.equal(calls.length, 0)
   await assert.rejects(serveGithub({ login: "octo", repo: "acme/widgets", files: ["../x"], input: new PassThrough().end(), output: new PassThrough() }), /loadout github/)
@@ -310,4 +313,67 @@ test("loadout github accepts repeated --file and still rejects unrelated options
   assert.deepEqual(JSON.parse(text).result.tools.at(-1).inputSchema.properties.path.enum, selected)
   await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "../x"], { input: new PassThrough().end(), output: new PassThrough() }), /loadout github/)
   await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "a", "--name", "x"], { input: new PassThrough().end(), output: new PassThrough() }), /loadout github/)
+})
+
+const pull = {
+  number: 42, title: "Test change", state: "open", draft: true, body: SECRET, base: { repo: repoBody },
+  head: { sha: rootTree, repo: { full_name: "fork/widgets" } }, user: { email: SECRET },
+}
+const listPath = "repos/acme/widgets/pulls?state=open&per_page=20&page="
+
+test("open PRs use the pinned base repo even for forks and return only summaries", async () => {
+  const bodies = { [listPath + 1]: [pull], [listPath + 2]: [] }
+  const { calls, replies, text } = await session([call(1, "github_open_pulls"), call(2, "github_open_pulls", { page: 2 })], { bodies })
+  assert.deepEqual(payload(replies[0]), [{ number: 42, title: "Test change", state: "open", draft: true, url: "https://github.com/acme/widgets/pull/42" }])
+  assert.deepEqual(payload(replies[1]), [])
+  assert.deepEqual(calls.map(args => args.at(-1)), ["user", listPath + 1, "user", listPath + 2])
+  assert.ok(!text.includes(SECRET) && !text.includes("fork/widgets"))
+})
+
+const pullPath = "repos/acme/widgets/pulls/42"
+const checksPath = `repos/acme/widgets/commits/${rootTree}/check-runs?filter=latest&per_page=100`
+const check = { url: "https://api.github.com/repos/acme/widgets/check-runs/1", head_sha: rootTree, status: "completed", conclusion: "success", output: { text: SECRET } }
+
+test("PR checks are counted on the current head in the pinned base repo without output or descriptions", async () => {
+  const runs = [check, { ...check, conclusion: "failure" }, { ...check, conclusion: "skipped" }, { ...check, status: "queued", conclusion: null }]
+  const bodies = { [pullPath]: { ...pull, state: "closed", draft: false, merged: true }, [checksPath]: { total_count: 4, check_runs: runs } }
+  const { calls, replies, text } = await session([call(1, "github_pull", { number: 42 })], { bodies })
+  assert.deepEqual(payload(replies[0]), {
+    number: 42, title: "Test change", state: "merged", draft: false, url: "https://github.com/acme/widgets/pull/42", headSha: rootTree,
+    checks: { total: 4, truncated: false, pending: 1, conclusions: { success: 1, failure: 1, skipped: 1 } },
+  })
+  assert.deepEqual(calls.map(args => args.at(-1)), ["user", pullPath, checksPath])
+  for (const args of calls) assert.deepEqual(args.slice(0, 5), ["api", "--hostname", "github.com", "--method", "GET"])
+  assert.ok(!text.includes(SECRET) && !text.includes("fork/widgets"))
+})
+
+test("partial check pages and missing checks cannot look like complete results", async () => {
+  const bodies = { [pullPath]: pull, [checksPath]: { total_count: 101, check_runs: Array(100).fill(check) } }
+  const { replies } = await session([call(1, "github_pull", { number: 42 })], { bodies })
+  assert.deepEqual(payload(replies[0]).checks, { total: 101, truncated: true, pending: 0, conclusions: { success: 100 } })
+  for (const bad of [undefined, { ...check, head_sha: docsTree }, { ...check, url: check.url.replace("acme", "other") }]) {
+    const { replies, text } = await session([call(1, "github_pull", { number: 42 })], {
+      bodies: { [pullPath]: pull, [checksPath]: bad && { total_count: 1, check_runs: [bad] } },
+    })
+    assert.equal(replies[0].result.isError, true)
+    assert.ok(!text.includes(SECRET))
+  }
+})
+
+test("PR tools reject other identities, repos, numbers, invalid heads and extra arguments", async () => {
+  const requests = [call(1, "github_open_pulls"), call(2, "github_pull", { number: 42 })]
+  const wrong = await session(requests, { user: "other" })
+  assert.deepEqual(wrong.calls.map(args => args.at(-1)), ["user", "user"])
+  assert.ok(wrong.replies.every(reply => reply.result.isError))
+  const moved = { ...pull, base: { repo: { full_name: "other/widgets" } } }
+  for (const bad of [moved, { ...pull, number: 43 }, { ...pull, head: { sha: "../other" } }]) {
+    const { calls, replies } = await session(requests, { bodies: { [listPath + 1]: [moved], [pullPath]: bad } })
+    assert.deepEqual(calls.map(args => args.at(-1)), ["user", listPath + 1, "user", pullPath])
+    assert.ok(replies.every(reply => reply.result.isError))
+  }
+  const invalid = [0, -1, 0.1, "1", null, 2 ** 53].flatMap(n => [call(1, "github_open_pulls", { page: n }), call(2, "github_pull", { number: n })])
+  invalid.push(call(3, "github_pull"), call(4, "github_pull", { number: 42, repo: "other/repo" }), call(5, "github_open_pulls", { head: "other" }))
+  const { calls, replies } = await session(invalid)
+  assert.ok(replies.every(reply => reply.error.code === -32602))
+  assert.equal(calls.length, 0)
 })

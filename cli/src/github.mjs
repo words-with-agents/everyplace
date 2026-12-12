@@ -8,12 +8,28 @@ const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 const NO_ARGUMENTS = { type: "object", properties: {}, additionalProperties: false }
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
 
+const CHECK_CONCLUSIONS = new Set(["success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure"])
+const PULL_FIELDS = "{number, title, state, draft, merged, base: {repo: {full_name: .base.repo.full_name}}, head: {sha: .head.sha}}"
+const POSITIVE_INTEGER = { type: "integer", minimum: 1 }
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0
 const MAX_FILE_BYTES = 64 * 1024
 
 const TOOLS = [
   { name: "github_identity", description: "Show which github.com account the GitHub CLI is signed in as, and whether it is the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "GitHub account", ...READ_ONLY } },
   { name: "github_repo", description: "Read metadata of the one pinned repository, after the signed-in account matches the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "Repository details", ...READ_ONLY } },
   { name: "github_last_commit", description: "Read the latest commit of the one pinned repository, after the signed-in account matches the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "Latest commit", ...READ_ONLY } },
+  {
+    name: "github_open_pulls",
+    description: "List open pull requests in the pinned repository, newest first. Pages start at 1 and contain up to 20 results.",
+    inputSchema: { type: "object", properties: { page: POSITIVE_INTEGER }, additionalProperties: false },
+    annotations: { title: "Open pull requests", ...READ_ONLY },
+  },
+  {
+    name: "github_pull",
+    description: "Read a pull request in the pinned repository and count its latest head check runs. Counts cover up to 100 runs. Check truncated before relying on them.",
+    inputSchema: { type: "object", properties: { number: POSITIVE_INTEGER }, required: ["number"], additionalProperties: false },
+    annotations: { title: "Pull request and checks", ...READ_ONLY },
+  },
 ]
 
 class Refusal extends Error {}
@@ -42,7 +58,7 @@ async function runGh(args) {
   return stdout
 }
 
-const api = (path) => ["api", "--hostname", "github.com", "--method", "GET", path]
+const api = (path, filter) => ["api", "--hostname", "github.com", "--method", "GET", ...(filter ? ["--jq", filter] : []), path]
 const text = (value, max = 500) => (typeof value === "string" ? value.slice(0, max) : null)
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 
@@ -87,7 +103,41 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     checkRepositoryLink(data.url, "api.github.com", "repos/")
     return data
   }
+  function pullSummary(pull) {
+    checkRepository(pull.base?.repo?.full_name)
+    const { number, title, state, draft } = pull
+    if (!positiveInteger(number) || !["open", "closed"].includes(state)) throw new Refusal("GitHub returned an unexpected pull request.")
+    return { number, title: text(title), state: pull.merged ? "merged" : state, draft: draft === true, url: `https://github.com/${target.repo}/pull/${number}` }
+  }
   const handlers = {
+    async github_open_pulls({ page = 1 } = {}) {
+      await verified()
+      const pulls = await read(api(`repos/${target.repo}/pulls?state=open&per_page=20&page=${page}`, `map(${PULL_FIELDS})`))
+      return pulls.map(pullSummary)
+    },
+    async github_pull({ number }) {
+      await verified()
+      const pull = await read(api(`repos/${target.repo}/pulls/${number}`, PULL_FIELDS))
+      const summary = pullSummary(pull)
+      const headSha = pull.head?.sha
+      if (summary.number !== number || !gitSha(headSha)) throw new Refusal("GitHub returned an unexpected pull request.")
+      const { total_count: total, check_runs: runs } = await read(api(
+        `repos/${target.repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`,
+        "{total_count, check_runs: [.check_runs[] | {url, head_sha, status, conclusion}]}",
+      ))
+      if (!Number.isSafeInteger(total) || !Array.isArray(runs) || total < runs.length) throw new Refusal("GitHub returned an unexpected check count.")
+      const checks = { total, truncated: total > runs.length, pending: 0, conclusions: {} }
+      for (const run of runs) {
+        checkRepositoryLink(run.url, "api.github.com", "repos/")
+        if (run.head_sha !== headSha) throw new Refusal("GitHub returned checks for a different commit.")
+        if (run.status !== "completed") checks.pending++
+        else {
+          const key = CHECK_CONCLUSIONS.has(run.conclusion) ? run.conclusion : "other"
+          checks.conclusions[key] = (checks.conclusions[key] ?? 0) + 1
+        }
+      }
+      return { ...summary, headSha, checks }
+    },
     async github_read_file({ path }) {
       await verified()
       const commit = await latestCommit()
@@ -159,6 +209,10 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     const keys = args && typeof args === "object" && !Array.isArray(args) ? Object.keys(args) : null
     if (params.name === "github_read_file") {
       if (keys?.length !== 1 || keys[0] !== "path" || !paths.includes(args.path)) return failure(id, -32602, "Choose one of the allowed paths.")
+    } else if (params.name === "github_pull") {
+      if (keys?.length !== 1 || keys[0] !== "number" || !positiveInteger(args.number)) return failure(id, -32602, "Choose a positive pull request number.")
+    } else if (params.name === "github_open_pulls") {
+      if (args !== undefined && (!keys || keys.some(key => key !== "page" || !positiveInteger(args.page)))) return failure(id, -32602, "Choose a positive page number.")
     } else if (args !== undefined && (!keys || keys.length > 0)) {
       return failure(id, -32602, "This tool takes no arguments.")
     }
