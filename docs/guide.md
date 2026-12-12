@@ -80,6 +80,10 @@ Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTT
 
 **Settings → Account** manages the ways you sign in to Loadout and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
 
+For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `loadout github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves. Add `--file <relative/path>` (repeatable) to also expose `github_read_file`, which reads only those exact paths as UTF-8 text up to 64 KiB, and refuses directories, binaries, larger files and files that moved to another repository.
+
+The agent uses the local `gh` login. Its permissions outside these tools stay the same. Use separate operating system accounts if the agent also has shell access and you need to isolate profiles.
+
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `LOADOUT_POOL_KEY_FILE` set, run `loadout pool login claude` or `loadout pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
 In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
