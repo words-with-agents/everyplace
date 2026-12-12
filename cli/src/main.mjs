@@ -17,6 +17,7 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
   loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
+  loadout connections check [--json]                        compare synced connections with the current Codex profile
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
@@ -221,6 +222,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     unlinkSync(where.config)
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
+  }
+
+  if (command === "connections") {
+    if (arg !== "check" || positionals.length !== 2 || Object.keys(values).some(key => key !== "json")) {
+      throw new Error("Run loadout connections check [--json].")
+    }
+    const { checkConnections } = await import("./connections.mjs")
+    return checkConnections(where.store, env, log, values.json)
   }
 
   if (command === "status") {

@@ -6,27 +6,13 @@ import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
+import { containsSecret } from "./redaction.mjs"
 
 const MAX_BODY = 256 * 1024
 const MAX_ENTRIES = 200
 const MANIFEST = /^\.(.+)-manifest\.json$/
 const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|AUTH/i
 const SENSITIVE_FILE = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.+\.(pem|key|p12|pfx|jks|keystore|kdbx))$|secret|token|password/i
-// Patterns for values a SKILL.md must not carry into a shared library. A match blocks the skill; it is never printed.
-const SECRET_TEXT = [
-  /\bacc_[a-z0-9_-]{8,}/i,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(sk|rk|pk)-[A-Za-z0-9_-]{20,}/,
-  /\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}/,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /\bAIza[0-9A-Za-z_-]{35}\b/,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-  /\bbearer\s+[A-Za-z0-9._~+/-]{20,}/i,
-  /\b(api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["']?[^\s"'$<{]{8,}/i,
-  /[?&](token|key|secret|access_token|api_key|connection)=[^&\s"'${]{6,}/i,
-  /\baccount[_-]?id\b["']?\s*[:=]\s*["']?[\w-]{6,}/i,
-]
 
 function readProfiles(file, profile) {
   const text = withoutBom(readText(file) ?? "")
@@ -149,7 +135,7 @@ function readSkill(path, name, at, state) {
   else if (doc.get("name") !== name || name.length > 64 || !SKILL_NAME.test(name)) at.problems.push("its frontmatter name must match a lowercase folder name")
   if (/<!--\s*private\b/i.test(body)) at.problems.push("SKILL.md is marked private")
   if (/^<{7}( |$)/m.test(body)) at.problems.push("has conflict markers")
-  if (SECRET_TEXT.some((pattern) => pattern.test(body))) at.problems.push("SKILL.md may hold a secret or account id")
+  if (containsSecret(body)) at.problems.push("SKILL.md may hold a secret or account id")
   if (at.sensitive.length) at.problems.push("has a file that may hold a secret")
 }
 
