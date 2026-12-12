@@ -1,5 +1,5 @@
 import * as v from "valibot"
-import { FILE_NAME, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
+import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
 
@@ -16,6 +16,7 @@ export const ItemBody = v.pipe(
     name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64)),
     body: v.pipe(v.string(), v.maxLength(MAX_BODY)),
     source: v.optional(v.pipe(v.string(), v.maxLength(500))),
+    profile: v.optional(ImportProfile),
     version: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
   }),
   v.check(

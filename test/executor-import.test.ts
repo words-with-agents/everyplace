@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import * as v from "valibot"
+import { ItemBody } from "../server/utils/loadout-schemas.ts"
 import { executorImport, importSource, importStatus } from "../app/utils/executor-import.ts"
 import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
 import { testDb } from "./helpers.ts"
@@ -57,4 +59,34 @@ test("the same skill text with a different local file requirement is a name conf
   assert.equal(importStatus(row, [{ ...skill, source: "file:skillrc-local" }]), "Name in use")
   assert.equal(importStatus(row, [{ ...skill, source: `file:skillrc-local:${"b".repeat(64)}` }]), "Name in use")
   assert.equal(importStatus(row, [{ ...skill, source: importSource(row) }]), "Saved")
+})
+
+test("the entire file must target the current workspace before selecting any rows", () => {
+  const skill = { kind: "skill", name: "notes", body: "Read.", profile: "Work" }
+  const second = { ...skill, name: "review", localFiles: "a".repeat(64) }
+  assert.throws(() => executorImport([skill], "Personal"), /Work/)
+  assert.throws(() => executorImport([skill], "work"), /Work/)
+  assert.throws(() => executorImport([skill]), /Work/)
+  for (const other of [{ ...second, profile: "Personal" }, { ...second, profile: undefined }, app]) {
+    assert.throws(() => executorImport([skill, other], "Work"), /mix/)
+    assert.throws(() => executorImport([other, skill], "Work"), /mix/)
+  }
+  const rows = executorImport([skill, second], "Work")
+  assert.equal(rows.length, 2)
+  assert.ok(rows[1]?.kind === "skill")
+  assert.equal(importSource(rows[1]), "file:skillrc-local:" + second.localFiles)
+})
+
+test("every selected skill checks its profile against the owned workspace before saving", async () => {
+  const db = testDb()
+  const [personal, work] = await listWorkspaces(db, "user")
+  assert.ok(personal && work)
+  const rows = executorImport(["notes", "review"].map(name => ({ kind: "skill", name, body: "Read.", profile: "Work" })), work.name)
+  const item = v.parse(ItemBody, rows[1])
+  await assert.rejects(saveItem(db, "user", personal.id, item), { status: 409 })
+  await assert.rejects(saveItem(db, "other", personal.id, item), { status: 404 })
+  assert.deepEqual((await getWorkspace(db, "user", personal.id)).items, [])
+  const saved = await saveItem(db, "user", work.id, item)
+  assert.equal(saved.name, "review")
+  assert.equal(Object.hasOwn(saved, "profile"), false)
 })

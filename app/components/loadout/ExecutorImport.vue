@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
-import { executorImport, importSource, importStatus } from "~/utils/executor-import"
+import { executorImport, ImportProfileError, importSource, importStatus } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -11,6 +11,10 @@ const { open: choose, onChange } = useFileDialog({ accept: ".json,application/js
 const failure = ref("")
 const busy = ref(false)
 const entries = ref<ReturnType<typeof executorImport>>([])
+const profile = computed(() => {
+  const first = entries.value[0]
+  return first && "profile" in first ? first.profile : undefined
+})
 const selected = ref<boolean[]>([])
 const added = ref<Item[]>([])
 const source = "file:loadout-executor.json"
@@ -46,9 +50,11 @@ onChange(async files => {
   }
   busy.value = true
   try {
-    entries.value = executorImport(JSON.parse(await file.text()))
-  } catch {
-    failure.value = "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
+    entries.value = executorImport(JSON.parse(await file.text()), props.workspace.name)
+  } catch (error) {
+    failure.value = error instanceof ImportProfileError
+      ? error.message
+      : "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
   } finally {
     busy.value = false
   }
@@ -62,7 +68,7 @@ async function save() {
     try {
       const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
         method: "POST",
-        body: { kind, name, body, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
+        body: { kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
       })
       added.value.push(item)
       selected.value[index] = false
@@ -103,7 +109,8 @@ async function save() {
         </template>
         <template v-else>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
-          <p class="text-muted">Loadout cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-if="profile" class="text-muted">Destination workspace · <strong>{{ profile }}</strong></p>
+          <p v-else class="text-muted">Loadout cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
           <p v-if="rows.some(row => row.status === 'Name in use')" class="text-muted">
             A name in use has different content in Loadout. To keep both, change the name in the file and choose it again.
           </p>
