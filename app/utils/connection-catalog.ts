@@ -15,7 +15,7 @@ export function logoStyle(icon: number) {
   }
 }
 
-// Only official Executor slugs can resolve a server during import.
+// Import callers must verify the app is official. A slug match alone does not verify its owner.
 export const directServers = new Map([
   ["airtable", "https://mcp.airtable.com/mcp"],
   ["cloudflare", "https://mcp.cloudflare.com/mcp"],

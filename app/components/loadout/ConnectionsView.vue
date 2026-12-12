@@ -299,7 +299,9 @@ const actions = (item: Item) => [
           </ol>
           <p v-if="directApp" class="text-sm text-muted">
             Add <strong class="text-default">{{ host(form.url) }}</strong> to {{ workspace.name }}.
-            <template v-if="form.url === SUPERX_MCP">Set the API key in your agent on each computer. Keep it out of the server address.</template>
+            <template v-if="form.url === SUPERX_MCP">
+              Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the server address.
+            </template>
             <template v-else>Sign in when your agent first connects.</template>
           </p>
           <button v-if="directApp" type="button" class="self-start text-sm underline" :aria-expanded="advanced" :disabled="!!urlError || !form.name.trim() || !form.url" @click="advanced = !advanced">
