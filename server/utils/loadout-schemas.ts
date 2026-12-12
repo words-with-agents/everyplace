@@ -1,5 +1,5 @@
-import * as v from "valibot"
 import { connectionUrlError } from "../../shared/connection-url.ts"
+import * as v from "valibot"
 import { FILE_NAME, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))

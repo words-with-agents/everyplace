@@ -15,6 +15,18 @@ test("only known direct servers and scoped Executor IDs produce addresses, recen
   assert.equal(importStatus(rows[2]!, []), "Needs setup")
 })
 
+test("official hosted apps stay separate from custom apps and self-hosted connections", () => {
+  const [airtable, custom, drop] = executorImport([
+    { kind: "app", name: "Airtable", slug: "airtable" },
+    { kind: "app", name: "Private", slug: "private-airtable" },
+    { kind: "app", name: "Drop", slug: "drop" },
+  ])
+  assert.equal(airtable!.body, "https://mcp.airtable.com/mcp")
+  assert.equal(importStatus(airtable!, [{ ...airtable!, body: "https://team.example/mcp" }]), "Name in use")
+  assert.equal(importStatus(custom!, []), "Needs setup")
+  assert.equal(importStatus(drop!, []), "Needs setup")
+})
+
 test("rejects extra credentials, arbitrary endpoints, conflicting names and invalid files", () => {
   for (const bad of [
     [], [{ ...scope, token: "secret" }], [{ ...scope, id: "id&key=secret" }], [{ ...scope, access: {} }],
@@ -71,16 +83,4 @@ test("review isolates malformed rows by number and never exposes their contents"
   assert.doesNotMatch(JSON.stringify(report), /private|secret/)
   assert.throws(() => reviewImport(Array(201).fill(app)))
   assert.throws(() => reviewImport([app, null, app]))
-})
-
-test("official hosted apps stay separate from custom apps and self-hosted connections", () => {
-  const [airtable, custom, drop] = executorImport([
-    { kind: "app", name: "Airtable", slug: "airtable" },
-    { kind: "app", name: "Private", slug: "private-airtable" },
-    { kind: "app", name: "Drop", slug: "drop" },
-  ])
-  assert.equal(airtable!.body, "https://mcp.airtable.com/mcp")
-  assert.equal(importStatus(airtable!, [{ ...airtable!, body: "https://team.example/mcp" }]), "Name in use")
-  assert.equal(importStatus(custom!, []), "Needs setup")
-  assert.equal(importStatus(drop!, []), "Needs setup")
 })
