@@ -13,7 +13,7 @@
     "test": "node --test test/*.test.*",
     "typecheck": "nuxt typecheck",
     "postinstall": "nuxt prepare",
-    "cli:pack": "cd cli && npm pack --silent --pack-destination ../public && mv ../public/loadout-0.0.0.tgz ../public/loadout.tgz",
+    "cli:pack": "node scripts/pack-cli.mjs",
     "db:generate": "vitehub database generate"
   },
   "dependencies": {
