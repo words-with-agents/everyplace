@@ -203,6 +203,7 @@ export function indexEntries(index: unknown, indexUrl: string): IndexEntry[] {
     if (typeof entry?.name !== "string" || !SEGMENT.test(entry.name)) continue
     const digest = typeof entry.digest === "string" ? entry.digest : undefined
     if (typeof entry.url === "string") {
+      if (!URL.canParse(entry.url, indexUrl)) continue
       const url = new URL(entry.url, indexUrl)
       if (url.protocol !== "https:") continue
       const type = entry.type === "skill-md" || /\.md$/i.test(url.pathname) ? "skill-md" : "archive"
