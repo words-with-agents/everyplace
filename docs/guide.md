@@ -53,10 +53,9 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-On [Computers](/?view=computers), choose **Pair computer**. Install Node.js 22.20 or newer. Run the first command on the intended machine, enter the one-time code there, then leave the second command running. Never paste the code into a chat. It expires in ten minutes.
+On [Computers](/?view=computers), choose **Pair computer** and copy the pairing command shown there. It names the Loadout server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout pair
 npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch
 ```
 
