@@ -30,6 +30,7 @@ export interface WorkspaceDetail {
   name: string
   revision: number
   items: Item[]
+  primaryMachineId: string | null
   machines: Machine[]
 }
 export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "doctor" | "feedback"
@@ -382,7 +383,7 @@ const userItems = computed(() => [
             :item-id="itemId"
             @refresh="refresh"
           />
-          <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" @refresh="refresh" />
+          <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
         </template>
