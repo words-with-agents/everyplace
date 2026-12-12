@@ -13,7 +13,7 @@ const entry = v.variant("kind", [
     id: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,64}$/)),
     access: v.pipe(v.record(slug, v.picklist(["readOnly", "selected", "all"])), v.minEntries(1)),
   }),
-  v.strictObject({ kind: v.literal("skill"), name: v.pipe(name, v.regex(SKILL_NAME)), body }),
+  v.strictObject({ kind: v.literal("skill"), name: v.pipe(name, v.regex(SKILL_NAME)), body, localFiles: v.optional(v.union([v.literal(true), v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/))])) }),
   v.strictObject({
     kind: v.literal("instruction"), name: v.pipe(name, v.regex(FILE_NAME), v.check(s => !s.includes(".."))), body,
   }),
@@ -28,8 +28,11 @@ export function executorOrigin(value: string) {
 
 function preview(item: v.InferOutput<typeof entry>, origin: string) {
   const { name } = item
-  if (item.kind === "skill" || item.kind === "instruction")
-    return { kind: item.kind, name, body: item.body, recent: false, detail: item.kind === "skill" ? "Skill" : "Instruction" }
+  if (item.kind === "skill" || item.kind === "instruction") {
+    const localFiles = item.kind === "skill" ? item.localFiles : undefined
+    const detail = item.kind === "instruction" ? "Instruction" : localFiles ? "Skill · Local files required on every computer" : "Skill"
+    return { kind: item.kind, name, body: item.body, recent: false, localFiles, detail }
+  }
 
   const connection = { kind: "connection" as const, name, recent: item.recent }
   if (item.kind === "app") {
@@ -42,14 +45,20 @@ function preview(item: v.InferOutput<typeof entry>, origin: string) {
   return { ...connection, body, detail: `Via Executor · Access reported by file: ${access}` }
 }
 
-type LibraryItem = { kind: string; name: string; body: string }
+const sourcePrefix = "file:skillrc-local"
+const sidecarSource = (source?: string) => source === sourcePrefix || source?.startsWith(`${sourcePrefix}:`) ? source : undefined
+type LibraryItem = { kind: string; name: string; body: string; source?: string }
 
-export function importStatus(row: LibraryItem, items: LibraryItem[]) {
+export function importSource(row: { localFiles?: true | string }) {
+  return typeof row.localFiles === "string" ? `${sourcePrefix}:${row.localFiles}` : row.localFiles ? sourcePrefix : undefined
+}
+
+export function importStatus(row: LibraryItem & { localFiles?: true | string }, items: LibraryItem[]) {
   if (!row.body) return "Needs setup"
   if (row.kind === "connection") {
     const address = new URL(row.body).href
     if (items.some(item => item.kind === "connection" && new URL(item.body).href === address)) return "Saved"
-  } else if (items.some(item => item.kind === row.kind && item.name === row.name && item.body === row.body)) {
+  } else if (items.some(item => item.kind === row.kind && item.name === row.name && item.body === row.body && sidecarSource(item.source) === importSource(row))) {
     return "Saved"
   }
   if (items.some(item => item.kind === row.kind && item.name.toLowerCase() === row.name.toLowerCase())) return "Name in use"

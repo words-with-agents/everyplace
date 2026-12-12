@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { executorImport, importStatus, reviewImport } from "../app/utils/executor-import.ts"
+import { executorImport, importSource, importStatus, reviewImport } from "../app/utils/executor-import.ts"
 import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
 import { testDb } from "./helpers.ts"
 
@@ -47,6 +47,16 @@ test("resume recognizes equivalent server URLs but keeps different scopes and ed
   assert.equal(importStatus(inbox!, [{ ...inbox!, name: "Other", body: "https://mcp.executor.sh/mcp?connection=other" }]), "Available")
   const skill = { kind: "skill", name: "notes", body: "Original" }
   assert.equal(importStatus(skill, [{ ...skill, body: "Edited" }]), "Name in use")
+})
+
+test("the same skill text with a different local file requirement is a name conflict", () => {
+  const skill = { kind: "skill", name: "notes", body: "Original" }
+  const [row] = executorImport([{ ...skill, localFiles: "a".repeat(64) }])
+  assert.ok(row?.kind === "skill")
+  assert.equal(importStatus(row, [skill]), "Name in use")
+  assert.equal(importStatus(row, [{ ...skill, source: "file:skillrc-local" }]), "Name in use")
+  assert.equal(importStatus(row, [{ ...skill, source: `file:skillrc-local:${"b".repeat(64)}` }]), "Name in use")
+  assert.equal(importStatus(row, [{ ...skill, source: importSource(row) }]), "Saved")
 })
 
 test("self-hosted scopes require a separately chosen HTTPS origin, independent of hosted scopes", () => {
