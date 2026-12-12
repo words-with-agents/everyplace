@@ -122,17 +122,6 @@ const library = computed(() => [
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ])
 const machineCount = computed(() => workspace.value?.machines.length ?? 0)
-const titles: Record<View, string> = {
-  home: "Home",
-  skills: "Skills",
-  "add-skill": "Add skill",
-  connections: "Connections",
-  scripts: "Scripts",
-  instructions: "Instructions",
-  computers: "Computers",
-  doctor: "Doctor",
-  feedback: "Feedback",
-}
 
 // Machines report in on their own, so the page asks again while it is visible.
 const visible = useDocumentVisibility()
@@ -201,9 +190,9 @@ const userItems = computed(() => [
       @keydown.esc="sidebarOpen = false"
     >
       <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
-        <UiIcon name="i-mingcute-layers-fill" class="text-highlighted" />
+        <span aria-hidden="true" class="loadout-mark size-5" />
         <span class="font-semibold tracking-tight">Loadout</span>
-        <span class="rounded-sm border border-default px-1 font-mono text-[11px] leading-4 text-muted" :title="buildId">
+        <span class="font-mono text-[11px] text-dimmed" :title="buildId">
           <span class="sr-only">Build </span>{{ buildId.slice(0, 7) }}
         </span>
         <UiButton
@@ -263,7 +252,7 @@ const userItems = computed(() => [
         </div>
       </nav>
 
-      <div class="shrink-0 border-t border-default p-3">
+      <div class="shrink-0 px-3 pb-3">
         <UpdateReady />
         <UiDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }">
           <button
@@ -284,8 +273,8 @@ const userItems = computed(() => [
     </aside>
 
     <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
-      <div class="mx-auto w-full max-w-6xl px-4 pt-2 pb-8 lg:px-8 lg:py-8">
-        <nav class="mb-2 flex items-center gap-1.5 text-xs text-muted" aria-label="Breadcrumb">
+      <div class="mx-auto w-full max-w-6xl px-5 pt-2 pb-10 lg:px-10 lg:py-12">
+        <div class="mb-2 flex items-center gap-1.5" :class="view === 'home' && 'lg:hidden'">
           <UiButton
             ref="openMenu"
             class="-ml-3 min-h-11 min-w-11 lg:hidden"
@@ -296,12 +285,14 @@ const userItems = computed(() => [
             :aria-expanded="sidebarOpen"
             @click="sidebarOpen = true"
           />
-          <template v-if="current">
-            <span class="truncate">{{ current.name }}</span>
-            <UiIcon name="i-mingcute-right-line" class="shrink-0" />
-          </template>
-          <span class="shrink-0" aria-current="page">{{ titles[view] }}</span>
-        </nav>
+          <nav v-if="view !== 'home' && current" class="flex min-w-0 items-center gap-1.5 text-[13px] text-dimmed" aria-label="Breadcrumb">
+            <button type="button" class="truncate hover:text-default" @click="go('home')">{{ current.name }}</button>
+            <template v-if="view === 'add-skill'">
+              <UiIcon name="i-mingcute-right-line" />
+              <button type="button" class="hover:text-default" @click="go('skills')">Skills</button>
+            </template>
+          </nav>
+        </div>
 
         <div v-if="error" class="loadout-empty">
           <UiIcon name="i-mingcute-wifi-off-line" class="text-xl text-muted" />

@@ -52,7 +52,7 @@ async function inspect(event: Event) {
       </details>
       <input type="file" accept=".json,application/json" aria-label="Choose diagnostic report" class="w-full cursor-pointer file:mr-3 file:cursor-pointer file:rounded-full file:bg-elevated file:px-4 file:py-3" :disabled="busy" @change="inspect" />
       <p v-if="busy || message" role="status" class="mt-3">{{ busy ? "Checking…" : message }}</p>
-      <ul class="divide-y divide-default">
+      <ul>
         <li v-for="(row, index) in results" :key="index" class="py-3 wrap-anywhere">
           <p class="font-medium">{{ row.title }}</p>
           <p class="text-muted">{{ row.detail }}</p>

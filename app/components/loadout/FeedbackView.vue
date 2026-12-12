@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 defineProps<{ workspace: { id: string } }>()
 const message = ref("")
@@ -17,21 +18,17 @@ async function send() {
 </script>
 
 <template>
-  <div class="flex max-w-2xl flex-col gap-8">
-    <div>
-      <h1 class="text-3xl font-semibold tracking-tight">Feedback</h1>
-      <p class="mt-1.5 text-sm text-muted">Tell us what got in your way or what you wish Loadout did.</p>
-    </div>
+  <div class="flex max-w-[45rem] flex-col gap-8">
+    <PageHeader title="Feedback" />
 
     <div v-if="state === 'sent'" class="loadout-empty">
       <UiIcon name="i-lucide-circle-check" class="text-muted" />
       <p class="font-medium">Thanks, we got it</p>
-      <p class="text-sm text-muted">Your feedback is in the Loadout team’s inbox.</p>
       <UiButton class="rounded-full" variant="outline" label="Send another" @click="state = 'idle'" />
     </div>
 
     <form v-else class="flex flex-col gap-3" @submit.prevent="send">
-      <label for="loadout-feedback" class="text-sm font-medium">Your message</label>
+      <label for="loadout-feedback" class="text-sm font-medium">What could we improve?</label>
       <UiTextarea
         id="loadout-feedback"
         v-model="message"

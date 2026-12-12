@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Scripts and instructions: a list and the same editor skills use. A new one is a draft until it's published.
 import { formatTimeAgo } from "@vueuse/core"
@@ -55,20 +56,17 @@ function deleted() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">{{ copy.title }}</h1>
-        <p class="mt-1.5 max-w-2xl text-sm text-muted">{{ copy.lead }}</p>
-      </div>
-      <div v-if="!draft" class="flex flex-wrap items-center gap-2">
+  <div class="flex flex-col gap-8" :class="!items.length && !draft && 'max-w-[45rem]'">
+    <PageHeader :title="copy.title">
+      <template v-if="!draft">
         <CopyPrompt :action="kind" :workspace="workspace" />
-        <UiButton class="rounded-full" icon="i-lucide-plus" :label="copy.add" @click="create" />
-      </div>
-    </div>
+        <UiButton icon="i-lucide-plus" :label="copy.add" @click="create" />
+      </template>
+    </PageHeader>
 
-    <div v-if="items.length || draft" class="grid items-start gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
-      <ul class="lg:border-r lg:border-default lg:pr-5" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
+    <p v-if="!items.length && !draft" class="text-sm text-muted">{{ copy.lead }}</p>
+    <div v-else class="grid items-start gap-8 lg:grid-cols-[16rem_minmax(0,1fr)]">
+      <ul class="min-w-0" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
         <li v-if="draft">
           <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">
             <UiIcon :name="copy.icon" class="text-muted" />

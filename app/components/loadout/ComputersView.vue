@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The computers paired with this workspace, each with what it last reported: revision, free disk and memory, jobs.
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import JobMap from "./JobMap.vue"
 import MachineStatus from "./MachineStatus.vue"
@@ -48,25 +49,15 @@ async function remove() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <header class="flex flex-wrap items-center justify-between gap-4">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">Computers</h1>
-        <p v-if="workspace.machines.length" class="mt-1.5 text-sm text-muted">
-          Offline computers get the latest changes when they reconnect.
-        </p>
-        <p v-else class="mt-1.5 text-sm text-muted">
-          Pair a computer to sync your skills, connections, scripts and instructions.
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <CopyPrompt action="pair" :workspace="workspace" />
-        <UiButton class="rounded-full" icon="i-lucide-plus" label="Pair computer" @click="pair()" />
-      </div>
-    </header>
+  <div class="flex max-w-3xl flex-col gap-8">
+    <PageHeader title="Computers">
+      <CopyPrompt action="pair" :workspace="workspace" />
+      <UiButton icon="i-lucide-plus" label="Pair computer" @click="pair()" />
+    </PageHeader>
 
-    <ul v-if="workspace.machines.length" class="divide-y divide-default border-t border-default">
-      <li v-for="machine in workspace.machines" :key="machine.id" class="py-5">
+    <p v-if="!workspace.machines.length" class="text-sm text-muted">Pair a computer to sync your library. You can use a code or Tailscale.</p>
+    <ul v-else class="space-y-8">
+      <li v-for="machine in workspace.machines" :key="machine.id">
         <div class="grid grid-cols-[auto_1fr_auto] items-center gap-3 md:grid-cols-[auto_1fr_minmax(18rem,40%)_auto]">
           <UiIcon name="i-lucide-monitor" class="text-muted" />
           <div class="min-w-0">

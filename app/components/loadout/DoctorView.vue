@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Doctor reads only what the workspace already knows, what computers last reported and what the library holds, and
 // ranks what needs a person first. Context cost estimates tokens as characters / 4.
@@ -15,28 +16,27 @@ const startup = computed(() => startupCost(props.workspace))
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">Doctor</h1>
-        <p class="mt-1.5 text-sm text-muted">Checks this workspace's computers and library, from what each computer last reported.</p>
-      </div>
+  <div class="flex max-w-[45rem] flex-col gap-9">
+    <PageHeader title="Doctor">
       <CopyPrompt action="doctor" :workspace="workspace" />
-    </div>
+    </PageHeader>
 
     <section class="flex flex-col gap-3">
       <h2 class="text-sm font-semibold">Findings</h2>
       <p v-if="!findings.length" class="text-sm text-muted">
         {{ workspace.machines.length ? "No problems in the latest reports." : "Pair a computer to check its disk, memory and sync." }}
       </p>
-      <ul v-else class="divide-y divide-default border-t border-default">
-        <li v-for="finding in findings" :key="finding.title" class="flex flex-wrap items-start gap-x-4 gap-y-2 py-4">
-          <UiIcon :name="finding.icon" class="mt-0.5 shrink-0" :class="finding.level === 'act' ? 'text-warning' : 'text-muted'" />
-          <div class="min-w-0 flex-1 basis-60">
-            <p class="text-sm font-medium">{{ finding.title }}</p>
-            <p class="text-sm text-muted">{{ finding.detail }}</p>
-          </div>
-          <UiButton class="rounded-full" variant="outline" size="sm" :label="finding.action" @click="emit('go', finding.view)" />
+      <ul v-else>
+        <li v-for="finding in findings" :key="finding.title">
+          <button type="button" class="loadout-row gap-3 py-3" @click="emit('go', finding.view)">
+            <UiIcon :name="finding.icon" :class="finding.level === 'act' ? 'text-warning' : 'text-muted'" />
+            <span class="min-w-0 flex-1 wrap-anywhere">
+              <span class="block font-medium">{{ finding.title }}</span>
+              <span class="mt-0.5 block text-[13px] text-dimmed">{{ finding.detail }}</span>
+            </span>
+            <span class="sr-only">{{ finding.action }}</span>
+            <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
+          </button>
         </li>
       </ul>
     </section>
@@ -55,7 +55,7 @@ const startup = computed(() => startupCost(props.workspace))
           <span class="text-right text-xs text-muted tabular-nums">{{ row.tokens.toLocaleString("en") }}</span>
         </div>
         <p v-if="startup.more" class="text-xs text-dimmed">and {{ startup.more }} more</p>
-        <p class="border-t border-default pt-3 text-xs text-muted">
+        <p class="pt-2 text-[13px] text-dimmed">
           Skills cost their name and description until an agent opens one. Instructions load in full every session.
         </p>
       </div>

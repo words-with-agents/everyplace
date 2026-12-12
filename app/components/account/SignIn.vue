@@ -59,88 +59,66 @@ const signUp = () =>
 <template>
   <main class="grid min-h-dvh place-items-center bg-default px-4 py-12">
     <div class="w-full max-w-sm">
-      <div class="mb-8 flex items-center justify-center gap-2 font-semibold tracking-tight text-highlighted">
-        <span class="grid size-7 place-items-center rounded-lg bg-inverted text-inverted">
-          <UiIcon name="i-lucide-layers" />
-        </span>
-        Loadout
-      </div>
+      <span aria-hidden="true" class="loadout-mark mx-auto block size-8" />
+      <h1 class="mt-4 mb-8 text-center text-2xl font-semibold tracking-tight text-highlighted">
+        {{ mode === "signin" ? "Sign in to Loadout" : "Create your account" }}
+      </h1>
 
-      <div class="rounded-xl border border-default bg-default p-6">
-        <template v-if="mode === 'signin'">
-          <h1 class="text-lg font-semibold tracking-tight text-highlighted">Sign in to Loadout</h1>
-          <p class="mt-1.5 text-sm leading-relaxed text-pretty text-muted">
-            Your skills, scripts and connections, on every computer you use.
-          </p>
-
-          <div class="mt-6 space-y-2">
-            <UiButton
-              v-for="provider in social"
-              :key="provider.id"
-              block
-              size="lg"
-              variant="outline"
-              class="rounded-full"
-              :icon="provider.icon"
-              :disabled="!provider.on || (pending !== null && pending !== provider.id)"
-              :loading="pending === provider.id"
-              @click="withProvider(provider.id)"
-            >
-              {{ provider.label }}
-              <template v-if="!provider.on" #trailing>
-                <UiBadge size="sm" variant="subtle" class="ms-auto rounded-full">Not set up</UiBadge>
-              </template>
-            </UiButton>
-          </div>
-
-          <UiSeparator class="my-5" label="or" />
-
-          <UiButton
-            block
-            size="lg"
-            class="rounded-full"
-            icon="i-lucide-fingerprint"
-            label="Sign in with a passkey"
-            :disabled="!webauthn || (pending !== null && pending !== 'passkey')"
-            :loading="pending === 'passkey'"
-            @click="withPasskey"
-          />
-          <p v-if="mounted && !webauthn" class="mt-2 text-center text-xs text-muted">
-            This browser can't use passkeys. Open Loadout in Chrome, Safari, Firefox or Edge.
-          </p>
-        </template>
-
-        <form v-else class="space-y-4" @submit.prevent="signUp">
-          <div>
-            <h1 class="text-lg font-semibold tracking-tight text-highlighted">Create your account</h1>
-            <p class="mt-1.5 text-sm leading-relaxed text-pretty text-muted">
-              Your device saves a passkey, so there's no password to remember. Add GitHub or Google later from Account.
-            </p>
-          </div>
-          <UiFormField label="Name">
-            <UiInput v-model="name" class="w-full" autocomplete="name" placeholder="Ada Lovelace" required />
-          </UiFormField>
-          <UiFormField label="Email">
-            <UiInput v-model="email" class="w-full" type="email" autocomplete="email" placeholder="ada@example.com" required />
-          </UiFormField>
-          <UiButton
-            block
-            size="lg"
-            type="submit"
-            class="rounded-full"
-            icon="i-lucide-fingerprint"
-            label="Create a passkey"
-            :disabled="!webauthn || !canSignUp"
-            :loading="pending === 'signup'"
-          />
-        </form>
-
-        <p v-if="error" role="alert" class="mt-4 flex gap-2 text-sm text-error">
-          <UiIcon name="i-lucide-circle-alert" class="mt-0.5 shrink-0" />{{ error }}
+      <div v-if="mode === 'signin'" class="space-y-3">
+        <UiButton
+          v-for="provider in social"
+          :key="provider.id"
+          block
+          size="lg"
+          variant="outline"
+          class="rounded-full"
+          :icon="provider.icon"
+          :disabled="!provider.on || (pending !== null && pending !== provider.id)"
+          :loading="pending === provider.id"
+          @click="withProvider(provider.id)"
+        >
+          {{ provider.label }}
+          <UiBadge v-if="!provider.on" size="sm" variant="subtle" class="rounded-full">Not set up</UiBadge>
+        </UiButton>
+        <UiButton
+          block
+          size="lg"
+          class="rounded-full"
+          icon="i-lucide-fingerprint"
+          label="Sign in with a passkey"
+          :disabled="!webauthn || (pending !== null && pending !== 'passkey')"
+          :loading="pending === 'passkey'"
+          @click="withPasskey"
+        />
+        <p v-if="mounted && !webauthn" class="mt-2 text-center text-xs text-muted">
+          This browser can't use passkeys. Open Loadout in Chrome, Safari, Firefox or Edge.
         </p>
       </div>
 
-      <p class="mt-5 text-center text-sm text-muted">
+      <form v-else class="space-y-4" @submit.prevent="signUp">
+        <UiFormField label="Name">
+          <UiInput v-model="name" class="w-full" autocomplete="name" placeholder="Ada Lovelace" required />
+        </UiFormField>
+        <UiFormField label="Email">
+          <UiInput v-model="email" class="w-full" type="email" autocomplete="email" placeholder="ada@example.com" required />
+        </UiFormField>
+        <UiButton
+          block
+          size="lg"
+          type="submit"
+          class="rounded-full"
+          icon="i-lucide-fingerprint"
+          label="Create a passkey"
+          :disabled="!webauthn || !canSignUp"
+          :loading="pending === 'signup'"
+        />
+      </form>
+
+      <p v-if="error" role="alert" class="mt-4 flex gap-2 text-sm text-error">
+        <UiIcon name="i-lucide-circle-alert" class="mt-0.5 shrink-0" />{{ error }}
+      </p>
+
+      <p class="mt-6 text-center text-sm text-pretty text-muted">
         <template v-if="mode === 'signup'">
           Have an account?
           <button type="button" class="font-medium text-highlighted underline-offset-4 hover:underline" @click="mode = 'signin'; error = ''">
@@ -148,12 +126,11 @@ const signUp = () =>
           </button>
         </template>
         <template v-else-if="providers?.passkeySignup">
-          New to Loadout?
           <button type="button" class="font-medium text-highlighted underline-offset-4 hover:underline" @click="mode = 'signup'; error = ''">
             Create an account with a passkey
           </button>
         </template>
-        <template v-else-if="providers">Loadout is invite only. Sign in with the GitHub or Google account you were invited with.</template>
+        <template v-else-if="providers">Sign in with the GitHub or Google account that received your invitation.</template>
       </p>
     </div>
   </main>

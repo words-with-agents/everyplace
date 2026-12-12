@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // The library: search and source filters on the left, the selected skill's editor on the right. Below lg the list and
 // the editor take turns.
@@ -79,20 +80,15 @@ function deleted() {
     @created="created"
     @refresh="emit('refresh')"
   />
-  <div v-else class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">Skills</h1>
-        <p class="mt-1.5 text-sm text-muted">Write or import a skill to use it on every computer.</p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <CopyPrompt action="skill" :workspace="workspace" />
-        <UiButton class="rounded-full" icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
-      </div>
-    </div>
+  <div v-else class="flex flex-col gap-8" :class="!skills.length && 'max-w-[45rem]'">
+    <PageHeader title="Skills">
+      <CopyPrompt action="skill" :workspace="workspace" />
+      <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
+    </PageHeader>
 
-    <div v-if="skills.length" class="grid items-start gap-6 lg:grid-cols-[19rem_minmax(0,1fr)]">
-      <aside class="flex flex-col overflow-hidden lg:border-r lg:border-default lg:pr-5" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
+    <p v-if="!skills.length" class="text-sm text-muted">Write or import a skill to use it on every computer.</p>
+    <div v-else class="grid items-start gap-8 lg:grid-cols-[19rem_minmax(0,1fr)]">
+      <aside class="flex flex-col min-w-0" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
         <div class="flex flex-col gap-3 pb-3">
           <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
           <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filter by origin">

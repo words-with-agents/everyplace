@@ -110,6 +110,15 @@ button:enabled { cursor: pointer; }
   [data-slot="input"], [data-slot="select-trigger"] { @apply h-9; }
   [data-slot="textarea"] { @apply py-2; }
 
+  .loadout-mark {
+    background-color: var(--ui-bg-inverted);
+    mask: url("/favicon.svg") center / contain no-repeat;
+  }
+
+  .loadout-row {
+    @apply -mx-3 flex w-[calc(100%+1.5rem)] items-center rounded-lg px-3 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted active:bg-elevated;
+  }
+
   .loadout-menu {
     @apply z-60 max-h-[min(22rem,65dvh)] overflow-auto rounded-xl border border-default bg-default text-sm shadow-lg;
   }

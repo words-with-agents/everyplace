@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 // Four ways in: write a task in your own words, paste a SKILL.md, upload files, or import from npm, GitHub or a skill
 // index. Imports show a preview first, with the skills that would replace one of the same name marked.
@@ -171,11 +172,8 @@ async function save() {
 </script>
 
 <template>
-  <section class="flex w-full max-w-2xl flex-col gap-6">
-    <div>
-      <h1 class="text-3xl font-semibold tracking-tight">Add skill</h1>
-      <p class="mt-1.5 text-sm text-muted">Adding a skill syncs it to every computer in {{ workspace.name }}.</p>
-    </div>
+  <section class="flex max-w-[45rem] flex-col gap-6">
+    <PageHeader title="Add skill" />
 
     <form class="flex flex-col gap-6" @submit.prevent="submit" @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit">
       <fieldset class="flex min-w-0 flex-col gap-5" :disabled="saving || loading">
@@ -232,7 +230,7 @@ async function save() {
 
         <p v-if="failure" class="text-sm text-error" role="alert">{{ failure }}</p>
 
-        <ul v-if="way !== 'write' && candidates.length" class="max-h-72 divide-y divide-default overflow-y-auto border-y border-default">
+        <ul v-if="way !== 'write' && candidates.length" class="max-h-72 overflow-y-auto px-1">
           <li v-for="(candidate, index) in candidates" :key="index" class="flex items-start gap-3 py-3">
             <UiCheckbox v-model="candidate.selected" class="mt-0.5" :aria-label="`Include ${candidate.name}`" />
             <div class="min-w-0 flex-1">
@@ -261,7 +259,8 @@ async function save() {
           </li>
         </ul>
       </fieldset>
-      <div class="flex w-full flex-wrap justify-end gap-2">
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <p class="mr-auto text-[13px] text-dimmed max-sm:w-full">Syncs to every computer in this workspace.</p>
         <CopyPrompt :action="way === 'write' ? 'skill' : 'import'" :workspace="workspace" />
         <UiButton class="rounded-full" variant="ghost" label="Cancel" @click="emit('cancel')" :disabled="saving" />
         <UiButton

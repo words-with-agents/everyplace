@@ -86,8 +86,8 @@ const commands = computed(() => [
         </div>
 
         <p class="text-xs text-muted">Loadout reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
-        <div class="flex flex-col items-center gap-2 rounded-2xl bg-muted px-6 py-4 text-center">
-          <p class="text-xs font-medium uppercase tracking-[0.08em] text-muted">Pairing code</p>
+        <div class="flex flex-col items-center gap-1 py-1 text-center">
+          <p class="text-[13px] font-medium text-muted">Pairing code</p>
           <p v-if="failed" class="text-sm text-error">Couldn't create a code. Try again.</p>
           <p v-else-if="!pairing" class="h-10 font-mono text-3xl text-dimmed">······</p>
           <button
@@ -120,7 +120,7 @@ const commands = computed(() => [
         <ol class="flex flex-col gap-4">
           <li v-for="(step, index) in commands" :key="step.command" class="flex flex-col gap-1.5">
             <p class="text-sm font-medium">{{ index + 1 }}. {{ step.label }}</p>
-            <div class="flex items-center gap-2 rounded-xl border border-default bg-default py-1.5 pr-1.5 pl-3">
+            <div class="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
               <code class="min-w-0 flex-1 overflow-x-auto font-mono text-xs whitespace-nowrap">{{ step.command }}</code>
               <UiButton
                 variant="ghost"

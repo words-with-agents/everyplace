@@ -29,10 +29,10 @@ watch(open, (visible) => {
             <UiButton class="-m-1" variant="ghost" icon="i-mingcute-close-line" aria-label="Close" />
           </DialogClose>
         </header>
-        <div v-if="$slots.body" class="overflow-y-auto overscroll-contain border-t border-default p-5">
+        <div v-if="$slots.body" class="overflow-y-auto overscroll-contain px-5 pt-1 pb-5">
           <slot name="body" />
         </div>
-        <footer v-if="$slots.footer" class="shrink-0 border-t border-default p-5">
+        <footer v-if="$slots.footer" class="shrink-0 px-5 pb-5">
           <slot name="footer" />
         </footer>
       </DialogContent>

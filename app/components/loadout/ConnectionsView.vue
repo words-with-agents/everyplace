@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useClipboard } from "@vueuse/core"
 import { directServers, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
@@ -140,21 +141,15 @@ const actions = (item: Item) => [
 
 <template>
   <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">Connections</h1>
-        <p class="mt-1.5 text-sm text-muted">Apps your agent can use through MCP. Addresses sync to every computer in {{ workspace.name }}.</p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <CopyPrompt action="connection" :workspace="workspace" />
-        <UiButton icon="i-lucide-plus" label="Add connection" @click="edit()" />
-      </div>
-    </div>
+    <PageHeader title="Connections">
+      <CopyPrompt action="connection" :workspace="workspace" />
+      <UiButton icon="i-lucide-plus" label="Add connection" @click="edit()" />
+    </PageHeader>
 
     <section v-if="connections.length" class="flex flex-col gap-3">
       <UiInput v-if="connections.length > 3 || query" v-model="query" aria-label="Search connections" placeholder="Search connections" icon="i-lucide-search" />
       <p v-if="!filtered.length" class="text-sm text-muted">No connections match your search.</p>
-      <ul v-else class="divide-y divide-default border-t border-default">
+      <ul v-else>
         <li v-for="item in filtered" :key="item.id" class="flex items-center gap-4 py-3">
           <span class="grid size-7 shrink-0 place-items-center text-sm">
             <span v-if="connectedLogo(item)" class="brand" :style="connectedLogo(item)" aria-hidden="true" />
@@ -164,9 +159,6 @@ const actions = (item: Item) => [
             <p class="truncate text-sm font-medium">{{ item.name }}</p>
             <p class="truncate font-mono text-xs text-muted">{{ host(item.body) }}</p>
           </div>
-          <span class="hidden text-xs text-muted tabular-nums sm:block">
-            {{ workspace.machines.length ? `On ${current} of ${workspace.machines.length} computers` : "No computers yet" }}
-          </span>
           <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
             <UiButton
               variant="ghost"
@@ -178,7 +170,10 @@ const actions = (item: Item) => [
         </li>
       </ul>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="text-xs text-muted">Copy the configuration into your agent, then sign in there if the service asks.</p>
+        <p class="text-[13px] text-dimmed">
+          {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
+          Copy the configuration into your agent to use it.
+        </p>
         <div class="flex flex-wrap items-center gap-2">
           <CopyPrompt action="config" :workspace="workspace" />
           <UiButton variant="outline" icon="i-lucide-copy" label="Copy all" @click="copyConfig(connections)" />
@@ -209,18 +204,18 @@ const actions = (item: Item) => [
         No available apps match these filters.
         <UiButton label="Clear filters" variant="link" @click="search = ''; category = 'All categories'" />
       </div>
-      <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-x-6">
+      <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-x-9">
         <button
           v-for="app in suggestions"
           :key="app.id"
           type="button"
-          class="group flex min-h-11 min-w-0 items-center gap-2.5 border-b border-default px-1 py-1.5 text-left text-sm hover:bg-muted active:bg-elevated"
+          class="loadout-row group min-h-11 min-w-0 gap-2.5 py-1.5"
           :aria-label="`Add ${app.name} via ${directServers.has(app.id) ? 'direct MCP' : 'Executor'}`"
           @click="edit({ app })"
         >
           <span class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
           <span class="min-w-0 flex-1 wrap-anywhere">{{ app.name }}</span>
-          <span class="text-xs font-medium text-muted group-hover:text-highlighted">Add</span>
+          <span class="text-xs font-medium text-dimmed group-hover:text-highlighted">Add</span>
         </button>
       </div>
       <nav v-if="pages > 1" aria-label="App pages" class="flex flex-wrap items-center justify-center gap-2 text-sm tabular-nums">

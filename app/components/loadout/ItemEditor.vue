@@ -167,7 +167,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
 
 <template>
   <section class="flex min-w-0 flex-col">
-    <header class="flex flex-wrap items-center gap-3 border-b border-default py-3.5">
+    <header class="flex flex-wrap items-center gap-3 py-2">
       <UiIcon
         :name="item.kind === 'script' ? 'i-lucide-square-terminal' : item.kind === 'instruction' ? 'i-lucide-scroll-text' : 'i-lucide-book-open'"
         class="shrink-0 text-muted"
@@ -175,7 +175,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <div class="min-w-0 flex-1">
         <input
           v-model="name"
-          class="w-full truncate bg-transparent text-[15px] font-semibold outline-none placeholder:text-dimmed"
+          class="w-full truncate rounded-sm bg-transparent text-[15px] font-semibold placeholder:text-dimmed"
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
           :aria-label="`Name of this ${kindLabel}`"
@@ -188,12 +188,12 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <UiBadge v-if="isNew" label="Draft" variant="outline" size="sm" class="rounded-full" />
       <UiBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
     </header>
-    <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 border-b border-default p-4 text-sm">
+    <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
       <span>A newer version is available. Copy your edits before reloading.</span>
       <UiButton label="Load latest version" variant="outline" class="rounded-full" @click="discard" />
     </div>
 
-    <div class="flex flex-wrap items-center gap-2 border-b border-default py-2.5">
+    <div class="flex flex-wrap items-center gap-2 py-2.5">
       <div class="loadout-segment" role="group" aria-label="Section">
         <button v-for="t in tabs" :key="t.value" type="button" :aria-pressed="tab === t.value" @click="tab = t.value">
           {{ t.label }}
@@ -212,7 +212,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           v-model="draft"
           spellcheck="false"
           rows="14"
-          class="loadout-grow min-h-72 rounded-lg border border-default bg-muted p-4 font-mono text-[13px] leading-relaxed"
+          class="loadout-grow min-h-72 rounded-lg p-4 font-mono text-[13px] leading-relaxed"
           placeholder="#!/usr/bin/env bash"
           aria-label="Script"
         />
@@ -221,12 +221,12 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           v-model="draft"
           spellcheck="false"
           rows="14"
-          class="loadout-grow min-h-72 font-mono text-[13px] leading-relaxed"
+          class="loadout-grow min-h-72 rounded-lg p-4 font-mono text-[13px] leading-relaxed"
           aria-label="Markdown"
         />
         <div v-else class="flex flex-col gap-5">
           <div v-if="isSkill" class="flex flex-col gap-1.5">
-            <label :for="`desc-${item.id || 'new'}`" class="text-xs font-medium uppercase tracking-[0.08em] text-muted">
+            <label :for="`desc-${item.id || 'new'}`" class="text-sm font-medium">
               When to use it
             </label>
             <UiInput
@@ -234,12 +234,11 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               v-model="description"
               placeholder="Use this when you turn meeting notes into decisions and owners"
             />
-            <p class="text-xs text-dimmed">Agents read this line to decide when to load the skill.</p>
           </div>
           <BlockEditor v-model="content" />
         </div>
         <p v-if="item.kind === 'script'" class="mt-3 text-xs text-muted">
-          Computers receive scripts with the workspace. They run only when someone runs them on that computer.
+          Scripts sync automatically. Run them manually on each computer.
         </p>
       </template>
 
@@ -252,7 +251,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             <dd class="tabular-nums">v{{ item.version }}, published {{ updated }}</dd>
           </template>
         </dl>
-        <div v-if="checkable && !isNew" class="border-t border-default pt-4">
+        <div v-if="checkable && !isNew" class="pt-2">
           <div class="flex flex-wrap items-center gap-3">
             <p class="min-w-0 flex-1 text-sm">
               <template v-if="upstreamState === 'idle'">Compare this skill with its origin.</template>
@@ -296,7 +295,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         </p>
         <template v-else>
           <p class="text-sm font-medium tabular-nums">{{ current }} of {{ workspace.machines.length }} on the latest revision</p>
-          <ul class="divide-y divide-default border-t border-default">
+          <ul>
             <li v-for="machine in workspace.machines" :key="machine.id" class="flex flex-wrap items-center gap-3 py-3">
               <UiIcon name="i-lucide-monitor" class="text-muted" />
               <span class="min-w-0 flex-1 truncate text-sm">{{ machine.name }}</span>
@@ -307,7 +306,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </div>
     </div>
 
-    <footer class="flex flex-wrap items-center gap-2 border-t border-default py-3">
+    <footer class="flex flex-wrap items-center gap-2 py-3">
       <UiButton
         v-if="!isNew"
         class="rounded-full"

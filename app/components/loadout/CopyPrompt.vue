@@ -22,7 +22,7 @@ async function copyPrompt() {
 
 <template>
   <UiButton
-    type="button" class="min-w-29 rounded-full text-muted hover:text-default" variant="ghost" size="sm"
+    type="button" class="min-w-28 text-[13px] text-dimmed [--icon-size:1em] hover:text-default" variant="ghost" size="sm"
     :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
     :label="copied ? 'Copied' : 'Copy prompt'"
     aria-live="polite" @click="copyPrompt"
