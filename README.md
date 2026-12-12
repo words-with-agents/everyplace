@@ -82,4 +82,12 @@ LOADOUT_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
-The Cloudflare build includes the CLI tarball. Set `LOADOUT_BUILD_ID` to the short commit SHA for manual builds. The sidebar displays it and offers to reload when Nuxt detects a newer manifest. Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+The Cloudflare build includes the CLI tarball. Set `LOADOUT_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
+
+## Publish release notes
+
+Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the release date and the user-visible changes. Deploy it with the app. A new version shows **What's new** in the sidebar until the notes are opened in that browser. Selecting the version beside Loadout always reopens [the changelog](https://loadout.wordswithagents.com/?changelog=1) and shows the running build. A new commit alone does not trigger an unread notification.
+
+## Deploy
+
+Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
