@@ -44,6 +44,7 @@ async function runGh(args) {
 
 const api = (path) => ["api", "--hostname", "github.com", "--method", "GET", path]
 const text = (value, max = 500) => (typeof value === "string" ? value.slice(0, max) : null)
+const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 
 export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
   const target = parseGithubTarget({ login, repo })
@@ -66,20 +67,51 @@ export async function serveGithub({ login, repo, files = [], input = process.std
   function checkRepository(name) {
     if (name?.toLowerCase() !== target.repo.toLowerCase()) throw new Refusal("The repository has moved. Check the configured owner and name.")
   }
+  function checkRepositoryLink(value, hostname, prefix = "") {
+    const link = typeof value === "string" ? URL.parse(value) : null
+    if (link?.protocol !== "https:" || link.hostname !== hostname || !link.pathname.startsWith(`/${prefix}`)) {
+      throw new Refusal("GitHub returned an unexpected repository link.")
+    }
+    checkRepository(link.pathname.slice(1 + prefix.length).split("/").slice(0, 2).join("/"))
+  }
+  const latestCommit = async () => {
+    const [commit] = await read(api(`repos/${target.repo}/commits?per_page=1`))
+    if (!commit) throw new Refusal("The pinned repository has no commits.")
+    checkRepositoryLink(commit.html_url, "github.com")
+    return commit
+  }
+  const gitObject = async (kind, sha) => {
+    if (!gitSha(sha)) throw new Refusal("GitHub returned an unexpected Git object.")
+    const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
+    if (data?.sha !== sha) throw new Refusal("GitHub returned an unexpected Git object.")
+    checkRepositoryLink(data.url, "api.github.com", "repos/")
+    return data
+  }
   const handlers = {
     async github_read_file({ path }) {
       await verified()
-      const data = await read(api(`repos/${target.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}`))
-      if (Array.isArray(data)) throw new Refusal("This path is not a plain file.")
-      const link = typeof data.html_url === "string" ? new URL(data.html_url) : null
-      if (link?.hostname !== "github.com") throw new Refusal("GitHub returned an unexpected file.")
-      checkRepository(link.pathname.split("/").slice(1, 3).join("/"))
-      if (data.type !== "file" || data.path !== path || data.encoding !== "base64" || typeof data.content !== "string") throw new Refusal("This path is not a plain file.")
+      const commit = await latestCommit()
+      let sha = commit.commit?.tree?.sha
+      const segments = path.split("/")
+      for (const [index, segment] of segments.entries()) {
+        const { tree, truncated } = await gitObject("trees", sha)
+        if (truncated || !Array.isArray(tree)) throw new Refusal("GitHub did not return a complete directory tree.")
+        const entry = tree.find((item) => item.path === segment)
+        const leaf = index === segments.length - 1
+        const matches = leaf
+          ? entry?.type === "blob" && (entry.mode === "100644" || entry.mode === "100755")
+          : entry?.type === "tree" && entry.mode === "040000"
+        if (!matches) throw new Refusal("This path is not a plain file.")
+        if (leaf && entry.size > MAX_FILE_BYTES) throw new Refusal("This file is larger than 64 KiB.")
+        sha = entry.sha
+      }
+      const data = await gitObject("blobs", sha)
+      if (data.encoding !== "base64" || typeof data.content !== "string") throw new Refusal("This file is not small UTF-8 text.")
       if (data.size > MAX_FILE_BYTES) throw new Refusal("This file is larger than 64 KiB.")
       const bytes = Buffer.from(data.content, "base64")
       if (bytes.length > MAX_FILE_BYTES || bytes.length !== data.size || bytes.includes(0)) throw new Refusal("This file is not small UTF-8 text.")
       try {
-        return { path, size: bytes.length, content: new TextDecoder("utf-8", { fatal: true }).decode(bytes) }
+        return { path, size: bytes.length, content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) }
       } catch {
         throw new Refusal("This file is not small UTF-8 text.")
       }
@@ -96,9 +128,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     },
     async github_last_commit() {
       await verified()
-      const [commit] = await read(api(`repos/${target.repo}/commits?per_page=1`))
-      if (!commit) throw new Refusal("The pinned repository has no commits.")
-      checkRepository(new URL(commit.html_url).pathname.split("/").slice(1, 3).join("/"))
+      const commit = await latestCommit()
       return { sha: text(commit.sha, 64), subject: text(commit.commit?.message?.split("\n")[0]), date: text(commit.commit?.author?.date), url: text(commit.html_url) }
     },
   }

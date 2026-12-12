@@ -11,25 +11,29 @@ import { main } from "../cli/src/main.mjs"
 import { serveGithub } from "../cli/src/github.mjs"
 
 const SECRET = "secret-commit-body"
+const rootTree = "1".repeat(40)
+const docsTree = "2".repeat(40)
+const fileSha = (index: number) => index.toString(16).padStart(40, "0")
+const gitPath = (kind: string, sha: string) => `repos/acme/widgets/git/${kind}/${sha}`
+const gitUrl = (kind: string, sha: string) => `https://api.github.com/${gitPath(kind, sha)}`
 const repoBody = { full_name: "acme/widgets", private: true, visibility: "private", default_branch: "main", description: "Widgets", archived: false, pushed_at: "2026-01-02T03:04:05Z", language: "TypeScript", html_url: "https://github.com/acme/widgets", owner: { login: "acme" }, token: SECRET }
-const commitBody = [{ sha: "a".repeat(40), html_url: "https://github.com/acme/widgets/commit/aaa", commit: { message: "feat: add widget\n\nbody", author: { name: "Someone", email: "x@y.z", date: "2026-01-02T03:04:05Z" } } }]
+const commitBody = [{ sha: "a".repeat(40), html_url: "https://github.com/acme/widgets/commit/aaa", commit: { tree: { sha: rootTree }, message: "feat: add widget\n\nbody", author: { name: "Someone", email: "x@y.z", date: "2026-01-02T03:04:05Z" } } }]
 
-const b64 = (value: string | Buffer) => Buffer.from(value).toString("base64")
-const fileBody = (path: string, content: string | Buffer, extra: Record<string, unknown> = {}) => ({
-  type: "file", path, size: Buffer.from(content).length, encoding: "base64", content: b64(content),
-  html_url: `https://github.com/acme/widgets/blob/main/${path}`, ...extra,
+const treeBody = (sha: string, tree: unknown[]) => ({ sha, url: gitUrl("trees", sha), truncated: false, tree })
+const entry = (path: string, sha: string, mode = "100644", type = "blob") => ({ path, sha, mode, type })
+const blobBody = (sha: string, content: string | Buffer, extra: Record<string, unknown> = {}) => ({
+  sha, url: gitUrl("blobs", sha), size: Buffer.from(content).length, encoding: "base64", content: Buffer.from(content).toString("base64"), ...extra,
 })
 
-function fakeGh(user = "Octo", files: Record<string, unknown> = {}) {
+function fakeGh(user = "Octo", bodies: Record<string, unknown> = {}) {
   const calls: string[][] = []
   const run = async (args: string[]) => {
     calls.push(args)
     const path = args.at(-1)
+    if (path !== undefined && Object.hasOwn(bodies, path)) return JSON.stringify(bodies[path])
     if (path === "user") return JSON.stringify({ login: user })
     if (path === "repos/acme/widgets") return JSON.stringify(repoBody)
     if (path === "repos/acme/widgets/commits?per_page=1") return JSON.stringify(commitBody)
-    const file = path?.startsWith("repos/acme/widgets/contents/") ? files[path.slice("repos/acme/widgets/contents/".length)] : undefined
-    if (file !== undefined) return JSON.stringify(file)
     throw new Error(`unexpected ${args.join(" ")} ${SECRET}`)
   }
   return { calls, run }
@@ -210,11 +214,18 @@ test("--file exposes github_read_file with an enum of exactly those paths", asyn
 })
 
 test("a selected small UTF-8 file is read after the identity check", async () => {
-  const bodies = { "docs/guide.md": fileBody("docs/guide.md", "héllo\n") }
+  const treePath = gitPath("trees", rootTree)
+  const docsPath = gitPath("trees", docsTree)
+  const blobPath = gitPath("blobs", fileSha(1))
+  const bodies = {
+    [treePath]: treeBody(rootTree, [entry("docs", docsTree, "040000", "tree")]),
+    [docsPath]: treeBody(docsTree, [entry("guide.md", fileSha(1), "100755")]),
+    [blobPath]: blobBody(fileSha(1), "\uFEFFhéllo\n"),
+  }
   const { replies, calls } = await session([readFile(1, "docs/guide.md")], { files: selected, bodies })
-  assert.deepEqual(payload(replies[0]), { path: "docs/guide.md", size: 7, content: "héllo\n" })
-  assert.deepEqual(calls.map((args) => args.at(-1)), ["user", "repos/acme/widgets/contents/docs/guide.md"])
-  assert.deepEqual(calls[1].slice(0, 4), ["api", "--hostname", "github.com", "--method"])
+  assert.deepEqual(payload(replies[0]), { path: "docs/guide.md", size: 10, content: "\uFEFFhéllo\n" })
+  assert.deepEqual(calls.map((args) => args.at(-1)), ["user", "repos/acme/widgets/commits?per_page=1", treePath, docsPath, blobPath])
+  for (const args of calls) assert.deepEqual(args.slice(0, -1), ["api", "--hostname", "github.com", "--method", "GET"])
 })
 
 test("unselected paths, traversal and extra arguments never reach gh", async () => {
@@ -232,36 +243,58 @@ test("invalid --file values are rejected", async () => {
   }
 })
 
-test("directories, binaries, large files, symlinks and wrong paths are refused", async () => {
+test("only exact regular files are eligible for a blob read", async () => {
+  const treePath = gitPath("trees", rootTree)
   const bodies = {
-    "README.md": [fileBody("README.md", "x")],
-    "docs/guide.md": fileBody("docs/guide.md", Buffer.from([0x68, 0, 0x69])),
-    "a.txt": fileBody("a.txt", Buffer.from([0xff, 0xfe, 0x41])),
-    "big.txt": fileBody("big.txt", "a".repeat(64 * 1024 + 1)),
-    "liar.txt": fileBody("liar.txt", "a".repeat(64 * 1024 + 1), { size: 3 }),
-    "link.txt": fileBody("link.txt", "x", { type: "symlink" }),
-    "other.txt": fileBody("elsewhere.txt", "x"),
-    "ok.txt": fileBody("ok.txt", "a".repeat(64 * 1024)),
+    [treePath]: treeBody(rootTree, [
+      entry("dir", docsTree, "040000", "tree"), entry("link", fileSha(1), "120000"),
+      entry("module", fileSha(2), "160000", "commit"), entry("README.md", fileSha(3)),
+    ]),
   }
-  const files = ["README.md", "docs/guide.md", "a.txt", "big.txt", "liar.txt", "link.txt", "other.txt", "ok.txt"]
-  const { replies } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
-  assert.deepEqual(replies.map((reply) => reply.result.isError), [true, true, true, true, true, true, true, undefined])
-  assert.equal(payload(replies[7]).content.length, 64 * 1024)
+  const files = ["dir", "link", "link/file.md", "module", "readme.md", "missing.md"]
+  const { replies, calls } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
+  assert.deepEqual(replies.map((reply) => reply.result.isError), files.map(() => true))
+  assert.deepEqual(calls.map((args) => args.at(-1)), files.flatMap(() => ["user", "repos/acme/widgets/commits?per_page=1", treePath]))
 })
 
-test("a repository redirect or foreign host in the file response is refused", async () => {
+test("an incomplete Git tree cannot authorize a blob read", async () => {
+  const treePath = gitPath("trees", rootTree)
+  const bodies = { [treePath]: { ...treeBody(rootTree, [entry("README.md", fileSha(1))]), truncated: true } }
+  const { replies, calls } = await session([readFile(1, "README.md")], { files: selected, bodies })
+  assert.equal(replies[0].result.isError, true)
+  assert.deepEqual(calls.map((args) => args.at(-1)), ["user", "repos/acme/widgets/commits?per_page=1", treePath])
+})
+
+test("regular blobs must be small UTF-8 text with matching sizes", async () => {
+  const files = ["nul.txt", "invalid.txt", "big.txt", "liar.txt", "ok.txt"]
   const bodies = {
-    "a.md": fileBody("a.md", "x", { html_url: "https://github.com/other/widgets/blob/main/a.md" }),
-    "b.md": fileBody("b.md", "x", { html_url: "https://evil.example/acme/widgets/blob/main/b.md" }),
-    "c.md": fileBody("c.md", "x", { html_url: undefined }),
+    [gitPath("trees", rootTree)]: treeBody(rootTree, files.map((path, index) => entry(path, fileSha(index + 1)))),
+    [gitPath("blobs", fileSha(1))]: blobBody(fileSha(1), Buffer.from([0x68, 0, 0x69])),
+    [gitPath("blobs", fileSha(2))]: blobBody(fileSha(2), Buffer.from([0xff, 0xfe, 0x41])),
+    [gitPath("blobs", fileSha(3))]: blobBody(fileSha(3), "a".repeat(64 * 1024 + 1)),
+    [gitPath("blobs", fileSha(4))]: blobBody(fileSha(4), "abc", { size: 2 }),
+    [gitPath("blobs", fileSha(5))]: blobBody(fileSha(5), "a".repeat(64 * 1024)),
   }
-  const { replies, text } = await session(["a.md", "b.md", "c.md"].map((path, index) => readFile(index + 1, path)), { files: ["a.md", "b.md", "c.md"], bodies })
+  const { replies } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
+  assert.deepEqual(replies.map((reply) => reply.result.isError), [true, true, true, true, undefined])
+  assert.equal(payload(replies[4]).content.length, 64 * 1024)
+})
+
+test("a repository redirect or foreign host in Git read responses is refused", async () => {
+  const files = ["a.md", "b.md", "c.md"]
+  const bodies = {
+    [gitPath("trees", rootTree)]: treeBody(rootTree, files.map((path, index) => entry(path, fileSha(index + 1)))),
+    [gitPath("blobs", fileSha(1))]: blobBody(fileSha(1), "x", { url: gitUrl("blobs", fileSha(1)).replace("acme/widgets", "other/widgets") }),
+    [gitPath("blobs", fileSha(2))]: blobBody(fileSha(2), "x", { url: gitUrl("blobs", fileSha(2)).replace("api.github.com", "evil.example") }),
+    [gitPath("blobs", fileSha(3))]: blobBody(fileSha(3), "x", { url: undefined }),
+  }
+  const { replies, text } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
   assert.deepEqual(replies.map((reply) => reply.result.isError), [true, true, true])
   assert.ok(!text.includes("other/widgets") && !text.includes("evil.example"))
 })
 
 test("a different signed-in account cannot read files", async () => {
-  const { replies, calls } = await session([readFile(1, "README.md")], { files: ["README.md"], user: "intruder", bodies: { "README.md": fileBody("README.md", "x") } })
+  const { replies, calls } = await session([readFile(1, "README.md")], { files: ["README.md"], user: "intruder" })
   assert.equal(replies[0].result.isError, true)
   assert.deepEqual(calls.map((args) => args.at(-1)), ["user"])
 })
