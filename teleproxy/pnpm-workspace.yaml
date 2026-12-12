@@ -1,0 +1,2 @@
+# Keeps teleproxy/ out of the Loadout app's workspace. It installs and tests on its own.
+packages: ["."]
