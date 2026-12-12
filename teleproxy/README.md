@@ -6,6 +6,8 @@ This pilot does not replace the Loadout sign-in flow, the OAuth panel or the acc
 
 ## Install ai-protocols locally
 
+Building from source requires Node.js 22.13 or newer for `pnpm@11.18.0`. The offline smoke runner does not use pnpm.
+
 ai-protocols has no npm release yet, so the pilot declares it as a peer dependency. Pack it from an ai-protocols checkout (PR #2, `b82aef2` or later) into `vendor/`, then install. Create the directory first.
 
 ```sh
@@ -33,7 +35,7 @@ node dist/src/cli.js
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TELEPROXY_CLIENT_TOKEN` | required | Token clients send as `Authorization: Bearer` or `x-api-key`. At least 32 characters. |
-| `TELEPROXY_UPSTREAM_URL` | required | Upstream base URL. HTTPS, or HTTP on a loopback host. No credentials, query or fragment. |
+| `TELEPROXY_UPSTREAM_URL` | required | Where the pilot sends requests, not the client base URL. The pilot appends `/v1/...` to this URL, so omit a trailing `/v1`. Use HTTPS, or HTTP on a loopback host, with no credentials, query or fragment. |
 | `TELEPROXY_UPSTREAM_KEY` | required | Credential sent upstream. Must differ from the client token. |
 | `TELEPROXY_UPSTREAM_AUTH` | `bearer` | `bearer` or `x-api-key`. |
 | `TELEPROXY_ROUTE` | `native` | `native`, `messages-via-responses` or `responses-via-messages`. |
@@ -42,7 +44,12 @@ node dist/src/cli.js
 | `TELEPROXY_MAX_TOKENS` | `4096` | `max_tokens` for Responses requests routed to Messages without one. |
 | `TELEPROXY_TIMEOUT_MS` | `120000` | Time allowed for upstream response headers. Streams can run longer. |
 
-Point a client at `http://127.0.0.1:8318` with the client token as its API key. The pilot accepts:
+Use the client token as the API key and choose the base URL for your SDK:
+
+- **OpenAI-compatible SDKs:** `http://127.0.0.1:8318/v1`. The SDK appends paths such as `/responses`.
+- **Anthropic SDKs:** `http://127.0.0.1:8318`. The SDK includes `/v1` in paths such as `/v1/messages`.
+
+The pilot accepts:
 
 - `GET /v1/models`, forwarding `limit`, `after_id` and `before_id`.
 - `POST /v1/messages`, forwarding `beta`.
