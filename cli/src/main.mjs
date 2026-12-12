@@ -1,0 +1,204 @@
+import { execFile } from "node:child_process"
+import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { freemem, homedir, hostname } from "node:os"
+import { basename, join } from "node:path"
+import { createInterface } from "node:readline/promises"
+import { setTimeout as sleep } from "node:timers/promises"
+import { parseArgs } from "node:util"
+import { apply, describe, detach } from "./apply.mjs"
+
+const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
+const HELP = `loadout: your Loadout skills, scripts, instructions and connections on this computer
+
+  loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
+  loadout pair --tailscale                                  choose an online computer you trust over SSH
+  loadout sync [--watch] [--interval <seconds>] [--jobs]             fetch everything now, and keep polling with --watch
+  loadout unpair                                             disconnect and keep a local backup
+  loadout status                                            show the workspace and where files go
+
+Add --jobs to share running fleetjobs project names with your workspace.
+Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
+
+export function paths(env = process.env) {
+  const home = env.LOADOUT_TEST_HOME || homedir()
+  const data = env.LOADOUT_HOME || join(env.XDG_DATA_HOME || join(home, ".local", "share"), "loadout")
+  return { home, data, config: join(data, "config.json"), store: join(data, "workspace") }
+}
+
+const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
+function writeConfig(file, config) {
+  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
+  writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+}
+
+export class ApiError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function post(server, path, body, token) {
+  const res = await fetch(new URL(path, server), {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(res.status, data.message || data.statusText || `${res.status} ${res.statusText}`)
+  return data
+}
+
+/** Project names of the fleetjobs jobs queued or running here, when `fj` is installed. */
+function fleetJobs() {
+  return new Promise((resolve) => {
+    execFile("fj", ["status", "--json"], { timeout: 3000 }, (error, stdout) => {
+      if (error) return resolve([])
+      try {
+        const jobs = JSON.parse(stdout).jobs.filter((job) => job.state === "running")
+        resolve([...new Set(jobs.map((job) => basename(job.cwd).slice(0, 120)))].slice(0, 50))
+      } catch {
+        resolve([])
+      }
+    })
+  })
+}
+
+async function machineState(home, jobs) {
+  let diskFree = null
+  try {
+    const stats = statfsSync(home)
+    diskFree = stats.bavail * stats.bsize
+  } catch {}
+  return { diskFree, memoryFree: freemem(), jobs: jobs ? await fleetJobs() : [] }
+}
+
+/** One poll. Returns the workspace revision now on disk. */
+export async function syncOnce({ config, where, since, applied, log, jobs = false }) {
+  const { config: file, store, home } = where
+  if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  const state = await machineState(home, jobs)
+  const res = await post(config.server, "/api/device/sync", { applied, since, ...state }, config.token)
+  if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  if (!res.items) return res.revision
+  const report = apply({ items: res.items, store, home })
+  for (const line of describe(report, store, home)) log(line)
+  const conflict = report.kept.length > 0 || report.skipped.length > 0
+  const revision = conflict ? -1 : res.revision
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, ...state }, config.token)
+  return revision
+}
+
+export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      name: { type: "string" },
+      server: { type: "string" },
+      tailscale: { type: "boolean" },
+      jobs: { type: "boolean" },
+      watch: { type: "boolean" },
+      interval: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  })
+  const [command, arg] = positionals
+  const where = paths(env)
+
+  if (!command || values.help) {
+    log(HELP)
+    return 0
+  }
+
+  if (command === "pair") {
+    if (values.tailscale) {
+      if (arg || values.name || values.server) throw new Error("Run loadout pair --tailscale and enter the code when asked.")
+      const { pairPeer } = await import("./tailscale.mjs")
+      return pairPeer({ input, output, log, server: DEFAULT_SERVER })
+    }
+    if (existsSync(where.config)) {
+      throw new Error("Already paired. Run loadout unpair before switching workspaces.")
+    }
+    const server = values.server || env.LOADOUT_SERVER || DEFAULT_SERVER
+    let code = arg
+    if (!code) {
+      const rl = createInterface({ input, output })
+      code = await rl.question("Pairing code from Loadout: ")
+      rl.close()
+    }
+    const name = values.name || hostname()
+    const paired = await post(server, "/api/device/pair", { code: code.trim(), name })
+    const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName }
+    writeConfig(where.config, config)
+    log(`Paired ${name} with ${paired.workspaceName}.`)
+    const revision = await syncOnce({ config, where, since: -1, applied: -1, log })
+    if (revision < 0) return 2
+    log("Keep it in sync with: loadout sync --watch")
+    return 0
+  }
+
+  if (command === "unpair") {
+    const config = readConfig(where.config)
+    if (!config) return 0
+    try {
+      await post(config.server, "/api/device/unpair", {}, config.token)
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) throw error
+    }
+    if (existsSync(where.store)) {
+      const backup = join(where.data, "backup-" + crypto.randomUUID())
+      detach(where.store)
+      renameSync(where.store, backup)
+      log(`Files kept in ${backup}`)
+    }
+    unlinkSync(where.config)
+    log(`Disconnected from ${config.workspaceName}.`)
+    return 0
+  }
+
+  if (command === "status") {
+    const config = readConfig(where.config)
+    if (!config) {
+      log("Not paired. Run: loadout pair")
+      return 1
+    }
+    log(`Workspace ${config.workspaceName} on ${config.server}`)
+    log(`Files in ${where.store}`)
+    return 0
+  }
+
+  if (command === "sync") {
+    const config = readConfig(where.config)
+    if (!config) {
+      log("Not paired. Run: loadout pair")
+      return 1
+    }
+    const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
+    if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
+    let since = -1
+    let applied = -1
+    let failures = 0
+    while (true) {
+      try {
+        applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs })
+        failures = 0
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          log(`${error.message}`)
+          return 1
+        }
+        if (!values.watch) throw error
+        // Offline: fetch everything again once the server answers.
+        since = -1
+        failures++
+        log(`Could not reach ${config.server}, retrying (${error.message})`)
+      }
+      if (!values.watch) return applied < 0 ? 2 : 0
+      await sleep(Math.min(interval * 2 ** failures, 5 * 60 * 1000))
+    }
+  }
+
+  log(HELP)
+  return 1
+}

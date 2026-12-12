@@ -1,0 +1,12 @@
+{
+  "name": "loadout",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Puts your Loadout skills, scripts, instructions and connections on this computer.",
+  "type": "module",
+  "bin": { "loadout": "./bin/loadout.mjs" },
+  "files": ["bin", "src"],
+  "engines": { "node": ">=22.20.0" },
+  "dependencies": { "fleethosts": "0.3.0" },
+  "scripts": { "test": "node --test ../test/cli.test.ts ../test/tailscale.test.ts" }
+}

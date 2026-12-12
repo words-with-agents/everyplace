@@ -1,0 +1,11 @@
+node_modules
+.nuxt
+.output
+.vitehub
+.wrangler
+.data
+.env*
+!.env.example
+.dev.vars*
+public/loadout.tgz
+*.log

@@ -1,0 +1,113 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { fileURLToPath } from "node:url"
+
+const cli = new URL("../cli/bin/loadout.mjs", import.meta.url)
+const peer = { ID: "desk", DNSName: "desk.example.ts.net.", TailscaleIPs: ["100.64.0.2"], Online: true }
+const status = {
+  Self: { PublicKey: "here" },
+  Peer: {
+    self: { ...peer, PublicKey: "here", DNSName: "self." },
+    asleep: { ...peer, Online: false, DNSName: "asleep." },
+    invalid: { ...peer, TailscaleIPs: ["-oInvalid"], DNSName: "invalid." },
+    laptop: { ...peer, ID: "lap", DNSName: "laptop.", TailscaleIPs: ["100.64.0.1"] },
+    desk: peer,
+  },
+}
+
+function fixture(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), "loadout-tail-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const env = {
+    PATH: "",
+    STATUS: JSON.stringify(status),
+    LOADOUT_HOME: join(cwd, "local"),
+    LOADOUT_TEST_HOME: cwd,
+    LOADOUT_TAILSCALE: join(cwd, "tailscale.mjs"),
+    LOADOUT_SSH: join(cwd, "ssh.mjs"),
+  }
+  writeFileSync(env.LOADOUT_TAILSCALE, `
+    import { existsSync, writeFileSync } from "node:fs"
+    if (process.argv.slice(2).join(" ") !== "status --json") process.exit(1)
+    console.log(existsSync("seen") ? process.env.NEXT : process.env.STATUS)
+    if (process.env.NEXT) writeFileSync("seen", "")
+  `)
+  // Run the real peer CLI with a fake device API. PATH is empty and fetch never leaves this process.
+  writeFileSync(env.LOADOUT_SSH, `
+    import { writeFileSync } from "node:fs"
+    writeFileSync("args", JSON.stringify(process.argv.slice(2)))
+    if (process.env.DENIED) {
+      console.error("ABCD-EFGH")
+      process.exit(255)
+    }
+    process.env.LOADOUT_HOME = "remote"
+    globalThis.fetch = async (url, init) => {
+      if (url.pathname === "/api/device/pair" && JSON.parse(init.body).code === "ABCD-EFGH")
+        return Response.json({ token: "peer-token", workspaceName: "Personal", workspaceId: "w", machineId: "m" })
+      if (url.pathname === "/api/device/sync" && init.headers.authorization === "Bearer peer-token")
+        return Response.json({ revision: 1, items: [{ kind: "instruction", name: "notes.md", body: "hello" }] })
+      throw new Error("unexpected request")
+    }
+    process.argv = [process.execPath, "loadout", ...process.argv.at(-1).split(" loadout ")[1].split(" ")]
+    await import(${JSON.stringify(cli.href)})
+  `)
+  const run = (input: string, extra = {}) => spawnSync(process.execPath, [fileURLToPath(cli), "pair", "--tailscale"], {
+    cwd, env: { ...env, ...extra }, input, encoding: "utf8", timeout: 10_000,
+  })
+  return { cwd, run }
+}
+
+test("lists online Tailscale peers and pairs only the selected one over trusted SSH with a code on stdin", (t) => {
+  const { cwd, run } = fixture(t)
+  const { stdout, stderr, status } = run("2\nABCD-EFGH\n")
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /1\. laptop .*\n +2\. desk /)
+  assert.doesNotMatch(stdout + stderr, /self|asleep|invalid|ABCD-EFGH|peer-token/)
+  const args: string[] = JSON.parse(readFileSync(join(cwd, "args"), "utf8"))
+  assert.ok(args.includes("StrictHostKeyChecking=yes") && args.includes("BatchMode=yes"))
+  assert.equal(args.at(-2), "100.64.0.2")
+  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/loadout\.wordswithagents\.com\/loadout\.tgz loadout pair /)
+  assert.doesNotMatch(args.join(" "), /ABCD-EFGH|peer-token/)
+  assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
+  assert.ok(!existsSync(join(cwd, "local")))
+  assert.match(run("2\nABCD-EFGH\n").stderr, /already paired/)
+})
+
+test("cancel, unknown selection and a reassigned IP never reach SSH", (t) => {
+  const { cwd, run } = fixture(t)
+  assert.equal(run("\n").status, 0)
+  assert.equal(run("other-host\nABCD-EFGH\n").status, 1)
+  const NEXT = JSON.stringify({ Peer: { desk: { ...peer, ID: "different" } } })
+  assert.match(run("2\nABCD-EFGH\n", { NEXT }).stderr, /no longer available/)
+  assert.ok(!existsSync(join(cwd, "args")))
+})
+
+test("no peers or a signed-out Tailscale give a next step without contacting a computer", (t) => {
+  const { cwd, run } = fixture(t)
+  assert.match(run("", { STATUS: "{}" }).stderr, /No other computers are online/)
+  assert.match(run("", { STATUS: JSON.stringify({ BackendState: "NeedsLogin" }) }).stderr, /sign in/)
+  assert.ok(!existsSync(join(cwd, "args")))
+})
+
+test("an SSH refusal suggests pairing locally without echoing remote output", (t) => {
+  const { run } = fixture(t)
+  const result = run("2\nABCD-EFGH\n", { DENIED: "1" })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /SSH.*loadout pair/)
+  assert.doesNotMatch(result.stdout + result.stderr, /ABCD-EFGH/)
+})
+
+test("a remote conflict reports that the machine paired but kept local work", (t) => {
+  const { cwd, run } = fixture(t)
+  const instructions = join(cwd, "remote", "workspace", "instructions")
+  mkdirSync(instructions, { recursive: true })
+  writeFileSync(join(instructions, "notes.md"), "mine")
+  const result = run("2\nABCD-EFGH\n")
+  assert.equal(result.status, 2, result.stderr)
+  assert.match(result.stdout, /kept local changes/)
+  assert.equal(readFileSync(join(instructions, "notes.md"), "utf8"), "mine")
+})

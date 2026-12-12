@@ -1,0 +1,46 @@
+export interface SessionUser {
+  id: string
+  name: string
+  email: string
+  image?: string | null
+}
+
+export interface AuthProviders {
+  github: boolean
+  google: boolean
+  passkey: boolean
+  passkeySignup: boolean
+}
+
+/** The signed-in person and the ways in, from /api/session. Server rendering reads it with the session cookie. */
+export const useLoadoutSession = () =>
+  useFetch<{ user: SessionUser | null; providers: AuthProviders }>("/api/session", {
+    key: "loadout-session",
+    dedupe: "defer",
+  })
+
+/** A Better Auth client failure as one sentence, or null when the person closed the passkey prompt. */
+export function authErrorText(error: { code?: string; message?: string } | null | undefined, fallback: string) {
+  if (!error) return null
+  if (error.code === "AUTH_CANCELLED" || error.code === "ERROR_CEREMONY_ABORTED") return null
+  return error.message || fallback
+}
+
+/** A readable default name for a new passkey, from the device it was made on. */
+export function passkeyDeviceName() {
+  const agent = navigator.userAgent
+  const device = /iPhone/.test(agent)
+    ? "iPhone"
+    : /iPad/.test(agent)
+      ? "iPad"
+      : /Mac/.test(agent)
+        ? "Mac"
+        : /Android/.test(agent)
+          ? "Android"
+          : /Windows/.test(agent)
+            ? "Windows"
+            : /Linux|X11/.test(agent)
+              ? "Linux"
+              : "this device"
+  return `Passkey on ${device}`
+}
