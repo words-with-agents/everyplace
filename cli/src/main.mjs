@@ -128,14 +128,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
   const keyFile = env.LOADOUT_TELEPROXY_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
   if (!command || values.help) {
     log(HELP)
+    if (env.LOADOUT_POOL_KEY_FILE) log("  loadout pool login <claude|codex>                         add an account on this computer")
     if (keyFile) log("  loadout teleproxy login <claude|codex>                   add an account on the primary server")
     return 0
   }
 
-  if (command === "teleproxy" || (command === "pool" && keyFile)) {
-    if (arg !== "login" || positionals.length !== 3) throw new Error("Run loadout teleproxy login <claude|codex>.")
-    const config = readConfig(where.config)
-    if (command === "teleproxy" || config) {
+  if (command === "teleproxy" || (command === "pool" && env.LOADOUT_POOL_KEY_FILE)) {
+    if (arg !== "login" || positionals.length !== 3) throw new Error(`Run loadout ${command} login <claude|codex>.`)
+    if (command === "teleproxy") {
+      const config = readConfig(where.config)
       if (!config) throw new Error("Pair this server in Computers first.")
       const response = await fetch(new URL("/api/device/teleproxy", config.server), {
         headers: { authorization: `Bearer ${config.token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
@@ -144,7 +145,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
     }
     const { login } = await import("./pool.mjs")
-    return login(positionals[2], keyFile, output)
+    return login(positionals[2], command === "pool" ? env.LOADOUT_POOL_KEY_FILE : keyFile, output, command)
   }
 
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {

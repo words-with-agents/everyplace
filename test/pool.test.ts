@@ -51,6 +51,7 @@ test("Teleproxy stays hidden by default and only starts sign-in in a terminal", 
   assert.equal(await main(["pool", "login", "claude"], { env: {}, log }), 1)
   assert.doesNotMatch(lines.join(""), /pool|teleproxy/i)
   await main(["--help"], { env, log })
+  assert.match(lines.join(""), /pool login/)
   assert.match(lines.join(""), /teleproxy login/)
   await assert.rejects(run("other"), /claude\|codex/)
   output.isTTY = false
@@ -93,7 +94,7 @@ test("rejects a mismatched link and never relays service errors or account data"
   await assert.rejects(run("claude"), /invalid sign-in link/)
   await assert.rejects(run("claude"), /invalid sign-in link/)
   assert.deepEqual(lines, [])
-  await assert.rejects(run("claude"), { message: "Sign-in failed. Start a new Teleproxy login." })
+  await assert.rejects(run("claude"), { message: "Sign-in failed. Start a new Pool login." })
   assert.doesNotMatch(lines.join(""), /private-account|Signed in/)
 })
 
@@ -122,6 +123,18 @@ test("rejects redirects from the loopback service without another request", asyn
   assert.deepEqual(lines, [])
 })
 
+test("legacy pool login on a paired computer only contacts the loopback service", async (t) => {
+  const { home, run, lines } = pool(t)
+  const { requests, replies } = localService(t)
+  writeFileSync(join(home, "config.json"), JSON.stringify({ server: "https://loadout.example", token: "lo_test", machineId: "mc_a" }))
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 403 }))
+  replies.push({ body: { state: "ok", url: "https://claude.ai/oauth/authorize?state=ok" } }, { body: { status: "ok" } })
+  assert.equal(await run("claude"), 0)
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(requests.length, 2)
+  assert.match(lines.at(-1)!, /Signed in to Claude Code/)
+})
+
 test("Teleproxy checks the paired primary before starting OAuth and rejects stale commands", async (t) => {
   const { home, env, output, lines } = pool(t)
   const { requests, replies } = localService(t)
@@ -136,7 +149,6 @@ test("Teleproxy checks the paired primary before starting OAuth and rejects stal
     return allowed ? Response.json({ machineId: "mc_a" }) : new Response(null, { status: 403 })
   })
   await assert.rejects(login("mc_a"), /primary server/)
-  await assert.rejects(main(["pool", "login", "claude"], { env, output }), /primary server/)
   allowed = true
   await assert.rejects(login("mc_b"), /primary server/)
   assert.deepEqual(requests, [])

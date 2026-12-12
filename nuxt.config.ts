@@ -1,3 +1,4 @@
+import { globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
@@ -13,6 +14,9 @@ export default defineNuxtConfig({
   compatibilityDate: "2026-07-17",
   devtools: { enabled: false },
   buildId: process.env.LOADOUT_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
+  runtimeConfig: {
+    public: { loadoutCliArchive: globSync("loadout-cli/*.tgz", { cwd: "public" })[0] ?? "" },
+  },
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
   colorMode: { classSuffix: "" },
   icon: { serverBundle: { collections: ["lucide", "simple-icons", "mingcute"] } },

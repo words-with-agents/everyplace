@@ -9,12 +9,13 @@ const { busy, changePrimary } = usePrimaryComputer(props)
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
 const seen = useTimeAgo(() => primary.value?.lastSeen ?? 0)
 const origin = useRequestURL().origin
+const { loadoutCliArchive } = useRuntimeConfig().public
 const { copy, copied, text } = useClipboard({ legacy: true })
 const providers = [
   { id: "claude", label: "Claude Code", icon: "i-simple-icons-claude" },
   { id: "codex", label: "Codex", icon: "i-simple-icons-openai" },
 ]
-const command = (provider: string) => `npx --yes --package=${origin}/loadout.tgz loadout teleproxy login ${provider} --machine ${primary.value?.id}`
+const command = (provider: string) => `npx --yes --package=${origin}/${loadoutCliArchive} loadout teleproxy login ${provider} --machine ${primary.value?.id}`
 </script>
 
 <template>
@@ -51,12 +52,13 @@ const command = (provider: string) => `npx --yes --package=${origin}/loadout.tgz
         Repeat to add another account. Credentials stay on that server.
       </p>
       <p v-else class="text-sm text-muted">Choose a primary server to get the sign-in commands.</p>
+      <p v-if="primary && !loadoutCliArchive" class="text-sm text-muted">The CLI archive is not available on this deployment.</p>
       <ul class="divide-y divide-default">
         <li v-for="provider in providers" :key="provider.id" class="flex flex-wrap items-center gap-3 py-3">
           <UiIcon :name="provider.icon" class="text-lg" />
           <span class="flex-1 text-sm font-medium">{{ provider.label }}</span>
           <UiButton
-            :disabled="!primary || busy" variant="outline" size="sm" icon="i-lucide-copy"
+            :disabled="!primary || !loadoutCliArchive || busy" variant="outline" size="sm" icon="i-lucide-copy"
             :label="copied && text === command(provider.id) ? 'Copied' : 'Copy command'"
             :aria-label="`Copy ${provider.label} sign-in command`" @click="copy(command(provider.id))"
           />
@@ -65,8 +67,8 @@ const command = (provider: string) => `npx --yes --package=${origin}/loadout.tgz
       <details v-if="primary" class="text-sm">
         <summary class="cursor-pointer font-medium">Where do I sign in?</summary>
         <div class="mt-3 space-y-2 text-muted">
-          <p>On the primary server, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> and choose Claude Code or Codex. Use the proxy management key only in its local panel.</p>
-          <p>For a remote server, forward its loopback port 8317 over SSH first. Open the panel through the tunnel and complete OAuth there. Keep callback URLs private.</p>
+          <p>On the primary server, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> and choose Claude Code or Codex. The proxy must have a management key configured, but the panel does not need a Loadout key file. Enter the key only in the proxy panel.</p>
+          <p>For a remote server, forward its loopback port 8317 over SSH to reach the panel. If the browser's loopback callback fails to load, submit the full callback URL only in the same proxy panel.</p>
           <p>Direct sign-in from the terminal requires a stable 8.x service from 8.1.23 onward and <code class="wrap-anywhere">LOADOUT_TELEPROXY_KEY_FILE</code> on the server.</p>
         </div>
       </details>
