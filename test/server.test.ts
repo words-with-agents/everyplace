@@ -12,6 +12,7 @@ import {
   machineFromToken,
   removeMachine,
   saveItem,
+  setPrimary,
 } from "../server/utils/loadout.ts"
 import { ItemBody, SyncBody } from "../server/utils/loadout-schemas.ts"
 import { testDb } from "./helpers.ts"
@@ -112,4 +113,31 @@ test("item validation", () => {
   assert.ok(!ok({ kind: "connection", name: "Linear", body: "javascript:alert(1)" }))
   assert.ok(!ok({ ...skill, body: "x".repeat(300 * 1024) }))
   assert.ok(!v.safeParse(SyncBody, { applied: -2, since: 0 }).success)
+})
+
+test("the owner selects one paired primary and a stale choice cannot replace it", async () => {
+  const db = testDb()
+  const [personal, work] = await listWorkspaces(db, "u1")
+  const id = personal!.id
+  const pair = async (workspace: string) => (await claimPairing(db, (await createPairing(db, "u1", workspace)).code, "Laptop")).machineId
+  const first = await pair(id)
+  const second = await pair(id)
+  const other = await pair(work!.id)
+  const view = () => getWorkspace(db, "u1", id)
+  assert.equal((await view()).primaryMachineId, null)
+  await rejects(setPrimary(db, "u2", id, first, null), 404)
+  await rejects(setPrimary(db, "u1", id, other, null), 409)
+  assert.deepEqual(await setPrimary(db, "u1", id, first, null), { primaryMachineId: first })
+  await rejects(setPrimary(db, "u1", id, second, null), 409)
+  assert.equal((await view()).primaryMachineId, first)
+  await setPrimary(db, "u1", id, second, first)
+  await rejects(setPrimary(db, "u1", id, null, first), 409)
+  await removeMachine(db, "u1", id, first)
+  assert.equal((await view()).primaryMachineId, second)
+  await setPrimary(db, "u1", id, null, second)
+  assert.equal((await view()).primaryMachineId, null)
+  await setPrimary(db, "u1", id, second, null)
+  await removeMachine(db, "u1", id, second)
+  assert.equal((await view()).primaryMachineId, null)
+  assert.equal((await view()).revision, 0)
 })

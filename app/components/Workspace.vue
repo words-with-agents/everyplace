@@ -30,6 +30,7 @@ export interface WorkspaceDetail {
   name: string
   revision: number
   items: Item[]
+  primaryMachineId: string | null
   machines: Machine[]
 }
 export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "doctor" | "feedback"

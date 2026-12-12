@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull } from "drizzle-orm"
+import { and, asc, eq, exists, gt, isNull } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { TailscaleBody } from "./loadout-schemas.ts"
@@ -135,6 +135,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
     id: workspace.id,
     name: workspace.name,
     revision: workspace.revision,
+    primaryMachineId: workspace.primaryMachineId,
     items,
     machines: machines.map(
       (m): Machine => ({
@@ -213,6 +214,22 @@ export async function createPairing(db: Db, userId: string, workspaceId: string)
   const expiresAt = Date.now() + PAIRING_TTL_MS
   await db.insert(loadoutPairings).values({ codeHash: await sha256(raw), workspaceId, expiresAt })
   return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt }
+}
+
+export async function setPrimary(db: Db, userId: string, workspaceId: string, machineId: string | null, previous: string | null) {
+  await ownWorkspace(db, userId, workspaceId)
+  const current = loadoutWorkspaces.primaryMachineId
+  const [updated] = await db.update(loadoutWorkspaces)
+    .set({ primaryMachineId: machineId })
+    .where(and(
+      eq(loadoutWorkspaces.id, workspaceId),
+      previous === null ? isNull(current) : eq(current, previous),
+      machineId === null ? undefined : exists(db.select({ id: loadoutMachines.id }).from(loadoutMachines)
+        .where(and(eq(loadoutMachines.workspaceId, workspaceId), eq(loadoutMachines.id, machineId)))),
+    ))
+    .returning({ primaryMachineId: current })
+  if (!updated) throw new HTTPError({ status: 409, message: "The computer list changed. Check the current primary and try again." })
+  return updated
 }
 
 export async function removeMachine(db: Db, userId: string, workspaceId: string, machineId: string) {

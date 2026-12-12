@@ -58,6 +58,8 @@ export const SyncBody = v.object({
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
 })
 
+const PrimaryId = v.nullable(Id("mc_"))
+export const PrimaryBody = v.object({ machineId: PrimaryId, previous: PrimaryId })
 export const DiscoveryBody = v.object({ enabled: v.boolean() })
 const Peer = v.strictObject({
   id: v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/)),

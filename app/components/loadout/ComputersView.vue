@@ -32,6 +32,22 @@ const bytes = (value: number | null) => {
 
 const removing = ref<Machine | null>(null)
 const busy = ref(false)
+async function changePrimary(id: string) {
+  const previous = props.workspace.primaryMachineId
+  busy.value = true
+  try {
+    await $fetch(`/api/workspaces/${props.workspace.id}/primary`, {
+      method: "POST",
+      body: { previous, machineId: id === previous ? null : id },
+    })
+  } catch {
+    toast.add({ title: "Couldn't change the primary computer", description: "Review the current selection and try again.", color: "error" })
+  } finally {
+    busy.value = false
+    emit("refresh")
+  }
+}
+
 async function remove() {
   if (!removing.value) return
   busy.value = true
@@ -61,7 +77,10 @@ async function remove() {
         <div class="grid grid-cols-[auto_1fr_auto] items-center gap-3 md:grid-cols-[auto_1fr_minmax(18rem,40%)_auto]">
           <UiIcon name="i-lucide-monitor" class="text-muted" />
           <div class="min-w-0">
-            <p class="truncate font-medium">{{ machine.name }}</p>
+            <div class="flex items-center gap-2">
+              <p class="truncate font-medium">{{ machine.name }}</p>
+              <UiBadge v-if="workspace.primaryMachineId === machine.id" label="Primary" class="rounded-full" />
+            </div>
             <MachineStatus class="mt-1" :machine="machine" :revision="workspace.revision" />
           </div>
           <dl class="col-span-full grid grid-cols-3 gap-3 pl-8 md:col-span-1 md:pl-0 text-sm">
@@ -86,6 +105,14 @@ async function remove() {
             :aria-label="`Remove ${machine.name}`"
             @click="removing = machine"
           />
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-2 pl-8">
+          <UiButton
+            size="xs" variant="link" class="p-0" :disabled="busy"
+            :label="workspace.primaryMachineId === machine.id ? 'Clear primary' : 'Make primary'"
+            @click="changePrimary(machine.id)"
+          />
+          <CopyPrompt :action="workspace.primaryMachineId === machine.id ? 'clear-primary' : 'primary'" :workspace="workspace" :machine-id="machine.id" />
         </div>
         <TailscalePeers :workspace="workspace" :machine="machine" @refresh="emit('refresh')" @pair="pair($event, machine.name)" />
       </li>

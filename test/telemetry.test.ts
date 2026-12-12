@@ -21,6 +21,7 @@ test("keep only a route template, request ID and kind when logging writes", () =
     headers: { authorization: "secret" }, body: "secret", error: { message: "secret" }, user: "secret",
   })
   assert.equal(e.path, "/api/workspaces/:workspace/items/:id")
+  assert.equal(event({ path: "/api/workspaces/ws_secret/primary" }).path, "/api/workspaces/:workspace/primary")
   assert.equal(e.requestId, requestId)
   assert.equal(e.kind, "skill")
   assert.doesNotMatch(JSON.stringify(e), /secret/)

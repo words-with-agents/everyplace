@@ -4,8 +4,8 @@ import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
 import { diagnose, startupCost } from "../../shared/doctor.ts"
 import { directServers, searchCatalog } from "../../app/utils/connection-catalog.ts"
-import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, saveItem, setDiscovery } from "../utils/loadout.ts"
-import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, WorkspaceBody, WorkspaceParams } from "../utils/loadout-schemas.ts"
+import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, saveItem, setDiscovery, setPrimary } from "../utils/loadout.ts"
+import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, WorkspaceBody, WorkspaceParams } from "../utils/loadout-schemas.ts"
 import { operationUser } from "../utils/operation-user.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
@@ -44,7 +44,7 @@ export default [
   }),
   defineOperation({
     name: "loadout.show", section, kind: "read",
-    description: "List library entries, computers, sync status, reported jobs and shared Tailscale peers. Use loadout.item to read one entry.",
+    description: "List library entries, paired computers, primaryMachineId, sync status, reported jobs and shared Tailscale peers. Use loadout.item to read one entry.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
@@ -98,6 +98,15 @@ export default [
     async run({ id, machineId }, context) {
       const { db, user } = await session(context)
       return removeMachine(db, user.id, id, machineId)
+    },
+  }),
+  defineOperation({
+    name: "loadout.primary", section, kind: "destructive",
+    description: "Choose a paired computer as primary. Pass primaryMachineId from loadout.show as previous (null if unset). Set machineId to null to clear. This never publishes files.",
+    input: v.object({ ...WorkspaceParams.entries, ...PrimaryBody.entries }), cli: workspace,
+    async run({ id, machineId, previous }, context) {
+      const { db, user } = await session(context)
+      return setPrimary(db, user.id, id, machineId, previous)
     },
   }),
   defineOperation({
