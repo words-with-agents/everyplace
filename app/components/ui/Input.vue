@@ -5,8 +5,10 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{ size?: "sm"; icon?: string; autofocus?: boolean; class?: string }>()
 const model = defineModel<string>()
 const input = useTemplateRef("input")
+const focus = () => input.value?.$el.focus()
+defineExpose({ focus })
 onMounted(() => {
-  if (props.autofocus) input.value?.$el.focus()
+  if (props.autofocus) focus()
 })
 </script>
 

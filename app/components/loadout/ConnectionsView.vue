@@ -18,6 +18,7 @@ const host = (url: string) => {
   }
 }
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
+const searchInput = useTemplateRef("searchInput")
 const query = ref("")
 const term = computed(() => query.value.trim())
 const filtered = computed(() => connections.value.filter(c => [c.name, host(c.body)].join(" ").toLowerCase().includes(term.value.toLowerCase())))
@@ -163,7 +164,7 @@ const actions = (item: Item) => [
       <UiButton v-if="connections.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </PageHeader>
 
-    <UiInput v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search connections and apps" icon="i-lucide-search" />
+    <UiInput ref="searchInput" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search connections and apps" icon="i-lucide-search" />
 
     <div v-if="!connections.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
       <UiIcon name="i-lucide-plug" class="mb-1 text-2xl text-dimmed" />
@@ -257,6 +258,7 @@ const actions = (item: Item) => [
 
     <UiModal
       v-model:open="form.open"
+      :fallback-focus="() => searchInput?.focus()"
       :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom MCP'"
       :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Loadout syncs the server address.'"
     >
