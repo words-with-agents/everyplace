@@ -25,6 +25,7 @@ const seen: Seen[] = []
 const pilots: Pilot[] = []
 let leaked = false
 let hangClosed: () => void = () => {}
+let dropUpstream: () => void = () => {}
 let mock: Server
 let mockUrl: string
 
@@ -63,9 +64,13 @@ const sse = (events: Array<{ type: string }>) => events.map((event) => `event: $
 const messagesSse = sse(messagesEvents)
 const responsesSse = sse(responsesEvents)
 
-async function readAll(stream: AsyncIterable<Buffer>): Promise<string> {
+async function readAll(stream: AsyncIterable<Buffer>, onFirstChunk?: () => void): Promise<string> {
   let text = ""
-  for await (const chunk of stream) text += chunk.toString("utf8")
+  for await (const chunk of stream) {
+    text += chunk.toString("utf8")
+    onFirstChunk?.()
+    onFirstChunk = undefined
+  }
   return text
 }
 
@@ -107,6 +112,11 @@ async function upstream(req: IncomingMessage, res: ServerResponse) {
     case "truncate":
       res.writeHead(200, { "content-type": "text/event-stream" })
       return res.end(sse(events.slice(0, 3)))
+    case "drop":
+      dropUpstream = () => res.destroy()
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.write(sse(events.slice(0, 3)))
+      return
   }
   if (body?.stream === true) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
@@ -142,13 +152,13 @@ async function startPilot(env: Record<string, string> = {}): Promise<Pilot> {
   return pilot
 }
 
-function call(base: string, path: string, options: { method?: string, body?: unknown, headers?: Record<string, string> } = {}): Promise<Reply> {
-  const { method = "POST", body, headers = {} } = options
+function call(base: string, path: string, options: { method?: string, body?: unknown, headers?: Record<string, string>, onFirstChunk?: () => void } = {}): Promise<Reply> {
+  const { method = "POST", body, headers = {}, onFirstChunk } = options
   return new Promise((resolve, reject) => {
     const req = httpRequest(new URL(path, base), {
       method,
       headers: { authorization: `Bearer ${clientToken}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
-    }, (res) => readAll(res).then((text) => resolve({ status: res.statusCode ?? 0, headers: res.headers, text }), reject))
+    }, (res) => readAll(res, onFirstChunk).then((text) => resolve({ status: res.statusCode ?? 0, headers: res.headers, text }), reject))
     req.on("error", reject)
     req.end(body === undefined ? undefined : JSON.stringify(body))
   })
@@ -308,6 +318,7 @@ describe("teleproxy pilot smoke", () => {
     assert.equal(sent.path, "/v1/responses")
     assert.equal(sent.search, "")
     assert.equal(sent.body?.max_output_tokens, 50)
+    assert.equal(sent.body?.store, false)
     assert.equal(sent.body?.instructions, "Be brief.")
     assert.ok(JSON.stringify(sent.body?.input).includes(prompt))
     assert.equal(sent.headers["anthropic-beta"], undefined)
@@ -316,6 +327,7 @@ describe("teleproxy pilot smoke", () => {
     assert.equal(message.content[0].text, output)
 
     const stream = await call(messagesViaResponses.url, "/v1/messages", { body: { ...ask, stream: true } })
+    assert.equal(lastSeen().body?.store, false)
     const received = await events(readMessagesStream, stream.text)
     assert.equal(received.map((event) => event.type === "content_block_delta" && event.delta.type === "text_delta" ? event.delta.text : "").join(""), output)
     assert.equal(received.at(-1)?.type, "message_stop")
@@ -334,8 +346,10 @@ describe("teleproxy pilot smoke", () => {
     assert.match(JSON.parse(unsupported.text).error.message, /stop_sequences/)
     assert.equal(seen.length, count)
 
-    const native = await call(messagesViaResponses.url, "/v1/responses", { body: { ...askResponses, stream: true } })
+    const nativeBody = { ...askResponses, stream: true, store: true }
+    const native = await call(messagesViaResponses.url, "/v1/responses", { body: nativeBody })
     assert.equal(native.text, responsesSse, "the other format stays native")
+    assert.deepEqual(lastSeen().body, nativeBody)
   })
 
   test("routes Responses clients to a Messages upstream", async () => {
@@ -358,6 +372,18 @@ describe("teleproxy pilot smoke", () => {
     const failed = await call(responsesViaMessages.url, "/v1/responses", { body: { ...askResponses, model: "fail-500" } })
     assert.equal(failed.status, 500)
     assert.equal(JSON.parse(failed.text).error.message, "mock exploded")
+  })
+
+  test("reports an upstream socket drop as a translated SSE error in both formats", { timeout: 5000 }, async () => {
+    const onFirstChunk = () => dropUpstream()
+    const messages = await call(messagesViaResponses.url, "/v1/messages", { body: { ...ask, model: "drop", stream: true }, onFirstChunk })
+    assert.equal((await events(readMessagesStream, messages.text)).at(-1)?.type, "error")
+
+    const responses = await call(responsesViaMessages.url, "/v1/responses", { body: { ...askResponses, model: "drop", stream: true }, onFirstChunk })
+    const truncated = await call(responsesViaMessages.url, "/v1/responses", { body: { ...askResponses, model: "truncate", stream: true } })
+    const types = (await events(readResponsesStream, responses.text)).map((event) => event.type)
+    assert.deepEqual(types, (await events(readResponsesStream, truncated.text)).map((event) => event.type))
+    assert.notEqual(types.at(-1), "response.completed")
   })
 
   test("rolls back within seconds, even with a stream open", async () => {

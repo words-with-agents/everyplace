@@ -60,7 +60,7 @@ Any other path returns 404 and never reaches the upstream. Other query parameter
 - Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
 - An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.
 
-With `TELEPROXY_ROUTE` set, the matching path is translated in both directions, streaming included. The other path stays native. A request using a feature the other API cannot express, such as `stop_sequences` sent to Responses, returns 400 naming the field and is not forwarded. A stream cut off upstream ends with an error event in the client's format.
+With `TELEPROXY_ROUTE` set, the matching path is translated in both directions, streaming included. The other path stays native. Messages translated to Responses requests use `store: false`; native Responses requests keep the client's setting. A request using a feature the other API cannot express, such as `stop_sequences` sent to Responses, returns 400 naming the field and is not forwarded. A translated stream cut off upstream ends with an error event in the client's format.
 
 The pilot writes JSON lines to standard error. Each request logs its id, method, allowed path or `-`, route, status, duration and whether it completed. Bodies, headers, tokens and output are never logged. The same id is returned in `x-teleproxy-request-id`.
 

@@ -140,7 +140,8 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
 
   let body: unknown
   try {
-    body = translateRequest(from, to, request, { maxTokens: config.maxTokens })
+    const converted = translateRequest(from, to, request, { maxTokens: config.maxTokens })
+    body = to === "responses" ? { ...converted, store: false } : converted
   } catch (error) {
     const detail = error instanceof UnsupportedFeatureError ? `unsupported field ${error.path}` : "request could not be translated"
     throw new HttpError(400, "invalid_request_error", detail)
@@ -161,9 +162,10 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
 
   if (stream) {
     if (!upstream.body) throw new HttpError(502, "api_error", "upstream sent no stream")
+    const source = closeOnReadFailure(upstream.body)
     const events = from === "messages"
-      ? writeMessagesStream(translateStream("responses", "messages", readResponsesStream(upstream.body)))
-      : writeResponsesStream(translateStream("messages", "responses", readMessagesStream(upstream.body)))
+      ? writeMessagesStream(translateStream("responses", "messages", readResponsesStream(source)))
+      : writeResponsesStream(translateStream("messages", "responses", readMessagesStream(source)))
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
     await pipeline(Readable.fromWeb(events as NodeReadableStream), res)
     return
@@ -176,6 +178,32 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
     throw new HttpError(502, "api_error", "upstream reply could not be translated")
   }
   json(res, 200, reply)
+}
+
+/** Treats an upstream transport failure as EOF so the translator can detect a missing terminator. */
+function closeOnReadFailure(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const reader = body.getReader()
+  let cancelled = false
+  return new ReadableStream({
+    async pull(controller) {
+      const chunk = await reader.read().catch(() => undefined)
+      if (cancelled) return
+      if (chunk && !chunk.done) {
+        controller.enqueue(chunk.value)
+      } else {
+        reader.releaseLock()
+        controller.close()
+      }
+    },
+    async cancel(reason: unknown) {
+      cancelled = true
+      try {
+        await reader.cancel(reason)
+      } finally {
+        reader.releaseLock()
+      }
+    },
+  })
 }
 
 /** Sends one request upstream with the configured credential. Refuses redirects and aborts when the client leaves. */
