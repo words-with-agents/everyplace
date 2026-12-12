@@ -73,7 +73,7 @@ export async function pairPeer({ input, output, log, server, selected, token }) 
   const result = "run" in tried ? tried.run : undefined
   if (result?.timedOut) throw new Error("Pairing timed out. Check Computers in Loadout before trying again.")
   if (!result || result.spawnError || result.code === 255) {
-    throw new Error(`SSH couldn't connect to ${peer.label}. Use a computer you already reach over SSH, or run loadout pair there.`)
+    throw new Error(`SSH couldn't connect to ${peer.label}. Use OpenSSH 8.7 or newer and a computer you already reach over SSH, or run loadout pair there.`)
   }
   if (result.code === 2) {
     log(`Paired ${peer.label} and kept local changes. Run ${cli} sync on it to review the files.`)

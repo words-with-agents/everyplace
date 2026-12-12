@@ -28,11 +28,11 @@ async function logout() {
 </script>
 
 <template>
-  <UApp :toaster="{ position: 'bottom-right' }">
+  <UiApp>
     <template v-if="user">
       <Workspace :user="user" @account="accountOpen = true" @logout="logout" />
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" />
-  </UApp>
+  </UiApp>
 </template>

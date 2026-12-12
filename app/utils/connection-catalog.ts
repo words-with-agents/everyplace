@@ -1,4 +1,17 @@
-export type CatalogApp = { id: string; name: string; category: string; icon?: string }
+export type CatalogApp = { id: string; name: string; category: string; icon: number }
+
+export const logosPerSide = 12
+export const logosPerSheet = logosPerSide ** 2
+
+export function logoStyle(icon: number) {
+  const x = icon % logosPerSide
+  const y = Math.floor(icon / logosPerSide) % logosPerSide
+  return {
+    backgroundImage: `url(/executor-logos-${Math.floor(icon / logosPerSheet)}.webp)`,
+    backgroundSize: `${logosPerSide}em`,
+    backgroundPosition: `-${x}em -${y}em`,
+  }
+}
 
 // A catalog ID alone doesn't imply a standalone MCP server.
 export const directServers = new Map([

@@ -24,6 +24,6 @@ const sync = computed(() => {
       <span class="loadout-dot" :data-state="online ? 'online' : 'offline'" />
       {{ online ? "Online" : `Seen ${seen}` }}
     </span>
-    <UBadge :label="sync.label" :color="sync.color" variant="subtle" size="sm" class="rounded-full" />
+    <UiBadge :label="sync.label" :color="sync.color" variant="subtle" size="sm" class="rounded-full" />
   </span>
 </template>

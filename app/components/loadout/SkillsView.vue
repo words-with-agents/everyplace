@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PageHeader from "./PageHeader.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 // The library: search and source filters on the left, the selected skill's editor on the right. Below lg the list and
 // the editor take turns.
 import { useMediaQuery } from "@vueuse/core"
@@ -6,12 +8,13 @@ import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
 import ItemEditor from "./ItemEditor.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean }>()
+const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"] }>()
 
 const skills = computed(() =>
   props.workspace.items.filter((item) => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)),
 )
+const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index. It syncs to every paired computer." }
 type Origin = "all" | "written" | "github" | "npm" | "index" | "file"
 const originOf = (item: Item): Exclude<Origin, "all"> => {
   const prefix = item.source.split(":")[0]
@@ -46,12 +49,12 @@ const visible = computed(() => {
   )
 })
 
-const selectedId = ref<string | null>(null)
+const selectedId = ref<string | null>(props.itemId ?? null)
 const selected = computed(() => skills.value.find((s) => s.id === selectedId.value) ?? null)
 // On wide screens open the first skill; on narrow ones the list comes first.
 const wide = useMediaQuery("(min-width: 1024px)", { ssrWidth: 1280 })
 watchEffect(() => {
-  if (wide.value && !selectedId.value && skills.value.length) selectedId.value = skills.value[0]!.id
+  if (wide.value && selectedId.value === null && skills.value.length) selectedId.value = skills.value[0]!.id
 })
 
 function created(item: Item) {
@@ -78,19 +81,16 @@ function deleted() {
     @created="created"
     @refresh="emit('refresh')"
   />
-  <div v-else class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">Skills</h1>
-        <p class="mt-1.5 text-sm text-muted">Write or import a skill to use it on every computer.</p>
-      </div>
-      <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
-    </div>
+  <div v-else class="flex flex-col gap-8" :class="!skills.length && 'my-auto py-8'">
+    <PageHeader title="Skills" :intro="skills.length ? undefined : intro">
+      <CopyPrompt action="skill" :workspace="workspace" />
+      <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
+    </PageHeader>
 
-    <div v-if="skills.length" class="grid items-start gap-6 lg:grid-cols-[19rem_minmax(0,1fr)]">
-      <aside class="flex flex-col overflow-hidden lg:border-r lg:border-default lg:pr-5" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
+    <div v-if="skills.length" class="grid items-start gap-8 lg:grid-cols-[19rem_minmax(0,1fr)]">
+      <aside class="flex flex-col min-w-0" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
         <div class="flex flex-col gap-3 pb-3">
-          <UInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
+          <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
           <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filter by origin">
             <button
               v-for="o in origins"
@@ -119,7 +119,7 @@ function deleted() {
               </span>
               <span class="line-clamp-2 text-xs text-muted">{{ description(skill) || "No description yet" }}</span>
               <span class="flex items-center gap-1.5 text-[11px] text-dimmed">
-                <UIcon :name="originIcon[originOf(skill)]" class="size-3" />
+                <UiIcon :name="originIcon[originOf(skill)]" />
                 <span class="truncate font-mono">{{ skill.source || "written here" }}</span>
               </span>
             </button>
@@ -132,9 +132,8 @@ function deleted() {
       </aside>
 
       <div v-if="selected" class="flex min-w-0 flex-col gap-3">
-        <UButton
+        <UiButton
           class="self-start rounded-full lg:hidden"
-          color="neutral"
           variant="ghost"
           size="sm"
           icon="i-lucide-arrow-left"

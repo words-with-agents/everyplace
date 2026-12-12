@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { useClipboard } from "@vueuse/core"
-import { directServers, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import { directServers, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import PageHeader from "./PageHeader.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail }>()
+const props = defineProps<{ workspace: WorkspaceDetail; itemId?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
@@ -16,13 +18,20 @@ const host = (url: string) => {
   }
 }
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
+const searchInput = useTemplateRef("searchInput")
 const query = ref("")
-const filtered = computed(() => connections.value.filter(c => [c.name,host(c.body)].join(" ").toLowerCase().includes(query.value.toLowerCase().trim())))
+const term = computed(() => query.value.trim())
+const filtered = computed(() => connections.value.filter(c => [c.name, host(c.body)].join(" ").toLowerCase().includes(term.value.toLowerCase())))
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
-const { data: catalog, error, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", { server: false, deep: false })
-const search = ref("")
+const { data: catalog, error, status, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", {
+  server: false, deep: false, immediate: connections.value.length > 0,
+})
 const category = ref("All categories")
+watch(term, value => {
+  if (!value) category.value = "All categories"
+  else if (status.value === "idle") refresh()
+})
 const categories = computed(() => {
   const values = new Set(catalog.value?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
@@ -35,16 +44,25 @@ const available = computed(() => {
     return !names.has(app.name) && (!url || !hosts.has(host(url)))
   })
 })
-const matches = computed(() => searchCatalog(available.value, search.value, category.value))
-const pageSize = 12
-const limit = ref(pageSize)
-watch([search, category], () => { limit.value = pageSize })
-const suggestions = computed(() => matches.value.slice(0, limit.value).map(app => ({ ...app, url: directServers.get(app.id) })))
-const iconFor = (item: Item) => {
+const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
+const pageSize = 48
+const page = ref(1)
+const pages = computed(() => Math.ceil(matches.value.length / pageSize))
+watch([term, category], () => { page.value = 1 })
+watch(pages, count => { page.value = Math.max(1, Math.min(page.value, count)) })
+const suggestions = computed(() => matches.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const browse = useTemplateRef("browse")
+function changePage(next: number) {
+  page.value = next
+  browse.value?.focus({ preventScroll: true })
+  browse.value?.scrollIntoView({ block: "start" })
+}
+
+function connectedLogo(item: Item) {
   const hostname = host(item.body)
   const direct = [...directServers].find(([, url]) => host(url) === hostname)
-  const icon = direct?.[0] ?? catalog.value?.find(app => app.name === item.name)?.icon
-  return icon ? `i-simple-icons-${icon}` : "i-lucide-plug"
+  const app = catalog.value?.find(app => direct ? app.id === direct[0] : app.name === item.name)
+  return app && logoStyle(app.icon)
 }
 
 const busy = ref<string | null>(null)
@@ -71,6 +89,7 @@ async function remove(item: Item) {
   busy.value = item.id
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/items/${item.id}`, { method: "DELETE" })
+    form.open = false
     toast.add({ title: `Removed ${item.name}` })
     emit("refresh")
   } catch {
@@ -88,14 +107,17 @@ async function copyConfig(items: Item[]) {
   toast.add({ title: "Configuration copied", description: "Paste it into any MCP client's settings." })
 }
 
-const form = reactive({ open: false, executorApp: "", id: "", version: 0, name: "", url: "" })
+const form = reactive({ open: false, name: "", url: "", removing: false })
+const selectedItem = shallowRef<Item>()
+const selectedApp = shallowRef<CatalogApp>()
+const executorApp = computed(() => selectedApp.value && !directServers.has(selectedApp.value.id) ? selectedApp.value.name : "")
 const urlError = computed(() => {
   if (!form.url) return ""
   try {
     const url = new URL(form.url)
     if (url.username || url.password) return "Remove credentials before sharing this address."
     if (url.protocol !== "https:") return "Use an https:// address"
-    if (form.executorApp && (url.pathname !== "/mcp" || [...url.searchParams.keys()].some(key => key !== "connection" && key !== "elicitation_mode"))) {
+    if (executorApp.value && (url.pathname !== "/mcp" || [...url.searchParams.keys()].some(key => key !== "connection" && key !== "elicitation_mode"))) {
       return "Choose Copy MCP URL on your connection in Executor."
     }
     return ""
@@ -103,180 +125,211 @@ const urlError = computed(() => {
     return "Enter the full address, starting with https://"
   }
 })
-function edit(item?: Item, executorApp = "") {
-  Object.assign(form, { open: true, executorApp, id: item?.id ?? "", version: item?.version ?? 0, name: item?.name ?? executorApp, url: item?.body ?? "" })
+function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; removing?: boolean } = {}) {
+  selectedItem.value = item
+  selectedApp.value = app
+  form.name = item?.name ?? app?.name ?? ""
+  form.url = item?.body ?? (app && directServers.get(app.id)) ?? ""
+  if (!item && !app) {
+    if (/^https?:\/\//i.test(term.value)) form.url = term.value
+    else form.name = term.value
+  }
+  form.removing = removing
+  form.open = true
 }
+onMounted(() => {
+  const item = connections.value.find(item => item.id === props.itemId)
+  if (item) edit({ item })
+})
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
-  if (await save({ id: form.id || undefined, version: form.version, name: form.name.trim(), url: form.url.trim() })) form.open = false
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, name: form.name.trim(), url: form.url.trim() })) {
+    form.open = false
+    query.value = ""
+  }
 }
 const actions = (item: Item) => [
   [
     { label: "Copy configuration", icon: "i-lucide-copy", onSelect: () => copyConfig([item]) },
-    { label: "Edit", icon: "i-lucide-pencil", onSelect: () => edit(item) },
+    { label: "Edit", icon: "i-lucide-pencil", onSelect: () => edit({ item }) },
   ],
-  [{ label: "Remove", icon: "i-lucide-trash-2", color: "error" as const, onSelect: () => remove(item) }],
+  [{ label: "Remove", icon: "i-lucide-trash-2", color: "error" as const, onSelect: () => edit({ item, removing: true }) }],
 ]
 </script>
 
 <template>
   <div class="flex flex-col gap-8">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div class="min-w-0 flex-1 basis-72">
-        <h1 class="text-3xl font-semibold tracking-tight">Connections</h1>
-        <p class="mt-1.5 text-sm text-muted">Apps your agent can use through MCP. Addresses sync to every computer in {{ workspace.name }}.</p>
-      </div>
-      <div class="flex gap-2">
-        <UButton
-          v-if="connections.length"
-          class="rounded-full"
-          color="neutral"
-          variant="outline"
-          icon="i-lucide-copy"
-          label="Copy all"
-          @click="copyConfig(connections)"
-        />
-        <UButton class="rounded-full" color="neutral" icon="i-lucide-plus" label="Add connection" @click="edit()" />
-      </div>
+    <PageHeader title="Connections">
+      <CopyPrompt action="connection" :workspace="workspace" />
+      <UiButton v-if="connections.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+    </PageHeader>
+
+    <UiInput ref="searchInput" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search connections and apps" icon="i-lucide-search" />
+
+    <div v-if="!connections.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
+      <UiIcon name="i-lucide-plug" class="mb-1 text-2xl text-dimmed" />
+      <h2 class="font-medium">No connections yet</h2>
+      <p class="max-w-sm text-sm text-muted">Search for an app or add your own MCP server. Your saved connections will appear here.</p>
+      <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </div>
 
-    <section v-if="connections.length" class="flex flex-col gap-3">
-      <UInput v-if="connections.length > 3 || query" v-model="query" aria-label="Search connections" placeholder="Search connections" icon="i-lucide-search" />
-      <p v-if="!filtered.length" class="text-sm text-muted">No connections match your search.</p>
-      <ul v-else class="divide-y divide-default border-t border-default">
+    <section v-if="filtered.length" class="flex flex-col gap-3">
+      <h2 v-if="term" class="text-sm font-semibold">Saved connections</h2>
+      <ul>
         <li v-for="item in filtered" :key="item.id" class="flex items-center gap-4 py-3">
-          <span class="grid size-7 shrink-0 place-items-center">
-            <UIcon :name="iconFor(item)" class="size-5" />
+          <span class="grid size-7 shrink-0 place-items-center text-sm">
+            <span v-if="connectedLogo(item)" class="brand" :style="connectedLogo(item)" aria-hidden="true" />
+            <UiIcon v-else name="i-lucide-plug" />
           </span>
           <div class="min-w-0 flex-1">
             <p class="truncate text-sm font-medium">{{ item.name }}</p>
             <p class="truncate font-mono text-xs text-muted">{{ host(item.body) }}</p>
           </div>
-          <span class="hidden text-xs text-muted tabular-nums sm:block">
-            {{ workspace.machines.length ? `On ${current} of ${workspace.machines.length} computers` : "No computers yet" }}
-          </span>
-          <UDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
-            <UButton
-              color="neutral"
+          <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
+            <UiButton
               variant="ghost"
-              square
               icon="i-lucide-ellipsis"
               :loading="busy === item.id"
               :aria-label="`Options for ${item.name}`"
             />
-          </UDropdownMenu>
+          </UiDropdownMenu>
         </li>
       </ul>
-      <p class="text-xs text-dimmed">
-        Copy the configuration into your agent, then sign in there if the service asks.
-      </p>
+      <div v-if="!term" class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-[13px] text-dimmed">
+          {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
+          Copy the configuration into your agent to use it.
+        </p>
+        <div class="flex flex-wrap items-center gap-2">
+          <CopyPrompt action="config" :workspace="workspace" />
+          <UiButton variant="outline" icon="i-lucide-copy" label="Copy all" @click="copyConfig(connections)" />
+        </div>
+      </div>
     </section>
 
-    <section class="flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold">Browse apps</h2>
+    <section v-if="term" class="flex flex-col gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 ref="browse" tabindex="-1" class="scroll-mt-20 text-sm font-semibold">Apps</h2>
         <span v-if="catalog" role="status" class="text-xs text-muted tabular-nums">
-          {{ matches.length.toLocaleString("en-US") }} {{ matches.length === 1 ? "app" : "apps" }}
+          <span v-if="pages > 1">{{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, matches.length) }} of </span>
+          {{ matches.length.toLocaleString("en-US") }}
         </span>
-      </div>
-      <div class="flex flex-col gap-2 sm:flex-row">
-        <UInput v-model="search" class="flex-1" type="search" aria-label="Search apps" placeholder="Search apps" icon="i-lucide-search" />
-        <USelectMenu v-model="category" aria-label="Filter apps" :items="categories" class="sm:w-64" />
+        <select v-if="catalog" v-model="category" aria-label="Filter apps" data-slot="select-trigger" class="ml-auto cursor-pointer sm:w-64 pointer-coarse:min-h-11 pointer-coarse:text-base">
+          <option v-for="name in categories" :key="name">{{ name }}</option>
+        </select>
       </div>
       <div v-if="error" class="flex items-center gap-2 text-sm text-muted">
         Couldn’t load the app catalog.
-        <UButton label="Try again" color="neutral" variant="link" @click="refresh()" />
+        <UiButton label="Try again" variant="link" @click="refresh()" />
       </div>
       <p v-else-if="!catalog" class="text-sm text-muted">Loading apps…</p>
-      <p v-else-if="!matches.length" class="text-sm text-muted">No available apps match these filters.</p>
-      <div v-else class="grid gap-x-8 sm:grid-cols-2 xl:grid-cols-3">
+      <div v-else-if="!matches.length" class="flex flex-wrap items-center gap-2 text-sm text-muted">
+        <p role="status">No matching apps.</p>
+        <UiButton v-if="category !== 'All categories'" label="Clear filter" variant="link" @click="category = 'All categories'" />
+      </div>
+      <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-x-9">
         <button
           v-for="app in suggestions"
           :key="app.id"
           type="button"
-          class="group flex min-w-0 cursor-pointer items-center gap-3 border-b border-default py-3 text-left outline-none transition-colors hover:bg-elevated/40 focus-visible:ring-2 focus-visible:ring-inverted/40 disabled:cursor-wait"
-          :disabled="!!busy"
-          :aria-label="app.url ? `Add ${app.name} directly via MCP` : `Set up ${app.name} via Executor`"
-          @click="app.url ? save({ name: app.name, url: app.url }) : edit(undefined, app.name)"
+          class="loadout-row group min-h-11 min-w-0 gap-2.5 py-1.5"
+          :aria-label="`Add ${app.name} via ${directServers.has(app.id) ? 'direct MCP' : 'Executor'}`"
+          @click="edit({ app })"
         >
-          <span class="grid size-7 shrink-0 place-items-center">
-            <UIcon v-if="app.icon" :name="`i-simple-icons-${app.icon}`" class="size-5" />
-            <span v-else class="text-sm font-semibold">{{ app.name.slice(0, 2).toUpperCase() }}</span>
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="block text-sm font-medium wrap-anywhere">{{ app.name }}</span>
-            <span class="block truncate text-xs text-muted">{{ app.url ? "Direct MCP" : "Via Executor" }} · {{ app.category }}</span>
-          </span>
-          <UIcon
-            :name="busy === app.url ? 'i-lucide-loader-circle' : app.url ? 'i-lucide-plus' : 'i-lucide-chevron-right'"
-            class="size-4 shrink-0 text-dimmed group-hover:text-highlighted"
-            :class="busy === app.url && 'animate-spin'"
-          />
+          <span class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
+          <span class="min-w-0 flex-1 wrap-anywhere">{{ app.name }}</span>
+          <span class="text-xs font-medium text-dimmed group-hover:text-highlighted">Add</span>
         </button>
       </div>
-      <UButton
-        v-if="matches.length > limit"
-        class="self-center rounded-full"
-        color="neutral"
-        variant="outline"
-        label="Show more apps"
-        @click="limit += pageSize"
-      />
+      <nav v-if="pages > 1" aria-label="App pages" class="flex flex-wrap items-center justify-center gap-2 text-sm tabular-nums">
+        <UiButton variant="ghost" icon="i-lucide-chevron-left" aria-label="Previous page" :disabled="page === 1" @click="changePage(page - 1)" />
+        <select
+          aria-label="Go to page"
+          class="min-h-11 cursor-pointer bg-default px-1 pointer-coarse:text-base"
+          :value="page"
+          @change="changePage(Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option v-for="number in pages" :key="number" :value="number">Page {{ number }} of {{ pages }}</option>
+        </select>
+        <UiButton variant="ghost" icon="i-lucide-chevron-right" aria-label="Next page" :disabled="page === pages" @click="changePage(page + 1)" />
+      </nav>
+      <UiButton class="self-start" variant="outline" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </section>
 
-    <UModal
+    <UiModal
       v-model:open="form.open"
-      :title="form.executorApp ? `Set up ${form.executorApp} via Executor` : form.id ? `Edit ${form.name}` : 'Add connection'"
-      description="Each computer signs in separately. Loadout syncs the server address."
+      :fallback-focus="() => searchInput?.focus()"
+      :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom MCP'"
+      :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Loadout syncs the server address.'"
     >
-      <template #body>
+      <template v-if="!form.removing" #body>
         <form id="loadout-connection" class="flex flex-col gap-4" @submit.prevent="submit">
-          <ol v-if="form.executorApp" class="list-decimal space-y-2 pl-5 text-sm text-muted">
+          <ol v-if="executorApp" class="list-decimal space-y-2 pl-5 text-sm text-muted">
             <li>
               Open <a href="https://app.executor.sh/login" target="_blank" rel="noreferrer" class="text-default underline">Executor</a>
-              and go to Apps → Add app → Browse app catalog. Add {{ form.executorApp }} and connect your account if needed.
+              and go to Apps → Add app → Browse app catalog. Add {{ executorApp }} and connect your account if needed.
             </li>
             <li>
-              Go to Connections → New connection. Select {{ form.executorApp }}, choose the tools to allow and create the
+              Go to Connections → New connection. Select {{ executorApp }}, choose the tools to allow and create the
               <a href="https://executor.sh/docs/mcp/scoped-connections" target="_blank" rel="noreferrer" class="text-default underline">scoped connection</a>.
             </li>
             <li>Choose Copy MCP URL from the connection menu and paste the HTTPS address below.</li>
           </ol>
           <div class="flex flex-col gap-1.5">
             <label for="connection-name" class="text-sm font-medium">Name</label>
-            <UInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!form.executorApp" />
+            <UiInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!executorApp" />
           </div>
           <div class="flex flex-col gap-1.5">
             <label for="connection-url" class="text-sm font-medium">Server address</label>
-            <UInput
+            <UiInput
               id="connection-url"
               v-model="form.url"
-              :autofocus="!!form.executorApp"
+              :autofocus="!!executorApp"
               type="url"
               inputmode="url"
-              :placeholder="form.executorApp ? 'Paste your Executor MCP URL' : 'https://mcp.example.com/mcp'"
-              :ui="{ base: 'font-mono' }"
+              :placeholder="executorApp ? 'Paste your Executor MCP URL' : 'https://mcp.example.com/mcp'"
               :aria-invalid="!!urlError"
+              aria-describedby="connection-hint"
             />
-            <p v-if="urlError" class="text-xs text-error">{{ urlError }}</p>
-            <p v-else class="text-xs text-muted">Every paired computer gets this URL. Leave out tokens and passwords.</p>
+            <p v-if="urlError" id="connection-hint" role="alert" class="flex items-center gap-1 text-xs text-error">
+              <UiIcon name="i-lucide-alert-circle" />{{ urlError }}
+            </p>
+            <p v-else id="connection-hint" class="text-xs text-muted">Every paired computer gets this URL. Leave out tokens and passwords.</p>
           </div>
         </form>
       </template>
       <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton class="rounded-full" color="neutral" variant="ghost" label="Cancel" @click="form.open = false" />
-          <UButton
-            class="rounded-full"
-            color="neutral"
+        <div class="flex w-full flex-wrap items-center justify-end gap-2">
+          <div class="mr-auto">
+            <CopyPrompt :action="form.removing ? 'remove' : 'connection'" :workspace="workspace" :item="selectedItem" :app-id="selectedApp?.id" />
+          </div>
+          <UiButton variant="ghost" label="Cancel" @click="form.open = false" />
+          <UiButton v-if="form.removing && selectedItem" color="error" label="Remove" :loading="!!busy" @click="remove(selectedItem)" />
+          <UiButton
+            v-else
             type="submit"
             form="loadout-connection"
-            :label="form.id ? 'Save' : 'Add connection'"
+            :label="selectedItem ? 'Save' : 'Add connection'"
             :disabled="!form.name.trim() || !form.url || !!urlError"
             :loading="!!busy"
           />
         </div>
       </template>
-    </UModal>
+    </UiModal>
   </div>
 </template>
+
+<style scoped>
+.brand {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  font-size: 1.15em;
+  background-repeat: no-repeat;
+}
+.dark .brand {
+  background-color: white;
+  border-radius: 0.125rem;
+  box-shadow: 0 0 0 2px white;
+}
+</style>

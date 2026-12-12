@@ -6,8 +6,8 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { main } from "../cli/src/main.mjs"
-import { createPairing, getWorkspace, listWorkspaces, removeMachine, saveItem } from "../server/utils/loadout.ts"
+import { main, syncOnce } from "../cli/src/main.mjs"
+import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/loadout.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
@@ -109,4 +109,39 @@ test("a local file named like a temporary download survives sync", (t) => {
   writeFileSync(sibling, "my local file")
   apply({ items: [item("script", "release.sh", "echo hello")], store, home })
   assert.equal(readFileSync(sibling, "utf8"), "my local file")
+})
+
+test("Doctor verifies installed files and skill links on an unchanged poll without repairing or uploading them", async (t) => {
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "u1")
+  const id = ws!.id
+  await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Original" })
+  const { home } = temp(t)
+  const data = join(home, "data")
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  const { code } = await createPairing(db, "u1", id)
+  assert.equal(await main(["pair", code, "--server", server.url], { env, log() {} }), 0)
+  const store = join(data, "workspace")
+  const where = { home, data, store, config: join(data, "config.json") }
+  const config = JSON.parse(readFileSync(where.config, "utf8"))
+  const { revision } = await getWorkspace(db, "u1", id)
+  async function check() {
+    await requestDoctor(db, "u1", id)
+    await syncOnce({ config, where, applied: revision, since: revision, log() {} })
+    return (await getWorkspace(db, "u1", id)).machines[0]!.doctor!.result
+  }
+  assert.equal((await check())?.changed, 0)
+  const file = join(store, "skills/pdf/SKILL.md")
+  writeFileSync(file, "private local changes")
+  const link = join(home, ".agents/skills/pdf")
+  rmSync(link)
+  const result = await check()
+  assert.equal(result?.changed, 2)
+  assert.deepEqual(Object.keys(result!).sort(), ["changed", "completedAt"])
+  assert.equal(readFileSync(file, "utf8"), "private local changes")
+  assert.equal(existsSync(link), false)
+  rmSync(join(store, ".loadout-manifest.json"))
+  assert.equal((await check())?.changed, null)
 })

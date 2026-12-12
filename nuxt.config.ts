@@ -1,3 +1,4 @@
+import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
 
@@ -8,10 +9,14 @@ const provider = (name: string) => ({
 })
 
 export default defineNuxtConfig({
-  modules: ["@nuxt/ui", "@vueuse/nuxt", "vite-hub/nuxt"],
+  modules: ["@nuxt/icon", "@nuxtjs/color-mode", "@vueuse/nuxt", "vite-hub/nuxt"],
   compatibilityDate: "2026-07-17",
   devtools: { enabled: false },
-  ui: { fonts: false },
+  buildId: process.env.LOADOUT_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
+  experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
+  colorMode: { classSuffix: "" },
+  icon: { serverBundle: { collections: ["lucide", "simple-icons", "mingcute"] } },
+  vite: { plugins: [tailwindcss()] },
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],
   app: {
     head: {
