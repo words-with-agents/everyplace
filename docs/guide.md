@@ -53,10 +53,9 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-On [Computers](/?view=computers), choose **Pair computer**. Install Node.js 22.20 or newer. Run the first command on the intended machine, enter the one-time code there, then leave the second command running. Never paste the code into a chat. It expires in ten minutes.
+On [Computers](/?view=computers), choose **Pair computer** and copy the pairing command shown there. It names the Loadout server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout pair
 npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch
 ```
 
@@ -83,6 +82,12 @@ Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTT
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `LOADOUT_POOL_KEY_FILE` set, run `loadout pool login claude` or `loadout pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
 In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
+
+Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
+
+For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use the local entry, not the synced `loadout_<connection-id>` entry, so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
+
+Copy the configuration into your agent, sign in and check the account and permissions on each computer. Try a read-only task, such as listing the projects you can see. Keep your existing connection until the direct server covers the tasks you use.
 
 ### Check an MCP server
 

@@ -54,3 +54,10 @@ jobs:
         env:
           LOADOUT_HOST: cloudflare
           VITEHUB_HOST: cloudflare
+      - name: Check the self-hosted image, HTTPS discovery, and SQLite persistence
+        env:
+          VITEHUB_PUBLIC_URL: https://loadout.example.test
+          VITEHUB_TRUST_PROXY: "1"
+        run: |
+          pnpm build
+          sh scripts/check-image.sh
