@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 
-const cli = new URL("../cli/bin/loadout.mjs", import.meta.url)
+const cli = new URL("../cli/bin/everyplace.mjs", import.meta.url)
 const peer = { ID: "desk", DNSName: "desk.example.ts.net.", TailscaleIPs: ["100.64.0.2"], Online: true }
 const status = {
   Self: { PublicKey: "here" },
@@ -20,31 +20,31 @@ const status = {
 }
 
 function fixture(t: TestContext) {
-  const cwd = mkdtempSync(join(tmpdir(), "loadout-tail-"))
+  const cwd = mkdtempSync(join(tmpdir(), "everyplace-tail-"))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const env = {
     PATH: "",
     STATUS: JSON.stringify(status),
-    LOADOUT_HOME: join(cwd, "local"),
-    LOADOUT_TEST_HOME: cwd,
-    LOADOUT_TAILSCALE: join(cwd, "tailscale.mjs"),
-    LOADOUT_SSH: join(cwd, "ssh.mjs"),
+    EVERYPLACE_HOME: join(cwd, "local"),
+    EVERYPLACE_TEST_HOME: cwd,
+    EVERYPLACE_TAILSCALE: join(cwd, "tailscale.mjs"),
+    EVERYPLACE_SSH: join(cwd, "ssh.mjs"),
   }
-  writeFileSync(env.LOADOUT_TAILSCALE, `
+  writeFileSync(env.EVERYPLACE_TAILSCALE, `
     import { existsSync, writeFileSync } from "node:fs"
     if (process.argv.slice(2).join(" ") !== "status --json") process.exit(1)
     console.log(existsSync("seen") ? process.env.NEXT : process.env.STATUS)
     if (process.env.NEXT) writeFileSync("seen", "")
   `)
   // Run the real peer CLI with a fake device API. PATH is empty and fetch never leaves this process.
-  writeFileSync(env.LOADOUT_SSH, `
+  writeFileSync(env.EVERYPLACE_SSH, `
     import { writeFileSync } from "node:fs"
     writeFileSync("args", JSON.stringify(process.argv.slice(2)))
     if (process.env.DENIED) {
       console.error("ABCD-EFGH")
       process.exit(255)
     }
-    process.env.LOADOUT_HOME = "remote"
+    process.env.EVERYPLACE_HOME = "remote"
     globalThis.fetch = async (url, init) => {
       if (url.pathname === "/api/device/pair" && JSON.parse(init.body).code === "ABCD-EFGH")
         return Response.json({ token: "peer-token", workspaceName: "Personal", workspaceId: "w", machineId: "m" })
@@ -52,7 +52,7 @@ function fixture(t: TestContext) {
         return Response.json({ revision: 1, items: [{ kind: "instruction", name: "notes.md", body: "hello" }] })
       throw new Error("unexpected request")
     }
-    process.argv = [process.execPath, "loadout", ...process.argv.at(-1).split(" loadout ")[1].split(" ")]
+    process.argv = [process.execPath, "everyplace", ...process.argv.at(-1).split(" everyplace ")[1].split(" ")]
     await import(${JSON.stringify(cli.href)})
   `)
   const run = (input: string, extra = {}, args: string[] = []) => spawnSync(process.execPath, [fileURLToPath(cli), "pair", "--tailscale", ...args], {
@@ -74,7 +74,7 @@ test("lists online Tailscale peers and pairs only the selected one over trusted 
   assert.ok(args.includes("-x"))
   assert.deepEqual(args.slice(args.indexOf("-S"), args.indexOf("-S") + 2), ["-S", "none"])
   assert.equal(args.at(-2), "100.64.0.2")
-  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/loadout\.wordswithagents\.com\/loadout\.tgz loadout pair /)
+  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/everyplace\.dev\/everyplace\.tgz everyplace pair /)
   assert.doesNotMatch(args.join(" "), /ABCD-EFGH|peer-token/)
   assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
   assert.ok(!existsSync(join(cwd, "local")))
@@ -101,7 +101,7 @@ test("an SSH refusal suggests pairing locally without echoing remote output", (t
   const { run } = fixture(t)
   const result = run("2\nABCD-EFGH\n", { DENIED: "1" })
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /SSH.*loadout pair/)
+  assert.match(result.stderr, /SSH.*everyplace pair/)
   assert.doesNotMatch(result.stdout + result.stderr, /ABCD-EFGH/)
 })
 
@@ -118,8 +118,8 @@ test("a remote conflict reports that the machine paired but kept local work", (t
 
 test("discovery requires both opt-ins and sends only bounded, anonymized peer records", (t) => {
   const { cwd, run, env } = fixture(t)
-  mkdirSync(env.LOADOUT_HOME)
-  writeFileSync(join(env.LOADOUT_HOME, "config.json"), JSON.stringify({ token: "local-token", server: "https://example.test" }))
+  mkdirSync(env.EVERYPLACE_HOME)
+  writeFileSync(join(env.EVERYPLACE_HOME, "config.json"), JSON.stringify({ token: "local-token", server: "https://example.test" }))
   writeFileSync(join(cwd, "sync.mjs"), `
     globalThis.fetch = async (url, init) => {
       if (init.headers.authorization !== "Bearer local-token") throw new Error("Missing token")

@@ -25,7 +25,7 @@ function select(item: Item) {
   <DropdownMenuRoot :modal="false">
     <DropdownMenuTrigger ref="trigger" as-child><slot /></DropdownMenuTrigger>
     <DropdownMenuPortal>
-      <DropdownMenuContent v-bind="content" :side-offset="6" :collision-padding="8" class="loadout-menu w-58 divide-y divide-default">
+      <DropdownMenuContent v-bind="content" :side-offset="6" :collision-padding="8" class="everyplace-menu w-58 divide-y divide-default">
         <DropdownMenuGroup v-for="(group, index) in items" :key="index" class="p-1">
           <template v-for="(item, key) in group" :key="key">
             <DropdownMenuLabel v-if="item.type === 'label'" class="truncate px-2 py-1.5 text-xs font-medium text-muted">{{ item.label }}</DropdownMenuLabel>
@@ -33,7 +33,7 @@ function select(item: Item) {
               :is="item.type === 'checkbox' ? DropdownMenuCheckboxItem : DropdownMenuItem"
               v-else
               :model-value="item.checked"
-              class="loadout-option"
+              class="everyplace-option"
               :class="{ 'text-error': item.color === 'error' }"
               @select="select(item)"
             >

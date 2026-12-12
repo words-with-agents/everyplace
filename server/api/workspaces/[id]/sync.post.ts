@@ -2,8 +2,8 @@ import { defineHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { requireRateLimit } from "vite-hub/rate-limit"
 import { requireUser } from "../../../utils/user"
-import { requestSync } from "../../../utils/loadout"
-import { WorkspaceParams } from "../../../utils/loadout-schemas"
+import { requestSync } from "../../../utils/everyplace"
+import { WorkspaceParams } from "../../../utils/everyplace-schemas"
 
 export default defineHandler(async (event) => {
   const user = await requireUser(event)

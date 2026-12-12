@@ -9,7 +9,7 @@ export default defineHandler(async (event) => {
   const env = useServerEnv(event)
   const user = await optionalUser(event)
   return {
-    user: user && { ...user, teleproxy: canUseTeleproxy(user.id, env.loadout.teleproxyUsers.unseal()) },
+    user: user && { ...user, teleproxy: canUseTeleproxy(user.id, env.everyplace.teleproxyUsers.unseal()) },
     providers: authProviders(env),
   }
 })

@@ -3,12 +3,12 @@ import { isIP } from "node:net"
 import { createInterface } from "node:readline/promises"
 import { sshRun, standardPlaces, tailnet } from "fleethosts"
 
-// Scoped to the reporting computer so Loadout never gets a Tailscale node ID.
+// Scoped to the reporting computer so Everyplace never gets a Tailscale node ID.
 const peerId = (token, id) => createHmac("sha256", token).update(id).digest("hex").slice(0, 32)
 const address = (ips) => ips.find((ip) => isIP(ip) && !ip.includes("%"))
 
 export async function discoverPeers(token) {
-  const net = await tailnet(standardPlaces("loadout"))
+  const net = await tailnet(standardPlaces("everyplace"))
   if ("error" in net) return null
   const peers = new Map()
   for (const { id, host, ips, online } of net.peers) {
@@ -19,8 +19,8 @@ export async function discoverPeers(token) {
 }
 
 async function computers() {
-  const net = await tailnet(standardPlaces("loadout"))
-  if ("error" in net) throw new Error("Start Tailscale and sign in, or run loadout pair on the other computer.")
+  const net = await tailnet(standardPlaces("everyplace"))
+  if ("error" in net) throw new Error("Start Tailscale and sign in, or run everyplace pair on the other computer.")
   return net.peers.flatMap(({ id, host, ips, online }) => {
     const ip = address(ips)
     if (!online || !ip) return []
@@ -55,7 +55,7 @@ export async function pairPeer({ input, output, log, server, selected, token }) 
       peer = peers[Number(choice) - 1]
       if (!peer) throw new Error("Choose a computer number from the list.")
     }
-    code = await ask(`Enter the Loadout code to pair ${peer.label}: `)
+    code = await ask(`Enter the Everyplace code to pair ${peer.label}: `)
     if (!code) return 0
   } finally {
     rl.close()
@@ -63,17 +63,17 @@ export async function pairPeer({ input, output, log, server, selected, token }) 
 
   const current = await computers()
   if (!current.some(({ id, ip, label }) => id === peer.id && ip === peer.ip && label === peer.label)) {
-    throw new Error("That computer is no longer available. Run loadout pair --tailscale again.")
+    throw new Error("That computer is no longer available. Run everyplace pair --tailscale again.")
   }
 
-  const cli = `npx --yes --package=${server}/loadout.tgz loadout`
-  const tried = await sshRun(standardPlaces("loadout"), peer.ip, `${cli} pair --server ${server}`, 120_000, {
+  const cli = `npx --yes --package=${server}/everyplace.tgz everyplace`
+  const tried = await sshRun(standardPlaces("everyplace"), peer.ip, `${cli} pair --server ${server}`, 120_000, {
     once: { input: code + "\n", connectTimeoutMs: 10_000 },
   })
   const result = "run" in tried ? tried.run : undefined
-  if (result?.timedOut) throw new Error("Pairing timed out. Check Computers in Loadout before trying again.")
+  if (result?.timedOut) throw new Error("Pairing timed out. Check Computers in Everyplace before trying again.")
   if (!result || result.spawnError || result.code === 255) {
-    throw new Error(`SSH couldn't connect to ${peer.label}. Use OpenSSH 8.7 or newer and a computer you already reach over SSH, or run loadout pair there.`)
+    throw new Error(`SSH couldn't connect to ${peer.label}. Use OpenSSH 8.7 or newer and a computer you already reach over SSH, or run everyplace pair there.`)
   }
   if (result.code === 2) {
     log(`Paired ${peer.label} and kept local changes. Run ${cli} sync on it to review the files.`)

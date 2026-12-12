@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { claimPairing, createPairing, deviceSync, listWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/loadout.ts"
+import { claimPairing, createPairing, deviceSync, listWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 test("sync requests reach every paired computer on its next poll, even without content edits", async () => {

@@ -1,0 +1,79 @@
+import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+
+/** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
+export const everyplaceWorkspaces = sqliteTable(
+  "loadout_workspaces",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => everyplaceMachines.id, { onDelete: "set null" }),
+    name: text("name").notNull(),
+    revision: integer("revision").notNull().default(0),
+    agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],
+)
+
+/** Skills, connections, scripts and instructions. `version` goes up on each edit; a stale edit gets a 409. */
+export const everyplaceItems = sqliteTable(
+  "loadout_items",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["skill", "connection", "script", "instruction"] }).notNull(),
+    name: text("name").notNull(),
+    body: text("body").notNull(),
+    source: text("source").notNull().default(""),
+    version: integer("version").notNull().default(1),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [uniqueIndex("loadout_items_name_idx").on(table.workspaceId, table.kind, table.name)],
+)
+
+/** A paired computer. Only the SHA-256 of its token is stored. `revision` is -1 until it applies one. */
+export const everyplaceMachines = sqliteTable(
+  "loadout_machines",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    lastSeen: integer("last_seen").notNull(),
+    revision: integer("revision").notNull().default(-1),
+    conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
+    diskFree: integer("disk_free"),
+    memoryFree: integer("memory_free"),
+    doctor: text("doctor", { mode: "json" }).$type<{
+      id: string
+      requestedAt: number
+      result?: { completedAt: number; changed: number | null }
+    }>(),
+    discoveryId: text("discovery_id"),
+    tailscale: text("tailscale", { mode: "json" }).$type<{
+      checkedAt: number
+      peers: { id: string; name: string; online: boolean }[] | null
+    }>(),
+    jobs: text("jobs").notNull().default("[]"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],
+)
+
+/** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
+export const everyplacePairings = sqliteTable(
+  "loadout_pairings",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+    expiresAt: integer("expires_at").notNull(),
+    usedAt: integer("used_at"),
+  },
+  (table) => [index("loadout_pairings_workspace_idx").on(table.workspaceId)],
+)

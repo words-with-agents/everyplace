@@ -24,7 +24,7 @@ async function answer(accept: boolean) {
 
 <template>
   <main class="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-5 px-6 text-sm leading-relaxed">
-    <h1 class="text-2xl font-semibold">Connect an agent to Loadout</h1>
+    <h1 class="text-2xl font-semibold">Connect an agent to Everyplace</h1>
     <p v-if="!valid || failed" role="alert">This request is invalid or has expired. Start again from your agent.</p>
     <template v-else>
       <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Only continue if you started this request and trust the destination.</p>
@@ -39,6 +39,6 @@ async function answer(accept: boolean) {
         <UiButton label="Allow access" :disabled="!mounted" :loading="pending" @click="answer(true)" />
       </div>
     </template>
-    <a class="underline" href="/">Back to Loadout</a>
+    <a class="underline" href="/">Back to Everyplace</a>
   </main>
 </template>

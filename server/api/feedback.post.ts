@@ -1,7 +1,7 @@
 import { requireRateLimit } from "vite-hub/rate-limit"
 import { defineValidatedHandler } from "h3"
 import { sendFeedback } from "../utils/feedback"
-import { FeedbackBody } from "../utils/loadout-schemas"
+import { FeedbackBody } from "../utils/everyplace-schemas"
 import { requireUser } from "../utils/user"
 
 export default defineValidatedHandler({

@@ -26,7 +26,7 @@ interface Passkey {
 
 // Read when the dialog opens, so a passkey added elsewhere shows up the next time.
 const { data, pending, refresh } = useAsyncData(
-  `loadout-account-${user.id}`,
+  `everyplace-account-${user.id}`,
   async () => {
     const [accounts, passkeys, consents] = await Promise.all([$auth.listAccounts(), $auth.passkey.listUserPasskeys(), $auth.oauth2.getConsents()])
     return {
@@ -117,7 +117,7 @@ const added = (date?: string | Date | null) =>
       <nav aria-label="Settings" class="flex gap-1 px-3 pb-3 md:flex-col">
         <button
           v-for="item in sections" :key="item.title" type="button"
-          class="loadout-nav max-md:!w-auto" :aria-current="section === item.title ? 'page' : undefined"
+          class="everyplace-nav max-md:!w-auto" :aria-current="section === item.title ? 'page' : undefined"
           @click="section = item.title"
         >
           <UiIcon :name="item.icon" /> {{ item.title }}
@@ -131,7 +131,7 @@ const added = (date?: string | Date | null) =>
           <h3 class="font-medium">Theme</h3>
           <p class="mt-1 text-muted">System follows your device’s appearance.</p>
         </div>
-        <div class="loadout-segment" role="group" aria-label="Theme">
+        <div class="everyplace-segment" role="group" aria-label="Theme">
           <button
             v-for="theme in themes" :key="theme.value" type="button"
             :aria-pressed="colorMode.preference === theme.value"

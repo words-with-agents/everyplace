@@ -34,11 +34,12 @@ try {
   const packed = join(stage, archive)
   const bytes = readFileSync(packed)
   const digest = createHash("sha256").update(bytes).digest("hex")
-  const directory = "public/loadout-cli"
+  const directory = "public/everyplace-cli"
   rmSync(directory, { recursive: true, force: true })
   mkdirSync(directory, { recursive: true })
   writeFileSync(join(directory, `${digest}.tgz`), bytes)
-  renameSync(packed, "public/loadout.tgz")
+  writeFileSync("public/loadout.tgz", bytes)
+  renameSync(packed, "public/everyplace.tgz")
 } finally {
   rmSync(stage, { recursive: true, force: true })
 }

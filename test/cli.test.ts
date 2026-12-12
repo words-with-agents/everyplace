@@ -6,28 +6,46 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { main, syncOnce } from "../cli/src/main.mjs"
+import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
-import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/loadout.ts"
+import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/everyplace.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
 const temp = (t: TestContext) => {
-  const home = mkdtempSync(join(tmpdir(), "loadout-"))
+  const home = mkdtempSync(join(tmpdir(), "everyplace-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   return { home, store: join(home, "store") }
 }
+
+test("existing pairings keep their data directory and managed files after the rename", (t) => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
+  assert.equal(paths(env).data, join(home, "everyplace"))
+  const legacy = join(home, "loadout")
+  const store = join(legacy, "workspace")
+  mkdirSync(store, { recursive: true })
+  writeFileSync(join(legacy, "config.json"), "{}")
+  writeFileSync(join(store, ".loadout-manifest.json"), '{"files":{},"links":{}}')
+  assert.equal(paths(env).store, store)
+  assert.equal(paths({ ...env, EVERYPLACE_HOME: home }).data, home)
+  const skill = (body: string) => apply({ items: [item("skill", "review", body)], store, home })
+  skill("first")
+  skill("second")
+  assert.equal(readFileSync(join(home, ".agents/skills/review/SKILL.md"), "utf8"), "second")
+  assert.equal(existsSync(join(store, ".everyplace-manifest.json")), false)
+})
 
 test("writes skills and links them into each agent folder, never over an existing one", (t) => {
   const { home, store } = temp(t)
   mkdirSync(join(home, ".claude", "skills", "mine"), { recursive: true })
   writeFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "my own")
-  const report = apply({ items: [item("skill", "mine", "from loadout"), item("skill", "pdf-tools", "pdf")], store, home })
+  const report = apply({ items: [item("skill", "mine", "from everyplace"), item("skill", "pdf-tools", "pdf")], store, home })
   assert.equal(readFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "utf8"), "my own")
   assert.ok(report.kept.includes(join(home, ".claude", "skills", "mine")))
-  assert.equal(readFileSync(join(home, ".agents", "skills", "mine", "SKILL.md"), "utf8"), "from loadout")
+  assert.equal(readFileSync(join(home, ".agents", "skills", "mine", "SKILL.md"), "utf8"), "from everyplace")
   assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
   assert.ok(lstatSync(join(home, ".claude", "skills", "pdf-tools")).isSymbolicLink())
 })
@@ -64,7 +82,7 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   const [ws] = await listWorkspaces(db, "u1")
   await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf-tools", body: "pdf" })
   const { home } = temp(t)
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: join(home, "data"), PATH: "" }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
   const log: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
   const server = await deviceServer(db)
@@ -113,7 +131,7 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
 
 test("a local file named like a temporary download survives sync", (t) => {
   const { home, store } = temp(t)
-  const sibling = join(store, "scripts", "release.sh.loadout-tmp")
+  const sibling = join(store, "scripts", "release.sh.everyplace-tmp")
   mkdirSync(join(store, "scripts"), { recursive: true })
   writeFileSync(sibling, "my local file")
   apply({ items: [item("script", "release.sh", "echo hello")], store, home })
@@ -127,7 +145,7 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Original" })
   const { home } = temp(t)
   const data = join(home, "data")
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
   const server = await deviceServer(db)
   t.after(() => server.close())
   const { code } = await createPairing(db, "u1", id)
@@ -151,7 +169,7 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   assert.deepEqual(Object.keys(result!).sort(), ["changed", "completedAt"])
   assert.equal(readFileSync(file, "utf8"), "private local changes")
   assert.equal(existsSync(link), false)
-  rmSync(join(store, ".loadout-manifest.json"))
+  rmSync(join(store, ".everyplace-manifest.json"))
   assert.equal((await check())?.changed, null)
 })
 
@@ -166,8 +184,8 @@ test("project sync links only requested settings, preserves local files and deta
   const report = apply({ items, store, home, project })
   assert.deepEqual(report.local, [join(project, "CLAUDE.md")])
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Brief")
-  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."loadout_docs"]\nurl = "https://example.org/mcp"\n')
-  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.loadout_docs.url, "https://example.org/mcp")
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."everyplace_docs"]\nurl = "https://example.org/mcp"\n')
+  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.everyplace_docs.url, "https://example.org/mcp")
   apply({ items: [item("instruction", "style.md", "Updated")], store, home, project })
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Updated")
   assert.ok(!existsSync(join(project, ".mcp.json")))
@@ -185,7 +203,7 @@ test("project sync leaves a redirected Codex configuration directory alone", t =
   const report = apply({ items, store, home, project })
   assert.deepEqual(report.local, [join(project, ".codex")])
   assert.equal(existsSync(join(home, "config.toml")), false)
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["loadout_it_drive"])
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["everyplace_it_drive"])
 })
 
 test("project servers have distinct stable keys and valid URLs even when display names collide", t => {
@@ -194,7 +212,7 @@ test("project servers have distinct stable keys and valid URLs even when display
   const items = ["github", "Google Drive", "Google-Drive-it_two"].map((name, i) => ({
     ...item("connection", name, "https://example.org/a\u007fb"), id: ["it_one", "it_two", "it_three"][i],
   }))
-  const keys = ["loadout_it_one", "loadout_it_two", "loadout_it_three"]
+  const keys = ["everyplace_it_one", "everyplace_it_two", "everyplace_it_three"]
   for (const name of ["github", "renamed"]) {
     items[0]!.name = name
     apply({ items, store, home, project })
@@ -217,7 +235,7 @@ test("sync imports local files and unpair backs them up outside the next workspa
   mkdirSync(join(from, "notes"), { recursive: true })
   writeFileSync(join(from, "notes", "SKILL.md"), "read")
   writeFileSync(join(from, "notes", "notes.txt"), "local only")
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data, PATH: "" }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
   const run = (...args: string[]) => main(args, { env, log: () => {} })
   const server = await deviceServer(db)
   try {

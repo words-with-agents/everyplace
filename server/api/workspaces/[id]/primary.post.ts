@@ -1,8 +1,8 @@
 import { defineValidatedHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { requireUser } from "../../../utils/user"
-import { setPrimary } from "../../../utils/loadout"
-import { PrimaryBody, WorkspaceParams } from "../../../utils/loadout-schemas"
+import { setPrimary } from "../../../utils/everyplace"
+import { PrimaryBody, WorkspaceParams } from "../../../utils/everyplace-schemas"
 
 export default defineValidatedHandler({
   validate: { body: PrimaryBody },

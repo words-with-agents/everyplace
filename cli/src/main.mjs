@@ -8,15 +8,15 @@ import { parseArgs } from "node:util"
 import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
-const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
-const HELP = `loadout: your Loadout skills, scripts, instructions and connections on this computer
+const DEFAULT_SERVER = "https://everyplace.dev"
+const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
-  loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
-  loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
-  loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
-  loadout unpair                                             disconnect and keep a local backup
-  loadout status                                            show the workspace and where files go
-  loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
+  everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
+  everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
+  everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  everyplace unpair                                             disconnect and keep a local backup
+  everyplace status                                            show the workspace and where files go
+  everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
 
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --jobs to share running fleetjobs project names with your workspace.
@@ -26,8 +26,12 @@ beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
-  const home = env.LOADOUT_TEST_HOME || homedir()
-  const data = env.LOADOUT_HOME || join(env.XDG_DATA_HOME || join(home, ".local", "share"), "loadout")
+  const home = env.EVERYPLACE_TEST_HOME || homedir()
+  const base = env.XDG_DATA_HOME || join(home, ".local", "share")
+  const legacy = join(base, "loadout")
+  // Keep the original data directory so existing skill links still point at the synced files.
+  const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME ||
+    (existsSync(join(legacy, "config.json")) ? legacy : join(base, "everyplace"))
   return { home, data, config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
@@ -136,16 +140,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
   const [command, arg] = positionals
   const where = paths(env)
 
-  const keyFile = env.LOADOUT_TELEPROXY_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
+  const poolKey = env.EVERYPLACE_POOL_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
+  const keyFile = env.EVERYPLACE_TELEPROXY_KEY_FILE || env.LOADOUT_TELEPROXY_KEY_FILE || poolKey
   if (!command || values.help) {
     log(HELP)
-    if (env.LOADOUT_POOL_KEY_FILE) log("  loadout pool login <claude|codex>                         add an account on this computer")
-    if (keyFile) log("  loadout teleproxy login <claude|codex>                   add an account on the primary server")
+    if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
+    if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     return 0
   }
 
-  if (command === "teleproxy" || (command === "pool" && env.LOADOUT_POOL_KEY_FILE)) {
-    if (arg !== "login" || positionals.length !== 3) throw new Error(`Run loadout ${command} login <claude|codex>.`)
+  if (command === "teleproxy" || (command === "pool" && poolKey)) {
+    if (arg !== "login" || positionals.length !== 3) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
     if (command === "teleproxy") {
       const config = readConfig(where.config)
       if (!config) throw new Error("Pair this server in Computers first.")
@@ -156,26 +161,26 @@ export async function main(argv, { env = process.env, log = console.log, input =
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
     }
     const { login } = await import("./pool.mjs")
-    return login(positionals[2], command === "pool" ? env.LOADOUT_POOL_KEY_FILE : keyFile, output, command)
+    return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
   }
 
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
-    throw new Error("Copy the pair command from Computers in Loadout.")
+    throw new Error("Copy the pair command from Computers in Everyplace.")
   }
   if (command === "pair") {
     if (values.tailscale) {
-      if (arg || values.name || values.server) throw new Error("Run loadout pair --tailscale and enter the code when asked.")
+      if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
       return pairPeer({ input, output, log, server: DEFAULT_SERVER, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
-      throw new Error("Already paired. Run loadout unpair before switching workspaces.")
+      throw new Error("Already paired. Run everyplace unpair before switching workspaces.")
     }
-    const server = values.server || env.LOADOUT_SERVER || DEFAULT_SERVER
+    const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || DEFAULT_SERVER
     let code = arg
     if (!code) {
       const rl = createInterface({ input, output })
-      code = await rl.question("Pairing code from Loadout: ")
+      code = await rl.question("Pairing code from Everyplace: ")
       rl.close()
     }
     const name = values.name || hostname()
@@ -185,7 +190,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     log(`Paired ${name} with ${paired.workspaceName}.`)
     const revision = await syncOnce({ config, where, since: -1, applied: -1, log })
     if (revision < 0) return 2
-    log("Keep it in sync with: loadout sync --watch")
+    log("Keep it in sync with: everyplace sync --watch")
     return 0
   }
 
@@ -216,7 +221,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command === "status") {
     const config = readConfig(where.config)
     if (!config) {
-      log("Not paired. Run: loadout pair")
+      log("Not paired. Run: everyplace pair")
       return 1
     }
     log(`Workspace ${config.workspaceName} on ${config.server}`)
@@ -234,7 +239,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (selected.length && !values.out) throw new Error("Choose where to write the bundle with --out <file>.")
     if (values.out) {
       const out = resolve(values.out)
-      log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. Open it in Loadout → Import from Executor in Personal or Work.`)
+      log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. Open it in Everyplace → Import from Executor in Personal or Work.`)
       return 0
     }
     for (const line of values.json ? [JSON.stringify(report, null, 2)] : describeInventory(report)) log(line)
@@ -244,7 +249,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command === "sync") {
     const config = readConfig(where.config)
     if (!config) {
-      log("Not paired. Run: loadout pair")
+      log("Not paired. Run: everyplace pair")
       return 1
     }
     if (values.project) where.project = resolve(values.project)

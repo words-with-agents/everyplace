@@ -1,8 +1,8 @@
 import { defineHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { requireUser } from "../../../../utils/user"
-import { removeMachine } from "../../../../utils/loadout"
-import { MachineParams } from "../../../../utils/loadout-schemas"
+import { removeMachine } from "../../../../utils/everyplace"
+import { MachineParams } from "../../../../utils/everyplace-schemas"
 
 /** Removes a computer. Its token stops working on its next poll; files it already wrote stay. */
 export default defineHandler(async (event) => {

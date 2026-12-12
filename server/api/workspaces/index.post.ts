@@ -1,8 +1,8 @@
 import { defineValidatedHandler } from "h3"
 import { db } from "vite-hub/database"
 import { requireUser } from "../../utils/user"
-import { createWorkspace } from "../../utils/loadout"
-import { WorkspaceBody } from "../../utils/loadout-schemas"
+import { createWorkspace } from "../../utils/everyplace"
+import { WorkspaceBody } from "../../utils/everyplace-schemas"
 
 export default defineValidatedHandler({
   validate: { body: WorkspaceBody },

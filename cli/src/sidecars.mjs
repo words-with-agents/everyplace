@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 
-const INDEX = ".loadout-sidecars.json"
+const INDEX = ".everyplace-sidecars.json"
 const safeAttachment = (rel) => rel !== "SKILL.md" && rel !== INDEX && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
 export const attachmentDigest = (paths) => hash(JSON.stringify([...paths].sort()))
 
@@ -29,7 +29,7 @@ export const isAttachment = (rel, stat) => safeAttachment(rel) && stat.isFile()
 /**
  * Copies the skill folders in `from`, a folder the user trusts such as a skillrc store, into `dir`
  * on this computer. Links inside them are left out, never followed. A skill an agent folder under
- * `home` already holds, other than through Loadout's own link, is refused: Loadout never takes one over.
+ * `home` already holds, other than through Everyplace's own link, is refused: Everyplace never takes one over.
  */
 export function importSidecars({ from, dir, home, store, refresh = false }) {
   const root = realpathSync(from)
@@ -50,7 +50,7 @@ export function importSidecars({ from, dir, home, store, refresh = false }) {
     else {
       const taken = agentSkillDirs(home).map((agents) => join(agents, name)).find((link) =>
         lexists(link) && !(lstatSync(link).isSymbolicLink() && readlinkSync(link) === join(store, "skills", name)))
-      if (taken) refuse(`${taken} exists and is not Loadout's`)
+      if (taken) refuse(`${taken} exists and is not Everyplace's`)
       else {
         try {
           copySkill(join(root, name), dir, name, report.links)

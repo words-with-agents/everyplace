@@ -1,9 +1,9 @@
 import { defineValidatedHandler } from "h3"
 import { db } from "vite-hub/database"
-import { deviceSync, machineFromToken } from "../../utils/loadout"
-import { SyncBody } from "../../utils/loadout-schemas"
+import { deviceSync, machineFromToken } from "../../utils/everyplace"
+import { SyncBody } from "../../utils/everyplace-schemas"
 
-/** `loadout sync` polls here with its computer token: it reports its state and gets the items when they changed. */
+/** `everyplace sync` polls here with its computer token: it reports its state and gets the items when they changed. */
 export default defineValidatedHandler({
   validate: { body: SyncBody },
   async handler(event) {

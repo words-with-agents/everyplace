@@ -1,9 +1,9 @@
-import { globSync } from "node:fs"
+import { existsSync, globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
 
-const hosted = process.env.LOADOUT_HOST === "cloudflare"
+const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const provider = (name: string) => ({
   clientId: env({ secret: true, source: env.source(name + "_CLIENT_ID"), default: "" }),
   clientSecret: env({ secret: true, source: env.source(name + "_CLIENT_SECRET"), default: "" }),
@@ -13,9 +13,9 @@ export default defineNuxtConfig({
   modules: ["@nuxt/icon", "@nuxtjs/color-mode", "@vueuse/nuxt", "vite-hub/nuxt"],
   compatibilityDate: "2026-07-17",
   devtools: { enabled: false },
-  buildId: process.env.LOADOUT_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
+  buildId: process.env.EVERYPLACE_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
   runtimeConfig: {
-    public: { loadoutCliArchive: globSync("loadout-cli/*.tgz", { cwd: "public" })[0] ?? "" },
+    public: { everyplaceCliArchive: globSync("everyplace-cli/*.tgz", { cwd: "public" })[0] ?? "" },
   },
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
   colorMode: { classSuffix: "" },
@@ -24,7 +24,7 @@ export default defineNuxtConfig({
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],
   app: {
     head: {
-      title: "Loadout · Words With Agents",
+      title: "Everyplace",
       link: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
       htmlAttrs: { lang: "en" },
       meta: [{ name: "robots", content: "noindex,nofollow" }],
@@ -32,14 +32,14 @@ export default defineNuxtConfig({
   },
   vitehub: {
     host: hosted ? "cloudflare" : "node",
-    publicUrl: hosted ? "https://loadout.wordswithagents.com" : undefined,
+    publicUrl: hosted ? "https://everyplace.dev" : undefined,
     database: hosted ? {
       driver: "cloudflare",
       databaseName: "wwa-loadout",
       databaseId: "3c1e7cc6-0763-40f5-bae7-2121d7f4ed9d",
       migrateOnDeploy: true,
     } : {
-      connection: { url: "file:.data/loadout.db" },
+      connection: { url: existsSync(".data/loadout.db") ? "file:.data/loadout.db" : "file:.data/everyplace.db" },
       migrateOnStart: { backup: true },
     },
     auth: true,
@@ -54,16 +54,16 @@ export default defineNuxtConfig({
           github: provider("GITHUB"),
           google: provider("GOOGLE"),
         },
-        loadout: {
-          teleproxyUsers: env({ secret: true, source: env.source("LOADOUT_TELEPROXY_USERS"), default: "" }),
-          members: env({ secret: true, source: env.source("LOADOUT_MEMBERS"), default: "" }),
+        everyplace: {
+          teleproxyUsers: env({ secret: true, source: env.source(["EVERYPLACE_TELEPROXY_USERS", "LOADOUT_TELEPROXY_USERS"]), default: "" }),
+          members: env({ secret: true, source: env.source(["EVERYPLACE_MEMBERS", "LOADOUT_MEMBERS"]), default: "" }),
         },
       },
     },
   },
   nitro: {
     modules: [evlog({
-      env: { service: "loadout" },
+      env: { service: "everyplace" },
       include: ["/", "/api/**"],
       pretty: false,
       errorHandler: false,
@@ -74,7 +74,10 @@ export default defineNuxtConfig({
         workers_dev: false,
         observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
         preview_urls: false,
-        routes: [{ pattern: "loadout.wordswithagents.com", custom_domain: true }],
+        routes: [
+          { pattern: "everyplace.dev", custom_domain: true },
+          { pattern: "loadout.wordswithagents.com", custom_domain: true },
+        ],
       },
     },
   },

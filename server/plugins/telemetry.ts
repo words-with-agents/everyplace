@@ -28,13 +28,13 @@ export default definePlugin((app) => {
           event: "$pageview",
           properties: {
             distinct_id: event.visit, view: event.view,
-            $current_url: "https://loadout.wordswithagents.com/?view=" + event.view,
+            $current_url: "https://everyplace.dev/?view=" + event.view,
             $process_person_profile: false, $geoip_disable: true,
           },
         }),
       }).then(response => { if (!response.ok) throw new Error("Pageview refused") }))
     }
     const results = await Promise.allSettled(requests)
-    if (results.some(result => result.status === "rejected")) console.warn("[loadout] PostHog delivery failed")
+    if (results.some(result => result.status === "rejected")) console.warn("[everyplace] PostHog delivery failed")
   })
 })

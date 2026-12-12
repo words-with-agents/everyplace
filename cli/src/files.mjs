@@ -1,11 +1,16 @@
 import { createHash, randomUUID } from "node:crypto"
-import { chmodSync, lstatSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
-/** Where agents look for user skills. Loadout links its copy into each one that has no skill by that name. */
+/** Where agents look for user skills. Everyplace links its copy into each one that has no skill by that name. */
 export const agentSkillDirs = (home) => [join(home, ".claude", "skills"), join(home, ".agents", "skills")]
+
+export function manifestFile(store) {
+  const legacy = join(store, ".loadout-manifest.json")
+  return existsSync(legacy) ? legacy : join(store, ".everyplace-manifest.json")
+}
 
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const lexists = (path) => {
@@ -19,7 +24,7 @@ export const lexists = (path) => {
 
 export function writeFile(path, text, mode = 0o600) {
   mkdirSync(dirname(path), { recursive: true })
-  const tmp = join(dirname(path), `.loadout-${randomUUID()}`)
+  const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)
   // Scripts from the server land as plain files: never executable, never run. Only a skill's own
   // files, imported from this computer, keep the execute bits they had here.
   writeFileSync(tmp, text, { flag: "wx", mode: 0o600 })

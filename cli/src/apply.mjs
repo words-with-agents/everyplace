@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
-import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { agentSkillDirs, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -103,7 +103,7 @@ export function plan(items) {
  * or removes a file it wrote and nobody changed since; anything else is kept and reported.
  */
 export function apply({ items, store, home, project, sidecars }) {
-  const manifestPath = join(store, ".loadout-manifest.json")
+  const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const { files, skills, skipped } = plan(items)
   const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
@@ -165,7 +165,7 @@ export function apply({ items, store, home, project, sidecars }) {
     const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
     const servers = items.filter(item => item.kind === "connection").map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: `loadout_${id}`, url: new URL(body.trim()).href,
+      name: `everyplace_${id}`, url: new URL(body.trim()).href,
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)
@@ -249,7 +249,7 @@ export function apply({ items, store, home, project, sidecars }) {
 /** Only the number of mismatches leaves this computer. An unreadable manifest isn't a clean check. */
 export function checkInstallation(store) {
   try {
-    const manifest = JSON.parse(readFileSync(join(store, ".loadout-manifest.json"), "utf8"))
+    const manifest = JSON.parse(readFileSync(manifestFile(store), "utf8"))
     let changed = 0
     for (const [rel, expected] of Object.entries(manifest.files)) {
       const file = join(store, rel)
@@ -267,7 +267,7 @@ export function checkInstallation(store) {
 }
 
 export function detach(store) {
-  const manifest = readOrNull(join(store, ".loadout-manifest.json"))
+  const manifest = readOrNull(manifestFile(store))
   if (manifest) removeLinks(JSON.parse(manifest).links, {}, [])
 }
 
@@ -288,7 +288,7 @@ export function describe(report, store, home) {
   for (const path of report.linked) lines.push(`linked ${show(path)}`)
   for (const path of report.removed) lines.push(`removed ${show(path)}`)
   for (const path of report.local) lines.push(`using existing project settings at ${show(path)}`)
-  for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Loadout's`)
+  for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Everyplace's`)
   for (const name of report.skipped) lines.push(`skipped ${name}: its name is not a safe file name`)
   for (const conflict of report.conflicts) lines.push(`left the local files of ${conflict}`)
   return lines

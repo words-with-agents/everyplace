@@ -15,11 +15,11 @@ const required = (paths = ["assets/logo.png", "scripts/fill.sh"]) => `file:skill
 
 /** A fake home with a skillrc-style folder outside it. Nothing touches the real home. */
 function setup(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "loadout-sidecars-"))
+  const root = mkdtempSync(join(tmpdir(), "everyplace-sidecars-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const home = join(root, "home")
   const from = join(root, "skillrc")
-  const data = join(home, ".local", "share", "loadout")
+  const data = join(home, ".local", "share", "everyplace")
   const pdf = join(from, "pdf")
   mkdirSync(join(pdf, "scripts"), { recursive: true })
   mkdirSync(join(pdf, "assets"))
@@ -91,7 +91,7 @@ test("never takes over an existing agent skill and undoes cleanly", (t) => {
   mkdirSync(join(home, ".agents", "skills", "pdf"), { recursive: true })
   const refused = importSidecars({ from, dir, home, store })
   assert.deepEqual(refused.imported, [])
-  assert.match(refused.refused[0].reason, /is not Loadout's/)
+  assert.match(refused.refused[0].reason, /is not Everyplace's/)
   rmSync(join(home, ".agents"), { recursive: true })
 
   importSidecars({ from, dir, home, store })
@@ -130,7 +130,7 @@ test("a missing or damaged local copy blocks only its skill and a refresh keeps 
   const backup = readdirSync(dir).find(name => name.startsWith(".backup-pdf-"))
   assert.equal(readFileSync(join(dir, backup!, "original"), "utf8"), "keep")
   assert.deepEqual(sync().conflicts, [])
-  writeFileSync(join(dir, "pdf", ".loadout-sidecars.json"), "{")
+  writeFileSync(join(dir, "pdf", ".everyplace-sidecars.json"), "{")
   items[1]!.body = "new notes"
   assert.equal(sync().conflicts.length, 1)
   assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "new notes")

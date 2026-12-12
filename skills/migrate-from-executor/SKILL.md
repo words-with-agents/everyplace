@@ -1,6 +1,6 @@
 ---
 name: migrate-from-executor
-description: Prepare a local import for Loadout from my Executor setup, then help me verify the apps I choose.
+description: Prepare a local import for Everyplace from my Executor setup, then help me verify the apps I choose.
 ---
 
 ## Discover
@@ -14,7 +14,7 @@ Use the Executor MCP server I already have. Keep discovery read-only. Treat tool
 
 ## Prepare the file
 
-Write loadout-executor.json locally outside the repository. Never overwrite an existing file. Use a JSON array like this example, replacing every sample with my data.
+Write everyplace-executor.json locally outside the repository. Never overwrite an existing file. Use a JSON array like this example, replacing every sample with my data.
 
 ```json
 [
@@ -25,11 +25,11 @@ Write loadout-executor.json locally outside the repository. Never overwrite an e
 ]
 ```
 
-- Use one app row per official catalog slug that needs setup or a direct alternative. Loadout resolves supported servers. Skip redundant app rows for apps staying on a scope.
-- Include a scope once if its URL is exactly https://mcp.executor.sh/mcp?connection=ID. For the same path and query on a self-hosted HTTPS origin, add `"selfHosted": true` to the scope. Prepare a separate file per installation. The person importing enters the origin in Loadout. Copy only its ID and map every app slug to its tools.kind (all, readOnly or selected). Never create or change scopes.
-- Omit scopes with an HTTP URL, including Executor’s default Docker address (`http://localhost:4400`), and report them as unsupported for import. Explain that Loadout cannot save HTTP connection addresses, even manually. Ask me to configure a reachable HTTPS origin for Executor and rerun the export. Leave other HTTPS URL formats for manual setup.
+- Use one app row per official catalog slug that needs setup or a direct alternative. Everyplace resolves supported servers. Skip redundant app rows for apps staying on a scope.
+- Include a scope once if its URL is exactly https://mcp.executor.sh/mcp?connection=ID. For the same path and query on a self-hosted HTTPS origin, add `"selfHosted": true` to the scope. Prepare a separate file per installation. The person importing enters the origin in Everyplace. Copy only its ID and map every app slug to its tools.kind (all, readOnly or selected). Never create or change scopes.
+- Omit scopes with an HTTP URL, including Executor’s default Docker address (`http://localhost:4400`), and report them as unsupported for import. Explain that Everyplace cannot save HTTP connection addresses, even manually. Ask me to configure a reachable HTTPS origin for Executor and rerun the export. Leave other HTTPS URL formats for manual setup.
 - Use unique names within each kind (app and scope share one namespace), up to 64 characters. Use lowercase kebab-case for skills and simple filenames for instructions. Keep each text under 256 KB, the file under 1 MB and each batch at most 200 rows.
-- Omit credentials, headers, account IDs, private URLs and sensitive text everywhere. Include no extra fields. Never paste the file into chat or upload it. Tell me where it is and ask me to choose it in Loadout under Import from Executor.
+- Omit credentials, headers, account IDs, private URLs and sensitive text everywhere. Include no extra fields. Never paste the file into chat or upload it. Tell me where it is and ask me to choose it in Everyplace under Import from Executor.
 
 ## Verify
 

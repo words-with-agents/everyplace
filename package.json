@@ -1,5 +1,5 @@
 {
-  "name": "loadout",
+  "name": "everyplace",
   "type": "module",
   "private": true,
   "packageManager": "pnpm@11.18.0",
@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "nuxt dev",
     "build": "pnpm cli:pack && pnpm plugins:pack && nuxt build",
-    "plugins:pack": "cd plugins/loadout && zip -q -FS -r ../../public/loadout-claude.zip .claude-plugin .mcp.json skills && zip -q -FS -r ../../public/loadout-openai.zip .codex-plugin .mcp.json skills",
+    "plugins:pack": "cd plugins/everyplace && zip -q -FS -r ../../public/everyplace-claude.zip .claude-plugin .mcp.json skills && zip -q -FS -r ../../public/everyplace-openai.zip .codex-plugin .mcp.json skills",
     "lint": "oxlint",
     "test": "node --test test/*.test.*",
     "typecheck": "nuxt typecheck",

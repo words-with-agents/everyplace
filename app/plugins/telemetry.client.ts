@@ -1,10 +1,10 @@
 import { views, type BrowserEvent } from "../../shared/telemetry"
 
 export default defineNuxtPlugin((app) => {
-  const visit = useCookie("loadout-visit", { maxAge: 1800, sameSite: "lax", secure: location.protocol === "https:" })
+  const visit = useCookie("everyplace-visit", { maxAge: 1800, sameSite: "lax", secure: location.protocol === "https:" })
   if (!visit.value) visit.value = crypto.randomUUID()
   const router = useRouter()
-  const { data: session } = useNuxtData<{ user: SessionUser | null }>("loadout-session")
+  const { data: session } = useNuxtData<{ user: SessionUser | null }>("everyplace-session")
   let errors = 0
 
   function report(action: BrowserEvent["action"], error?: unknown) {

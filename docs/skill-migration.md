@@ -1,21 +1,21 @@
-# Move local skills into Loadout
+# Move local skills into Everyplace
 
-`loadout migrate` lists the skills and MCP servers on this computer and writes an import file for the skills you choose. It needs no pairing and leaves agent files, links and settings untouched.
+`everyplace migrate` lists the skills and MCP servers on this computer and writes an import file for the skills you choose. It needs no pairing and leaves agent files, links and settings untouched.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout migrate
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace migrate
 ```
 
 ## What it reads
 
 - Skill folders in `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, including links to folders elsewhere.
 - The link records and state that skillrc-based tools, such as fleetrc, keep beside those folders and under `$XDG_STATE_HOME` (default `~/.local/state`). A skill they manage shows its tool and source. A skill with an unresolved merge in that tool is blocked.
-- Loadout's own links. Skills Loadout already syncs are blocked, so nothing is imported twice.
+- Everyplace's own links. Skills Everyplace already syncs are blocked, so nothing is imported twice.
 - MCP servers in `~/.claude.json`, for the user and for each project, and in `~/.codex/config.toml`.
 
 ## What each skill needs
 
-A skill is **ready** when its folder holds only a `SKILL.md` with a frontmatter `name` matching the lowercase folder name and a `description`, and every copy across the agent folders is the same. Loadout imports the SKILL.md text only.
+A skill is **ready** when its folder holds only a `SKILL.md` with a frontmatter `name` matching the lowercase folder name and a `description`, and every copy across the agent folders is the same. Everyplace imports the SKILL.md text only.
 
 A skill is **blocked** when it has:
 
@@ -37,13 +37,13 @@ Nothing from MCP config goes into the import file. Add each server in **Connecti
 Choose skills by name, or take every ready one with `--all`. The file must not exist yet. It is written with mode 0600.
 
 ```sh
-loadout migrate --skill triage --skill release-notes --out ~/loadout-skills.json
-loadout migrate --all --out ~/loadout-skills.json
-loadout migrate --json
+everyplace migrate --skill triage --skill release-notes --out ~/everyplace-skills.json
+everyplace migrate --all --out ~/everyplace-skills.json
+everyplace migrate --json
 ```
 
 A blocked skill stops the run before anything is written. The file holds up to 1 MiB and 200 skills as `{ "kind": "skill", "name", "body" }` entries, the format of **Import from Executor**.
 
-Open Personal or Work in Loadout, choose **Connections → Import from Executor** and open the file. Review each skill and select the ones to save. Existing items stay untouched. Paired computers then receive them through sync. Loadout keeps any existing local skill folder with the same name, so remove or rename the old copy once the synced one works.
+Open Personal or Work in Everyplace, choose **Connections → Import from Executor** and open the file. Review each skill and select the ones to save. Existing items stay untouched. Paired computers then receive them through sync. Everyplace keeps any existing local skill folder with the same name, so remove or rename the old copy once the synced one works.
 
-To undo, delete the imported skills in Loadout. Local folders, links and agent config were never changed.
+To undo, delete the imported skills in Everyplace. Local folders, links and agent config were never changed.

@@ -7,7 +7,7 @@ import { scrubEvent } from "../server/utils/telemetry.ts"
 
 function event(extra: Record<string, unknown>): WideEvent {
   const value: WideEvent = {
-    timestamp: new Date().toISOString(), level: "info", environment: "test", service: "loadout",
+    timestamp: new Date().toISOString(), level: "info", environment: "test", service: "everyplace",
     method: "POST", path: "/api/telemetry", status: 204, ...extra,
   }
   scrubEvent(value)
@@ -32,7 +32,7 @@ test("browser error summaries reject arbitrary strings and unexpected properties
   const browser = { view: "skills", action: "vue_error", errorType: "TypeError" }
   const e = event({ browser })
   assert.equal(e.level, "error")
-  assert.equal(e.service, "loadout-browser")
+  assert.equal(e.service, "everyplace-browser")
   assert.equal(e.errorType, "TypeError")
   for (const extra of [{ view: "secret" }, { message: "secret" }, { errorType: "secret" }, { action: "secret" }]) {
     const invalid = { ...browser, ...extra }

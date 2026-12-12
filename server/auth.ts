@@ -37,18 +37,18 @@ async function assertEmailFree(email: string) {
  * Who can sign in, and how.
  *
  * GitHub and Google each turn on once their client id and secret are set; the sign-in card shows the missing ones as
- * not set up. Passkeys always work: someone signed in adds them from Account, and when `LOADOUT_MEMBERS` is empty a
+ * not set up. Passkeys always work: someone signed in adds them from Account, and when `EVERYPLACE_MEMBERS` is empty a
  * new person can create an account with a passkey alone (`registration.requireSession: false`). That account's email
  * is unverified, so Better Auth never links a GitHub or Google sign-in to it on its own (`requireLocalEmailVerified`);
  * its owner links them from Account instead.
  *
- * `LOADOUT_MEMBERS` limits accounts to those emails, verified by GitHub or Google; someone removed from it since can't
+ * `EVERYPLACE_MEMBERS` limits accounts to those emails, verified by GitHub or Google; someone removed from it since can't
  * start a new session. The dev server also takes email and password, so QA can sign in without a provider.
  */
 export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
   return {
-    appName: "Loadout",
+    appName: "Everyplace",
     baseURL: requestOrigin,
     database: drizzleAdapter(db, { provider: "sqlite", schema }),
     secret: env.auth.secret.unseal(),
@@ -82,7 +82,7 @@ export default defineAuth(({ env, requestOrigin }) => {
       },
       session: {
         create: {
-          // Someone taken off LOADOUT_MEMBERS since they joined can't sign in again.
+          // Someone taken off EVERYPLACE_MEMBERS since they joined can't sign in again.
           before: async (session) => {
             const [person] = await db
               .select({ email: users.email, emailVerified: users.emailVerified })
@@ -97,7 +97,7 @@ export default defineAuth(({ env, requestOrigin }) => {
     plugins: [
       ...mcpOAuth({ resource: `${requestOrigin}/mcp`, loginPage: "/oauth" }),
       passkey({
-        rpName: "Loadout",
+        rpName: "Everyplace",
         rpID: new URL(requestOrigin).hostname,
         origin: requestOrigin,
         registration: {
@@ -106,7 +106,7 @@ export default defineAuth(({ env, requestOrigin }) => {
           resolveUser: async ({ context }) => {
             if (!providers.passkeySignup)
               throw new APIError("FORBIDDEN", {
-                message: "This Loadout is invite only. Sign in with GitHub or Google first.",
+                message: "Everyplace is invite only. Sign in with GitHub or Google first.",
               })
             const { name, email } = signupFrom(context)
             await assertEmailFree(email)
@@ -120,7 +120,7 @@ export default defineAuth(({ env, requestOrigin }) => {
               { name, email, emailVerified: false },
               { method: "passkey" },
             )
-            if (!created) throw new APIError("FORBIDDEN", { message: "This Loadout is invite only." })
+            if (!created) throw new APIError("FORBIDDEN", { message: "Everyplace is invite only." })
             return { userId: created.id }
           },
         },
