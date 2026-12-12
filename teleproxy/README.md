@@ -6,9 +6,10 @@ This pilot does not replace the Loadout sign-in flow, the OAuth panel or the acc
 
 ## Install ai-protocols locally
 
-ai-protocols has no npm release yet, so the pilot declares it as a peer dependency. Pack it from an ai-protocols checkout (PR #2, `b82aef2` or later) into `vendor/`, then install.
+ai-protocols has no npm release yet, so the pilot declares it as a peer dependency. Pack it from an ai-protocols checkout (PR #2, `b82aef2` or later) into `vendor/`, then install. Create the directory first.
 
 ```sh
+mkdir -p /path/to/loadout/teleproxy/vendor
 cd /path/to/ai-protocols
 pnpm install --frozen-lockfile && pnpm build
 npm pack --ignore-scripts --pack-destination /path/to/loadout/teleproxy/vendor
@@ -46,6 +47,10 @@ Point a client at `http://127.0.0.1:8318` with the client token as its API key. 
 - `GET /v1/models`, forwarding `limit`, `after_id` and `before_id`.
 - `POST /v1/messages`, forwarding `beta`.
 - `POST /v1/responses`.
+- `POST /v1/messages/count_tokens`, forwarding `beta` to an upstream that supports token counting.
+- `POST /v1/chat/completions`, including native SSE and its `[DONE]` marker.
+
+The last two routes always use the native upstream format. Responses over WebSocket requires a separate transport and is unavailable here. Keep clients on their existing provider until they pass a live test.
 
 Any other path returns 404 and never reaches the upstream. Other query parameters are dropped.
 

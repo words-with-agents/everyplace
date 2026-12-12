@@ -11,13 +11,15 @@ import type { Route, TeleproxyConfig } from "./config.ts"
 export { loadConfig } from "./config.ts"
 export type { Route, TeleproxyConfig } from "./config.ts"
 
-type Endpoint = "/v1/models" | "/v1/messages" | "/v1/responses"
+type Endpoint = keyof typeof endpoints
 type Format = "messages" | "responses"
 
-const endpoints: Record<Endpoint, { method: string, query: string[] }> = {
+const endpoints = {
   "/v1/models": { method: "GET", query: ["limit", "after_id", "before_id"] },
   "/v1/messages": { method: "POST", query: ["beta"] },
   "/v1/responses": { method: "POST", query: [] },
+  "/v1/messages/count_tokens": { method: "POST", query: ["beta"] },
+  "/v1/chat/completions": { method: "POST", query: [] },
 }
 const forwardedRequestHeaders = ["accept", "anthropic-version", "anthropic-beta", "content-type"]
 const returnedResponseHeaders = ["content-type", "cache-control", "retry-after", "request-id", "x-request-id"]
@@ -272,7 +274,7 @@ function returned(headers: Headers, names: string[]): Record<string, string> {
 }
 
 function fail(res: ServerResponse, path: Endpoint | "-", error: HttpError, extra: Record<string, string> = {}): void {
-  const body = path === "/v1/messages"
+  const body = path === "/v1/messages" || path === "/v1/messages/count_tokens"
     ? { type: "error", error: { type: error.type, message: error.message } }
     : { error: { type: error.type, message: error.message, code: null } }
   res.setHeader("connection", "close")

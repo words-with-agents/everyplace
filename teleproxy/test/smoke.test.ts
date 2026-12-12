@@ -86,6 +86,12 @@ async function upstream(req: IncomingMessage, res: ServerResponse) {
   if (req.headers.authorization !== `Bearer ${upstreamKey}`) return sendJson(res, 401, { error: { message: "bad upstream key" } })
   if (url.pathname === "/v1/models") return sendJson(res, 200, { data: [{ id: "mock-model", type: "model" }] })
 
+  if (url.pathname === "/v1/messages/count_tokens") return sendJson(res, 200, { input_tokens: 3 })
+  if (url.pathname === "/v1/chat/completions") {
+    if (!body?.stream) return sendJson(res, 200, { choices: [{ message: { content: output } }] })
+    res.writeHead(200, { "content-type": "text/event-stream" })
+    return res.end('data: {"choices":[]}\n\ndata: [DONE]\n\n')
+  }
   const events = url.pathname === "/v1/messages" ? messagesEvents : responsesEvents
   switch (body?.model) {
     case "fail-500": return sendJson(res, 500, { error: { type: "api_error", message: "mock exploded" } })
@@ -207,7 +213,7 @@ describe("teleproxy pilot smoke", () => {
       [401, { body: ask, headers: { authorization: "", "x-api-key": "wrong-token" } }],
       [403, { body: ask, headers: { origin: "https://evil.invalid" } }],
       [421, { body: ask, headers: { host: "evil.invalid" } }],
-      [404, { body: ask, path: "/v1/chat/completions" }],
+      [404, { body: ask, path: "/v1/unknown" }],
       [404, { method: "GET", path: "/v1/../admin" }],
       [405, { method: "GET" }],
       [415, { body: ask, headers: { "content-type": "text/plain" } }],
@@ -256,6 +262,19 @@ describe("teleproxy pilot smoke", () => {
     assert.equal(models.status, 200)
     assert.equal(JSON.parse(models.text).data[0].id, "mock-model")
     assert.equal(lastSeen().search, "?limit=5")
+  })
+
+  test("passes native Chat Completions, its SSE terminator and token counts through", async () => {
+    const chat = { model: ask.model, messages: ask.messages }
+    const reply = await call(native.url, "/v1/chat/completions", { body: chat })
+    assert.equal(reply.status, 200)
+    assert.equal(JSON.parse(reply.text).choices[0].message.content, output)
+    assert.deepEqual(lastSeen().body, chat)
+    const stream = await call(native.url, "/v1/chat/completions", { body: { ...chat, stream: true } })
+    assert.equal(stream.text, 'data: {"choices":[]}\n\ndata: [DONE]\n\n')
+    const count = await call(native.url, "/v1/messages/count_tokens?beta=true&ignored=1", { body: chat })
+    assert.deepEqual(JSON.parse(count.text), { input_tokens: 3 })
+    assert.equal(lastSeen().search, "?beta=true")
   })
 
   test("reports upstream failures without following redirects", async () => {
