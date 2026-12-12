@@ -1,0 +1,123 @@
+import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import http from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Readable } from "node:stream"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+
+function localService(t: TestContext) {
+  const requests: string[] = []
+  const replies: { body?: unknown, version?: string | null, status?: number }[] = []
+  const request = t.mock.method(http, "get", (options: http.RequestOptions, respond: (response: Readable) => void) => {
+    assert.equal(options.hostname, "127.0.0.1")
+    assert.equal(options.port, 8317)
+    assert.equal(options.agent, false)
+    assert.deepEqual(options.headers, { authorization: "Bearer local-secret" })
+    requests.push(options.path!)
+    const reply = replies.shift()
+    assert.ok(reply, "unexpected request")
+    const { body, version = "v8.1.23", status = 200 } = reply
+    const response = Object.assign(Readable.from(body === undefined ? [] : [JSON.stringify(body)]), {
+      statusCode: status,
+      headers: version === null ? {} : { "x-cpa-version": version },
+    })
+    queueMicrotask(() => respond(response))
+    return new EventEmitter()
+  })
+  return { requests, replies, request }
+}
+
+function pool(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "loadout-pool-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const keyFile = join(home, "key")
+  writeFileSync(keyFile, "local-secret\n", { mode: 0o600 })
+  const env = { LOADOUT_HOME: home, LOADOUT_POOL_KEY_FILE: keyFile }
+  const lines: string[] = []
+  const output = { isTTY: true, write: (line: string) => lines.push(line) }
+  const run = (provider: string) => main(["pool", "login", provider], { env, output })
+  return { home, env, run, output, lines }
+}
+
+test("Pool stays hidden by default and only starts sign-in in a terminal", async (t) => {
+  const { run, output, env, lines } = pool(t)
+  const log = (line: string) => lines.push(line)
+  const { request } = localService(t)
+  await main(["--help"], { env: {}, log })
+  assert.equal(await main(["pool", "login", "claude"], { env: {}, log }), 1)
+  assert.doesNotMatch(lines.join(""), /pool/i)
+  await main(["--help"], { env, log })
+  assert.match(lines.join(""), /pool login/)
+  await assert.rejects(run("other"), /claude\|codex/)
+  output.isTTY = false
+  await assert.rejects(run("codex"), /terminal/)
+  assert.equal(request.mock.callCount(), 0)
+})
+
+test("each login uses a fresh browser session and leaves the accounts with the local service", async (t) => {
+  const { run, home, lines } = pool(t)
+  const base = "/v0/management/"
+  const { requests, replies } = localService(t)
+  for (const [index, provider] of ["claude", "codex", "codex"].entries()) {
+    const host = provider === "claude" ? "claude.ai" : "auth.openai.com"
+    const state = "login-" + index
+    const url = `https://${host}/oauth/authorize?state=${state}`
+    replies.push({ body: { state, url } })
+    if (index === 0) replies.push({ body: { status: "wait" } })
+    replies.push({ body: provider === "claude" ? { status: "ok" } : { status: "ok", auth_id: "private-account" } })
+    assert.equal(await run(provider), 0)
+    assert.deepEqual(requests.splice(0), [
+      base + (provider === "claude" ? "anthropic" : "codex") + "-auth-url?is_webui=true",
+      ...Array(index === 0 ? 2 : 1).fill(base + "get-auth-status?state=" + state),
+    ])
+    assert.ok(lines.at(-2)!.includes(url))
+  }
+  assert.doesNotMatch(lines.join(""), /local-secret|private-account/)
+  assert.deepEqual(readdirSync(home), ["key"])
+})
+
+test("rejects a mismatched link and never relays service errors or account data", async (t) => {
+  const { run, lines } = pool(t)
+  const url = "https://claude.ai/oauth/authorize?state=good"
+  const { replies } = localService(t)
+  replies.push(
+    { body: { state: "bad", url } },
+    { body: { state: "good", url: url.replace("claude.ai", "example.org") } },
+    { body: { state: "good", url } },
+    { body: { status: "error", error: "private-account" } },
+  )
+  await assert.rejects(run("claude"), /invalid sign-in link/)
+  await assert.rejects(run("claude"), /invalid sign-in link/)
+  assert.deepEqual(lines, [])
+  await assert.rejects(run("claude"), { message: "Sign-in failed. Start a new Pool login." })
+  assert.doesNotMatch(lines.join(""), /private-account|Signed in/)
+})
+
+test("rejects a service whose status cannot confirm whether the login was saved", async (t) => {
+  const { run, lines } = pool(t)
+  const { replies } = localService(t)
+  const start = { state: "lost", url: "https://claude.ai/oauth/authorize?state=lost" }
+  for (const version of ["v7.0.0", "8.1.22", "8.1.23-rc.1", null]) {
+    replies.push({ body: start, version })
+    await assert.rejects(run("claude"), /requires a stable CLIProxyAPI 8\.x/)
+  }
+  assert.deepEqual(lines, [])
+  replies.push({ body: start }, { body: { status: "ok" }, version: "v7.0.0" })
+  await assert.rejects(run("claude"), /requires a stable CLIProxyAPI 8\.x/)
+  replies.push({ body: start }, { body: { status: "error", error: "unknown state" } })
+  await assert.rejects(run("claude"), /Sign-in failed/)
+  assert.doesNotMatch(lines.join(""), /Signed in/)
+})
+
+test("rejects redirects from the loopback service without another request", async (t) => {
+  const { run, lines } = pool(t)
+  const { replies, requests } = localService(t)
+  replies.push({ status: 302 })
+  await assert.rejects(run("codex"), /HTTP 302/)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(lines, [])
+})

@@ -1,0 +1,64 @@
+import { readFileSync } from "node:fs"
+import http from "node:http"
+import { setTimeout as sleep } from "node:timers/promises"
+
+function supportsPoolStatus(version) {
+  const match = /^v?8\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[\w.-]+)?$/.exec(version ?? "")
+  return match && (Number(match[1]) > 1 || (match[1] === "1" && Number(match[2]) >= 23))
+}
+
+export async function login(provider, keyFile, output) {
+  if (provider !== "claude" && provider !== "codex") throw new Error("Run loadout pool login <claude|codex>.")
+  if (!output.isTTY) throw new Error("Run Pool sign-in in a private terminal on this computer.")
+  const key = readFileSync(keyFile, "utf8").trim()
+  if (!key) throw new Error("The Pool management key file is empty.")
+
+  // The local service handles the callback and owns the account store.
+  async function request(path) {
+    const response = await new Promise((resolve, reject) => {
+      http.get({
+        hostname: "127.0.0.1",
+        port: 8317,
+        path: `/v0/management/${path}`,
+        agent: false,
+        headers: { authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(10_000),
+      }, resolve).once("error", reject)
+    })
+    try {
+      if (response.statusCode < 200 || response.statusCode >= 300)
+        throw new Error(`Pool sign-in failed (HTTP ${response.statusCode}). Check the local service and management key.`)
+      if (!supportsPoolStatus(response.headers["x-cpa-version"]))
+        throw new Error("Pool requires a stable CLIProxyAPI 8.x release (8.1.23 or later).")
+      try {
+        let body = ""
+        for await (const chunk of response.setEncoding("utf8")) body += chunk
+        return JSON.parse(body)
+      } catch {
+        throw new Error("Invalid response from the local Pool service.")
+      }
+    } finally {
+      response.destroy()
+    }
+  }
+
+  const claude = provider === "claude"
+  const { url, state } = await request(`${claude ? "anthropic" : "codex"}-auth-url?is_webui=true`)
+  const origin = claude ? "https://claude.ai" : "https://auth.openai.com"
+  const link = URL.parse(url)
+  if (!state || link?.origin !== origin || link.pathname !== "/oauth/authorize" || link.username || link.password || link.searchParams.get("state") !== state)
+    throw new Error("Pool returned an invalid sign-in link.")
+  output.write(`Open this link on this computer and choose the account to add:\n${link.href}\n`)
+
+  const deadline = Date.now() + 300_000
+  while (Date.now() < deadline) {
+    const result = await request(`get-auth-status?state=${encodeURIComponent(state)}`)
+    if (result.status === "ok" && result.saved !== false && !result.requires_sign_in) {
+      output.write(`Signed in to ${claude ? "Claude Code" : "Codex"}.\n`)
+      return 0
+    }
+    if (result.status !== "wait") throw new Error("Sign-in failed. Start a new Pool login.")
+    await sleep(2000)
+  }
+  throw new Error("Sign-in timed out. Start a new Pool login.")
+}

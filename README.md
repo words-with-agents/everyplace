@@ -58,6 +58,12 @@ Under **Computers**, choose **Make primary** on the computer you use as the refe
 
 In ViteHub CLI or MCP, read `loadout.show` and pass its `primaryMachineId` as `previous` to `loadout.primary`. Use `null` for an empty selection. Pass the new computer ID as `machineId` or `null` to clear it. Use `--input @file.json` in the CLI or confirm with `run_destructive_operation` in MCP. If the selection changed, read it again before confirming.
 
+## Add local pool accounts
+
+Pool sign-in requires a stable CLIProxyAPI 8.x release (8.1.23 or later) running on `127.0.0.1:8317`. Set `LOADOUT_POOL_KEY_FILE` to a private management key file outside the synced library to enable the CLI command.
+
+In a private terminal, run `loadout pool login claude` or `loadout pool login codex` and open the printed link on the same computer. Run the command again for each account you want to add. CLIProxyAPI handles the OAuth callback and stores the accounts locally.
+
 ## See activity
 
 In Cloudflare Workers Logs for `wwa-loadout`, filter for `loadout` (server requests) or `loadout-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
