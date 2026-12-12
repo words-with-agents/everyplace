@@ -13,9 +13,9 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
   loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  loadout github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
-  loadout github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
 
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --jobs to share running fleetjobs project names with your workspace.
