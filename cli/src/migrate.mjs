@@ -1,0 +1,217 @@
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, join, relative, sep } from "node:path"
+import { parseMcpFile } from "skillrc/definitions"
+import { readConfigFile, readTargetManifest, readText, readTomlTable } from "skillrc/io"
+import { parseDocument } from "yaml"
+import { loadState } from "skillrc/sync"
+import { agentSkillDirs, hash, SKILL_NAME } from "./files.mjs"
+
+const MAX_BODY = 256 * 1024
+const MAX_ENTRIES = 200
+const MANIFEST = /^\.(.+)-manifest\.json$/
+const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|AUTH/i
+const SENSITIVE_FILE = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.+\.(pem|key|p12|pfx|jks|keystore|kdbx))$|secret|token|password/i
+// Patterns for values a SKILL.md must not carry into a shared library. A match blocks the skill; it is never printed.
+const SECRET_TEXT = [
+  /\bacc_[a-z0-9_-]{8,}/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\b(sk|rk|pk)-[A-Za-z0-9_-]{20,}/,
+  /\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{35}\b/,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+  /\bbearer\s+[A-Za-z0-9._~+/-]{20,}/i,
+  /\b(api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["']?[^\s"'$<{]{8,}/i,
+  /[?&](token|key|secret|access_token|api_key|connection)=[^&\s"'${]{6,}/i,
+  /\baccount[_-]?id\b["']?\s*[:=]\s*["']?[\w-]{6,}/i,
+]
+
+
+/** Reads the skills in the agents' user folders and the MCP servers in Claude Code's and Codex's user config. Writes nothing. */
+export function inventory({ home, store, env = {}, withSidecars = false }) {
+  const show = (path) => (path === home || path.startsWith(home + sep) ? join("~", relative(home, path)) : path)
+  const stateHome = env.XDG_STATE_HOME?.startsWith("/") ? env.XDG_STATE_HOME : join(home, ".local", "state")
+  const configHome = env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : join(home, ".config")
+  const places = (program) => Object.freeze({ program, state: join(stateHome, program), config: join(configHome, program) })
+  const problems = []
+
+  const loadoutLinks = JSON.parse(readText(join(store, ".loadout-manifest.json")) ?? '{"links":{}}').links
+  const states = new Map()
+  const found = new Map()
+  for (const dir of [...agentSkillDirs(home), join(home, ".codex", "skills")]) {
+    if (!existsSync(dir)) continue
+    const entries = readdirSync(dir, { withFileTypes: true })
+    const managers = entries.flatMap((entry) => {
+      const program = MANIFEST.exec(entry.name)?.[1]
+      if (!program) return []
+      const warnings = []
+      const { links } = readTargetManifest(places(program), dir, warnings)
+      if (!states.has(program)) states.set(program, loadState(places(program), { warnings }))
+      problems.push(...warnings.map(() => `${show(join(dir, entry.name))} could not be read`))
+      return [{ program, links }]
+    })
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || !(entry.isDirectory() || entry.isSymbolicLink())) continue
+      const path = join(dir, entry.name)
+      const at = { path: show(path), problems: [], sidecars: [], sensitive: [], manager: null }
+      if (loadoutLinks[path]) at.manager = { program: "loadout" }
+      for (const { program, links } of managers) if (links[entry.name]) at.manager = { program, source: links[entry.name].source }
+      readSkill(path, entry.name, at, states.get(at.manager?.program))
+      found.set(entry.name, [...(found.get(entry.name) ?? []), at])
+    }
+  }
+
+  const skills = [...found].map(([name, locations]) => {
+    const skill = { name, locations: locations.map((at) => at.path), manager: locations.find((at) => at.manager)?.manager ?? null }
+    const problems = new Set(locations.flatMap((at) => at.problems))
+    if (new Set(locations.map((at) => at.hash)).size > 1) problems.add(`SKILL.md differs between ${skill.locations.join(" and ")}`)
+    skill.sidecars = [...new Set(locations.flatMap((at) => at.sidecars))]
+    skill.sensitive = [...new Set(locations.flatMap((at) => at.sensitive))]
+    if (skill.sidecars.length && !withSidecars) problems.add("has sidecar files; see docs/skill-sidecars.md before importing")
+    skill.problems = [...problems]
+    // The body never reaches the report, only a bundle the user asked for.
+    Object.defineProperty(skill, "body", { value: locations[0].body, enumerable: false })
+    return skill
+  }).sort((a, b) => a.name.localeCompare(b.name))
+
+  const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems)]
+  return { skills, mcp, problems }
+}
+
+function readSkill(path, name, at, state) {
+  let dir
+  try {
+    dir = realpathSync(path)
+  } catch {
+    at.problems.push("is a broken link")
+    return
+  }
+  if (at.manager?.program === "loadout") at.problems.push("already synced by Loadout")
+  if (state?.conflicts?.[name]) at.problems.push(`has a merge conflict in ${at.manager.program}`)
+  const file = join(dir, "SKILL.md")
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.size > MAX_BODY) {
+    at.problems.push(stat?.isFile() ? "SKILL.md is over 256 KiB" : "needs a regular SKILL.md file")
+    return
+  }
+  const body = readText(file)
+  at.body = body
+  at.hash = hash(body)
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory()) continue
+    const file = relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/")
+    if (file === "SKILL.md") continue
+    if (SENSITIVE_FILE.test(entry.name)) at.sensitive.push(file)
+    else at.sidecars.push(file)
+  }
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body)?.[1]
+  const doc = parseDocument(front ?? "")
+  const description = doc.get("description")
+  if (doc.errors.length || typeof description !== "string" || !description.trim()) at.problems.push("needs frontmatter with a name and description")
+  else if (doc.get("name") !== name || name.length > 64 || !SKILL_NAME.test(name)) at.problems.push("its frontmatter name must match a lowercase folder name")
+  if (/<!--\s*private\b/i.test(body)) at.problems.push("SKILL.md is marked private")
+  if (/^<{7}( |$)/m.test(body)) at.problems.push("has conflict markers")
+  if (SECRET_TEXT.some((pattern) => pattern.test(body))) at.problems.push("SKILL.md may hold a secret or account id")
+  if (at.sensitive.length) at.problems.push("has a file that may hold a secret")
+}
+
+/** User and per-project servers from `~/.claude.json`. */
+function claudeServers(home, show, problems) {
+  const file = join(home, ".claude.json")
+  const { root, error } = readConfigFile(file, "json")
+  if (error) problems.push(`${show(file)} could not be read`)
+  if (!root) return []
+  const scopes = [["user", root.mcpServers]]
+  for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
+  return scopes.flatMap(([scope, servers]) =>
+    Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server)),
+  )
+}
+
+/** Servers from `~/.codex/config.toml`, turned into the definition shape skillrc reads. */
+function codexServers(home, problems) {
+  const file = join(home, ".codex", "config.toml")
+  const text = readText(file)
+  if (text === undefined) return []
+  const names = new Set()
+  for (const [, raw] of text.matchAll(/^\s*\[\s*mcp_servers\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)/gm))
+    names.add(raw.startsWith('"') ? JSON.parse(raw) : raw.replace(/^'|'$/g, ""))
+  try {
+    return [...names].map((name) => {
+      const table = readTomlTable(text, "mcp_servers", name)
+      if (table.command !== undefined) return describeServer("codex", "user", name, { command: table.command, args: table.args, env: table.env, cwd: table.cwd })
+      const headers = { ...table.http_headers }
+      for (const [key, variable] of Object.entries(table.env_http_headers ?? {})) headers[key] = `\${${variable}}`
+      if (table.bearer_token_env_var) headers.Authorization = `Bearer \${${table.bearer_token_env_var}}`
+      return describeServer("codex", "user", name, { type: "http", url: table.url, headers, headersHelper: table.http_headers_helper })
+    })
+  } catch {
+    problems.push("~/.codex/config.toml could not be read")
+    return []
+  }
+}
+
+/** What a server needs to sign in, by kind and variable name. Never a value, a path or a full URL. */
+function describeServer(agent, scope, name, server) {
+  const auth = []
+  const reference = (value) => /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(String(value))?.[1]
+  const out = { agent, scope, name, transport: server.command !== undefined ? "stdio" : server.type ?? "http", auth }
+  if (server.url !== undefined) {
+    try {
+      const url = new URL(server.url)
+      out.host = url.host
+      if (url.search) auth.push("URL query")
+      if (url.host === "mcp.executor.sh") auth.push("Executor connection")
+    } catch {
+      out.host = null
+    }
+  }
+  for (const [key, value] of Object.entries(server.headers ?? {}))
+    auth.push(reference(value) ? `header ${key} from ${reference(value)}` : `literal header ${key}`)
+  for (const [key, value] of Object.entries(server.env ?? {}))
+    if (reference(value)) auth.push(`env ${key} from ${reference(value)}`)
+    else if (SECRET_NAME.test(key)) auth.push(`literal env ${key}`)
+  if (server.headersHelper !== undefined) auth.push("header helper")
+  if (server.oauth !== undefined) auth.push("OAuth client settings")
+  const { servers } = parseMcpFile({ program: "loadout" }, JSON.stringify({ mcpServers: { [name]: server } }))
+  out.portable = name in servers
+  return out
+}
+
+/** The import file for Loadout's Import dialog: the selected skills' SKILL.md text, nothing else. */
+export function writeBundle(report, selected, out) {
+  const rows = [...new Set(selected)].map((name) => {
+    const skill = report.skills.find((skill) => skill.name === name)
+    if (!skill) throw new Error(`No skill named ${name} in ~/.claude/skills, ~/.agents/skills or ~/.codex/skills.`)
+    if (skill.problems.length) throw new Error(`${name} can't be bundled: ${skill.problems.join("; ")}.`)
+    return { kind: "skill", name, body: skill.body, ...(skill.sidecars.length && { localFiles: true }) }
+  })
+  if (rows.length === 0) throw new Error("No skill is ready to bundle.")
+  if (rows.length > MAX_ENTRIES) throw new Error(`Loadout imports up to ${MAX_ENTRIES} entries per file. Choose fewer skills.`)
+  const json = JSON.stringify(rows, null, 2) + "\n"
+  if (Buffer.byteLength(json) > 1024 ** 2) throw new Error("Loadout imports up to 1 MiB per file. Choose fewer skills.")
+  if (existsSync(out)) throw new Error(`${out} exists. Choose a new file.`)
+  mkdirSync(dirname(out), { recursive: true })
+  writeFileSync(out, json, { flag: "wx", mode: 0o600 })
+  return rows.length
+}
+
+export function describeInventory(report) {
+  const lines = [`Skills (${report.skills.length})`]
+  for (const skill of report.skills) {
+    const from = skill.manager?.source ? ` from ${skill.manager.program} source ${skill.manager.source}` : skill.manager ? ` from ${skill.manager.program}` : ""
+    lines.push(skill.problems.length
+      ? `  blocked  ${skill.name}${from}: ${skill.problems.join("; ")}`
+      : `  ready    ${skill.name}${from} (${skill.locations.join(", ")})`)
+  }
+  lines.push(`MCP servers (${report.mcp.length}). Loadout saves only an HTTPS address; sign in again in each agent.`)
+  for (const server of report.mcp) {
+    const where = server.host ? ` ${server.host}` : ""
+    const auth = server.auth.length ? `: ${server.auth.join(", ")}` : ""
+    lines.push(`  ${server.agent} ${server.scope} ${server.name} (${server.transport}${where})${auth}`)
+  }
+  for (const problem of report.problems) lines.push(problem)
+  lines.push("Nothing was changed. Bundle ready skills with: loadout migrate --skill <name> --out <file>")
+  return lines
+}

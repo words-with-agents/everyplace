@@ -6,6 +6,7 @@ import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { apply, checkInstallation, describe, detach } from "./apply.mjs"
+import { describeImport, importSidecars } from "./sidecars.mjs"
 
 const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
 const HELP = `loadout: your Loadout skills, scripts, instructions and connections on this computer
@@ -15,16 +16,19 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
+  loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
 
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
+Add --sidecars-from <trusted directory> to sync once to keep the full skill folders there on this computer,
+beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
   const home = env.LOADOUT_TEST_HOME || homedir()
   const data = env.LOADOUT_HOME || join(env.XDG_DATA_HOME || join(home, ".local", "share"), "loadout")
-  return { home, data, config: join(data, "config.json"), store: join(data, "workspace") }
+  return { home, data, config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
@@ -95,9 +99,9 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (!res.items && !res.doctorId) return res.revision
   let conflict
   if (res.items) {
-    const report = apply({ items: res.items, store, home, project: where.project })
+    const report = apply({ items: res.items, store, home, project: where.project, sidecars: where.sidecars })
     for (const line of describe(report, store, home)) log(line)
-    conflict = report.kept.length > 0 || report.skipped.length > 0
+    conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
@@ -119,6 +123,13 @@ export async function main(argv, { env = process.env, log = console.log, input =
       jobs: { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
+      skill: { type: "string", multiple: true },
+      all: { type: "boolean" },
+      out: { type: "string" },
+      json: { type: "boolean" },
+      "with-sidecars": { type: "boolean" },
+      "refresh-sidecars": { type: "boolean" },
+      "sidecars-from": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   })
@@ -192,6 +203,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
       renameSync(where.store, backup)
       log(`Files kept in ${backup}`)
     }
+    if (existsSync(where.sidecars)) {
+      const backup = join(where.data, "backup-sidecars-" + crypto.randomUUID())
+      renameSync(where.sidecars, backup)
+      log(`Local skill files kept in ${backup}`)
+    }
     unlinkSync(where.config)
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
@@ -208,6 +224,23 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
+  if (command === "migrate") {
+    if (values["with-sidecars"] && !values.skill) throw new Error("Name each skill with --skill when including local files.")
+    if (values.all && values.skill) throw new Error("Choose either --all or --skill.")
+    const { describeInventory, inventory, writeBundle } = await import("./migrate.mjs")
+    const report = inventory({ home: where.home, store: where.store, env, withSidecars: values["with-sidecars"] })
+    const selected = values.all ? report.skills.filter((skill) => !skill.problems.length).map((skill) => skill.name) : values.skill ?? []
+    if (values.out && !values.skill && !values.all) throw new Error("Choose skills with --skill <name> or --all.")
+    if (selected.length && !values.out) throw new Error("Choose where to write the bundle with --out <file>.")
+    if (values.out) {
+      const out = resolve(values.out)
+      log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. Open it in Loadout → Import from Executor in Personal or Work.`)
+      return 0
+    }
+    for (const line of values.json ? [JSON.stringify(report, null, 2)] : describeInventory(report)) log(line)
+    return 0
+  }
+
   if (command === "sync") {
     const config = readConfig(where.config)
     if (!config) {
@@ -215,6 +248,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
       return 1
     }
     if (values.project) where.project = resolve(values.project)
+    if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
+    if (values["sidecars-from"]) {
+      const report = importSidecars({ from: resolve(values["sidecars-from"]), dir: where.sidecars, home: where.home, store: where.store, refresh: values["refresh-sidecars"] })
+      for (const line of describeImport(report, where.sidecars)) log(line)
+    }
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     let since = -1

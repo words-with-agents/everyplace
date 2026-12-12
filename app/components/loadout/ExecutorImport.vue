@@ -57,11 +57,12 @@ onChange(async files => {
 async function save() {
   busy.value = true
   failure.value = ""
-  for (const { kind, name, body, index } of batch.value) {
+  for (const row of batch.value) {
+    const { kind, name, body, index } = row
     try {
       const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
         method: "POST",
-        body: { kind, name, body, source },
+        body: { kind, name, body, source: "localFiles" in row && row.localFiles ? "file:skillrc-local" : source },
       })
       added.value.push(item)
       selected.value[index] = false

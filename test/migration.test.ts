@@ -1,0 +1,261 @@
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { executorImport } from "../app/utils/executor-import.ts"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+
+const SECRETS = [
+  "sk-live-0123456789abcdefghijklmn", "sk-SECRETVALUE0123456789", "acct-7f3a9c", "tok-SECRET-123456",
+  "LITERALSECRET123", "codexsecret999", "ACCOUNT-UUID-1", "me@example.com", "get-token-helper", "ENV-FILE-SECRET",
+]
+const skill = (name: string, text = "Do the task.") => `---\nname: ${name}\ndescription: ${name} for tests\n---\n${text}\n`
+
+function write(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+/** A home directory with hand-made, fleetrc-managed and Loadout-managed skills and authenticated MCP config. */
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "loadout-migrate-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const claude = join(home, ".claude", "skills")
+  const agents = join(home, ".agents", "skills")
+  write(join(claude, "plain-notes", "SKILL.md"), skill("plain-notes"))
+  write(join(agents, "plain-notes", "SKILL.md"), skill("plain-notes"))
+  write(join(claude, "with-script", "SKILL.md"), skill("with-script", "Run scripts/run.sh."))
+  write(join(claude, "with-script", "scripts", "run.sh"), "echo hi\n")
+  write(join(claude, "leaky", "SKILL.md"), skill("leaky", `Use api_key = ${SECRETS[0]} when calling.`))
+  write(join(claude, "envy", "SKILL.md"), skill("envy"))
+  write(join(claude, "envy", ".env"), `TOKEN=${SECRETS[9]}\n`)
+  write(join(claude, "split", "SKILL.md"), skill("split", "Claude copy."))
+  write(join(agents, "split", "SKILL.md"), skill("split", "Agents copy."))
+  write(join(claude, "untitled", "SKILL.md"), "Just text, no frontmatter.\n")
+  write(join(home, "elsewhere", "linked-out", "SKILL.md"), skill("linked-out"))
+  symlinkSync(join(home, "elsewhere", "linked-out"), join(claude, "linked-out"))
+
+  // fleetrc keeps its store and state under XDG state and records its links beside them.
+  const state = join(home, ".local", "state", "fleetrc")
+  const teamReview = join(state, "store", "team", "skills", "team-review")
+  const merged = join(state, "store", "team", "skills", "merged-one")
+  write(join(teamReview, "SKILL.md"), skill("team-review"))
+  write(join(merged, "SKILL.md"), skill("merged-one", "<<<<<<< local\nmine\n=======\ntheirs\n>>>>>>> upstream"))
+  symlinkSync(teamReview, join(claude, "team-review"))
+  symlinkSync(merged, join(claude, "merged-one"))
+  write(join(claude, ".fleetrc-manifest.json"), JSON.stringify({
+    version: 1,
+    links: { "team-review": { target: teamReview, kind: "symlink", source: "team" }, "merged-one": { target: merged, kind: "symlink", source: "team" } },
+  }))
+  const now = "2026-12-01T00:00:00.000Z"
+  write(join(state, "state.json"), JSON.stringify({
+    version: 1,
+    sources: { team: { kind: "git", skills: {}, pending: {} } },
+    skills: {
+      "team-review": { source: "team", dir: teamReview, addedAt: now, changedAt: now },
+      "merged-one": { source: "team", dir: merged, addedAt: now, changedAt: now },
+    },
+    conflicts: { "merged-one": { dir: merged, files: ["SKILL.md"] } },
+  }))
+
+  // Loadout's own sync.
+  const store = join(home, ".local", "share", "loadout", "workspace")
+  write(join(store, "skills", "synced", "SKILL.md"), skill("synced"))
+  symlinkSync(join(store, "skills", "synced"), join(claude, "synced"))
+  write(join(store, ".loadout-manifest.json"), JSON.stringify({ files: {}, links: { [join(claude, "synced")]: join(store, "skills", "synced") } }))
+
+  write(join(home, ".claude.json"), JSON.stringify({
+    oauthAccount: { accountUuid: SECRETS[6], emailAddress: SECRETS[7] },
+    mcpServers: {
+      linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+      executor: { type: "http", url: `https://mcp.executor.sh/mcp?connection=${SECRETS[2]}`, headers: { Authorization: `Bearer ${SECRETS[1]}` } },
+      helper: { type: "http", url: "https://api.example.com/mcp", headersHelper: `/opt/bin/${SECRETS[8]}` },
+      local: { command: "npx", args: ["-y", "some-server"], env: { API_TOKEN: SECRETS[3] } },
+    },
+    projects: {
+      [join(home, "repo")]: { mcpServers: { github: { type: "http", url: "https://api.githubcopilot.com/mcp/", headers: { Authorization: "Bearer ${GITHUB_TOKEN}" } } } },
+    },
+  }, null, 2))
+  write(join(home, ".codex", "config.toml"), [
+    'model = "gpt-5"',
+    "",
+    "[mcp_servers.linear]",
+    'url = "https://mcp.linear.app/mcp"',
+    "",
+    "[mcp_servers.stripe]",
+    'url = "https://mcp.stripe.com"',
+    'bearer_token_env_var = "STRIPE_KEY"',
+    "",
+    '[mcp_servers."raw-headers"]',
+    'url = "https://x.example/mcp"',
+    `http_headers = { "X-Api-Key" = "${SECRETS[4]}" }`,
+    "",
+    'http_headers_helper = "/bin/get-token-helper"',
+    "[mcp_servers.tool]",
+    'command = "node"',
+    'args = ["server.js"]',
+    "",
+    "[mcp_servers.tool.env]",
+    `SECRET_TOKEN = "${SECRETS[5]}"`,
+    "",
+  ].join("\n"))
+  return { home, env: { LOADOUT_TEST_HOME: home, PATH: "" } }
+}
+
+/** Every file's hash and every link's target under `dir`, to prove a run changed nothing. */
+function snapshot(dir: string, into: Record<string, string> = {}) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    if (entry.isSymbolicLink()) into[path] = "-> " + readlinkSync(path)
+    else if (entry.isDirectory()) snapshot(path, into)
+    else into[path] = createHash("sha256").update(readFileSync(path)).digest("hex") + " " + (statSync(path).mode & 0o777)
+  }
+  return into
+}
+
+async function run(env: Record<string, string>, ...args: string[]) {
+  const lines: string[] = []
+  const code = await main(args, { env, log: (line: string) => lines.push(line) })
+  return { code, text: lines.join("\n") }
+}
+
+const leaks = (text: string) => SECRETS.filter(secret => text.includes(secret))
+
+test("migrate inventories skills, sidecars, conflicts and MCP auth without changing or leaking anything", async (t) => {
+  const { home, env } = fixture(t)
+  const before = snapshot(home)
+  const { code, text } = await run(env, "migrate", "--json")
+  assert.equal(code, 0)
+  assert.deepEqual(leaks(text), [])
+  const report = JSON.parse(text)
+  const skills = Object.fromEntries(report.skills.map((s: any) => [s.name, s]))
+
+  assert.deepEqual(skills["plain-notes"].problems, [])
+  assert.equal(skills["plain-notes"].locations.length, 2)
+  assert.deepEqual(skills["linked-out"].problems, [])
+  assert.deepEqual(skills["team-review"].problems, [])
+  assert.deepEqual(skills["team-review"].manager, { program: "fleetrc", source: "team" })
+  assert.equal(skills.synced.manager.program, "loadout")
+  assert.match(skills.synced.problems.join(), /already synced by Loadout/)
+  assert.deepEqual(skills["with-script"].sidecars, ["scripts/run.sh"])
+  assert.match(skills["with-script"].problems.join(), /sidecar/)
+  assert.deepEqual(skills.envy.sensitive, [".env"])
+  assert.match(skills.leaky.problems.join(), /secret/)
+  assert.match(skills.split.problems.join(), /differs/)
+  assert.match(skills["merged-one"].problems.join(), /conflict/)
+  assert.match(skills.untitled.problems.join(), /frontmatter/)
+
+  const servers = Object.fromEntries(report.mcp.map((s: any) => [`${s.agent}:${s.name}`, s]))
+  assert.equal(Object.keys(servers).length, 9)
+  assert.deepEqual(servers["claude-code:linear"].auth, [])
+  assert.equal(servers["claude-code:linear"].host, "mcp.linear.app")
+  assert.ok(servers["claude-code:executor"].auth.includes("literal header Authorization"))
+  assert.ok(servers["claude-code:executor"].auth.includes("URL query"))
+  assert.ok(servers["claude-code:executor"].auth.includes("Executor connection"))
+  assert.ok(servers["claude-code:helper"].auth.includes("header helper"))
+  assert.equal(servers["claude-code:helper"].portable, false)
+  assert.ok(servers["claude-code:local"].auth.includes("literal env API_TOKEN"))
+  assert.equal(servers["claude-code:github"].scope, "~/repo")
+  assert.deepEqual(servers["claude-code:github"].auth, ["header Authorization from GITHUB_TOKEN"])
+  assert.equal(servers["claude-code:github"].portable, true)
+  assert.deepEqual(servers["codex:stripe"].auth, ["header Authorization from STRIPE_KEY"])
+  assert.equal(servers["codex:stripe"].portable, true)
+  assert.ok(servers["codex:raw-headers"].auth.includes("literal header X-Api-Key"))
+  assert.ok(servers["codex:raw-headers"].auth.includes("header helper"))
+  assert.ok(servers["codex:tool"].auth.includes("literal env SECRET_TOKEN"))
+
+  const human = await run(env, "migrate")
+  assert.equal(human.code, 0)
+  assert.deepEqual(leaks(human.text), [])
+  assert.match(human.text, /plain-notes/)
+  assert.deepEqual(snapshot(home), before)
+})
+
+test("migrate writes an import-compatible bundle of only the selected plain skills", async (t) => {
+  const { home, env } = fixture(t)
+  const out = join(home, "out", "skills.json")
+  const before = snapshot(home)
+  const { code, text } = await run(env, "migrate", "--skill", "plain-notes", "--skill", "team-review", "--skill", "linked-out", "--out", out)
+  assert.equal(code, 0, text)
+  const bundle = readFileSync(out, "utf8")
+  assert.deepEqual(leaks(bundle), [])
+  assert.equal(statSync(out).mode & 0o777, 0o600)
+  const rows = executorImport(JSON.parse(bundle))
+  assert.deepEqual(rows.map(row => [row.kind, row.name]), [["skill", "plain-notes"], ["skill", "team-review"], ["skill", "linked-out"]])
+  assert.equal(rows[0]!.body, skill("plain-notes"))
+  const after = snapshot(home)
+  delete after[out]
+  assert.deepEqual(after, before)
+  assert.ok(lstatSync(join(home, ".claude", "skills", "team-review")).isSymbolicLink())
+
+  // Never overwrites a file.
+  await assert.rejects(run(env, "migrate", "--skill", "plain-notes", "--out", out), /exists/)
+})
+
+test("migrate refuses skills with secrets, sidecars or conflicts and writes nothing", async (t) => {
+  const { home, env } = fixture(t)
+  for (const name of ["leaky", "envy", "with-script", "split", "merged-one", "synced", "missing"]) {
+    const out = join(home, `${name}.json`)
+    await assert.rejects(run(env, "migrate", "--skill", name, "--out", out), new RegExp(name))
+    assert.ok(!existsSync(out))
+  }
+  await assert.rejects(run(env, "migrate", "--skill", "plain-notes"), /--out/)
+})
+
+test("migrate refuses ambiguous selections, private skills, linked files and oversized import files", async (t) => {
+  const { home, env } = fixture(t)
+  const out = join(home, "skills.json")
+  const dir = join(home, ".agents", "skills")
+  write(join(dir, "private-notes", "SKILL.md"), skill("private-notes", "<!-- private -->"))
+  write(join(dir, "account", "SKILL.md"), skill("account", "acc_12345678-abcd-1234-efab-123456789012"))
+  mkdirSync(join(dir, "linked-file"))
+  write(join(home, "outside"), skill("linked-file"))
+  symlinkSync(join(home, "outside"), join(dir, "linked-file", "SKILL.md"))
+  for (const name of ["private-notes", "account", "linked-file"]) {
+    await assert.rejects(run(env, "migrate", "--skill", name, "--out", out), new RegExp(name))
+  }
+  await assert.rejects(run(env, "migrate", "--all", "--skill", "plain-notes", "--out", out), /--all/)
+  const args = []
+  for (let i = 0; i < 5; i++) {
+    const name = "large-" + i
+    write(join(dir, name, "SKILL.md"), skill(name, "ñ".repeat(110000)))
+    args.push("--skill", name)
+  }
+  await assert.rejects(run(env, "migrate", ...args, "--out", out), /1 MiB/)
+  assert.equal(existsSync(out), false)
+})
+
+test("one malformed skill leaves nested metadata, quotes and multiline descriptions intact", async (t) => {
+  const { home, env } = fixture(t)
+  const dir = join(home, ".agents", "skills")
+  const body = `---
+name: notes
+description: >
+  Review a teammate's "draft".
+metadata:
+  category: review
+---
+Read the draft.
+`
+  write(join(dir, "notes", "SKILL.md"), body)
+  write(join(dir, "broken", "SKILL.md"), "---\nname: broken\ndescription: [unfinished\n---\n")
+  const out = join(home, "skills.json")
+  await run(env, "migrate", "--skill", "notes", "--out", out)
+  assert.equal(JSON.parse(readFileSync(out, "utf8"))[0].body, body)
+  await assert.rejects(run(env, "migrate", "--skill", "broken", "--out", out), /frontmatter/)
+})
+
+test("a named skill can mark its local files as required without exporting any of them", async t => {
+  const { home, env } = fixture(t)
+  const out = join(home, "skills.json")
+  await run(env, "migrate", "--skill", "with-script", "--with-sidecars", "--out", out)
+  const json = readFileSync(out, "utf8")
+  const [row] = executorImport(JSON.parse(json))
+  assert.ok(row && "localFiles" in row && row.localFiles)
+  assert.doesNotMatch(json, /echo hi/)
+  await assert.rejects(run(env, "migrate", "--all", "--with-sidecars", "--out", out), /--skill/)
+  await assert.rejects(run(env, "migrate", "--skill", "envy", "--with-sidecars", "--out", out), /secret/)
+})
