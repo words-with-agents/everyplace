@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 import { parseMcpFile } from "skillrc/definitions"
-import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable } from "skillrc/io"
+import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, SKILL_NAME } from "./files.mjs"
@@ -29,10 +29,18 @@ const SECRET_TEXT = [
 ]
 
 function readProfiles(file, profile) {
+  const text = withoutBom(readText(file) ?? "")
+  const invalid = "Expected a JSON object with unique profile names in --profiles."
+  let root
+  try {
+    root = JSON.parse(text)
+  } catch {
+    throw new Error(invalid)
+  }
   // Reject duplicate profile keys instead of letting the last assignment win.
-  const doc = parseDocument(readText(file) ?? "", { schema: "json", logLevel: "silent" })
-  const root = doc.errors.length ? undefined : doc.toJS()
-  if (!isRecord(root)) throw new Error("Expected a JSON object with unique profile names in --profiles.")
+  if (!isRecord(root) || parseDocument(text.replace(/\r\n?/g, "\n"), { schema: "json", logLevel: "silent" }).errors.length) {
+    throw new Error(invalid)
+  }
   const owners = new Map()
   for (const [owner, names] of Object.entries(root)) {
     if (!owner.trim() || owner.trim() !== owner || owner.length > 60 || !isStringList(names) || names.some(name => name.length > 64 || !SKILL_NAME.test(name))) {

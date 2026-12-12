@@ -247,7 +247,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (selected.length && !values.out) throw new Error("Choose where to write the bundle with --out <file>.")
     if (values.out) {
       const out = resolve(values.out)
-      log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. Open it in Loadout → Import from Executor in ${report.profile ?? "Personal or Work"}.`)
+      const next = report.profile
+        ? "Choose the destination workspace in Loadout, then open the file in Import from Executor."
+        : "Open it in Loadout → Import from Executor in Personal or Work."
+      log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. ${next}`)
       return 0
     }
     for (const line of values.json ? [JSON.stringify(report, null, 2)] : describeInventory(report)) log(line)
