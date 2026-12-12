@@ -126,3 +126,37 @@ Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the r
 ## Deploy
 
 Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+
+## Self-host
+
+Run one Loadout per company. Each person still signs in to their own account and workspaces. Team members have separate libraries. The image is the one ViteHub writes to `.output/Dockerfile`, with SQLite in a Docker volume. You need Docker Compose, `zip`, Node.js 24.15 and pnpm on the machine that builds, and a domain with HTTPS.
+
+```sh
+git clone https://github.com/words-with-agents/loadout && cd loadout
+cp .env.example .env
+${EDITOR:-nano} .env
+pnpm install --frozen-lockfile
+pnpm build
+docker compose up -d --build
+curl -s localhost:3000/_vitehub/health
+```
+
+In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://loadout.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Set GitHub or Google client credentials with callbacks on that origin, or rely on passkeys. Put the company's emails in `LOADOUT_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. PostHog and Teleproxy stay off until their variables are set.
+
+Compose builds `.output` into `loadout:local`, binds port 3000 to localhost (`LOADOUT_PORT` changes it) and keeps the database in the `loadout-data` volume at `/app/.data`. Put a reverse proxy in front that terminates HTTPS and forwards `Host` and `X-Forwarded-Proto`, for example with Caddy.
+
+```caddy
+loadout.example.com {
+  reverse_proxy 127.0.0.1:3000
+}
+```
+
+`GET /_vitehub/health` answers `{ ok, checks }` without a sign-in and checks the database. The container's health check uses it. Run one instance because SQLite has one writer and rate limits count in memory.
+
+To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Loadout copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
+
+Computers pair with the command that Computers shows, which names your server. The Tailscale pairing shortcut works only with the hosted app.
+
+## License
+
+Loadout is under the [Business Source License 1.1](LICENSE). Up to two people may use it in production across all installations combined. Each version becomes Apache 2.0 four years after it is published. For more people or other terms, write to hello@onmax.me.
