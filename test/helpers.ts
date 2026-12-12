@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { DatabaseSync } from "node:sqlite"
+import { eq } from "drizzle-orm"
+import { loadoutMachines } from "../server/databases/default/loadout.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { claimPairing, deviceSync, machineFromToken, type Db } from "../server/utils/loadout.ts"
 
@@ -16,13 +18,19 @@ export function testDb(): Db {
   return drizzle({ client: sqlite })
 }
 
-/** Serves the two device routes over HTTP, so the CLI talks to the real logic. */
+/** Serves the device routes over HTTP, so the CLI talks to the real logic. */
 export async function deviceServer(db: Db) {
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk
     try {
       const input = JSON.parse(body)
+      if (req.url === "/api/device/unpair") {
+        const machine = await machineFromToken(db, req.headers.authorization)
+        await db.delete(loadoutMachines).where(eq(loadoutMachines.id, machine.id))
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }))
+        return
+      }
       const result =
         req.url === "/api/device/pair"
           ? await claimPairing(db, input.code, input.name)

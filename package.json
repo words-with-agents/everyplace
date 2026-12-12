@@ -61,11 +61,13 @@
     "nanotar": "^0.3.0",
     "nuxt": "npm:nuxt-nightly@5.0.0-2611241632-f471666",
     "reka-ui": "2.11.0",
+    "skillrc": "0.2.0",
     "tailwindcss": "4.3.5",
     "valibot": "^1.5.0",
     "vite-hub": "https://pkg.pr.new/vite-hub/vitehub/vite-hub@aa2b620c0e7b3bc038b1b639be46bf4441936865",
     "vue": "3.5.46",
-    "vue-router": "5.5.1"
+    "vue-router": "5.5.1",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.10",
