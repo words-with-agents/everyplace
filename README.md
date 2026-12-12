@@ -16,7 +16,9 @@ Review a skill before publishing it. The editor offers visual and Markdown views
 
 Choose **Import from Executor** during setup or in **Connections**. Copy the prompt into an agent that already has Executor access. The [migration skill](skills/migrate-from-executor/SKILL.md) asks before checking the last 30 days of activity or reviewing skills and instructions. It writes a local `loadout-executor.json` file.
 
-Open that file in the import dialog. Check the permissions and text for each item before you select it. Loadout builds the addresses from its direct server list and hosted Executor connection IDs. You can keep a shared scope intact. Add self-hosted servers manually. The browser sends only selected items to the workspace. Reopen the file to pick up where you left off. Existing items stay untouched.
+Open that file in the import dialog. Check the permissions and text for each item before you select it. Loadout builds the addresses from its direct server list and Executor connection IDs. For scopes marked `"selfHosted": true`, enter the installation’s HTTPS origin in the dialog. Use a separate file for each installation. If you use Executor’s default Docker address (`http://localhost:4400`), configure a reachable HTTPS origin for Executor and regenerate the import file. Loadout cannot import or manually save HTTP connection addresses.
+
+Invalid rows are skipped by position. Duplicate names or addresses block the batch. The browser sends only selected items to the workspace. Reopen the file to pick up where you left off. Existing items stay untouched.
 
 For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
 

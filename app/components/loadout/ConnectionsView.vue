@@ -2,6 +2,7 @@
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { directServers, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
 import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -112,6 +113,8 @@ async function copyConfig(items: Item[]) {
 const form = reactive({ open: false, name: "", url: "", removing: false })
 const selectedItem = shallowRef<Item>()
 const selectedApp = shallowRef<CatalogApp>()
+const advanced = ref(false)
+const directApp = computed(() => selectedApp.value && directServers.has(selectedApp.value.id))
 const executorApp = computed(() => selectedApp.value && !directServers.has(selectedApp.value.id) ? selectedApp.value.name : "")
 const urlError = computed(() => {
   if (!form.url) return ""
@@ -128,6 +131,7 @@ const urlError = computed(() => {
   }
 })
 function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; removing?: boolean } = {}) {
+  advanced.value = false
   selectedItem.value = item
   selectedApp.value = app
   form.name = item?.name ?? app?.name ?? ""
@@ -168,8 +172,6 @@ const actions = (item: Item) => [
 <template>
   <div class="flex flex-col gap-8">
     <PageHeader title="Connections">
-      <CopyPrompt action="connection" :workspace="workspace" />
-      <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
       <UiButton v-if="connections.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </PageHeader>
 
@@ -209,11 +211,23 @@ const actions = (item: Item) => [
           {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
           Copy the configuration into your agent to use it.
         </p>
-        <div class="flex flex-wrap items-center gap-2">
-          <CopyPrompt action="config" :workspace="workspace" />
-          <UiButton variant="outline" icon="i-lucide-copy" label="Copy all" @click="copyConfig(connections)" />
-        </div>
+        <UiButton variant="outline" icon="i-lucide-copy" label="Copy all" @click="copyConfig(connections)" />
       </div>
+    </section>
+
+    <section v-if="!term" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
+      <details>
+        <summary class="cursor-pointer font-medium">More ways to add and set up</summary>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
+          <CopyPrompt action="connection" :workspace="workspace" />
+          <CopyPrompt v-if="connections.length" action="config" :workspace="workspace" />
+        </div>
+      </details>
+      <details>
+        <summary class="cursor-pointer font-medium">Developer tools</summary>
+        <ConnectionDiagnostics :key="workspace.id + workspace.revision" class="mt-3" :connections="connections" />
+      </details>
     </section>
 
     <section v-if="term" class="flex flex-col gap-3">
@@ -284,32 +298,41 @@ const actions = (item: Item) => [
             </li>
             <li>Choose Copy MCP URL from the connection menu and paste the HTTPS address below.</li>
           </ol>
-          <div class="flex flex-col gap-1.5">
-            <label for="connection-name" class="text-sm font-medium">Name</label>
-            <UiInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!executorApp" />
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <label for="connection-url" class="text-sm font-medium">Server address</label>
-            <UiInput
-              id="connection-url"
-              v-model="form.url"
-              :autofocus="!!executorApp"
-              type="url"
-              inputmode="url"
-              :placeholder="executorApp ? 'Paste your Executor MCP URL' : 'https://mcp.example.com/mcp'"
-              :aria-invalid="!!urlError"
-              aria-describedby="connection-hint"
-            />
-            <p v-if="urlError" id="connection-hint" role="alert" class="flex items-center gap-1 text-xs text-error">
-              <UiIcon name="i-lucide-alert-circle" />{{ urlError }}
-            </p>
-            <p v-else id="connection-hint" class="text-xs text-muted">Every paired computer gets this URL. Leave out tokens and passwords.</p>
-          </div>
+          <p v-if="directApp" class="text-sm text-muted">
+            Add <strong class="text-default">{{ host(form.url) }}</strong> to {{ workspace.name }}.
+            Sign in when your agent first connects.
+          </p>
+          <button v-if="directApp" type="button" class="self-start text-sm underline" :aria-expanded="advanced" :disabled="!!urlError || !form.name.trim() || !form.url" @click="advanced = !advanced">
+            {{ advanced ? "Hide settings" : "Advanced settings" }}
+          </button>
+          <template v-if="!directApp || advanced">
+            <div class="flex flex-col gap-1.5">
+              <label for="connection-name" class="text-sm font-medium">Name</label>
+              <UiInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!executorApp && !directApp" />
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <label for="connection-url" class="text-sm font-medium">Server address</label>
+              <UiInput
+                id="connection-url"
+                v-model="form.url"
+                :autofocus="!!executorApp"
+                type="url"
+                inputmode="url"
+                :placeholder="executorApp ? 'Paste your Executor MCP URL' : 'https://mcp.example.com/mcp'"
+                :aria-invalid="!!urlError"
+                aria-describedby="connection-hint"
+              />
+              <p v-if="urlError" id="connection-hint" role="alert" class="flex items-center gap-1 text-xs text-error">
+                <UiIcon name="i-lucide-alert-circle" />{{ urlError }}
+              </p>
+              <p v-else id="connection-hint" class="text-xs text-muted">Every paired computer gets this URL. Leave out tokens and passwords.</p>
+            </div>
+          </template>
         </form>
       </template>
       <template #footer>
         <div class="flex w-full flex-wrap items-center justify-end gap-2">
-          <div class="mr-auto">
+          <div v-if="!directApp" class="mr-auto">
             <CopyPrompt :action="form.removing ? 'remove' : 'connection'" :workspace="workspace" :item="selectedItem" :app-id="selectedApp?.id" />
           </div>
           <UiButton variant="ghost" label="Cancel" @click="form.open = false" />

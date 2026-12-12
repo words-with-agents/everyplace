@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
-import { executorImport, ImportProfileError, importSource, importStatus } from "~/utils/executor-import"
+import { executorOrigin, ImportProfileError, importSource, importStatus, reviewImport } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -10,16 +10,43 @@ const open = ref(false)
 const { open: choose, onChange } = useFileDialog({ accept: ".json,application/json", multiple: false, reset: true })
 const failure = ref("")
 const busy = ref(false)
-const entries = ref<ReturnType<typeof executorImport>>([])
-const profile = computed(() => {
-  const first = entries.value[0]
-  return first && "profile" in first ? first.profile : undefined
-})
+const entries = ref<ReturnType<typeof reviewImport>["rows"]>([])
+const profile = ref<string>()
+const skipped = ref<number[]>([])
+const pending = shallowRef<unknown>()
+const origin = ref("")
+
+function review(value: unknown, server = "") {
+  const result = reviewImport(value, server, props.workspace.name)
+  if (result.selfHosted && !server) {
+    pending.value = value
+    return
+  }
+  pending.value = undefined
+  profile.value = result.profile
+  entries.value = result.rows
+  skipped.value = result.skipped
+  if (!result.rows.length) failure.value = "No items could be imported. Check the file format and remove unsupported fields."
+}
+
+function useServer() {
+  const server = executorOrigin(origin.value)
+  if (!server) return
+  failure.value = ""
+  try {
+    review(pending.value, server)
+  } catch {
+    failure.value = "This server would create duplicate connections. Check the file and server address."
+  }
+}
 const selected = ref<boolean[]>([])
 const added = ref<Item[]>([])
 const source = "file:loadout-executor.json"
 const imported = computed(() => props.workspace.items.filter(item => item.kind === "connection" && item.source === source))
-const viaExecutor = computed(() => imported.value.filter(item => item.body.startsWith("https://mcp.executor.sh/")).length)
+const viaExecutor = computed(() => imported.value.filter(item => {
+  const url = new URL(item.body)
+  return url.pathname === "/mcp" && url.searchParams.has("connection")
+}).length)
 const rows = computed(() => {
   const items = [...props.workspace.items, ...added.value]
   return entries.value.map((row, index) => ({ ...row, index, status: importStatus(row, items) }))
@@ -35,6 +62,10 @@ function close() {
 
 function reset() {
   failure.value = ""
+  profile.value = undefined
+  skipped.value = []
+  pending.value = undefined
+  origin.value = ""
   selected.value = []
   entries.value = []
   added.value = []
@@ -50,7 +81,7 @@ onChange(async files => {
   }
   busy.value = true
   try {
-    entries.value = executorImport(JSON.parse(await file.text()), props.workspace.name)
+    review(JSON.parse(await file.text()))
   } catch (error) {
     failure.value = error instanceof ImportProfileError
       ? error.message
@@ -92,7 +123,14 @@ async function save() {
   >
     <template #body>
       <div class="space-y-4 text-sm">
-        <template v-if="!rows.length">
+        <template v-if="pending">
+          <label for="executor-origin" class="block font-medium">Self-hosted Executor address</label>
+          <p>Enter the HTTPS origin for this batch. Use a separate file for each installation.</p>
+          <UiInput id="executor-origin" v-model="origin" type="url" placeholder="https://executor.example.com" />
+          <p v-if="origin && !executorOrigin(origin)" role="alert">Enter the origin only. Leave out paths, credentials and query parameters.</p>
+          <UiButton label="Review connections" :disabled="!executorOrigin(origin)" @click="useServer" />
+        </template>
+        <template v-else-if="!rows.length">
           <p v-if="imported.length" class="rounded-md bg-muted p-3">
             Imported servers · {{ imported.length - viaExecutor }} direct · {{ viaExecutor }} via Executor
             <span class="mt-1 block text-muted">Choose the same file to resume, or run the prompt again to check for new direct servers.</span>
@@ -129,8 +167,11 @@ async function save() {
               <pre v-else class="mt-2 max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{{ row.body }}</pre>
             </li>
           </ul>
-          <p v-if="saved" class="text-muted">For saved servers, copy the configuration from Connections, sign in and test a familiar task with your agent.</p>
+          <p v-if="saved" class="text-muted">Saved servers still need a sign-in check. Copy the configuration from Connections and test a familiar task in your agent. Use OAuth for each Executor scope.</p>
         </template>
+        <p v-if="skipped.length" role="alert" class="text-warning">
+          Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
+        </p>
         <p v-if="failure && !rows.length" role="alert" class="text-error">{{ failure }}</p>
         <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>

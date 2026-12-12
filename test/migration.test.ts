@@ -281,7 +281,7 @@ test("migrate --all bundles only ready skills assigned to the selected profile",
     assert.ok(text.includes("in " + profile + "."))
     const bundle = JSON.parse(readFileSync(out, "utf8"))
     assert.equal(bundle[0].profile, profile)
-    const rows = executorImport(bundle, profile)
+    const rows = executorImport(bundle, "", profile)
     assert.deepEqual(rows.map(row => row.name), [expected])
   }
 })
