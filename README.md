@@ -76,11 +76,13 @@ Under **Computers**, choose **Make primary** on the computer you use as the refe
 
 In ViteHub CLI or MCP, read `loadout.show` and pass its `primaryMachineId` as `previous` to `loadout.primary`. Use `null` for an empty selection. Pass the new computer ID as `machineId` or `null` to clear it. Use `--input @file.json` in the CLI or confirm with `run_destructive_operation` in MCP. If the selection changed, read it again before confirming.
 
-## Add local pool accounts
+## Teleproxy
 
-Pool sign-in requires a stable CLIProxyAPI 8.x release (8.1.23 or later) running on `127.0.0.1:8317`. Set `LOADOUT_POOL_KEY_FILE` to a private management key file outside the synced library to enable the CLI command.
+Set `LOADOUT_TELEPROXY_USERS` on the Loadout server to a comma-separated list of Loadout user IDs. The default is empty. Allowed users see **Library → Teleproxy**. Pair the computer that runs the proxy and choose it as the primary server. This uses the same primary as **Computers** and `loadout.primary` in ViteHub CLI and MCP. Switching it leaves installed services, client routes and account files in place.
 
-In a private terminal, run `loadout pool login claude` or `loadout pool login codex` and open the printed link on the same computer. Run the command again for each account you want to add. CLIProxyAPI handles the OAuth callback and stores the accounts locally.
+Copy the sign-in command from **Library → Teleproxy** and run it in a private terminal on the primary. Loadout checks the paired device and current primary before directing you to the local OAuth panel at `http://127.0.0.1:8317/management.html#/oauth`. The proxy must have a management key configured, but Loadout does not need a key file for the panel handoff. Repeat for each account. For a remote machine, forward the proxy's loopback port 8317 over SSH to reach the panel. This does not forward the provider callback port. If the browser's loopback redirect fails to load, submit the full callback URL only in the same proxy panel. Keep management keys, callback URLs and account files out of the synced library.
+
+For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or later), set `LOADOUT_TELEPROXY_KEY_FILE` to a private management key file on the primary. Open the provider link in a browser on the same machine. The existing `pool login` command with `LOADOUT_POOL_KEY_FILE` remains local and does not check pairing or primary selection.
 
 ## Review agent usage
 

@@ -8,5 +8,6 @@ node_modules
 !.env.example
 .dev.vars*
 public/loadout.tgz
+public/loadout-cli/
 *.log
 public/loadout-*.zip

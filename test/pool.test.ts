@@ -43,15 +43,16 @@ function pool(t: TestContext) {
   return { home, env, run, output, lines }
 }
 
-test("Pool stays hidden by default and only starts sign-in in a terminal", async (t) => {
+test("Teleproxy stays hidden by default and only starts sign-in in a terminal", async (t) => {
   const { run, output, env, lines } = pool(t)
   const log = (line: string) => lines.push(line)
   const { request } = localService(t)
   await main(["--help"], { env: {}, log })
   assert.equal(await main(["pool", "login", "claude"], { env: {}, log }), 1)
-  assert.doesNotMatch(lines.join(""), /pool/i)
+  assert.doesNotMatch(lines.join(""), /pool|teleproxy/i)
   await main(["--help"], { env, log })
   assert.match(lines.join(""), /pool login/)
+  assert.match(lines.join(""), /teleproxy login/)
   await assert.rejects(run("other"), /claude\|codex/)
   output.isTTY = false
   await assert.rejects(run("codex"), /terminal/)
@@ -120,4 +121,42 @@ test("rejects redirects from the loopback service without another request", asyn
   await assert.rejects(run("codex"), /HTTP 302/)
   assert.equal(requests.length, 1)
   assert.deepEqual(lines, [])
+})
+
+test("legacy pool login on a paired computer only contacts the loopback service", async (t) => {
+  const { home, run, lines } = pool(t)
+  const { requests, replies } = localService(t)
+  writeFileSync(join(home, "config.json"), JSON.stringify({ server: "https://loadout.example", token: "lo_test", machineId: "mc_a" }))
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 403 }))
+  replies.push({ body: { state: "ok", url: "https://claude.ai/oauth/authorize?state=ok" } }, { body: { status: "ok" } })
+  assert.equal(await run("claude"), 0)
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(requests.length, 2)
+  assert.match(lines.at(-1)!, /Signed in to Claude Code/)
+})
+
+test("Teleproxy checks the paired primary before starting OAuth and rejects stale commands", async (t) => {
+  const { home, env, output, lines } = pool(t)
+  const { requests, replies } = localService(t)
+  const login = (machine: string) => main(["teleproxy", "login", "claude", "--machine", machine], { env, output })
+  await assert.rejects(login("mc_a"), /Pair this server/)
+  writeFileSync(join(home, "config.json"), JSON.stringify({ server: "https://loadout.example", token: "lo_test", machineId: "mc_a" }))
+  let allowed = false
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, "https://loadout.example/api/device/teleproxy")
+    assert.equal(init.redirect, "error")
+    assert.deepEqual(init.headers, { authorization: "Bearer lo_test" })
+    return allowed ? Response.json({ machineId: "mc_a" }) : new Response(null, { status: 403 })
+  })
+  await assert.rejects(login("mc_a"), /primary server/)
+  allowed = true
+  await assert.rejects(login("mc_b"), /primary server/)
+  assert.deepEqual(requests, [])
+  assert.deepEqual(lines, [])
+  replies.push({ body: { state: "ok", url: "https://claude.ai/oauth/authorize?state=ok" } }, { body: { status: "ok" } })
+  assert.equal(await login("mc_a"), 0)
+  assert.match(lines.at(-1)!, /Signed in to Claude Code/)
+  await main(["teleproxy", "login", "codex"], { env: { LOADOUT_HOME: home }, output })
+  assert.match(lines.at(-1)!, /127\.0\.0\.1:8317\/management\.html#\/oauth.*Codex/)
+  assert.doesNotMatch(lines.join(""), /local-secret|lo_test/)
 })
