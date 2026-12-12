@@ -82,6 +82,26 @@ Pool sign-in requires a stable CLIProxyAPI 8.x release (8.1.23 or later) running
 
 In a private terminal, run `loadout pool login claude` or `loadout pool login codex` and open the printed link on the same computer. Run the command again for each account you want to add. CLIProxyAPI handles the OAuth callback and stores the accounts locally.
 
+## Review agent usage
+
+Run `loadout usage` on the computer that runs your agents. This reads Claude Code project logs and Codex session rollouts locally, across **all projects** in the current OS account. It works offline without pairing. Use `loadout usage --json` for the daily totals and 50 most recent events, including timestamps and hashed session IDs. Ordinary pairing and sync leave these logs alone.
+
+To share the last 30 UTC days with the paired workspace, run `loadout sync --share-usage`. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Check `loadout status` before sharing, especially after changing workspaces. Sharing covers the whole computer account, including activity before pairing.
+
+- The CLI selects names, times and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `$XDG_DATA_HOME/loadout/usage/usage.db` (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
+- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. Both views cover 30 UTC days. Local collection prunes older events and uploads clean up expired server rows in batches.
+- Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
+
+### Local proxy input
+
+The proxy on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Loadout data directory. Run the CLI there. This is a local input contract. The proxy writer is separate. Use private files, rotate them on the producer and never include request bodies or credentials.
+
+```json
+{"v":1,"id":"call-42","ts":"2026-12-12T10:00:00Z","kind":"mcp","server":"github","name":"search","session":"s1","durationMs":84,"error":false}
+```
+
+Use a stable call ID and start time in ISO 8601 or Unix milliseconds. Kinds are `tool`, `skill` and `mcp`. MCP calls require a server name. Omit unknown durations. For calls also recorded by a local agent, set `source` to `claude` or `codex` and supply the same session and call IDs so both observations count once. Otherwise the source is `proxy`. Send a given stream from only one computer. Independent computers cannot deduplicate each other's calls from daily totals.
+
 ## See activity
 
 In Cloudflare Workers Logs for `wwa-loadout`, filter for `loadout` (server requests) or `loadout-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.

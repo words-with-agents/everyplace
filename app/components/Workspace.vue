@@ -26,7 +26,7 @@ export interface WorkspaceDetail {
   primaryMachineId: string | null
   machines: Machine[]
 }
-export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "doctor" | "feedback"
+export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "usage" | "doctor" | "feedback"
 </script>
 
 <script setup lang="ts">
@@ -44,6 +44,7 @@ import SkillsView from "./loadout/SkillsView.vue"
 import ItemsView from "./loadout/ItemsView.vue"
 import ConnectionsView from "./loadout/ConnectionsView.vue"
 import ComputersView from "./loadout/ComputersView.vue"
+import UsageView from "./loadout/UsageView.vue"
 import DoctorView from "./loadout/DoctorView.vue"
 import FeedbackView from "./loadout/FeedbackView.vue"
 
@@ -96,7 +97,7 @@ const {
 
 const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
 
-const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "doctor", "feedback"]
+const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "usage", "doctor", "feedback"]
 const view = computed<View>(() => {
   const value = String(route.query.view ?? "")
   return VIEWS.includes(value as View) ? (value as View) : "home"
@@ -251,6 +252,10 @@ const userItems = computed(() => [
           <span v-if="machineCount" class="loadout-count">{{ machineCount }}</span>
         </button>
 
+        <button type="button" class="loadout-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click="go('usage')">
+          <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
+        </button>
+
         <p class="loadout-section">Library</p>
         <button
           v-for="link in library"
@@ -397,6 +402,7 @@ const userItems = computed(() => [
             @refresh="refresh"
           />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
+          <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
         </template>

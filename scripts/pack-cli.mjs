@@ -7,7 +7,9 @@ mkdirSync(".data", { recursive: true })
 const stage = mkdtempSync(".data/cli-")
 try {
   for (const path of ["bin", "src", "package.json"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
-  cpSync("node_modules/fleethosts", join(stage, "node_modules/fleethosts"), { recursive: true, dereference: true })
+  for (const name of ["evlog", "fleethosts"]) {
+    cpSync(join("node_modules", name), join(stage, "node_modules", name), { recursive: true, dereference: true })
+  }
   const archive = execFileSync("npm", ["pack", "--silent"], { cwd: stage, encoding: "utf8" }).trim()
   renameSync(join(stage, archive), "public/loadout.tgz")
 } finally {

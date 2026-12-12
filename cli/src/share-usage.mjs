@@ -1,0 +1,86 @@
+import { createHash, createHmac, randomBytes } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+
+const MAX_ROWS = 256
+const KINDS = ["tool", "skill", "mcp"]
+const rowKey = (row) => `${row.kind}\0${row.server}\0${row.name}`
+
+// Only the fields the server accepts leave this computer.
+function pick({ kind, name, server, calls, errors, timed, durationMs }) {
+  return { kind, name, server, calls, errors, timed, durationMs }
+}
+
+function add(into, row) {
+  for (const field of ["calls", "errors", "timed", "durationMs"]) into[field] += row[field]
+}
+
+// Keeps sessions and the busiest rows; the rest of each kind becomes one "Other" row.
+function bound(rows) {
+  const merged = new Map()
+  for (const row of rows.map(pick)) {
+    const known = merged.get(rowKey(row))
+    if (known) add(known, row)
+    else merged.set(rowKey(row), row)
+  }
+  const all = [...merged.values()]
+  if (all.length <= MAX_ROWS) return all
+  const sessions = all.filter((row) => row.kind === "session")
+  const rest = all.filter((row) => row.kind !== "session").sort((a, b) => b.calls - a.calls || rowKey(a).localeCompare(rowKey(b)))
+  const room = MAX_ROWS - sessions.length - KINDS.length
+  const kept = new Map([...sessions, ...rest.slice(0, room)].map((row) => [rowKey(row), row]))
+  for (const row of rest.slice(room)) {
+    const other = { kind: row.kind, name: "Other", server: row.kind === "mcp" ? "Other" : "", calls: 0, errors: 0, timed: 0, durationMs: 0 }
+    const target = kept.get(rowKey(other)) ?? other
+    add(target, row)
+    kept.set(rowKey(target), target)
+  }
+  return [...kept.values()]
+}
+
+function load(file) {
+  try {
+    const cache = JSON.parse(readFileSync(file, "utf8"))
+    if (typeof cache.salt === "string" && cache.machines && typeof cache.machines === "object") return cache
+  } catch {}
+  return { salt: randomBytes(16).toString("hex"), machines: {} }
+}
+
+function save(file, cache) {
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, JSON.stringify(cache), { mode: 0o600 })
+  renameSync(temp, file)
+}
+
+export async function shareUsage(data, machineId, summary, send) {
+  mkdirSync(data, { recursive: true, mode: 0o700 })
+  const file = join(data, "usage-shared.json")
+  const cache = load(file)
+  // Hashed so the cache holds neither the machine id nor any name.
+  const machine = createHash("sha256").update(machineId).digest("hex")
+  const days = Map.groupBy(summary, row => row.day)
+  const sent = {}
+  const previous = cache.machines[machine] ?? {}
+  const updatedAt = Date.now()
+  let failure
+  for (const day of [...days.keys()].sort()) {
+    const rows = bound(days.get(day)).sort((a, b) => rowKey(a).localeCompare(rowKey(b)))
+    const hash = createHmac("sha256", cache.salt).update(JSON.stringify(rows)).digest("hex")
+    if (previous[day] === hash) {
+      sent[day] = hash
+      continue
+    }
+    try {
+      await send({ day, updatedAt, rows })
+      sent[day] = hash
+    } catch (error) {
+      if (error.status === 401) throw error
+      failure ??= error
+    }
+  }
+  if (JSON.stringify(sent) !== JSON.stringify(previous)) {
+    cache.machines[machine] = sent
+    save(file, cache)
+  }
+  if (failure) throw failure
+}

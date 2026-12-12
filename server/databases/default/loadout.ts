@@ -1,4 +1,6 @@
-import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import type { UsageBody } from "../../utils/loadout-schemas.ts"
+import type { InferOutput } from "valibot"
+import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
 export const loadoutWorkspaces = sqliteTable(
@@ -76,4 +78,17 @@ export const loadoutPairings = sqliteTable(
     usedAt: integer("used_at"),
   },
   (table) => [index("loadout_pairings_workspace_idx").on(table.workspaceId)],
+)
+
+export const loadoutUsage = sqliteTable(
+  "loadout_usage",
+  {
+    machineId: text("machine_id")
+      .notNull()
+      .references(() => loadoutMachines.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
+  },
+  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
 )

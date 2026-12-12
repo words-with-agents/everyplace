@@ -7,7 +7,7 @@
   "bin": { "loadout": "./bin/loadout.mjs" },
   "files": ["bin", "src"],
   "engines": { "node": ">=22.20.0" },
-  "dependencies": { "fleethosts": "https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@5e2d388d9c32d6fe1d35004cb5532879c9b8da67" },
-  "bundledDependencies": ["fleethosts"],
+  "dependencies": { "evlog": "2.37.1", "fleethosts": "https://pkg.pr.new/words-with-agents/fleethosts/fleethosts@5e2d388d9c32d6fe1d35004cb5532879c9b8da67" },
+  "bundledDependencies": ["evlog", "fleethosts"],
   "scripts": { "test": "node --test ../test/cli.test.ts ../test/pool.test.ts ../test/tailscale.test.ts" }
 }

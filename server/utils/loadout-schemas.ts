@@ -73,3 +73,37 @@ export const TailscaleBody = v.strictObject({
 })
 
 export const FeedbackBody = v.object({ message: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2000)) })
+
+// Usage summaries carry names only: no arguments, prompts, paths or results.
+const USAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
+const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
+const MAX_USAGE_ROWS = 256
+const UsageRow = v.pipe(
+  v.strictObject({
+    kind: v.picklist(["session", "tool", "skill", "mcp"]),
+    name: v.pipe(v.string(), v.regex(USAGE_NAME)),
+    server: v.union([v.literal(""), v.pipe(v.string(), v.regex(USAGE_NAME))]),
+    calls: v.pipe(Count, v.minValue(1)),
+    errors: Count,
+    timed: Count,
+    durationMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  }),
+  v.check((row) => (row.kind === "mcp") === (row.server !== ""), "Only MCP rows name a server."),
+  v.check((row) => row.kind !== "session" || ["claude", "codex", "proxy"].includes(row.name), "Unknown session source."),
+  v.check((row) => row.errors <= row.calls && row.timed <= row.calls, "Errors and timed calls are part of calls."),
+  v.check((row) => row.durationMs <= row.timed * 30 * 86_400_000, "Duration exceeds the reporting window."),
+)
+// isoDate alone accepts 2026-02-30.
+function isCalendarDay(day: string) {
+  const time = Date.parse(day)
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(day)
+}
+export const UsageBody = v.strictObject({
+  day: v.pipe(v.string(), v.isoDate(), v.check(isCalendarDay, "Not a calendar day.")),
+  updatedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  rows: v.pipe(
+    v.array(UsageRow),
+    v.maxLength(MAX_USAGE_ROWS),
+    v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
+  ),
+})

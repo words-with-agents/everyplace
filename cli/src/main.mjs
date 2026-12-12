@@ -13,10 +13,13 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
   loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  loadout usage [--json]                                     review this computer's last 30 days locally
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
 
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
+Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
+from all projects on this computer with the paired workspace. Plain sync never collects usage.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
@@ -116,6 +119,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       server: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
+      json: { type: "boolean" },
+      "share-usage": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -166,6 +171,23 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
+  if (command === "usage") {
+    const { collect, recent, summary } = await import("./usage/index.mjs")
+    await collect(where)
+    const days = summary(where.data)
+    if (values.json) log(JSON.stringify({ days, recent: recent(where.data) }))
+    else {
+      log("Local activity · last 30 UTC days · all projects")
+      if (!days.length) log("No Claude Code, Codex or proxy activity found.")
+      for (const row of days.reverse()) {
+        const name = row.server ? row.server + "/" + row.name : row.name
+        const time = row.timed ? `${row.durationMs} ms across ${row.timed} timed` : "time unknown"
+        log(`${row.day}  ${row.kind}  ${name}  ×${row.calls}  ${row.errors} failed  ${time}`)
+      }
+    }
+    return 0
+  }
+
   if (command === "unpair") {
     const config = readConfig(where.config)
     if (!config) return 0
@@ -212,6 +234,19 @@ export async function main(argv, { env = process.env, log = console.log, input =
       try {
         applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale })
         failures = 0
+        if (values["share-usage"]) {
+          try {
+            const { collect, summary } = await import("./usage/index.mjs")
+            const { shareUsage } = await import("./share-usage.mjs")
+            await collect(where)
+            await shareUsage(where.data, config.machineId, summary(where.data), body =>
+              post(config.server, "/api/device/usage", body, config.token))
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) throw error
+            log("Couldn't share usage. Run sync --share-usage again to retry.")
+            if (!values.watch) return 1
+          }
+        }
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           log(`${error.message}`)
