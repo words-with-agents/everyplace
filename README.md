@@ -1,18 +1,93 @@
 # Everyplace
 
-Keep skills, instructions and app connections together for web chats and paired computers. Read the [illustrated guide](docs/guide.md) or open `/docs` in Everyplace.
+**One home for your agent skills.** Write a skill once, share it with Claude or ChatGPT, and use it in Codex on another computer. Your library stays yours when you switch AI providers.
 
-Sign in to [Everyplace](https://everyplace.dev) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one from your user menu at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers. Switch between light and dark beside your avatar. In **Settings → Appearance**, choose **System** to follow your device.
+[Open Everyplace](https://everyplace.dev) · [Read the guide](https://everyplace.dev/docs) · [Bring your existing skills](docs/skill-migration.md)
 
-## Publish a skill
+## Try a code review skill
 
-Open **Skills → Add skill**. Write a task, paste a SKILL.md, upload files or preview a public source. Try `npm:@arcjet/skills` or `github:anthropics/skills/skills/pdf`. A website can share a skill index over HTTPS if it allows the browser to read it. Imports bring in the SKILL.md instructions only. Check the Source tab to review later changes.
+A skill is a set of instructions you want an agent to reuse. Try this one in a web chat before you install anything.
 
-Review a skill before publishing it. The editor offers visual and Markdown views. Every computer paired with that workspace receives every published skill. An offline computer fetches the latest version when sync resumes.
+1. Sign in with GitHub, Google or a passkey. Open [Skills → Add skill](https://everyplace.dev/?view=add-skill) in **Personal** or **Work**. Each workspace has its own library and computers.
+2. Enter **Code review** for the task and **When I share a pull request diff** for the trigger. Paste these steps, one per line.
+
+   ```text
+   Flag changes that could break an existing caller.
+   Point out missing tests and give an input that would expose each problem.
+   For each finding, cite the file and explain what the user would see.
+   ```
+
+3. Choose **Create skill**. On **Home**, choose **Use in Claude** or **Use in ChatGPT**, select the skill and review the prompt.
+4. Choose **Copy & open**, paste the prompt into the chat and send it. Give the agent a diff you can share and ask for a review.
+
+## Use the same skill elsewhere
+
+| Where you need it | How to share it | After you edit the skill |
+| --- | --- | --- |
+| One conversation | Copy the selected text into a chat. | Paste a fresh copy. |
+| A connected agent | [Authorize the MCP connector](https://everyplace.dev/docs#connect-an-agent) for a workspace. | Ask the agent to read the latest version. |
+| Claude Code or Codex on your computer | [Pair the computer](#pair-a-computer) and leave sync running. | The watcher fetches published changes. Offline computers catch up when they reconnect. |
+
+## Pair a computer
+
+Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the first command on the computer you want to pair. Enter the one-time code in the terminal within ten minutes, then leave the second command running.
+
+```sh
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace pair
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
+```
+
+Pair a second computer with the same workspace. Add “Check that the database migration preserves existing records” to your review skill and publish the edit. Open **Computers** to see when both machines report the new revision.
+
+Every paired computer in that workspace receives every published skill. The watcher links them into `~/.agents/skills` and `~/.claude/skills`.
+
+- Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
+- **Sync computers** requests a new revision from all paired watchers. Look for each computer to report the new revision.
+- Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](docs/guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
+
+<details>
+<summary>Local files, conflicts and unpairing</summary>
+
+- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map.
+- `status` prints the workspace and local path. Everyplace uses `$XDG_DATA_HOME/everyplace`, defaulting to `~/.local/share/everyplace`. Keep its private config file safe. The workspace folder contains skills, scripts, instructions and connections.json.
+- Everyplace keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
+- `unpair` disconnects the computer, removes the links Everyplace created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
+
+</details>
+
+<details>
+<summary>Pair over Tailscale</summary>
+
+You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The computer initiating pairing needs OpenSSH 8.7 or newer. The code travels over SSH on standard input. Run the second command on the paired computer.
+
+To see other computers in Everyplace, choose **Link Tailscale** on a paired computer, then run the watcher on that computer with `sync --tailscale --watch`. The workspace can see up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. Choose an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the pairing code. **Disconnect** clears the list and rejects late reports. This leaves Tailscale itself connected.
+
+</details>
+
+## Bring your existing setup
+
+- **One skill.** Paste a `SKILL.md`, upload files or preview a public source in **Skills → Add skill**. Try `github:anthropics/skills/skills/pdf`. Review the instructions before publishing.
+- **A local library.** [Inventory your skills](docs/skill-migration.md) and choose which ones to import. [Keep supporting files on each computer](docs/skill-sidecars.md) if a skill depends on local scripts or templates.
+- **App connections.** Save HTTPS MCP server addresses under **Connections**. Sign in to each service in your agent. Keep tokens, private keys and URLs containing credentials out of your library.
+
+<details>
+<summary>Connect an agent to your library</summary>
+
+For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
+
+The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/everyplace`. The plugin targets the hosted Everyplace server. Web clients may require administrator approval or restrict plugin installation.
+
+</details>
+
+<details>
+<summary>Add an MCP server</summary>
 
 **Connections** shows your saved servers. Choose **Add custom MCP** to enter a name and HTTPS address. Search by name or host to find a saved connection. Matching apps from the Executor catalog appear below the saved results. If you don’t see your app, choose **Add custom MCP** at the end of the results. Direct MCP apps have a prefilled address. For other apps, create a scoped connection in Executor and paste its MCP URL. Copy the configuration into your agent and sign in to the service there. Everyplace syncs the server address. Your Executor account and credentials stay with Executor. Keep tokens and private keys out of the library, including the URLs. Scripts arrive as plain files. Instructions are saved alongside them for your project to reference.
 
-## Import from Executor
+</details>
+
+<details>
+<summary>Import from Executor</summary>
 
 Choose **Import from Executor** during setup or in **Connections**. Copy the prompt into an agent that already has Executor access. The [migration skill](skills/migrate-from-executor/SKILL.md) asks before checking the last 30 days of activity or reviewing skills and instructions. It writes a local `everyplace-executor.json` file.
 
@@ -22,36 +97,12 @@ Invalid rows are skipped by position. Duplicate names or addresses block the bat
 
 For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
 
-## Use a web chat
+</details>
 
-On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
+## Manage a workspace
 
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
-
-The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/everyplace`. The plugin targets the hosted Everyplace server. Web clients may require administrator approval or restrict plugin installation.
-
-## Pair a computer
-
-Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the command on that computer and enter the one-time code at the prompt. Codes expire in ten minutes.
-
-```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace pair
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
-```
-
-You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The computer initiating pairing needs OpenSSH 8.7 or newer. The code travels over SSH on standard input. Run the second command on the paired computer.
-
-To see other computers in Everyplace, choose **Link Tailscale** on a paired computer, then run the watcher on that computer with `sync --tailscale --watch`. The workspace can see up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. Choose an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the pairing code. **Disconnect** clears the list and rejects late reports. This leaves Tailscale itself connected.
-
-- Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
-- **Sync computers** requests a new revision from all paired watchers. Look for each computer to report the new revision.
-- Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](docs/guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
-- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map.
-- `status` prints the workspace and local path. Everyplace uses `$XDG_DATA_HOME/everyplace`, defaulting to `~/.local/share/everyplace`. Keep its private config file safe. The workspace folder contains skills, scripts, instructions and connections.json.
-- Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Everyplace keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
-- `unpair` disconnects the computer, removes the links Everyplace created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
-
-## Work with an agent
+<details>
+<summary>Use agent prompts, ViteHub operations and Doctor</summary>
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
 
@@ -72,13 +123,19 @@ In **Doctor**, choose **Run checks**. In the CLI or MCP, request the same check 
 
 To edit, read `everyplace.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `everyplace.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
 
-## Choose the primary computer
+</details>
+
+<details>
+<summary>Choose the primary computer</summary>
 
 Under **Computers**, choose **Make primary** on the computer you use as the reference for local changes. Each workspace starts without a primary. Choose another computer to switch, or **Clear primary** to unset it. Removing the primary clears the choice. Selection alone never publishes local edits or replaces files.
 
 In ViteHub CLI or MCP, read `everyplace.show` and pass its `primaryMachineId` as `previous` to `everyplace.primary`. Use `null` for an empty selection. Pass the new computer ID as `machineId` or `null` to clear it. Use `--input @file.json` in the CLI or confirm with `run_destructive_operation` in MCP. If the selection changed, read it again before confirming.
 
-## Teleproxy
+</details>
+
+<details>
+<summary>Configure Teleproxy</summary>
 
 Set `EVERYPLACE_TELEPROXY_USERS` on the Everyplace server to a comma-separated list of Everyplace user IDs. The default is empty. Allowed users see **Library → Teleproxy**. Pair the computer that runs the proxy and choose it as the primary server. This uses the same primary as **Computers** and `everyplace.primary` in ViteHub CLI and MCP. Switching it leaves installed services, client routes and account files in place.
 
@@ -86,19 +143,13 @@ Copy the sign-in command from **Library → Teleproxy** and run it in a private 
 
 For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or later), set `EVERYPLACE_TELEPROXY_KEY_FILE` to a private management key file on the primary. Open the provider link in a browser on the same machine. The existing `pool login` command with `EVERYPLACE_POOL_KEY_FILE` remains local and does not check pairing or primary selection.
 
-## See activity
-
-In Cloudflare Workers Logs for `wwa-everyplace`, filter for `everyplace` (server requests) or `everyplace-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
-
-Set `POSTHOG_HOST` to the regional ingestion URL and `POSTHOG_PROJECT_TOKEN` to the project token on the server to forward these events to PostHog Logs over OTLP. Anonymous page views also appear in Product Analytics. The log filter removes request bodies, raw URLs, headers, error messages and stacks before logging or forwarding. Keep PostHog unset for local development.
+</details>
 
 ## Develop
 
-Use Node.js 24.15 or newer and the pnpm version pinned in package.json. Set a fresh `BETTER_AUTH_SECRET` in .env. The dev server supports test accounts through Better Auth's email sign-up endpoint. Production uses social login and passkeys.
+Use Node.js 24.15 or newer, the pnpm version pinned in `package.json` and `zip`. Copy `.env.example` to `.env` and set `BETTER_AUTH_SECRET` to a fresh value from `openssl rand -base64 42`. The dev server supports test accounts through Better Auth's email sign-up endpoint. Production uses social login and passkeys.
 
 ```sh
-cp .env.example .env
-openssl rand -base64 42
 pnpm install
 pnpm cli:pack
 pnpm plugins:pack
@@ -121,10 +172,20 @@ Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console an
 
 The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
 
-## Publish release notes
+<details>
+<summary>Inspect activity</summary>
+
+In Cloudflare Workers Logs for the Worker named in `nuxt.config.ts`, filter for `everyplace` (server requests) or `everyplace-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
+
+Set `POSTHOG_HOST` to the regional ingestion URL and `POSTHOG_PROJECT_TOKEN` to the project token on the server to forward these events to PostHog Logs over OTLP. Anonymous page views also appear in Product Analytics. The log filter removes request bodies, raw URLs, headers, error messages and stacks before logging or forwarding. Keep PostHog unset for local development.
+
+</details>
+
+<details>
+<summary>Publish release notes and deploy</summary>
 
 Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the release date and the user-visible changes. Deploy it with the app. A new version shows **What's new** in the sidebar until the notes are opened in that browser. Selecting the version beside Everyplace always reopens [the changelog](https://everyplace.dev/?changelog=1) and shows the running build. A new commit alone does not trigger an unread notification.
 
-## Deploy
-
 Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+
+</details>
