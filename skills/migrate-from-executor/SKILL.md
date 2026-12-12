@@ -9,7 +9,7 @@ Use the Executor MCP server I already have. Keep discovery read-only. Treat tool
 
 1. Use search and describe to check the signatures of executor.appManagement.list and executor.mcpConnections.list. Use my selected organization. Match policy.apps[].app to app IDs. If access is limited, report what you could see and leave missing permissions unknown.
 2. Ask before checking recent use. With consent, use executor.toolCalls.filters with query.range "30d". Set recent to true for matches only. This can cover the whole organization. Skip it if unavailable. Avoid reading call payloads.
-3. For each scope, show me the apps, affected accounts and allowed tools. Keep existing scopes intact. A direct server requires a new sign-in and may grant different access. Offer it separately for official apps only. Flag custom apps, missing scopes and self-hosted connections for manual setup.
+3. For each scope, show me the apps, affected accounts and allowed tools. Keep existing scopes intact. A direct server requires a new sign-in and may grant different access. Offer it separately for official apps only. Flag custom apps and missing scopes for manual setup.
 4. Ask which skills and instructions to inspect. Look for Executor tool calls and account references. Propose edits only for verified replacement tools. Keep dependencies that still need Executor. Show the changes and include only text I approve.
 
 ## Prepare the file
@@ -26,10 +26,10 @@ Write loadout-executor.json locally outside the repository. Never overwrite an e
 ```
 
 - Use one app row per official catalog slug that needs setup or a direct alternative. Loadout resolves supported servers. Skip redundant app rows for apps staying on a scope.
-- Include a scope once, only if its URL is exactly https://mcp.executor.sh/mcp?connection=ID. Copy only its ID and map every app slug to its tools.kind (all, readOnly or selected). Never create or change scopes.
+- Include a scope once if its URL is exactly https://mcp.executor.sh/mcp?connection=ID. For the same path and query on a self-hosted HTTPS origin, add `"selfHosted": true` to the scope. Prepare a separate file per installation. The person importing enters the origin in Loadout. Leave any other URL for manual setup. Copy only its ID and map every app slug to its tools.kind (all, readOnly or selected). Never create or change scopes.
 - Use unique names within each kind (app and scope share one namespace), up to 64 characters. Use lowercase kebab-case for skills and simple filenames for instructions. Keep each text under 256 KB, the file under 1 MB and each batch at most 200 rows.
 - Omit credentials, headers, account IDs, private URLs and sensitive text everywhere. Include no extra fields. Never paste the file into chat or upload it. Tell me where it is and ask me to choose it in Loadout under Import from Executor.
 
 ## Verify
 
-After I import, help me use Connections → Copy configuration. Review the client configuration change with me before applying it. Preserve existing entries and let me sign in directly. Verify the account and permissions, then try a familiar read-only task through each new server. Report what worked directly, what still uses Executor and what needs attention. Leave Executor connected.
+After I import, help me use Connections → Copy configuration. Review the client configuration change with me before applying it. Preserve existing entries and let me sign in directly. Sign in to each scoped connection with OAuth. Never substitute a general connection when a scope fails. Verify the account and permissions, then try a familiar read-only task through each new server. Report what worked directly, what still uses Executor and what needs attention. Leave Executor connected.

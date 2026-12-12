@@ -152,3 +152,25 @@ test("live: real npm package, GitHub path and well-known index", { skip: !live &
   const index = await importIndex("https://developers.cloudflare.com")
   assert.ok(index.length > 3 && index.every((s) => s.body.includes("---")), `${index.length} skills`)
 })
+
+test("binary assets and a non-UTF-8 SKILL.md leave the other skills usable", async () => {
+  const binary = new Uint8Array([0xff, 0x00, 0xfe])
+  const archive = createTar([
+    { name: "repo/broken/SKILL.md", data: binary },
+    { name: "repo/notes/fonts/display.ttf", data: binary },
+    { name: "repo/notes/SKILL.md", data: skill("notes") },
+  ])
+  const found = await skillsInArchive(archive, { base: "", stripTop: true, source: String })
+  assert.deepEqual(found.map(item => item.name), ["notes"])
+})
+
+test("one malformed skill URL does not prevent loading a valid index entry", async () => {
+  const skills = await importIndex("https://skills.example/index.json", fakeFetch({
+    "https://skills.example/index.json": () => Response.json({ skills: [
+      { name: "bad", type: "skill-md", url: "https://[" },
+      { name: "notes", type: "skill-md", url: "/notes.md" },
+    ] }),
+    "https://skills.example/notes.md": () => new Response(skill("notes")),
+  }))
+  assert.deepEqual(skills.map(item => item.name), ["notes"])
+})
