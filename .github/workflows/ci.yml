@@ -32,3 +32,4 @@ jobs:
         env:
           LOADOUT_HOST: cloudflare
           VITEHUB_HOST: cloudflare
+      - run: pnpm smoke:mcp
