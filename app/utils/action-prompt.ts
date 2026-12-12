@@ -2,6 +2,8 @@ const tasks = {
   home: ["home", "show", "Summarize which computers are up to date and what remains to set up."],
   "create-workspace": ["home", "create-workspace", "Ask me for a workspace name. Check loadout.workspaces for duplicates before creating it."],
   pair: ["computers", "pair", "Pair this computer. Confirm the target and check its existing pairing first."],
+  primary: ["computers", "primary", "Read loadout.show. Confirm the current and proposed primary, then pass primaryMachineId as previous and the selected machineId."],
+  "clear-primary": ["computers", "primary", "Read loadout.show. Stop if the selected computer is no longer primary. Pass its ID as previous and null as machineId."],
   unpair: ["computers", "unpair", "Revoke this computer’s access. Leave its local files alone."],
   tailscale: ["computers", "tailscale", "Link Tailscale on this computer with enabled=true. Explain which peer details will be shared."],
   disconnect: ["computers", "tailscale", "Stop sharing Tailscale peers with enabled=false. Leave the computer paired."],

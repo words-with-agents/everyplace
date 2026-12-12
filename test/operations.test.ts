@@ -30,7 +30,7 @@ test("both surfaces require the same verified email on both accounts, never a ca
 })
 
 test("every prompt points to an exposed CLI and MCP operation", () => {
-  const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "doctor", "feedback"]
+  const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "doctor", "feedback"]
   const exposed = new Set(operations.filter(o => o.mcp !== false && o.cli !== false).map(o => o.name))
   for (const action of actions) {
     const prompt = actionPrompt({ action, workspace: { id: "ws_test" } }, "https://loadout.example")
@@ -81,8 +81,13 @@ test("browser prompt targets resolve only in the linked workspace and library vi
 })
 
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
-  for (const command of ["save", "remove", "unpair", "pair", "tailscale"])
+  for (const command of ["save", "remove", "unpair", "pair", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "loadout." + command)?.kind, "destructive")
+  const primary = operations.find(o => o.name === "loadout.primary")!
+  const validate = (input: unknown) => primary.input["~standard"].validate(input)
+  assert.ok((await validate({ id: "ws_test", machineId: "mc_a" })).issues)
+  assert.ok((await validate({ id: "ws_test", previous: null, machineId: "ws_other" })).issues)
+  assert.ok(!(await validate({ id: "ws_test", previous: "mc_a", machineId: null })).issues)
   const publish = operations.find(o => o.name === "loadout.save")!
   const invalid = await publish.input["~standard"].validate({ id: "ws_abc", item: { name: "../out", kind: "script", body: "bad" } })
   assert.ok(invalid.issues)
