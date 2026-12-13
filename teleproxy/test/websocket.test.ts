@@ -1,0 +1,200 @@
+import assert from "node:assert/strict"
+import { randomBytes } from "node:crypto"
+import { once } from "node:events"
+import { createServer, request, type IncomingMessage, type Server } from "node:http"
+import type { AddressInfo } from "node:net"
+import type { Duplex } from "node:stream"
+import { test, type TestContext } from "node:test"
+import { createTeleproxy, loadConfig, type TeleproxyConfig } from "../src/server.ts"
+
+// The handshake example from RFC 6455, section 1.3.
+const key = "dGhlIHNhbXBsZSBub25jZQ=="
+const accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+const handshake = Buffer.from(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nSet-Cookie: private=1\r\n\r\n`)
+const clientToken = randomBytes(32).toString("hex")
+const upstreamKey = randomBytes(32).toString("hex")
+
+async function listen(t: TestContext, server: Server) {
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
+
+async function setup(t: TestContext, options: Partial<TeleproxyConfig> = {}) {
+  const mock = createServer()
+  const upstream = await listen(t, mock)
+  const config = loadConfig({
+    TELEPROXY_CLIENT_TOKEN: clientToken,
+    TELEPROXY_UPSTREAM_KEY: upstreamKey,
+    TELEPROXY_UPSTREAM_URL: upstream + "/base/",
+  })
+  const log: string[] = []
+  const pilot = createTeleproxy({ ...config, ...options }, line => log.push(line))
+  const url = await listen(t, pilot)
+  const attempts: { req: IncomingMessage, peer: Duplex }[] = []
+  mock.on("upgrade", (req, socket) => {
+    attempts.push({ req, peer: socket })
+    t.after(() => { socket.destroy() })
+  })
+
+  function connect(headers: Record<string, string> = {}, path = "/v1/responses?ignored=1", signal?: AbortSignal) {
+    return new Promise<{ response: IncomingMessage, socket?: Duplex, head?: Buffer }>((resolve, reject) => {
+      const req = request(url + path, { signal, headers: {
+        connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": key, "sec-websocket-version": "13",
+        authorization: `Bearer ${clientToken}`, cookie: "local=1", ...headers,
+      } })
+      req.on("error", reject)
+      req.on("response", response => { response.resume(); resolve({ response }) })
+      req.on("upgrade", (response, socket, head) => {
+        t.after(() => { socket.destroy() })
+        resolve({ response, socket, head })
+      })
+      req.end()
+    })
+  }
+  return { mock, attempts, connect, log }
+}
+
+async function expectBytes(socket: Duplex, expected: Buffer, head: Buffer = Buffer.alloc(0)) {
+  const size = expected.length - head.length
+  assert.ok(size >= 0)
+  if (size === 0) return assert.deepEqual(head, expected)
+  let rest = socket.read(size)
+  while (rest === null) {
+    await once(socket, "readable")
+    rest = socket.read(size)
+  }
+  assert.deepEqual(Buffer.concat([head, rest]), expected)
+}
+
+// Short text frames, masked on the client side.
+function frame(event: unknown, masked = false) {
+  const data = Buffer.from(JSON.stringify(event))
+  assert.ok(data.length < 126)
+  if (!masked) return Buffer.concat([Buffer.from([0x81, data.length]), data])
+  const mask = randomBytes(4)
+  for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4]
+  return Buffer.concat([Buffer.from([0x81, 0x80 | data.length]), mask, data])
+}
+
+test("keeps Responses turns on one WebSocket using only the upstream credential", { timeout: 5000 }, async t => {
+  const { mock, attempts, connect, log } = await setup(t)
+  mock.on("upgrade", (_, socket) => socket.write(handshake))
+  const { response, socket } = await connect()
+  assert.equal(response.statusCode, 101)
+  assert.ok(socket)
+  assert.equal(response.headers["sec-websocket-accept"], accept)
+  assert.equal(response.headers["set-cookie"], undefined)
+  const { req, peer } = attempts[0]
+  assert.equal(req.url, "/base/v1/responses")
+  assert.equal(req.headers.authorization, `Bearer ${upstreamKey}`)
+  assert.equal(req.headers.cookie, undefined)
+  assert.equal(req.headers["sec-websocket-key"], key)
+  for (const previous_response_id of [undefined, "resp_a"]) {
+    const turn = frame({ type: "response.create", model: "mock", input: "private prompt", previous_response_id }, true)
+    socket.write(turn)
+    await expectBytes(peer, turn)
+    const done = frame({ type: "response.completed", response: { id: previous_response_id ? "resp_b" : "resp_a" } })
+    peer.write(done)
+    await expectBytes(socket, done)
+  }
+  const close = Buffer.from([0x88, 0x80, ...randomBytes(4)])
+  socket.write(close)
+  await expectBytes(peer, close)
+  const ack = Buffer.from([0x88, 0])
+  peer.end(ack)
+  await expectBytes(socket, ack)
+  assert.equal(attempts.length, 1)
+  assert.equal(log.length, 1)
+  assert.equal(JSON.parse(log[0]).id, response.headers["x-teleproxy-request-id"])
+  for (const secret of [clientToken, upstreamKey, "private prompt", "resp_a", "ignored"]) assert.ok(!log[0].includes(secret))
+})
+
+test("relays early error frames and closes the upstream when the client cancels", { timeout: 5000 }, async t => {
+  const { mock, connect, attempts } = await setup(t, { route: "messages-via-responses", upstreamAuth: "x-api-key" })
+  const error = frame({ type: "error", error: { code: "rate_limit_exceeded" } })
+  mock.on("upgrade", (_, socket) => socket.write(Buffer.concat([handshake, error])))
+  const { socket, head } = await connect({ authorization: "", "x-api-key": clientToken })
+  assert.ok(socket && head)
+  const { req, peer } = attempts[0]
+  assert.equal(req.headers["x-api-key"], upstreamKey)
+  assert.equal(req.headers.authorization, undefined)
+  await expectBytes(socket, error, head)
+
+  const turn = frame({ type: "response.create", model: "mock", input: "cancel this turn" }, true)
+  socket.write(turn)
+  await expectBytes(peer, turn)
+  const disconnected = once(peer, "end")
+  socket.destroy()
+  await disconnected
+  assert.equal(attempts.length, 1)
+})
+
+test("propagates an upstream disconnect mid-turn without replaying the request", { timeout: 5000 }, async t => {
+  const { mock, connect, attempts } = await setup(t)
+  mock.on("upgrade", (_, peer) => {
+    peer.write(handshake)
+    peer.once("data", () => peer.end(frame({ type: "response.output_text.delta", delta: "partial" })))
+  })
+  const { socket } = await connect()
+  assert.ok(socket)
+  const closed = once(socket, "close")
+  socket.write(frame({ type: "response.create", model: "mock", input: "once" }, true))
+  await expectBytes(socket, frame({ type: "response.output_text.delta", delta: "partial" }))
+  await closed
+  assert.equal(attempts.length, 1)
+})
+
+test("rejects invalid client handshakes and translated Responses before dialing", { timeout: 5000 }, async t => {
+  const { connect, attempts } = await setup(t)
+  const cases: Array<[number, Record<string, string>, string?]> = [
+    [401, { authorization: "Bearer wrong" }],
+    [403, { origin: "https://browser.invalid" }],
+    [421, { host: "not-loopback.invalid" }],
+    [404, {}, "/v1/messages"],
+    [400, { "sec-websocket-key": "invalid" }],
+    [400, { "sec-websocket-version": "12" }],
+    [400, { upgrade: "other" }],
+  ]
+  for (const [status, headers, path] of cases) assert.equal((await connect(headers, path)).response.statusCode, status)
+  assert.equal(attempts.length, 0)
+  const translated = await setup(t, { route: "responses-via-messages" })
+  assert.equal((await translated.connect()).response.statusCode, 501)
+  assert.equal(translated.attempts.length, 0)
+})
+
+test("honors upstream errors and deadlines, refusing redirects and invalid upgrades", { timeout: 5000 }, async t => {
+  const { mock, connect, attempts } = await setup(t, { timeoutMs: 300 })
+  const cases: Array<[number, string]> = [
+    [429, "HTTP/1.1 429 Rate limited\r\nSet-Cookie: private=1\r\n\r\nprivate error"],
+    [502, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\n\r\n"],
+    [502, handshake.toString().replace(accept, "incorrect")],
+    [502, ""],
+  ]
+  for (const [status, message] of cases) {
+    mock.once("upgrade", (_, peer) => peer.end(message))
+    const { response } = await connect()
+    assert.equal(response.statusCode, status)
+    assert.equal(response.headers["set-cookie"], undefined)
+    assert.equal(response.headers["content-length"], "0")
+  }
+  assert.equal((await connect()).response.statusCode, 504)
+  assert.equal(attempts.length, cases.length + 1)
+})
+
+test("cancelling while the upgrade is pending closes the provider connection", { timeout: 5000 }, async t => {
+  const { mock, connect, attempts, log } = await setup(t)
+  const controller = new AbortController()
+  const ready = once(mock, "upgrade")
+  const aborted = assert.rejects(connect({}, undefined, controller.signal), { name: "AbortError" })
+  await ready
+  const { peer } = attempts[0]
+  const ended = once(peer, "end")
+  peer.resume()
+  controller.abort()
+  await aborted
+  await ended
+  assert.equal(attempts.length, 1)
+  assert.equal(JSON.parse(log[0]).status, 499)
+})
