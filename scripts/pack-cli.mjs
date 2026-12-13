@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { gunzipSync } from "node:zlib"
+import { build } from "esbuild"
 
 const manifest = (dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))
 
@@ -28,13 +30,41 @@ function bundle(name, modules, parent) {
 }
 
 try {
-  for (const path of ["bin", "src"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
+  cpSync("LICENSE", join(stage, "LICENSE"))
+  for (const path of ["bin", "src", "README.md"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
+  const { metafile } = await build({
+    metafile: true,
+    entryPoints: ["cli/src/skill-folder.mjs"], outfile: join(stage, "src/skill-folder.mjs"),
+    bundle: true, platform: "node", format: "esm", target: "node22", external: ["./skill-files.mjs"],
+  })
+  // Keep the license notices for the validator that ships inside the CLI.
+  const packages = new Set()
+  for (const file of Object.keys(Object.values(metafile.outputs)[0].inputs)) {
+    if (file.startsWith("node_modules/")) packages.add(file.split("/dist/")[0])
+  }
+  const notices = [...packages].map(dir => {
+    const { name, version } = manifest(dir)
+    const license = readFileSync(join(dir, "LICENSE"), "utf8")
+    const bundled = name === "confbox" ? gunzipSync(readFileSync(join(dir, "dist/THIRD-PARTY-LICENSES.md.gz"))) : ""
+    return `${name}@${version}\n${license}\n${bundled}`
+  })
+  writeFileSync(join(stage, "src/THIRD-PARTY-LICENSES.txt"), notices.join("\n"))
+
   const cli = manifest("cli")
-  const globalUpgradeName = "loadout"
-  writeFileSync(join(stage, "package.json"), JSON.stringify({ ...cli, name: globalUpgradeName }, null, 2) + "\n")
-  for (const name of cli.bundledDependencies) bundle(name, "node_modules", stage)
-  const archive = execFileSync("npm", ["pack", "--silent"], { cwd: stage, encoding: "utf8" }).trim()
-  const packed = join(stage, archive)
+  delete cli.private
+  delete cli.scripts
+  function pack(pkg) {
+    writeFileSync(join(stage, "package.json"), JSON.stringify(pkg, null, 2) + "\n")
+    const archive = execFileSync("npm", ["pack", "--silent"], { cwd: stage, encoding: "utf8" }).trim()
+    return join(stage, archive)
+  }
+  const npm = pack({ ...cli, bin: { everyplace: cli.bin.everyplace } })
+  renameSync(npm, join(".data", `${cli.name}-${cli.version}.tgz`))
+
+  // Preserve the npm identity and both commands for existing offline installations.
+  const bundledDependencies = Object.keys(cli.dependencies)
+  for (const name of bundledDependencies) bundle(name, "node_modules", stage)
+  const packed = pack({ ...cli, name: "loadout", private: true, bundledDependencies })
   const bytes = readFileSync(packed)
   const digest = createHash("sha256").update(bytes).digest("hex")
   const directory = "public/everyplace-cli"

@@ -28,6 +28,7 @@ export interface SkillLibrary {
 export interface SkillDetails extends SkillSummary {
   grantId?: string
   from?: string
+  organizationInstall?: boolean
   release: SkillRelease
   history: { publisher?: string; version: number; digest: string; createdAt: number }[]
   grants: { id: string; email: string; role: SkillRole; accepted: boolean }[]

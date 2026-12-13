@@ -23,6 +23,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
+  everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
@@ -142,9 +143,9 @@ async function uploadUsage(where, config) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
-  if (argv[0] === "skills") {
+  if (argv[0] === "skills" || argv[0] === "org") {
     const { skills } = await import("./skills.mjs")
-    return skills(argv.slice(1), { env, log, post })
+    return skills(argv.slice(1), { command: argv[0], env, log, post })
   }
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")
