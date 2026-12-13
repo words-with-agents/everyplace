@@ -2,6 +2,7 @@
 
 **Status: confirmed**
 **Lead:** product-led
+**Left out:** Trust line, promise strip, features, showcase, numbers, comparison, testimonials, pricing, FAQ and footer.
 
 ## 01. Nav
 <!-- Layout: nav -->
@@ -10,39 +11,40 @@ Everyplace
 
 ## 02. Hero
 <!-- Layout: split -->
+<!-- Headline break after the first sentence. -->
 
-# One home for your agent skills.
+# One setup. Any agent.
 
-Write a skill once. Share it with Claude, use it in Codex, and take it with you when you switch computers. Your library stays yours, whichever AI provider you choose.
+Keep your skills, instructions and app connections in one place. Take them with you when you switch agents, AI providers or computers.
 
 **CTA:** [See how it works](https://everyplace.dev/docs)
 
-> **Visual:** One code review skill in Everyplace, with the same three checks visible in Claude and Codex.
+> **Visual:** One Everyplace workspace with a review skill, project instructions and a Linear connection. Show the same setup in Claude Code and Codex.
 
 ## 06. How it works
 <!-- Layout: cards -->
 
-## Take your code review checklist with you
+## From Claude Code on your laptop to Codex on your desktop
 
-You’ve taught Claude to check for missing tests, flag breaking changes and explain each finding. Tomorrow you’re reviewing a pull request in Codex on a different computer. The same checklist is already there.
+You’ve already taught your agent how to review a pull request, which tests to run and where to find the issue. Why set it all up again when you switch tools?
 
-### Save the way you work
+### Build your workspace
 
-Write your instructions in Markdown or bring in a SKILL.md you already use. Keep personal and work skills in separate libraries.
+Save your review checklist as a skill, add your project’s test command to Instructions and connect Linear. Keep work and personal projects separate.
 
-> **Visual:** The code review checklist open in the Markdown editor in Work.
+> **Visual:** The Work library with Code review under Skills, a test command under Instructions and Linear under Connections.
 
 ### Choose what to share
 
-Send one skill to a conversation in Claude or ChatGPT. For ongoing access, connect a compatible agent to your published library. You decide which workspace it can read.
+Send just the checklist to a chat in Claude or ChatGPT. For a coding project, link your instructions and app connections on each paired computer. Sign in to Linear in each agent.
 
-> **Visual:** The Claude prompt preview with just the code review skill selected.
+> **Visual:** A chat preview with only Code review selected, alongside the project settings for a paired computer.
 
-### Make the next edit once
+### Update it once
 
-Add a check for database migrations. Publish the change and each paired computer running sync picks it up. Your laptop catches up when it comes back online.
+Add a check for database migrations to your review skill and publish it. Every paired computer running sync picks up the change. Your laptop catches up when it comes back online.
 
-> **Visual:** A new database migration check in the skill and the updated revision on the paired laptop.
+> **Visual:** The edited checklist and the matching revision on the laptop and desktop in Computers.
 
 ## 15. Final CTA
 <!-- Layout: banner -->

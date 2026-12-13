@@ -1,15 +1,18 @@
 # Everyplace
 
-**One home for your agent skills.** Write a skill once, share it with Claude or ChatGPT, and use it in Codex on another computer. Your library stays yours when you switch AI providers.
+**One setup. Any agent.**
+
+Keep your skills, instructions and app connections in one place. Take them with you when you switch agents, AI providers or computers.
 
 [Open Everyplace](https://everyplace.dev) · [Read the guide](https://everyplace.dev/docs) · [Bring your existing skills](docs/skill-migration.md)
 
-## Try a code review skill
+## Set up a project for Claude Code and Codex
 
-A skill is a set of instructions you want an agent to reuse. Try this one in a web chat before you install anything.
+Suppose you review pull requests on a laptop with Claude Code and on a desktop with Codex. Both agents need your review checklist, the command that runs your tests and a way to look up the issue in Linear.
 
-1. Sign in with GitHub, Google or a passkey. Open [Skills → Add skill](https://everyplace.dev/?view=add-skill) in **Personal** or **Work**. Each workspace has its own library and computers.
-2. Enter **Code review** for the task and **When I share a pull request diff** for the trigger. Paste these steps, one per line.
+Sign in to [Everyplace](https://everyplace.dev) with GitHub, Google or a passkey. Choose **Work** in the sidebar. Each workspace has its own library and paired computers.
+
+1. **Save a skill.** Open [Skills → Add skill](https://everyplace.dev/?view=add-skill). Enter **Code review** for the task and **When I share a pull request diff** for the trigger. Paste these steps and choose **Create skill**.
 
    ```text
    Flag changes that could break an existing caller.
@@ -17,33 +20,35 @@ A skill is a set of instructions you want an agent to reuse. Try this one in a w
    For each finding, cite the file and explain what the user would see.
    ```
 
-3. Choose **Create skill**. On **Home**, choose **Use in Claude** or **Use in ChatGPT**, select the skill and review the prompt.
-4. Choose **Copy & open**, paste the prompt into the chat and send it. Give the agent a diff you can share and ask for a review.
+2. **Add instructions.** In [Instructions](https://everyplace.dev/?view=instructions), choose **New instructions**. Write “Run `pnpm test` before you finish a review.” Substitute your project’s test command and publish the instructions.
+3. **Connect an app.** In [Connections](https://everyplace.dev/?view=connections), search for **Linear**. Verify the server address (`https://mcp.linear.app/mcp`) and save it. Each agent signs in to Linear separately.
 
-## Use the same skill elsewhere
+## Choose what to share
 
-| Where you need it | How to share it | After you edit the skill |
+| Where you work | What the agent gets | How to use it |
 | --- | --- | --- |
-| One conversation | Copy the selected text into a chat. | Paste a fresh copy. |
-| A connected agent | [Authorize the MCP connector](https://everyplace.dev/docs#connect-an-agent) for a workspace. | Ask the agent to read the latest version. |
-| Claude Code or Codex on your computer | [Pair the computer](#pair-a-computer) and leave sync running. | The watcher fetches published changes. Offline computers catch up when they reconnect. |
+| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, choose **Use in Claude** or **Use in ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
+| An agent connected over MCP | The current published skills, instructions and app names in an authorized workspace. | [Connect the agent](https://everyplace.dev/docs#connect-an-agent) and ask it to read the latest version. |
+| Claude Code or Codex on a paired computer | Published skills on disk, plus instructions and MCP server addresses when you link a project. | [Pair the computer](#pair-a-computer) and run sync in your project. |
 
 ## Pair a computer
 
-Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the first command on the computer you want to pair. Enter the one-time code in the terminal within ten minutes, then leave the second command running.
+Open **Computers → Pair computer**. Install Node.js 22.20 or newer. On each computer, open the trusted project directory and run the first command. Enter the one-time code in the terminal within ten minutes. Use a fresh code for each computer.
 
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace pair
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
 ```
 
-Pair a second computer with the same workspace. Add “Check that the database migration preserves existing records” to your review skill and publish the edit. Open **Computers** to see when both machines report the new revision.
+Leave the second command running. The `--project .` flag links instructions as `AGENTS.md` and `CLAUDE.md`, and MCP settings as `.codex/config.toml` and `.mcp.json`. Read [project configuration](docs/guide.md#project-configuration) before linking a repository that already has these files. Omit the flag to sync your library without linking files into the project.
+
+Add “Check that the database migration preserves existing records” to your review skill and publish the edit. Open **Computers** to see when both machines report the new revision.
 
 Every paired computer in that workspace receives every published skill. The watcher links them into `~/.agents/skills` and `~/.claude/skills`.
 
 - Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
 - **Sync computers** requests a new revision from all paired watchers. Look for each computer to report the new revision.
-- Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](docs/guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
+- Run sync again without `--project` to detach the project links.
 
 <details>
 <summary>Local files, conflicts and unpairing</summary>
