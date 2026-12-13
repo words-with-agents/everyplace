@@ -1,0 +1,73 @@
+<script setup lang="ts">
+import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
+import { bytes } from "../../utils/computer"
+import ComputerDevice from "./ComputerDevice.vue"
+import CopyPrompt from "./CopyPrompt.vue"
+import TailscalePeers from "./TailscalePeers.vue"
+
+const props = defineProps<{ machine: Machine; workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
+const emit = defineEmits<{ edit: []; pair: [peer: TailscalePeer] }>()
+const toast = useToast()
+const primary = computed(() => props.workspace.primaryMachineId === props.machine.id)
+const removing = ref(false)
+const { busy, changePrimary } = usePrimaryComputer(props)
+async function remove() {
+  busy.value = true
+  try {
+    await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, { method: "DELETE" })
+    toast.add({ title: `Removed ${props.machine.name}`, description: "It stops receiving updates from this workspace." })
+    removing.value = false
+    await props.refresh()
+  } catch {
+    toast.add({ title: "Couldn't remove the computer", description: "Try again in a moment.", color: "error" })
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <section class="text-sm">
+    <h1 class="computer-heading">Settings</h1>
+    <div class="flex flex-wrap items-center gap-3 border-b border-default py-5">
+      <ComputerDevice :icon="machine.icon" class="w-16 shrink-0 max-[661px]:w-11" />
+      <span class="min-w-0 font-medium wrap-anywhere">{{ machine.name }}</span>
+      <UiButton class="ml-auto" variant="outline" icon="i-lucide-pencil" label="Edit name & icon" @click="emit('edit')" />
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default py-5">
+      <div class="min-w-0 flex-[1_1_16rem]">
+        <h2 class="text-[15px] font-semibold">Primary computer</h2>
+        <p class="mt-1.5 wrap-anywhere text-[13px] text-muted">Open this computer first in {{ workspace.name }}. Teleproxy also uses the primary computer when enabled.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1">
+        <CopyPrompt :action="primary ? 'clear-primary' : 'primary'" :workspace="workspace" :machine-id="machine.id" />
+        <UiButton variant="outline" :disabled="busy" :label="primary ? 'Clear primary' : 'Make primary'" @click="changePrimary(primary ? null : machine.id)" />
+      </div>
+    </div>
+    <dl class="py-2">
+      <div class="computer-fact"><dt>Free disk</dt><dd>{{ bytes(machine.diskFree) }}</dd></div>
+      <div class="computer-fact"><dt>Free memory</dt><dd>{{ bytes(machine.memoryFree) }}</dd></div>
+      <div class="computer-fact"><dt>Revision</dt><dd>{{ machine.revision < 0 ? "—" : `r${machine.revision}` }}</dd></div>
+    </dl>
+    <TailscalePeers :workspace="workspace" :machine="machine" @refresh="refresh()" @pair="emit('pair', $event)" />
+    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default py-5">
+      <div>
+        <h2 class="text-[15px] font-semibold">Remove computer</h2>
+        <p class="mt-1.5 text-[13px] text-muted">Stops updates and keeps local files.</p>
+      </div>
+      <UiButton variant="outline" class="text-error" label="Remove" :disabled="busy" @click="removing = true" />
+    </div>
+    <UiModal
+      v-model:open="removing" :title="`Remove ${machine.name}?`"
+      :description="`It keeps the files it already has but stops receiving updates. Pair it again any time.${primary ? ' This workspace will have no primary computer.' : ''}`"
+    >
+      <template #footer>
+        <div class="flex w-full flex-wrap justify-end gap-2">
+          <CopyPrompt action="unpair" :workspace="workspace" :machine-id="machine.id" />
+          <UiButton variant="ghost" label="Keep it" @click="removing = false" />
+          <UiButton color="error" label="Remove computer" :loading="busy" @click="remove" />
+        </div>
+      </template>
+    </UiModal>
+  </section>
+</template>

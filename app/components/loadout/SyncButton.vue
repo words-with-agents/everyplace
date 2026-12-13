@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const props = defineProps<{ workspaceId: string }>()
+const props = defineProps<{ workspaceId: string; label?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const busy = ref(false)
@@ -18,5 +18,5 @@ async function sync() {
 </script>
 
 <template>
-  <UiButton variant="outline" class="rounded-full" icon="i-lucide-refresh-cw" label="Sync computers" :loading="busy" @click="sync" />
+  <UiButton variant="outline" class="rounded-full" icon="i-lucide-refresh-cw" :label="label ?? 'Sync computers'" :loading="busy" @click="sync" />
 </template>

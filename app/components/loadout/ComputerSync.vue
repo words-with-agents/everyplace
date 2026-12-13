@@ -1,0 +1,71 @@
+<script setup lang="ts">
+import { viewPath } from "../../../shared/workspace-routes"
+import type { Item, Machine, WorkspaceDetail } from "../Workspace.vue"
+import { syncStatus } from "../../utils/computer"
+import ComputerDevice from "./ComputerDevice.vue"
+import SyncButton from "./SyncButton.vue"
+
+const props = defineProps<{ workspace: WorkspaceDetail; machine: Machine | null }>()
+const emit = defineEmits<{ refresh: []; machine: [id: string] }>()
+const now = useClock(15_000)
+const state = (machine: Machine) => syncStatus(machine, props.workspace.revision, now.value)
+const summary = computed(() => {
+  if (props.machine) return state(props.machine)
+  const machines = props.workspace.machines
+  const ready = machines.filter(m => state(m).color === "success").length
+  return ready === machines.length
+    ? { label: "All computers up to date", color: "success" }
+    : { label: `${ready} of ${machines.length} up to date`, color: "warning" }
+})
+const skills = computed(() => props.workspace.items.filter(item => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)))
+function assignment(skill: Item, machine: Machine) {
+  const excluded = machine.exclusions.filter(e => e.itemId === skill.id)
+  if ((!machine.skillFiles && Object.keys(skill.files ?? {}).length) || (!machine.skillTargets && excluded.length)) return "Update CLI"
+  if (!excluded.length) return "Codex and Claude Code"
+  if (excluded.length === 2) return "Not assigned"
+  return excluded[0]?.agent === "codex" ? "Claude Code" : "Codex"
+}
+</script>
+
+<template>
+  <section class="text-sm">
+    <div class="flex items-center justify-between gap-2">
+      <h1 class="computer-heading">Sync</h1>
+      <SyncButton label="Sync all" :workspace-id="workspace.id" @refresh="emit('refresh')" />
+    </div>
+    <div class="my-7 flex items-center gap-2.5 rounded-xl bg-muted p-3.5">
+      <UiIcon v-if="summary.color === 'success'" name="i-lucide-cloud-check" class="text-success" />
+      <UiIcon v-else name="i-lucide-cloud-sync" class="text-warning" />
+      <b class="font-medium">{{ summary.label }}</b>
+      <span class="ml-auto text-[13px] text-muted">r{{ workspace.revision }}</span>
+    </div>
+    <template v-if="!machine">
+      <button
+        v-for="m in workspace.machines" :key="m.id" type="button"
+        class="flex min-h-[54px] w-full items-center gap-3 border-b border-default text-left hover:bg-muted"
+        @click="emit('machine', m.id)"
+      >
+        <ComputerDevice :icon="m.icon" class="w-9 shrink-0" />
+        <span class="min-w-0 truncate font-medium">{{ m.name }}</span>
+        <span class="ml-auto max-w-1/2 text-right text-[13px] text-muted">{{ state(m).color === 'success' ? `r${m.revision}` : state(m).label }}</span>
+        <UiIcon name="i-lucide-chevron-right" />
+      </button>
+    </template>
+    <template v-else>
+      <h2 class="text-[15px] font-semibold">Skill assignments</h2>
+      <p class="mt-1.5 wrap-anywhere text-[13px] text-muted">
+        {{ skills.length ? `To change assignments on ${machine.name}, open a skill and choose Computers.` : "There are no skills in this workspace." }}
+      </p>
+      <dl>
+        <div v-for="skill in skills" :key="skill.id" class="computer-fact">
+          <dt>
+            <NuxtLink :to="{ path: viewPath('skills'), query: { workspace: workspace.id, item: skill.id } }" class="hover:underline">
+              {{ skill.name }}
+            </NuxtLink>
+          </dt>
+          <dd>{{ assignment(skill, machine) }}</dd>
+        </div>
+      </dl>
+    </template>
+  </section>
+</template>
