@@ -53,7 +53,7 @@ test("skill destinations are scoped to one workspace, computer and agent", async
   assert.deepEqual((await deviceSync(db, second, poll)).items, [script, skill])
   assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === first.id)?.exclusions, [{ itemId: skill.id, agent: "codex" }])
   await setSkillTarget(db, "owner", ws!.id, first.id, { ...target, agent: "claude" })
-  assert.deepEqual((await deviceSync(db, first, poll)).items, [script])
+  assert.deepEqual((await deviceSync(db, first, poll)).items, [script, { ...skill, disabledAgents: ["claude", "codex"] }])
   assert.deepEqual(await change(true), { revision: revision + 2 })
   assert.deepEqual((await deviceSync(db, first, poll)).items, [script, { ...skill, disabledAgents: ["claude"] }])
   assert.deepEqual((await deviceSync(db, first, { since: -1, applied: -1 })).items, [script])

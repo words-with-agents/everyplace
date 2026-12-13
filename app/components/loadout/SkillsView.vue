@@ -14,8 +14,10 @@ const skills = computed(() => props.workspace.items.filter(item => item.kind ===
 const selectedId = ref(props.itemId)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
 const editor = ref<InstanceType<typeof ItemEditor>>()
+const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
+defineExpose({ finishEditing })
 async function select(id?: string) {
-  if (editor.value && !await editor.value.finishEditing()) return
+  if (!await finishEditing()) return
   selectedId.value = id
 }
 

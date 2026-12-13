@@ -56,6 +56,9 @@ import FeedbackView from "./loadout/FeedbackView.vue"
 
 const props = defineProps<{ user: SessionUser }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
+const skillsView = ref<InstanceType<typeof SkillsView>>()
+const finishEditing = () => skillsView.value?.finishEditing() ?? Promise.resolve(true)
+defineExpose({ finishEditing })
 
 const requestFetch = useRequestFetch()
 const toast = useToast()
@@ -396,6 +399,7 @@ const userItems = computed(() => [
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
             :key="`s-${workspace.id}-${itemTargetKey}`"
+            ref="skillsView"
             :workspace="workspace"
             :item-id="itemId"
             :adding="view === 'add-skill'"

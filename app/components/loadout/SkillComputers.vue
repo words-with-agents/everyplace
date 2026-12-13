@@ -6,6 +6,8 @@ import MachineStatus from "./MachineStatus.vue"
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
+const now = useClock(15_000)
+const isOnline = (machine: Machine) => now.value.getTime() - machine.lastSeen < 120_000
 const agents = [
   { id: "codex", name: "Codex", icon: "i-simple-icons-openai", hint: "Uses ~/.agents/skills, shared with other compatible agents." },
   { id: "claude", name: "Claude Code", icon: "i-simple-icons-claudecode", hint: "Uses ~/.claude/skills." },
@@ -60,7 +62,7 @@ watchEffect(() => {
         change.done = true
         timers.set(id, setTimeout(() => clear(id), 2500))
       }
-    } else if (Date.now() - machine.lastSeen < 120_000) waiting = true
+    } else if (isOnline(machine)) waiting = true
   }
   if (waiting) resume()
   else pause()
@@ -103,6 +105,9 @@ watchEffect(() => {
         <td class="text-center" role="status">
           <template v-if="changes.get(machine.id)?.done">
             <UiIcon name="i-lucide-check" class="text-success" /><span class="sr-only">Synced</span>
+          </template>
+          <template v-else-if="changes.get(machine.id)?.revision !== undefined && !isOnline(machine)">
+            <UiIcon name="i-lucide-clock" class="text-muted" /><span class="sr-only">Queued until the computer reconnects</span>
           </template>
           <template v-else-if="changes.has(machine.id)">
             <UiIcon name="i-lucide-loader-circle" class="animate-spin text-muted" /><span class="sr-only">Waiting for sync</span>

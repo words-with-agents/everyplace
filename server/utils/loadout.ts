@@ -377,7 +377,7 @@ async function deviceItems(db: Db, machineId: string, workspaceId: string, suppo
     const disabledAgents = exclusions.filter(e => e.itemId === item.id).map(e => e.agent)
     if (!disabledAgents.length) return [item]
     // A downgraded client links every skill to both agents. Withhold restricted skills until it upgrades.
-    if (!supported || disabledAgents.length === 2) return []
+    if (!supported) return []
     return [{ ...item, disabledAgents }]
   })
 }

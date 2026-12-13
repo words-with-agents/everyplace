@@ -33,6 +33,7 @@ watch(
 
 // Skill frontmatter: the visual view edits `description` as a field and the rest as blocks.
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/
+const nameLine = (body: string) => body.match(FRONT)?.[1]?.match(/^name:[^\r\n]*/m)?.[0]
 function field(body: string, key: string) {
   const value = body.match(FRONT)?.[1]?.match(new RegExp(`^${key}:\\s*(.*)$`, "m"))?.[1]?.trim() ?? ""
   return /^["'].*["']$/.test(value) ? value.slice(1, -1) : value
@@ -108,7 +109,9 @@ async function save() {
     })
     base.value = saved
     if (draft.value === submitted) draft.value = saved.body
-    else if (rename && isSkill.value) draft.value = withField(draft.value, "name", saved.name)
+    else if (rename && isSkill.value && nameLine(draft.value) === nameLine(submitted)) {
+      draft.value = withField(draft.value, "name", saved.name)
+    }
     if (!automatic.value) toast.add({ title: `Published ${saved.name}`, description: "Computers pick it up on their next sync." })
     reviewing.value = false
     emit("saved", saved)

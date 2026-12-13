@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type Workspace from "./components/Workspace.vue"
+
 useHead({ htmlAttrs: { lang: "en" }, title: "Loadout" })
 
 const path = useRequestURL().pathname
@@ -8,6 +10,7 @@ const user = computed(() => session.value?.user ?? null)
 const providers = computed(() => session.value?.providers ?? null)
 
 const accountOpen = ref(false)
+const workspace = ref<InstanceType<typeof Workspace>>()
 
 // Connecting GitHub or Google from Account comes back to /?account=1, so the dialog reopens where it was.
 onMounted(() => {
@@ -23,6 +26,7 @@ onMounted(() => {
 
 async function logout() {
   accountOpen.value = false
+  if (workspace.value && !await workspace.value.finishEditing()) return
   await $auth.signOut()
   await refresh()
 }
@@ -33,7 +37,7 @@ async function logout() {
     <LoadoutGuide v-if="path === '/docs'" />
     <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
-      <Workspace :user="user" @account="accountOpen = true" @logout="logout" />
+      <Workspace ref="workspace" :user="user" @account="accountOpen = true" @logout="logout" />
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" />
