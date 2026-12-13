@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@vite-hub/kit/styles/tokens.css" layer(theme);
 
 @theme static {
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
@@ -103,8 +104,8 @@ button:enabled { cursor: pointer; }
 
   :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
     @apply min-w-0 w-full rounded-md border bg-default px-3 text-sm shadow-xs placeholder:text-dimmed;
-    border-color: var(--ui-border-accented);
-    &:focus-visible { border-color: var(--ui-text); box-shadow: 0 0 0 1px var(--ui-text); outline: none; }
+    border-color: var(--input);
+    &:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); outline: none; }
     &[aria-invalid="true"] { border-color: var(--ui-error); }
   }
   [data-slot="input"], [data-slot="select-trigger"] { @apply h-9; }
