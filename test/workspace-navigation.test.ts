@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { RouteLocationRaw, Router } from "vue-router"
-import { navigateWorkspace, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
+import { navigateWorkspace, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
 import type { View } from "../shared/workspace-routes.ts"
 
 function harness(start: string) {
@@ -59,6 +59,7 @@ function harness(start: string) {
   return {
     router, current: () => currentRoute.value.fullPath, traverse, reload: () => change(stack[index]!.path, false),
     go: (next: View, workspace: string, target?: string) => navigateWorkspace(router, history, next, workspace, target),
+    completeSkill: (workspace: string, itemId: string) => replaceWithCreatedSkill(router, workspace, itemId),
   }
 }
 
@@ -105,4 +106,22 @@ test("Add skill entered from Home or by a direct link falls back to Skills", asy
   const direct = harness("/skills/new?workspace=work")
   await direct.go("skills", "work")
   assert.equal(direct.current(), "/skills?workspace=work")
+})
+
+test("saving a new skill keeps the previous skill in history without reopening it", async () => {
+  const app = harness("/skills?workspace=personal&item=original")
+  await app.go("add-skill", "personal")
+  await app.completeSkill("personal", "created")
+  assert.equal(app.current(), "/skills?workspace=personal&item=created")
+  app.traverse(-1)
+  assert.equal(app.current(), "/skills?workspace=personal&item=original")
+  app.traverse(1)
+  assert.equal(app.current(), "/skills?workspace=personal&item=created")
+})
+
+test("cancelling Add skill restores the original item deep link", async () => {
+  const app = harness("/skills?workspace=personal&item=original")
+  await app.go("add-skill", "personal")
+  assert.equal(await app.go("skills", "personal"), "back")
+  assert.equal(app.current(), "/skills?workspace=personal&item=original")
 })

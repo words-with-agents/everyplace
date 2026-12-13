@@ -14,6 +14,11 @@ export function workspaceDestination(route: Pick<RouteLocationNormalized, "query
   return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, view: undefined, item: undefined } }
 }
 
+export function replaceWithCreatedSkill(router: Router, workspaceId: string, itemId: string) {
+  const target = workspaceDestination(router.currentRoute.value, "skills", workspaceId)
+  return router.replace({ ...target, query: { ...target.query, item: itemId } })
+}
+
 export async function navigateWorkspace(router: Router, browser: BrowserHistory, next: View, workspaceId: string | null, targetWorkspace = workspaceId) {
   const from = router.currentRoute.value
   const target = workspaceDestination(from, next, targetWorkspace)

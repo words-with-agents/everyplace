@@ -30,7 +30,7 @@ import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/cor
 import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
-import { navigateWorkspace, workspaceDestination } from "../utils/workspace-navigation"
+import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import "./loadout/workspace.css"
 import Changelog from "./loadout/Changelog.vue"
 import CopyPrompt from "./loadout/CopyPrompt.vue"
@@ -121,6 +121,11 @@ function href(next: View) {
 function go(next: View, targetWorkspace?: string) {
   sidebarOpen.value = false
   return navigateWorkspace(router, window, next, workspaceId.value, targetWorkspace)
+}
+
+function skillCreated(itemId: string) {
+  if (view.value === "add-skill" && workspaceId.value)
+    return replaceWithCreatedSkill(router, workspaceId.value, itemId)
 }
 
 async function followBreadcrumb(next: "home" | "skills") {
@@ -394,6 +399,7 @@ const userItems = computed(() => [
             :item-id="itemId"
             :adding="view === 'add-skill'"
             @go="go"
+            @created="skillCreated"
             @refresh="refresh"
           />
           <ConnectionsView

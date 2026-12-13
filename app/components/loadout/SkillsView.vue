@@ -10,17 +10,18 @@ import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
-const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"] }>()
+const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
 const skills = computed(() => props.workspace.items.filter(item => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)))
-const selectedId = ref(props.itemId)
+const selection = ref<string | null>()
+const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
 const editor = ref<InstanceType<typeof ItemEditor>>()
 const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
 defineExpose({ finishEditing })
 async function select(id?: string) {
   if (!await finishEditing()) return
-  selectedId.value = id
+  selection.value = id ?? null
 }
 
 const updates = shallowRef(new Map<string, number>())
@@ -79,12 +80,10 @@ const rows = computed(() => visible.value.map(skill => ({
 }))
 
 function created(item: Item) {
-  query.value = ""
-  selectedId.value = item.id
-  emit("go", "skills")
+  emit("created", item.id)
 }
 function deleted() {
-  selectedId.value = undefined
+  selection.value = null
   emit("refresh")
 }
 </script>
