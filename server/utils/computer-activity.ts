@@ -9,6 +9,7 @@ import { type Db, ownWorkspace } from "./loadout.ts"
 const RETENTION = 30 * 86_400_000
 const STALE_AFTER = 120_000
 const MAX_WAIT = 30 * 60_000
+const DELIVERY_GRACE = 10_000
 const BATCH = 20 // D1 allows 100 bound parameters per statement.
 
 export async function saveActivity(db: Db, machineId: string, body: InferOutput<typeof ActivityBody>, now = Date.now()) {
@@ -74,6 +75,6 @@ export async function answerQuestion(db: Db, userId: string, workspaceId: string
 }
 
 export async function deviceAnswer(db: Db, machineId: string, id: string, now = Date.now()) {
-  const [row] = await db.select({ answer: sessions.answer }).from(sessions).where(openQuestion(machineId, id, now))
+  const [row] = await db.select({ answer: sessions.answer }).from(sessions).where(openQuestion(machineId, id, now - DELIVERY_GRACE))
   return { answer: row?.answer ?? null }
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { setTimeout as sleep } from "node:timers/promises"
+import timers from "node:timers/promises"
 import { hash, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
@@ -22,26 +22,32 @@ export async function ask(text, options, send, log) {
   const session = { id: randomUUID(), agent: "Everyplace", startedAt }
   const report = (status, question) => {
     const updatedAt = question ? startedAt : Math.max(Date.now(), startedAt + 1)
-    return send("activity", { sessions: [{ ...session, updatedAt, status, question }] }, question ? timeout * 1000 : 10000)
+    return send("activity", { sessions: [{ ...session, updatedAt, status, question }] }, question ? timeout * 1000 : 3000)
   }
   await report("waiting", { text, choices, expiresAt })
   let answer
   try {
-    while (Date.now() < expiresAt) {
-      const result = await send("answer", { id: session.id }, Math.max(1, expiresAt - Date.now()))
-      if (Date.now() >= expiresAt) break
+    while (true) {
+      // Only the server accepts answers. Poll once at the deadline for replies since the last read.
+      const timeLeft = expiresAt - Date.now()
+      const result = await send("answer", { id: session.id }, Math.max(3000, Math.min(timeLeft, 10000)))
       if (result.answer !== null) {
         if (!choices.includes(result.answer)) throw new Error("Unexpected answer from Everyplace.")
         answer = result.answer
         break
       }
-      await sleep(Math.min(3000, Math.max(1, expiresAt - Date.now())))
+      if (timeLeft <= 0) throw new Error("Question timed out.")
+      const remaining = expiresAt - Date.now()
+      if (remaining > 0) await timers.setTimeout(Math.min(3000, remaining))
     }
-    if (!answer) throw new Error("Question timed out.")
     log(answer)
     return 0
   } finally {
-    await report(answer ? "done" : "failed")
+    try {
+      await report(answer ? "done" : "failed")
+    } catch {
+      console.error("Could not update the question status in Everyplace.")
+    }
   }
 }
 

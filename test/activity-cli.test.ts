@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { ask } from "../cli/src/share-activity.mjs"
 
 function setup(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "everyplace-activity-"))
@@ -66,6 +68,36 @@ test("ask sends only an explicit question to the opted-in pairing and prints its
   assert.ok(!activity[1].sessions[0].question)
   pair("new-pairing")
   await assert.rejects(ask(), /share-activity/)
+})
+
+test("ask collects replies from the last polling interval even if the status update fails", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 })
+  const lines: string[] = []
+  const reads: number[] = []
+  const send = async (path: string, body: { sessions: { status: string }[] }, timeout: number) => {
+    if (path === "answer") {
+      reads.push(Date.now())
+      assert.ok(timeout > 0 && timeout <= 10_000)
+      return { answer: Date.now() >= 2000 ? "B" : null }
+    }
+    if (body.sessions[0]!.status !== "waiting") throw new Error("Status update failed.")
+    return { ok: true }
+  }
+  const result = ask("Which?", { choice: ["A", "B"], timeout: 2 }, send, (line: string) => lines.push(line))
+  await new Promise<void>(resolve => setImmediate(resolve))
+  t.mock.timers.tick(2000)
+  assert.equal(await result, 0)
+  assert.deepEqual(reads, [1000, 3000])
+  assert.deepEqual(lines, ["B"])
+})
+
+test("ask preserves a polling error if the final status update fails too", async () => {
+  const send = async (path: string, body: { sessions: { status: string }[] }) => {
+    if (path === "answer") throw new Error("Polling failed.")
+    if (body.sessions[0]!.status !== "waiting") throw new Error("Status update failed.")
+    return { ok: true }
+  }
+  await assert.rejects(ask("Which?", { choice: ["A", "B"] }, send, assert.fail), /Polling failed/)
 })
 
 test("ask expires without accepting any implicit answer and reports failure", async t => {

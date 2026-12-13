@@ -94,6 +94,16 @@ test("questions are scoped to one workspace and computer, with exactly one winni
   assert.ok((await workspaceActivity(db, "owner", workspaceId, question.expiresAt)).sessions.every(r => !r.question && r.status !== "waiting"))
 })
 
+test("delivery grace allows only answers accepted before expiry", async () => {
+  const { db, machine, workspaceId } = await setup()
+  const request = { machineId: machine.id, id: waiting.id, answer: "Open" }
+  await saveActivity(db, machine.id, { sessions: [waiting, { ...waiting, id: "late" }] }, now)
+  await answerQuestion(db, "owner", workspaceId, request, question.expiresAt - 1)
+  await assert.rejects(answerQuestion(db, "owner", workspaceId, { ...request, id: "late" }, question.expiresAt), { status: 409 })
+  assert.deepEqual(await deviceAnswer(db, machine.id, waiting.id, question.expiresAt + 500), { answer: "Open" })
+  assert.deepEqual(await deviceAnswer(db, machine.id, waiting.id, question.expiresAt + 10_000), { answer: null })
+})
+
 test("expiry, opt-out and removal erase activity without touching other machines", async () => {
   const { db, workspaceId, machine, pair } = await setup()
   const other = await pair("Mini")
