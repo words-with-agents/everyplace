@@ -115,7 +115,7 @@ export const everyplaceUsage = sqliteTable(
 export const computerSessions = sqliteTable(
   "computer_sessions",
   {
-    machineId: text("machine_id").notNull().references(() => loadoutMachines.id, { onDelete: "cascade" }),
+    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
     id: text("id").notNull(),
     updatedAt: integer("updated_at").notNull(),
     details: text("details", { mode: "json" }).notNull().$type<Omit<ComputerSession, "machineId" | "id" | "updatedAt">>(),
