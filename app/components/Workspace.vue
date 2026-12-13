@@ -210,7 +210,7 @@ const userItems = computed(() => [
 </script>
 
 <template>
-  <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
+  <div class="everyplace flex h-dvh overflow-hidden bg-default text-default" :class="{ 'everyplace-proxy': view === 'teleproxy' }">
     <!-- Sidebar: a drawer below lg, a fixed column above it. -->
     <div
       v-if="sidebarOpen"
@@ -253,11 +253,11 @@ const userItems = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <a :href="href('home')" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
+        <a :href="href('home')" title="Home" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
           <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
         </a>
         <a
-          :href="href('computers')"
+          :href="href('computers')" title="Computers"
           class="everyplace-nav"
           :aria-current="view === 'computers' ? 'page' : undefined"
           @click.exact.prevent="go('computers')"
@@ -266,7 +266,7 @@ const userItems = computed(() => [
           <span v-if="machineCount" class="everyplace-count">{{ machineCount }}</span>
         </a>
 
-        <a :href="href('usage')" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
+        <a :href="href('usage')" title="Workspace usage" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
           <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
         </a>
 
@@ -274,7 +274,7 @@ const userItems = computed(() => [
         <a
           v-for="link in library"
           :key="link.view"
-          :href="href(link.view)"
+          :href="href(link.view)" :title="link.label"
           class="everyplace-nav"
           :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
           @click.exact.prevent="go(link.view)"
@@ -284,11 +284,11 @@ const userItems = computed(() => [
         </a>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
-          <a href="/docs" class="everyplace-nav">
+          <a href="/docs" title="Documentation" class="everyplace-nav">
             <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
           </a>
           <a
-            :href="href('doctor')"
+            :href="href('doctor')" title="Doctor"
             class="everyplace-nav"
             :aria-current="view === 'doctor' ? 'page' : undefined"
             @click.exact.prevent="go('doctor')"
@@ -296,7 +296,7 @@ const userItems = computed(() => [
             <UiIcon name="i-mingcute-stethoscope-line" /> <span>Doctor</span>
           </a>
           <a
-            :href="href('feedback')"
+            :href="href('feedback')" title="Feedback"
             class="everyplace-nav"
             :aria-current="view === 'feedback' ? 'page' : undefined"
             @click.exact.prevent="go('feedback')"
@@ -355,8 +355,8 @@ const userItems = computed(() => [
     </aside>
 
     <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
-      <div class="mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12">
-        <div class="mb-2 flex items-center gap-1.5" :class="view === 'home' && 'lg:hidden'">
+      <div :class="view === 'teleproxy' ? 'flex h-full flex-col' : 'mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12'">
+        <div class="mb-2 flex items-center gap-1.5" :class="{ 'lg:hidden': view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
             ref="openMenu"
             class="-ml-3 min-h-11 min-w-11 lg:hidden"

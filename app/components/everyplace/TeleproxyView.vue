@@ -1,78 +1,226 @@
 <script setup lang="ts">
-import { useClipboard, useTimeAgo } from "@vueuse/core"
+import { useIntervalFn, useTimeAgo } from "@vueuse/core"
+import { limitingQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
-import { cliPrefix } from "../../utils/action-prompt"
-import PageHeader from "./PageHeader.vue"
+import TeleproxyActivity from "./TeleproxyActivity.vue"
+import TeleproxyLimits from "./TeleproxyLimits.vue"
+import TeleproxySettings from "./TeleproxySettings.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 defineEmits<{ computers: [] }>()
-const { busy, changePrimary } = usePrimaryComputer(props)
+const providers = {
+  codex: { label: "Codex", icon: "i-simple-icons-openai" },
+  claude: { label: "Claude Code", icon: "i-simple-icons-claude" },
+  anthropic: { label: "Anthropic API", icon: "i-simple-icons-anthropic" },
+}
+const states = { ready: "Available", signin: "Sign in", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
-const seen = useTimeAgo(() => primary.value?.lastSeen ?? 0)
-const origin = useRequestURL().origin
-const { everyplaceCliArchive } = useRuntimeConfig().public
-const { copy, copied, text } = useClipboard({ legacy: true })
-const providers = [
-  { id: "claude", label: "Claude Code", icon: "i-simple-icons-claude" },
-  { id: "codex", label: "Codex", icon: "i-simple-icons-openai" },
-]
-const command = (provider: string) => `${cliPrefix(origin, everyplaceCliArchive)} teleproxy login ${provider} --machine ${primary.value?.id}`
+const path = `/api/workspaces/${props.workspace.id}/teleproxy` as const
+const { data, error, status, refresh: reload } = useFetch(path, { server: false, watch: [() => primary.value?.id] })
+const report = computed(() => data.value?.report?.machineId === primary.value?.id ? data.value?.report : null)
+const accounts = computed(() => report.value?.accounts ?? [])
+const clock = useClock(10_000)
+const now = computed(() => clock.value.getTime())
+const checked = useTimeAgo(() => report.value?.updatedAt ?? 0)
+const reset = computed(() => report.value?.reset)
+const pending = computed(() => reset.value && now.value - reset.value.requestedAt < 180_000 &&
+  (reset.value.state === "queued" || reset.value.state === "running"))
+useIntervalFn(() => { if (!document.hidden && primary.value) reload({ dedupe: "defer" }) }, computed(() => pending.value ? 3000 : 30_000))
+
+const page = ref<"All accounts" | "Usage">("All accounts")
+const filter = ref("")
+const search = ref("")
+const selected = ref("")
+const peek = ref("")
+const settings = ref(false)
+const menu = ref(false)
+const detail = computed(() => accounts.value.find(a => a.id === selected.value))
+const limits = computed(() => accounts.value.find(a => a.id === peek.value))
+const groups = computed(() => Object.entries(providers).map(([id, provider]) => ({
+  ...provider, rows: accounts.value.filter(a => a.provider === id).map(a => ({ a, quota: limitingQuota(a) })),
+})).filter(group => group.rows.length))
+const visible = computed(() => accounts.value.filter(a => (!filter.value || a.provider === filter.value)
+  && a.name.toLowerCase().includes(search.value.trim().toLowerCase())))
+const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
+const busy = ref(false)
+const toast = useToast()
+const stale = (a: ProxyAccount) => now.value - a.checkedAt > (a.provider === "claude" ? 1_200_000 : 360_000)
+const canReset = (a: ProxyAccount) => a.eligible && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
+function state(a: ProxyAccount) {
+  if (a.state !== "ready") return states[a.state]
+  if (stale(a)) return "Out of date"
+  const limit = limitingQuota(a)
+  if (limit?.renews && limit.renews <= now.value) return "Updating"
+  if (limit?.left === 0) return limit === a.week ? "Weekly limit" : "5h limit"
+  const blocked = a.models.find(m => m.left === 0)
+  return blocked ? blocked.name + " limited" : states.ready
+}
+function open(id = "") {
+  selected.value = id
+  peek.value = ""
+  menu.value = false
+}
+watch(() => primary.value?.id, () => {
+  open()
+  confirmation.value = undefined
+  filter.value = search.value = ""
+})
+async function applyReset() {
+  const request = confirmation.value
+  if (!request || busy.value) return
+  busy.value = true
+  try {
+    await $fetch(path, { method: "POST", body: { snapshot: request.snapshot, account: request.account.id } })
+  } catch {
+    toast.add({ title: "Couldn't confirm the reset. Check the latest report before trying again.", color: "error" })
+  } finally {
+    confirmation.value = undefined
+    await reload()
+    busy.value = false
+  }
+}
 </script>
 
 <template>
-  <div class="flex max-w-2xl flex-col gap-8">
-    <PageHeader title="Teleproxy">
-      <UiButton label="Computers" variant="outline" icon="i-lucide-monitor" @click="$emit('computers')" />
-    </PageHeader>
+  <div class="flex min-h-0 flex-1 text-sm tabular-nums">
+    <aside class="min-h-0 w-full flex-col border-r border-default bg-muted md:flex md:w-64 md:shrink-0" :class="menu ? 'flex' : 'hidden'" aria-label="Teleproxy accounts" @keydown.esc="menu = false">
+      <div class="flex h-14 shrink-0 items-center gap-2 px-4 font-medium">
+        <span class="truncate text-muted">{{ workspace.name }}</span> / Teleproxy
+        <UiButton class="ml-auto md:hidden" icon="i-lucide-x" aria-label="Close accounts" variant="ghost" @click="menu = false" />
+      </div>
+      <nav class="min-h-0 flex-1 overflow-y-auto p-2" aria-label="Teleproxy">
+        <button v-for="name in (['All accounts', 'Usage'] as const)" :key="name" class="everyplace-nav" :aria-current="!detail && page === name ? 'page' : undefined" @click="page = name; open()">
+          <UiIcon :name="name === 'Usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-list'" />
+          {{ name }} <span v-if="name === 'All accounts'" class="everyplace-count">{{ accounts.length }}</span>
+        </button>
+        <details v-for="g in groups" :key="g.label" open class="mt-4">
+          <summary class="flex cursor-pointer items-center gap-1.5 px-2 py-2 text-xs font-medium text-muted">
+            <UiIcon :name="g.icon" /> {{ g.label }}
+            <template v-if="g.rows.some(row => row.quota)">
+              <span class="ml-auto text-[11px]">Left</span>
+              <span class="w-16 text-right text-[11px]">Renews in</span>
+            </template>
+          </summary>
+          <div class="ml-3 border-l border-default pl-1">
+            <div v-for="{ a, quota } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented/60" :class="detail?.id === a.id && 'bg-accented'">
+              <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-[13px]" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
+                {{ a.name }}
+                <span v-if="a.models.some(m => m.left === 0)" class="block truncate text-[10px] text-warning">{{ state(a) }}</span>
+              </button>
+              <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
+                <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">
+                  <span class="w-9">{{ formatPercent(quota.left / 100) }}
+                    <span class="mt-0.5 block h-0.5 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: quota.left + '%' }" /></span>
+                  </span>
+                  <span class="w-16">{{ remainingTime(quota.renews, now) }}</span>
+                </template>
+                <span v-else class="text-muted">{{ state(a) }}</span>
+              </button>
+              <span v-else class="pr-2 text-xs text-muted">{{ state(a) }}</span>
+            </div>
+          </div>
+        </details>
+      </nav>
+      <button class="flex items-center gap-3 p-4 text-left hover:bg-accented" @click="settings = true">
+        <UiIcon name="i-lucide-settings" />
+        <span class="min-w-0">Teleproxy settings<span class="block truncate text-xs text-muted">{{ primary ? 'Server · ' + primary.name : 'Choose a server' }}</span></span>
+      </button>
+    </aside>
 
-    <section class="space-y-3">
-      <h2 class="font-medium">Primary server</h2>
-      <p v-if="!workspace.machines.length" class="text-sm text-muted">
-        Pair the computer that runs your proxy in Computers. Then choose it here to add accounts.
-      </p>
-      <template v-else>
-        <p class="text-sm text-muted">
-          Choose the computer running the proxy. This also sets the workspace primary. Changing it leaves the service and accounts on the original computer.
-        </p>
-        <select
-          aria-label="Primary server" data-slot="select-trigger" class="w-full cursor-pointer pointer-coarse:min-h-11"
-          :value="workspace.primaryMachineId ?? ''" :disabled="busy"
-          @change="changePrimary(($event.target as HTMLSelectElement).value || null)"
-        >
-          <option value="">No primary server</option>
-          <option v-for="machine in workspace.machines" :key="machine.id" :value="machine.id">{{ machine.name }}</option>
-        </select>
-        <p v-if="primary" class="text-xs text-muted">Computer last seen {{ seen }}. This shows Everyplace sync activity only.</p>
-      </template>
-    </section>
-
-    <section class="space-y-3">
-      <h2 class="font-medium">OAuth accounts</h2>
-      <p v-if="primary" class="text-sm text-muted wrap-anywhere">
-        Run a command in a private terminal on <strong>{{ primary.name }}</strong>. Follow the link there and choose an account.
-        Repeat to add another account. Credentials stay on that server.
-      </p>
-      <p v-else class="text-sm text-muted">Choose a primary server to get the sign-in commands.</p>
-      <p v-if="primary && !everyplaceCliArchive" class="text-sm text-muted">The CLI archive is not available on this deployment.</p>
-      <ul class="divide-y divide-default">
-        <li v-for="provider in providers" :key="provider.id" class="flex flex-wrap items-center gap-3 py-3">
-          <UiIcon :name="provider.icon" class="text-lg" />
-          <span class="flex-1 text-sm font-medium">{{ provider.label }}</span>
-          <UiButton
-            :disabled="!primary || !everyplaceCliArchive || busy" variant="outline" size="sm" icon="i-lucide-copy"
-            :label="copied && text === command(provider.id) ? 'Copied' : 'Copy command'"
-            :aria-label="`Copy ${provider.label} sign-in command`" @click="copy(command(provider.id))"
-          />
-        </li>
-      </ul>
-      <details v-if="primary" class="text-sm">
-        <summary class="cursor-pointer font-medium">Where do I sign in?</summary>
-        <div class="mt-3 space-y-2 text-muted">
-          <p>On the primary server, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> and choose Claude Code or Codex. The proxy must have a management key configured, but the panel does not need a Everyplace key file. Enter the key only in the proxy panel.</p>
-          <p>For a remote server, forward its loopback port 8317 over SSH to reach the panel. If the browser's loopback callback fails to load, submit the full callback URL only in the same proxy panel.</p>
-          <p>Direct sign-in from the terminal requires a stable 8.x service from 8.1.23 onward and <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> on the server.</p>
+    <div class="min-w-0 flex-1 flex-col md:flex" :class="menu ? 'hidden' : 'flex'">
+      <header class="flex min-h-14 shrink-0 items-center gap-2 border-b border-default px-4 lg:px-7">
+        <UiButton class="md:hidden" icon="i-lucide-panel-left" aria-label="Show accounts" variant="ghost" @click="menu = true" />
+        <UiButton v-if="detail" variant="ghost" icon="i-lucide-arrow-left" :aria-label="`Back to ${page}`" @click="open()" />
+        <h1 class="min-w-0 flex-1 truncate font-medium">{{ detail?.name ?? page }}</h1>
+        <span v-if="report" class="hidden text-xs text-muted sm:inline">Reported {{ checked }}</span>
+        <UiButton icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="status === 'pending'" @click="reload()" />
+        <UiButton v-if="primary" icon="i-lucide-plus" aria-label="Add account" size="sm" variant="outline" @click="settings = true">
+          <span class="hidden sm:inline">Add account</span>
+        </UiButton>
+      </header>
+      <div :key="detail?.id ?? page" class="min-h-0 flex-1 space-y-6 overflow-auto p-4 lg:p-7">
+        <p v-if="error" role="alert" class="text-error">Couldn't load Teleproxy. Reload the report to try again.</p>
+        <p v-else-if="!data && status === 'pending'" role="status">Loading accounts…</p>
+        <div v-else-if="!accounts.length" class="everyplace-empty">
+          <h2 class="font-medium">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>
+          <p class="text-muted">{{ primary ? 'Connect an account and run account reporting on ' + primary.name + '.' : 'Pair a computer and choose where Teleproxy runs.' }}</p>
+          <UiButton label="Teleproxy settings" icon="i-lucide-settings" variant="outline" @click="settings = true" />
         </div>
-      </details>
-    </section>
+        <template v-else>
+          <p v-if="reset" role="status" class="text-muted">
+            {{ reset.state === 'applied' ? 'Reset applied.' : reset.state === 'unconfirmed' || now - reset.requestedAt > 180000 ? 'Reset unconfirmed. Check Quota Bar before trying again.' : 'Waiting for the primary server to confirm the reset…' }}
+          </p>
+          <template v-if="detail">
+            <p class="font-medium">{{ providers[detail.provider].label }} · {{ state(detail) }}</p>
+            <TeleproxyLimits v-if="limitingQuota(detail)" :account="detail" :now="now" />
+            <p v-if="detail.credits != null" class="flex items-center gap-3">
+              {{ detail.credits }} saved resets
+              <UiButton v-if="canReset(detail) && report" label="Use reset" size="sm" variant="outline" @click="confirmation = { account: detail, snapshot: report.snapshot }" />
+            </p>
+            <TeleproxyActivity :accounts="[detail]" />
+          </template>
+          <template v-else>
+            <div class="flex flex-wrap gap-2">
+              <input v-model="search" type="search" placeholder="Search accounts" aria-label="Search accounts" class="min-w-0 flex-1 rounded-md sm:max-w-52 border border-default bg-default px-3 py-1.5" />
+              <select v-model="filter" aria-label="Provider" class="rounded-md border border-default bg-default px-2 py-1.5">
+                <option value="">All providers</option>
+                <option v-for="(provider, id) in providers" :key="id" :value="id">{{ provider.label }}</option>
+              </select>
+            </div>
+            <p v-if="!visible.length" class="text-muted">No matching accounts.</p>
+            <TeleproxyActivity v-else-if="page === 'Usage'" :accounts="visible" @select="open" />
+            <div v-else class="@container divide-y divide-default">
+              <div class="account-row hidden pb-3 text-xs text-muted @2xl:grid">
+                <span>Account</span><span>5h left</span><span>Weekly left</span><span>Status</span><span>Resets</span>
+              </div>
+              <div v-for="a in visible" :key="a.id" class="account-row grid grid-cols-2 items-center gap-y-3 py-4">
+                <button class="col-span-2 flex min-w-0 items-center gap-3 text-left hover:underline @2xl:col-span-1" @click="open(a.id)">
+                  <UiIcon :name="providers[a.provider].icon" class="size-5 shrink-0" />
+                  <span class="min-w-0"><strong class="block truncate font-medium">{{ a.name }}</strong><span class="text-xs text-muted">{{ providers[a.provider].label }}</span></span>
+                </button>
+                <div v-for="key in (['session', 'week'] as const)" :key="key" class="text-xs">
+                  <span class="mb-1 block text-muted @2xl:hidden">{{ key === 'week' ? 'Weekly' : '5h' }} left</span>
+                  <button v-if="a[key]" class="w-11/12 max-w-28 text-left" @click="peek = a.id">
+                    {{ formatPercent(a[key].left / 100) }} <span class="text-muted">· {{ remainingTime(a[key].renews, now) }}</span>
+                    <span class="mt-1 block h-1 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: a[key].left + '%' }" /></span>
+                  </button>
+                  <span v-else>—</span>
+                </div>
+                <span class="text-xs" :class="state(a) !== 'Available' && 'text-muted'">{{ state(a) }}</span>
+                <UiButton v-if="canReset(a) && report" size="sm" variant="outline" :label="`Use · ${a.credits} left`" @click="confirmation = { account: a, snapshot: report.snapshot }" />
+                <span v-else class="text-xs text-muted">{{ a.credits == null ? '—' : a.credits + ' saved' }}</span>
+              </div>
+            </div>
+          </template>
+        </template>
+      </div>
+    </div>
+
+    <UiModal v-model:open="settings" title="Teleproxy settings" description="Choose a primary server, share quotas or add an account.">
+      <template #body><TeleproxySettings :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
+    </UiModal>
+    <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" description="The sidebar shows the lower of the 5-hour and weekly quotas." @update:open="peek = ''">
+      <template #body><TeleproxyLimits v-if="limits" :account="limits" :now="now" /></template>
+      <template #footer><UiButton v-if="limits" label="Open account" @click="open(limits.id)" /></template>
+    </UiModal>
+    <UiModal :open="!!confirmation" title="Use one Codex reset?" description="Quota Bar will check that the account is still eligible." @update:open="confirmation = undefined">
+      <template #body>
+        <p v-if="confirmation">This spends one of {{ confirmation.account.credits }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
+      </template>
+      <template #footer>
+        <UiButton variant="ghost" label="Cancel" @click="confirmation = undefined" />
+        <UiButton label="Use one reset" :loading="busy" :disabled="!confirmation || confirmation.snapshot !== report?.snapshot || !canReset(confirmation.account)" @click="applyReset" />
+      </template>
+    </UiModal>
   </div>
 </template>
+
+<style scoped>
+@container (min-width: 42rem) {
+  .account-row {
+    grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)) 6rem;
+    column-gap: 1rem;
+  }
+}
+</style>

@@ -1,3 +1,4 @@
+import type { ProxyAccount } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
@@ -184,4 +185,17 @@ export const organizationTokens = sqliteTable("organization_tokens", {
   name: text("name").notNull(),
   itemIds: text("item_ids", { mode: "json" }).$type<string[]>(),
   createdAt: integer("created_at").notNull(),
+})
+
+export const teleproxyReports = sqliteTable("teleproxy_reports", {
+  machineId: text("machine_id").primaryKey().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+  snapshot: text("snapshot").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  accounts: text("accounts", { mode: "json" }).notNull().$type<ProxyAccount[]>(),
+  reset: text("reset", { mode: "json" }).$type<{
+    id: string
+    account: string
+    requestedAt: number
+    state: "queued" | "running" | "applied" | "unconfirmed"
+  }>(),
 })

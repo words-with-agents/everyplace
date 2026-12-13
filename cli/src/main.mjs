@@ -173,6 +173,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       to: { type: "string" },
       page: { type: "string" },
       "share-usage": { type: "boolean" },
+      "allow-resets": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
       skill: { type: "string", multiple: true },
@@ -195,6 +196,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
+    if (env.EVERYPLACE_QUOTA_BAR) log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
     if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     return 0
   }
@@ -207,7 +209,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "teleproxy" || (command === "pool" && poolKey)) {
-    if (arg !== "login" || positionals.length !== 3) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
+    const sharing = command === "teleproxy" && arg === "share" && positionals.length === 2
+    if (!sharing && (arg !== "login" || positionals.length !== 3)) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
     if (command === "teleproxy") {
       const config = readConfig(where.config)
       if (!config) throw new Error("Pair this server in Computers first.")
@@ -216,6 +219,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       })
       if (!response.ok || (await response.json()).machineId !== (values.machine ?? config.machineId))
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
+      if (sharing) {
+        const { shareQuotas } = await import("./teleproxy.mjs")
+        return shareQuotas({ file: env.EVERYPLACE_QUOTA_BAR, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
+      }
     }
     const { login } = await import("./pool.mjs")
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
