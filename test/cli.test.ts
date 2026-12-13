@@ -12,7 +12,7 @@ import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
-import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 import "./github-cases.ts"
 
@@ -152,7 +152,7 @@ test("scripts are plain files, unsafe names are skipped, connections are listed"
 
 test("pair fetches everything, sync picks up changes, removal stops the computer", async (t) => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "u1")
+  const [ws] = await initializeWorkspaces(db, "u1")
   await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf-tools", body: "pdf" })
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
@@ -204,7 +204,7 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
 
 test("sync acknowledges a disabled skill without its required local files", async (t) => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "u1")
+  const [ws] = await initializeWorkspaces(db, "u1")
   const id = ws!.id
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
@@ -253,7 +253,7 @@ test("a local file named like a temporary download survives sync", (t) => {
 
 test("Doctor verifies installed files and skill links on an unchanged poll without repairing or uploading them", async (t) => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "u1")
+  const [ws] = await initializeWorkspaces(db, "u1")
   const id = ws!.id
   await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Original" })
   const { home } = temp(t)
@@ -338,7 +338,7 @@ test("project servers have distinct stable keys and valid URLs even when display
 
 test("sync imports local files and unpair backs them up outside the next workspace", async t => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "user")
+  const [ws] = await initializeWorkspaces(db, "user")
   const [row] = executorImport([{ kind: "skill", name: "notes", body: "read", localFiles: attachmentDigest(["notes.txt", "package.json"]) }])
   assert.ok(row?.kind === "skill")
   await saveItem(db, "user", ws!.id, { ...row, kind: "skill", source: importSource(row) })

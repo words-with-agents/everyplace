@@ -8,7 +8,7 @@ import { PassThrough, Readable } from "node:stream"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { main, paths } from "../cli/src/main.mjs"
-import { claimPairing, createPairing, listWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, initializeWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
 import { testDb } from "./helpers.ts"
@@ -40,7 +40,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   const lines: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => lines.push(line) })
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "owner")
+  const [ws] = await initializeWorkspaces(db, "owner")
   const pairing = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Studio")
   const folder = join(home, ".claude", "projects", "private-project")
   mkdirSync(folder, { recursive: true })

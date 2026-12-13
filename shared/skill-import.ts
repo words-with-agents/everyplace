@@ -1,7 +1,8 @@
 // Reads skills out of downloaded archives and index files. Runs unchanged in the Worker (npm and GitHub
-// imports) and in the browser (skill indexes), so it only touches fetch, streams and nanotar. Every read is
-// bounded: a download stops at its byte limit and so does gzip output, before nanotar sees the archive.
+// imports) and in the browser (skill indexes). Downloads and gzip output stop at their byte limits
+// before nanotar sees the archive.
 import { parseTar } from "nanotar"
+import { skillFields } from "./skill-fields.ts"
 
 export interface ImportedSkill {
   name: string
@@ -133,8 +134,7 @@ export async function untar(data: Uint8Array, keep: (path: string) => boolean) {
   }
 }
 
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const slug = (text: string) =>
+export const skillSlug = (text: string) =>
   text
     .toLowerCase()
     .normalize("NFKD")
@@ -142,12 +142,8 @@ const slug = (text: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 64)
 
-/** The frontmatter `name` when it is a valid skill name, else the folder name made into one. */
 export function skillName(body: string, folder: string) {
-  const front = body.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1]
-  const named = front?.match(/^name:\s*["']?([^"'\r\n]+?)["']?\s*$/m)?.[1]?.trim()
-  if (named && SKILL_NAME.test(named)) return named
-  return slug(named || folder) || "skill"
+  return skillSlug(skillFields(body).name || folder) || "skill"
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: true })
