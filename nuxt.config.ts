@@ -86,6 +86,7 @@ export default defineNuxtConfig({
     "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
     "/": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } },
+    "/landing": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } },
     "/dashboard": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } },
   },
 })

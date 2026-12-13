@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { isPublicLanding } from "./utils/entry-route"
+import { entryRoute } from "./utils/entry-route"
 
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 
 const url = useRequestURL()
 const path = url.pathname
-const showLanding = isPublicLanding(url)
 const $auth = useAuthClient()
 const { data: session, refresh } = await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
 const providers = computed(() => session.value?.providers ?? null)
+
+const entry = entryRoute(url, Boolean(user.value))
+if (entry === "redirect") await navigateTo("/dashboard" + url.search, { replace: true })
 
 const accountOpen = ref(false)
 
@@ -33,14 +35,14 @@ async function logout() {
 </script>
 
 <template>
-  <UiApp>
-    <EveryplaceGuide v-if="path === '/docs'" />
+  <UiApp v-if="entry !== 'redirect'">
+    <LazyLandingHome v-if="entry === 'landing'" />
+    <EveryplaceGuide v-else-if="path === '/docs'" />
     <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
       <Workspace :user="user" @account="accountOpen = true" @logout="logout" />
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
-    <LazyLandingHome v-else-if="showLanding" />
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" />
   </UiApp>
 </template>
