@@ -60,7 +60,7 @@ watch(() => props.night, (night, _, onCleanup) => {
   initial-value: 0;
 }
 .sky,.valley,.valley img,.orbit,.stars { position: absolute; inset: 0; width: 100%; height: 100%; }
-.sky { z-index: -1; overflow: hidden; mask-image: linear-gradient(black 78%,transparent); }
+.sky { z-index: -1; overflow: hidden; mask-image: linear-gradient(black 88%,transparent); }
 .dusk,.after-dark,.stars,.moon { opacity: 0; }
 .night .dusk,.night .after-dark,.night .stars,.night .moon { opacity: 1; }
 .night .sun,.night .flock { opacity: 0; }
