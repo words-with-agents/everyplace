@@ -12,7 +12,9 @@ try {
   process.exit(78)
 }
 
-const server = createTeleproxy(config)
+const directory = process.env.TELEPROXY_USAGE_DIR
+const onRequest = directory ? (await import("./usage.ts")).recordUsage(directory) : undefined
+const server = createTeleproxy(config, undefined, onRequest)
 server.on("error", (error: NodeJS.ErrnoException) => {
   process.stderr.write(`${JSON.stringify({ event: "listen_error", code: error.code })}\n`)
   process.exit(1)

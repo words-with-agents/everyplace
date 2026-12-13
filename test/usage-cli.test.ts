@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { DatabaseSync } from "node:sqlite"
 import { PassThrough, Readable } from "node:stream"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
@@ -88,6 +89,32 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.equal(rows.length, 3)
   assert.equal(rows.find(r => r.kind === "mcp")?.durationMs, 1000)
   assert.equal(rows.find(r => r.kind === "mcp")?.errors, 1)
+})
+
+test("the local MCP only exposes Teleproxy totals when enabled at startup", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-metrics-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  mkdirSync(join(home, "usage"))
+  const db = new DatabaseSync(join(home, "usage", "teleproxy.db"))
+  db.exec(`CREATE TABLE requests(day, endpoint, route, requests, errors, bytes, durationMs);
+    INSERT INTO requests VALUES (date('now'), '/v1/messages', 'native', 5, 1, 1500, 620),
+      ('2020-01-01', '/v1/messages', 'native', 1, 0, 200, 80)`)
+  db.close()
+  const run = async (...flags: string[]) => {
+    const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+      params: { name: "get_teleproxy_usage" } }) + "\n"])
+    const output = new PassThrough()
+    await main(["mcp", ...flags], { env, input, output })
+    return JSON.parse(output.read().toString())
+  }
+  assert.equal((await run()).error.code, -32602)
+  const { result } = await run("--teleproxy-usage")
+  const rows = JSON.parse(result.content[0].text)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].requests, 5)
+  assert.equal(rows[0].bytes, 1500)
+  assert.ok(!existsSync(join(home, "usage", "usage.db")))
 })
 
 test("stdio and CLI page through the same local dates, and only the startup flag enables sharing", async (t) => {
