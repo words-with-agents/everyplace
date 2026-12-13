@@ -17,7 +17,7 @@ test("parses npm, GitHub and index sources and refuses anything else", () => {
   assert.deepEqual(parseSource("npm:pkg"), { kind: "npm", name: "pkg", version: undefined, path: "" })
   assert.deepEqual(parseSource("github:anthropics/skills/skills/pdf#main"), { kind: "github", owner: "anthropics", repo: "skills", path: "skills/pdf", ref: "main" })
   assert.equal(parseSource("index:https://example.com/").kind, "index")
-  for (const bad of ["npm:../x", "npm:Pkg", "github:owner", "github:a/b/../c", "github:a/b#..", "github:a/b#x?y", "index:http://example.com", "index:https://u:p@example.com", "https://example.com", "npm:pkg/a/../../b"])
+  for (const bad of ["npm:../x", "npm:Pkg", "github:owner", "github:a/b/../c", "github:a/b#..", "github:a/b#main#other", "github:a/..git", "github:a/b#x?y", "index:http://example.com", "index:https://u:p@example.com", "https://example.com", "npm:pkg/a/../../b"])
     assert.throws(() => parseSource(bad), ImportError, bad)
   assert.equal(formatSource(parseSource("npm:@a/b@2"), "skills/x"), "npm:@a/b@2/skills/x")
   assert.equal(formatSource(parseSource("github:o/r/skills#v1"), "skills/x"), "github:o/r/skills/x#v1")
@@ -94,6 +94,9 @@ test("GitHub imports read one codeload tarball and narrow to the path", async ()
     const skills = await importGithub(parseSource("github:o/repo/skills#release/v1") as never)
     assert.deepEqual(skills.map((s) => [s.name, s.source]), [["a", "github:o/repo/skills/a#release/v1"]])
     assert.deepEqual(calls.map((c) => c.url), ["https://codeload.github.com/o/repo/tar.gz/release/v1"])
+    assert.equal(calls[0]?.init?.redirect, "error")
+    assert.equal(new Headers(calls[0]?.init?.headers).has("authorization"), false)
+    await assert.rejects(importGithub(parseSource("github:o/missing") as never), { status: 404 })
   } finally {
     globalThis.fetch = real
   }

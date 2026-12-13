@@ -9,6 +9,7 @@ import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, isMember } from "./utils/access"
+import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
 
 /** What the sign-up form sends with a passkey-first sign-up, as the passkey plugin's `context` string. */
@@ -51,6 +52,7 @@ export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   return {
+    disabledPaths: serverOnlyOAuthOptions.disabledPaths,
     appName: "Everyplace",
     baseURL: origin,
     database: drizzleAdapter(db, { provider: "sqlite", schema }),

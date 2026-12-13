@@ -14,7 +14,7 @@ export async function readInventory(db: Db, userId: string, workspaceId: string)
 export async function saveInventory(db: Db, userId: string, workspaceId: string, input: InferOutput<typeof InventoryBody>) {
   const workspace = await ownWorkspace(db, userId, workspaceId)
   const conflict = () => new HTTPError({ status: 409, message: "Check the workspace and refresh the account inventory." })
-  if (input.profile !== workspace.name) throw conflict()
+  if (input.profile !== workspace.importProfile) throw conflict()
   const { apps, version } = input
   if (apps.some(app => app.connection)) {
     const connections = await db.select({ id: everyplaceItems.id, version: everyplaceItems.version, body: everyplaceItems.body }).from(everyplaceItems)

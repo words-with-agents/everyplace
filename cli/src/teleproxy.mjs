@@ -123,12 +123,14 @@ export async function applyReset(proxy, preview, requestId, pending) {
     throw new Error("Unrecognized reset outcome.")
   unlinkSync(pending)
   if (outcome !== "reset") return "not_applied"
-  // Only release a local cooldown after the provider confirms redemption.
-  if (file.unavailable) await proxy("reset-quota", { auth_index: file.auth_index }).catch(() => null)
+  // The account can still serve some models even if others are cooling down.
+  await proxy("reset-quota", { auth_index: file.auth_index }).catch(() => null)
   return "applied"
 }
 
 const transient = error => error instanceof TypeError || error.status === 408 || error.status === 429 || error.status >= 500
+const proxyTransient = error => transient(error) || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ABORT_ERR", "EPIPE"].includes(error.code)
+const reportInterval = 300_000
 
 export async function shareQuotas({ keyFile, data, config, watch, allowResets, post, log }) {
   if (allowResets && !watch) throw new Error("Use --watch with --allow-resets.")
@@ -136,36 +138,39 @@ export async function shareQuotas({ keyFile, data, config, watch, allowResets, p
   const pending = join(data, "teleproxy-reset.pending")
   const cache = new Map()
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
-  async function finish(request, result) {
+  async function retry(operation, message, retryable) {
     let delay = 10_000
     while (true) {
       try {
-        await send({ action: "finish", request, ...result })
-        return
+        return await operation()
       } catch (error) {
-        if (!transient(error)) throw error
-        log("Couldn't share the Teleproxy reset outcome. Retrying.")
+        if (!retryable(error)) throw error
+        log(message)
         await timers.setTimeout(delay)
         delay = Math.min(delay * 2, 60_000)
       }
     }
   }
+  const finish = (request, result) => retry(() => send({ action: "finish", request, ...result }),
+    "Couldn't share the Teleproxy reset outcome. Retrying.", transient)
   let delay = 10_000
   do {
-    const { report, resets } = await quotaReport(proxy, config.token, allowResets && !existsSync(pending), cache)
+    let collected
     try {
-      await send({ action: "report", ...report })
+      collected = await quotaReport(proxy, config.token, allowResets && !existsSync(pending), cache)
+      await send({ action: "report", ...collected.report })
       delay = 10_000
     } catch (error) {
-      if (!watch || (!transient(error) && error.status !== 409)) throw error
-      log("Couldn't share the Teleproxy report. Retrying.")
+      if (!watch || !(collected ? transient(error) || error.status === 409 : proxyTransient(error))) throw error
+      log(collected ? "Couldn't share the Teleproxy report. Retrying." : "Couldn't read local Teleproxy quotas. Retrying.")
       await timers.setTimeout(delay)
       delay = Math.min(delay * 2, 60_000)
       continue
     }
+    const { report, resets } = collected
     log(`Shared ${report.accounts.length} Teleproxy accounts.`)
     if (!watch) return 0
-    const refreshAt = Date.now() + 300_000
+    let refreshAt = Date.now() + reportInterval
     while (resets.size && Date.now() < refreshAt) {
       await timers.setTimeout(10_000)
       const { reset } = await send({ action: "claim", snapshot: report.snapshot }).catch(error => {
@@ -185,11 +190,13 @@ export async function shareQuotas({ keyFile, data, config, watch, allowResets, p
       if (outcome === "not_applied") {
         await finish(reset.id, { report: null, outcome })
         log("Codex did not apply the reset.")
-        break
+      } else {
+        const updated = await retry(() => quotaReport(proxy, config.token, false, cache),
+          "Couldn't refresh local Teleproxy quotas after the reset. Retrying.", proxyTransient)
+        await finish(reset.id, { report: updated.report })
+        log("One reset applied.")
       }
-      const updated = await quotaReport(proxy, config.token, false, cache)
-      await finish(reset.id, { report: updated.report })
-      log("One reset applied.")
+      refreshAt = Date.now() + reportInterval
       break
     }
     await timers.setTimeout(Math.max(0, refreshAt - Date.now()))

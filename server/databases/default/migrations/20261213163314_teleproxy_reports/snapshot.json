@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "5937b0cf-40ba-4c9a-9683-0674f733eb9e",
   "prevIds": [
-    "f72bf24a-e1ed-4bbb-93cf-5e99448d72cb"
+    "ee3d508f-af8e-41b1-b549-d89dfdb90cfb"
   ],
   "ddl": [
     {
@@ -783,6 +783,28 @@
       "notNull": true,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
+      "table": "loadout_workspaces",
+      "name": "logo",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
+      "table": "loadout_workspaces",
+      "name": "import_profile",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "''",
       "generated": null,
       "entityType": "columns"
     },
@@ -3360,6 +3382,25 @@
         }
       ],
       "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "loadout_workspaces",
+      "table": "loadout_workspaces",
+      "name": "loadout_workspaces_user_profile_idx",
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false
+        },
+        {
+          "value": "import_profile",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
       "where": null,
       "origin": "manual",
       "entityType": "indexes"

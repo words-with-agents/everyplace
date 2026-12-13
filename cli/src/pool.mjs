@@ -30,12 +30,12 @@ export function localProxy(keyFile, service = "Teleproxy") {
     })
     try {
       if (response.statusCode < 200 || response.statusCode >= 300)
-        throw new Error(`${service} request failed (HTTP ${response.statusCode}). Check the local service and management key.`)
+        throw Object.assign(new Error(`${service} request failed (HTTP ${response.statusCode}). Check the local service and management key.`), { status: response.statusCode })
       if (!supportsPoolStatus(response.headers["x-cpa-version"]))
         throw new Error(`${service} requires a stable CLIProxyAPI 8.x release (8.1.23 or later). Use the local OAuth panel at ${panel} instead.`)
+      let body = ""
+      for await (const chunk of response.setEncoding("utf8")) body += chunk
       try {
-        let body = ""
-        for await (const chunk of response.setEncoding("utf8")) body += chunk
         return JSON.parse(body)
       } catch {
         throw new Error(`Invalid response from the local ${service} service.`)

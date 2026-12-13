@@ -18,7 +18,7 @@ const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => 
 <template>
   <div class="mx-auto max-w-5xl px-5 pb-24">
     <header class="mb-9 flex items-center justify-between border-b border-default py-5">
-      <a href="/" class="flex items-center gap-2 font-semibold"><UiIcon name="i-lucide-layers" /> Everyplace</a>
+      <a href="/" class="flex items-center gap-2 font-semibold"><span aria-hidden="true" class="everyplace-mark size-5" /> Everyplace</a>
       <a href="/dashboard" class="text-sm">Open Everyplace ↗</a>
     </header>
     <div class="grid gap-8 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">

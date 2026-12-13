@@ -792,6 +792,28 @@
     },
     {
       "table": "loadout_workspaces",
+      "table": "loadout_workspaces",
+      "name": "logo",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
+      "table": "loadout_workspaces",
+      "name": "import_profile",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "''",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
       "name": "revision",
       "type": "integer",
       "notNull": true,
@@ -3384,6 +3406,25 @@
         }
       ],
       "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "loadout_workspaces",
+      "table": "loadout_workspaces",
+      "name": "loadout_workspaces_user_profile_idx",
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false
+        },
+        {
+          "value": "import_profile",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
       "where": null,
       "origin": "manual",
       "entityType": "indexes"

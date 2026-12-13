@@ -30,6 +30,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
+Use everyplace mcp --teleproxy-usage to read local Teleproxy request totals.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired workspace. Plain sync never collects usage.
 Use --workspace <id> and --server <url> together to require a specific pairing for usage sync.
@@ -175,6 +176,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
       "allow-resets": { type: "boolean" },
+      "teleproxy-usage": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
       skill: { type: "string", multiple: true },
@@ -282,7 +284,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const { serveUsage } = await import("./usage/mcp.mjs")
     const config = values["share-usage"] ? readConfig(where.config) : null
     if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    await serveUsage(input, output, where, config ? () => uploadUsage(where, config) : undefined)
+    await serveUsage(input, output, where, config ? () => uploadUsage(where, config) : undefined, values["teleproxy-usage"])
     return 0
   }
 

@@ -107,7 +107,7 @@ test("only confirmed redemption clears the local cooldown, and unknown outcomes 
   const apply = (outcome: unknown) => {
     const proxy = service(0, () => outcome, () => { cleared++ })
     return applyReset((path: string, input: { url: string; method: string }) => path === "auth-files"
-      ? { files: [{ ...files[0], unavailable: true }] }
+      ? { files: [{ ...files[0], unavailable: false }] }
       : proxy(path, input), preview, crypto.randomUUID(), pending)
   }
   for (const outcome of ["no_credit", "nothing_to_reset"]) {
@@ -195,15 +195,23 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const file = join(home, "key")
   writeFileSync(file, "private")
+  let localFailure: string | undefined
   const local = t.mock.method(http, "get", (options: http.RequestOptions, respond: (response: Readable) => void) => {
     assert.equal(options.hostname, "127.0.0.1")
     assert.equal(options.path, "/v0/management/auth-files")
     assert.deepEqual(options.headers, { authorization: "Bearer private" })
+    const request = new EventEmitter()
+    if (localFailure) {
+      const code = localFailure
+      localFailure = undefined
+      queueMicrotask(() => request.emit("error", Object.assign(new Error(code), { code })))
+      return request
+    }
     const response = Object.assign(Readable.from([JSON.stringify({ files: [{ ...files[0], disabled: true }] })]), {
       statusCode: 200, headers: { "x-cpa-version": "v8.1.23" },
     })
     queueMicrotask(() => respond(response))
-    return new EventEmitter()
+    return request
   })
   writeFileSync(join(home, "config.json"), JSON.stringify({ machineId: "mc_a", server: "https://example.test", token: "lo_test" }))
   const env = { EVERYPLACE_HOME: home, EVERYPLACE_TELEPROXY_KEY_FILE: file }
@@ -230,13 +238,20 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
   assert.equal(await run("mc_a"), 0)
   assert.equal(uploads, 1)
   assert.doesNotMatch(lines.join(""), /private|lo_test/)
+  localFailure = "ECONNREFUSED"
+  await assert.rejects(run("mc_a"), /ECONNREFUSED/)
 
   t.mock.timers.enable({ apis: ["setTimeout"] })
+  localFailure = "ECONNREFUSED"
   responses.push(503, 401)
   const watching = assert.rejects(run("mc_a", "--watch"), /Upload failed \(401\)/)
+  void watching.catch(() => {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(uploads, 1)
+  t.mock.timers.tick(10_000)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(uploads, 2)
-  t.mock.timers.tick(10_000)
+  t.mock.timers.tick(20_000)
   await watching
   assert.equal(uploads, 3)
 })
@@ -287,10 +302,12 @@ test("the reset watcher retries a failed completion upload without redeeming aga
   await advance(0)
   await advance(10_000)
   assert.equal(completions.length, 1)
-  await advance(10_000)
+  await advance(300_000)
   const finish = { action: "finish", request, report: null, outcome: "not_applied" }
   assert.deepEqual(completions, [finish, finish])
-  await advance(300_000)
+  await advance(299_999)
+  assert.equal(reports, 1)
+  await advance(1)
   assert.equal(reports, 2)
   assert.equal(redemptions, 1)
   assert.match(String(await watching), /401/)
