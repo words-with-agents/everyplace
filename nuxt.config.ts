@@ -54,7 +54,7 @@ export default defineNuxtConfig({
     console: true,
     comments: { overlay: { presence: false } },
     rateLimit: true,
-    sameOriginWrites: { exclude: ["/mcp", "/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale", "/api/device/usage"] },
+    sameOriginWrites: { exclude: ["/mcp", "/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale", "/api/device/usage", "/api/device/activity", "/api/device/answer"] },
     env: {
       server: {
         auth: {

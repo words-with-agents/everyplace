@@ -9,5 +9,6 @@
   "20261212234210_console_links": "0007_console_links.sql",
   "20261213105354_connection_inventory": "0008_connection_inventory.sql",
   "20261213111941_skill_targets": "0009_skill_targets.sql",
-  "20261213115151_skill_releases": "0010_skill_releases.sql"
+  "20261213115151_skill_releases": "0010_skill_releases.sql",
+  "20261213154845_computer_activity": "0011_computer_activity.sql"
 }

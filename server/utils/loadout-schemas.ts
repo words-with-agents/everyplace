@@ -1,3 +1,4 @@
+import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
@@ -41,9 +42,11 @@ function isConnectionUrl(value: string) {
   }
 }
 
+const MachineName = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))
+export const MachineBody = v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) })
 export const PairBody = v.object({
   code: v.pipe(v.string(), v.maxLength(20)),
-  name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
+  name: MachineName,
 })
 
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
@@ -124,3 +127,35 @@ export const UsageBody = v.strictObject({
     v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
   ),
 })
+
+const SessionId = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9_-]{1,128}$/))
+const Timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
+const label = (max: number) => v.pipe(v.string(), v.minLength(1), v.maxLength(max), v.check(text => text === text.trim()))
+const Choice = label(100)
+const Question = v.strictObject({
+  text: label(500),
+  choices: v.pipe(v.array(Choice), v.minLength(2), v.maxLength(6), v.check(choices => new Set(choices).size === choices.length)),
+  expiresAt: Timestamp,
+})
+const Session = v.pipe(
+  v.strictObject({
+    id: SessionId,
+    agent: label(48),
+    project: v.optional(label(100)),
+    title: v.optional(label(100)),
+    branch: v.optional(label(100)),
+    startedAt: Timestamp,
+    updatedAt: Timestamp,
+    status: v.picklist(["running", "waiting", "done", "failed", "idle"]),
+    question: v.optional(Question),
+  }),
+  v.check(row => row.startedAt <= row.updatedAt && (row.status === "waiting") === !!row.question),
+)
+export const ActivityBody = v.union([
+  v.strictObject({ clear: v.literal(true) }),
+  v.strictObject({
+    sessions: v.pipe(v.array(Session), v.minLength(1), v.maxLength(100), v.check(rows => new Set(rows.map(r => r.id)).size === rows.length)),
+  }),
+])
+export const AnswerQuery = v.strictObject({ id: SessionId })
+export const AnswerBody = v.strictObject({ id: SessionId, machineId: MachineParams.entries.machineId, answer: Choice })
