@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
-import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { skillDestinations, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { isDependencyDirectory, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -115,6 +115,8 @@ export function apply({ items, store, home, project, sidecars }) {
   const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
+  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  const destinations = Object.entries(skillDestinations(home))
   const managedSkills = new Set()
   const linkable = new Set()
   const keepLinks = new Set()
@@ -124,12 +126,25 @@ export function apply({ items, store, home, project, sidecars }) {
   const oldModes = manifest.modes ?? {}
   const oldRequirements = manifest.sidecarRequirements ?? {}
   const oldFiles = Object.keys(manifest.files)
+  const preserveSkill = (name, previous) => {
+    for (const rel of previous) {
+      nextFiles[rel] = manifest.files[rel]
+      if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
+    }
+    if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
+  }
   for (const name of skills) {
     const prefix = `skills/${name}/`
     const skillPath = `${prefix}SKILL.md`
+    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
+    if (destinations.every(([agent]) => disabled.get(name)?.includes(agent))) {
+      managedSkills.add(name)
+      files.delete(skillPath)
+      preserveSkill(name, previous)
+      continue
+    }
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
-    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
     const { files: extra, conflict: importConflict } = sidecarFiles(sidecars, name, body, requirement)
     if (!importConflict && !extra.length && !requirement && !previous.some(rel => rel !== skillPath)) {
       linkable.add(name)
@@ -143,11 +158,7 @@ export function apply({ items, store, home, project, sidecars }) {
     if (conflict) {
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
-      for (const rel of previous) {
-        nextFiles[rel] = manifest.files[rel]
-        if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
-      }
-      if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
+      preserveSkill(name, previous)
       if (requirement === undefined || (oldRequirements[name] && previous.every(rel => regularFile(store, rel)))) keepLinks.add(name)
     } else {
       linkable.add(name)
@@ -158,8 +169,9 @@ export function apply({ items, store, home, project, sidecars }) {
       }
     }
   }
-  const links = agentSkillDirs(home).flatMap(dir =>
+  const links = destinations.flatMap(([agent, dir]) =>
     skills.flatMap(name => {
+      if (disabled.get(name)?.includes(agent)) return []
       const link = join(dir, name)
       const target = join(store, "skills", name)
       if (linkable.has(name)) return [[link, target]]

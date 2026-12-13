@@ -47,7 +47,13 @@ export const PairBody = v.object({
 })
 
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
+export const SkillTargetBody = v.strictObject({
+  itemId: Id("it_"),
+  agent: v.picklist(["codex", "claude"]),
+  enabled: v.boolean(),
+})
 export const SyncBody = v.object({
+  skillTargets: v.optional(v.boolean()),
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),

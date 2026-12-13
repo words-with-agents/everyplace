@@ -1,150 +1,150 @@
 <script setup lang="ts">
-import PageHeader from "./PageHeader.vue"
-import CopyPrompt from "./CopyPrompt.vue"
-// The library: search and source filters on the left, the selected skill's editor on the right. Below lg the list and
-// the editor take turns.
-import { useMediaQuery } from "@vueuse/core"
+import { estimateTokens } from "@loadsheet/core"
+import { summarize, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
+import CopyPrompt from "./CopyPrompt.vue"
 import ItemEditor from "./ItemEditor.vue"
+import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"] }>()
-
-const skills = computed(() =>
-  props.workspace.items.filter((item) => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)),
-)
-const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index. It syncs to every paired computer." }
-type Origin = "all" | "written" | "github" | "npm" | "index" | "file"
-const originOf = (item: Item): Exclude<Origin, "all"> => {
-  const prefix = item.source.split(":")[0]
-  return !item.source ? "written" : prefix === "github" || prefix === "npm" || prefix === "index" ? prefix : "file"
+const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
+const skills = computed(() => props.workspace.items.filter(item => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)))
+const selectedId = ref(props.itemId)
+const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
+const editor = ref<InstanceType<typeof ItemEditor>>()
+const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
+defineExpose({ finishEditing })
+async function select(id?: string) {
+  if (!await finishEditing()) return
+  selectedId.value = id
 }
-const originIcon: Record<Exclude<Origin, "all">, string> = {
-  written: "i-lucide-pencil-line",
-  github: "i-simple-icons-github",
-  npm: "i-simple-icons-npm",
-  index: "i-lucide-globe",
-  file: "i-lucide-file-text",
-}
-const originLabel: Record<Origin, string> = { all: "All", written: "Written", github: "GitHub", npm: "npm", index: "Index", file: "Files" }
 
+const origins = [
+  { id: "written", label: "Written here", icon: "i-lucide-pencil-line" },
+  { id: "github", label: "GitHub", icon: "i-simple-icons-github" },
+  { id: "npm", label: "npm", icon: "i-simple-icons-npm" },
+  { id: "index", label: "Skill index", icon: "i-lucide-globe" },
+  { id: "file", label: "Imported files", icon: "i-lucide-files" },
+]
+function origin(skill: Item) {
+  if (!skill.source) return "written"
+  const prefix = skill.source.split(":")[0]
+  return prefix === "github" || prefix === "npm" || prefix === "index" ? prefix : "file"
+}
+function description(skill: Item) {
+  return skill.body.match(/^description:\s*(.*)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "") ?? ""
+}
 const query = ref("")
-const origin = ref<Origin>("all")
-const origins = computed(() =>
-  (["all", "written", "github", "npm", "index", "file"] as const)
-    .map((value) => ({ value, count: value === "all" ? skills.value.length : skills.value.filter((s) => originOf(s) === value).length }))
-    .filter((o) => o.value === "all" || o.count),
-)
-const description = (item: Item) => {
-  const value = item.body.match(/^description:\s*(.*)$/m)?.[1]?.trim() ?? ""
-  return /^["'].*["']$/.test(value) ? value.slice(1, -1) : value
-}
 const visible = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return skills.value.filter(
-    (s) =>
-      (origin.value === "all" || originOf(s) === origin.value) &&
-      (!q || s.name.includes(q) || description(s).toLowerCase().includes(q) || s.source.toLowerCase().includes(q)),
-  )
+  return skills.value.filter(skill => !q || [skill.name, skill.source, description(skill)].some(value => value.toLowerCase().includes(q)))
 })
+const groups = computed(() => origins.map(group => ({
+  ...group, items: visible.value.filter(skill => origin(skill) === group.id),
+})).filter(group => group.items.length))
 
-const selectedId = ref<string | null>(props.itemId ?? null)
-const selected = computed(() => skills.value.find((s) => s.id === selectedId.value) ?? null)
-// On wide screens open the first skill; on narrow ones the list comes first.
-const wide = useMediaQuery("(min-width: 1024px)", { ssrWidth: 1280 })
-watchEffect(() => {
-  if (wide.value && selectedId.value === null && skills.value.length) selectedId.value = skills.value[0]!.id
-})
+const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
+const usage = computed(() => new Map(summarize(data.value?.rows ?? [], { range: 30 }).skills.map(row => [row.name, row.calls])))
+const columns = [
+  { key: "name", label: "Skill" },
+  { key: "calls", label: "Calls · 30d" },
+  { key: "tokens", label: "Est. tokens" },
+] as const
+type SortKey = typeof columns[number]["key"]
+const sort = ref<SortKey>("name")
+const descending = ref(false)
+function sortBy(key: SortKey) {
+  descending.value = key === sort.value ? !descending.value : key !== "name"
+  sort.value = key
+}
+const rows = computed(() => visible.value.map(skill => ({
+  skill, calls: usage.value.get(skill.name), tokens: estimateTokens(skill.body.length),
+})).sort((a, b) => {
+  const key = sort.value
+  const comparison = key === "name" ? a.skill.name.localeCompare(b.skill.name) : (a[key] ?? -1) - (b[key] ?? -1)
+  return descending.value ? -comparison : comparison
+}))
 
 function created(item: Item) {
   query.value = ""
-  origin.value = "all"
   selectedId.value = item.id
   emit("go", "skills")
 }
-function saved(item: Item) {
-  selectedId.value = item.id
-  emit("refresh")
-}
 function deleted() {
-  selectedId.value = null
+  selectedId.value = undefined
   emit("refresh")
 }
 </script>
 
 <template>
-  <AddSkillForm
-    v-if="adding"
-    :workspace="workspace"
-    @cancel="emit('go', 'skills')"
-    @created="created"
-    @refresh="emit('refresh')"
-  />
-  <div v-else class="flex flex-col gap-8" :class="!skills.length && 'my-auto py-8'">
-    <PageHeader title="Skills" :intro="skills.length ? undefined : intro">
+  <AddSkillForm v-if="adding" :workspace="workspace" @cancel="emit('go', 'skills')" @created="created" @refresh="emit('refresh')" />
+  <div v-else-if="!skills.length" class="my-auto py-8">
+    <PageHeader title="Skills" :intro="intro">
       <CopyPrompt action="skill" :workspace="workspace" />
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </PageHeader>
-
-    <div v-if="skills.length" class="grid items-start gap-8 lg:grid-cols-[19rem_minmax(0,1fr)]">
-      <aside class="flex flex-col min-w-0" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
-        <div class="flex flex-col gap-3 pb-3">
-          <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
-          <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filter by origin">
-            <button
-              v-for="o in origins"
-              :key="o.value"
-              type="button"
-              class="loadout-chip"
-              :aria-pressed="origin === o.value"
-              @click="origin = o.value"
-            >
-              {{ originLabel[o.value] }} <span class="tabular-nums opacity-60">{{ o.count }}</span>
-            </button>
-          </div>
-        </div>
-        <ul class="max-h-[60dvh] overflow-y-auto">
-          <li v-for="skill in visible" :key="skill.id">
-            <button
-              type="button"
-              class="flex w-full cursor-pointer flex-col gap-1 rounded-lg px-3 py-2.5 text-left outline-none hover:bg-elevated/60 focus-visible:ring-2 focus-visible:ring-inverted/40"
-              :class="skill.id === selectedId && 'bg-elevated'"
-              :aria-current="skill.id === selectedId ? 'true' : undefined"
-              @click="selectedId = skill.id"
-            >
-              <span class="flex items-center gap-2">
-                <span class="min-w-0 flex-1 truncate font-mono text-[13px] font-medium">{{ skill.name }}</span>
-                <span class="font-mono text-[11px] text-dimmed">v{{ skill.version }}</span>
-              </span>
-              <span class="line-clamp-2 text-xs text-muted">{{ description(skill) || "No description yet" }}</span>
-              <span class="flex items-center gap-1.5 text-[11px] text-dimmed">
-                <UiIcon :name="originIcon[originOf(skill)]" />
-                <span class="truncate font-mono">{{ skill.source || "written here" }}</span>
-              </span>
-            </button>
-          </li>
-          <li v-if="!visible.length" class="px-3 py-8 text-center text-sm text-muted">
-            Nothing matches.
-            <button type="button" class="underline underline-offset-2" @click="query = ''; origin = 'all'">Clear filters</button>
-          </li>
-        </ul>
-      </aside>
-
-      <div v-if="selected" class="flex min-w-0 flex-col gap-3">
-        <UiButton
-          class="self-start rounded-full lg:hidden"
-          variant="ghost"
-          size="sm"
-          icon="i-lucide-arrow-left"
-          label="All skills"
-          @click="selectedId = null"
-        />
-        <ItemEditor :key="selected.id" :item="selected" :workspace="workspace" @saved="saved" @deleted="deleted" @refresh="emit('refresh')" />
+  </div>
+  <div v-else class="grid min-w-0 flex-1 items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
+    <aside class="flex min-w-0 flex-col gap-3 lg:sticky lg:top-5 lg:max-h-[calc(100dvh-3rem)]" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
+      <div class="flex items-center gap-1">
+        <h1 tabindex="-1" class="mr-auto text-lg font-semibold">Skills</h1>
+        <CopyPrompt action="skill" :workspace="workspace" />
+        <UiButton icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add skill" @click="emit('go', 'add-skill')" />
       </div>
-      <div v-else class="loadout-empty max-lg:hidden">
-        <p class="text-sm text-muted">Choose a skill to edit it.</p>
-      </div>
+      <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
+      <nav class="hidden min-h-0 overflow-y-auto lg:block" aria-label="Skills">
+        <button type="button" class="loadout-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
+          <UiIcon name="i-lucide-layout-grid" />All skills<span class="loadout-count">{{ visible.length }}</span>
+        </button>
+        <section v-for="group in groups" :key="group.id">
+          <h2 class="loadout-section flex items-center gap-2"><UiIcon :name="group.icon" />{{ group.label }}</h2>
+          <button
+            v-for="skill in group.items" :key="skill.id" type="button" class="loadout-nav"
+            :aria-current="selectedId === skill.id ? 'page' : undefined" @click="select(skill.id)"
+          >
+            <span class="font-mono text-[13px]">{{ skill.name }}</span>
+          </button>
+        </section>
+        <p v-if="!visible.length" class="px-2 py-4 text-sm text-muted">No matching skills.</p>
+      </nav>
+    </aside>
+    <div v-if="selected" class="min-w-0">
+      <UiButton class="lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All skills" @click="select()" />
+      <ItemEditor ref="editor" :key="selected.id" :item="selected" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
+    <section v-else class="min-w-0">
+      <h2 class="mb-5 text-lg font-semibold">All skills <span class="text-sm font-normal text-muted">{{ rows.length }}</span></h2>
+      <table class="w-full table-fixed text-left text-sm">
+        <thead>
+          <tr>
+            <th
+              v-for="col in columns" :key="col.key" scope="col" class="pb-2 text-xs font-medium text-muted"
+              :class="col.key !== 'name' && 'w-20 text-right sm:w-28'"
+              :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
+            >
+              <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">
+                {{ col.label }}<UiIcon v-if="sort === col.key" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
+              </button>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in rows" :key="row.skill.id" class="border-t border-default hover:bg-muted">
+            <th scope="row" class="pr-3 text-left font-normal">
+              <button type="button" class="block w-full cursor-pointer py-3 text-left" @click="select(row.skill.id)">
+                <span class="block truncate font-mono text-[13px] font-medium">{{ row.skill.name }}</span>
+                <span class="block truncate text-xs text-muted">{{ description(row.skill) || row.skill.source }}</span>
+              </button>
+            </th>
+            <td class="text-right tabular-nums">{{ row.calls ?? "—" }}</td>
+            <td class="text-right tabular-nums">{{ row.tokens }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="query = ''">Clear search</button></p>
+      <p v-else class="mt-4 text-xs text-muted">{{ error ? "Usage unavailable." : "A dash means no calls were reported in the last 30 days." }}</p>
+    </section>
   </div>
 </template>
