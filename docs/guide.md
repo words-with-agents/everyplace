@@ -12,6 +12,17 @@ Suppose you turn meeting transcripts into action lists. Open [Skills → Add ski
 - **Connected chat.** Authorize the Everyplace connector once. Ask for the latest version when you need it. A service may limit which accounts can add connectors.
 - **Paired computer.** A local program checks for updates and applies the latest files. Use this for Claude Code, Codex or another agent that reads skills from disk.
 
+### Edit a GitHub skill
+
+Open a skill imported from GitHub and wait for **Saved**. Everyplace saves edits to the workspace automatically. Choose **Sync with GitHub** to compare the saved version with the original `SKILL.md`. Connect GitHub if prompted.
+
+**Open GitHub draft** brings the remote text into the editor for review. Publish or discard it there. To send your saved version to GitHub, check the repository visibility and the target branch. A source without a branch uses the repository’s default branch.
+
+- **Open pull request** commits the file on a new branch in the same repository and opens a PR against the branch shown. If only the branch is confirmed, follow **Continue on GitHub** to finish there.
+- **Push directly** updates the file on the branch shown immediately.
+
+Both options require write access. GitHub branch rules still apply. If the branch changes during review, compare again. Tags and commit IDs remain read-only through **Source → Check origin**.
+
 ## Web chats
 
 1. On [Home](/dashboard), choose **Use in Claude** or **Use in ChatGPT**. You can also start from a published skill or instruction.
