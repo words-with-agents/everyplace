@@ -1,10 +1,11 @@
 import type { WideEvent } from "evlog"
 import { is } from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
+import { viewPath, workspaceViews } from "../../shared/workspace-routes.ts"
 import { browserEvent } from "../../shared/telemetry.ts"
 
 const paths = [
-  "/", "/api/session", "/api/workspaces", "/api/import", "/api/feedback", "/api/telemetry",
+  ...workspaceViews.map(viewPath), "/api/session", "/api/workspaces", "/api/import", "/api/feedback", "/api/telemetry",
   "/api/device/pair", "/api/device/unpair", "/api/device/sync", "/api/device/tailscale", "/api/device/usage",
   "/api/auth/sign-in/social", "/api/auth/sign-out", "/api/auth/callback/github", "/api/auth/callback/google",
 ]
@@ -42,5 +43,6 @@ export function scrubEvent(event: WideEvent) {
 
 /** The address PostHog records for a page view, on this deployment's public origin. */
 export function pageviewUrl(view: string, origin = process.env.VITEHUB_PUBLIC_URL || HOSTED_ORIGIN) {
-  return new URL(origin).origin + "/?view=" + view
+  const page = workspaceViews.find(name => name === view)
+  return new URL(origin).origin + (page ? viewPath(page) : "/")
 }

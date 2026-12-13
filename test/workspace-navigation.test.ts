@@ -1,0 +1,127 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import type { RouteLocationRaw, Router } from "vue-router"
+import { navigateWorkspace, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
+import type { View } from "../shared/workspace-routes.ts"
+
+function harness(start: string) {
+  function resolve(location: RouteLocationRaw) {
+    const path = typeof location === "string" ? location : "path" in location ? location.path ?? "/" : "/"
+    const url = new URL(path, "https://example.test")
+    if (typeof location === "object") {
+      for (const [key, value] of Object.entries(location.query ?? {})) {
+        if (typeof value === "string") url.searchParams.set(key, value)
+      }
+      url.hash = location.hash ?? ""
+    }
+    const fullPath = url.pathname + url.search + url.hash
+    return { fullPath, href: fullPath, path: url.pathname, hash: url.hash, query: Object.fromEntries(url.searchParams) }
+  }
+  type Route = ReturnType<typeof resolve>
+  type Guard = (to: Route, from: Route) => unknown
+  const before: Guard[] = []
+  const after: Guard[] = []
+  const currentRoute = { value: resolve(start) }
+  const stack = [{ path: start, state: {} }]
+  let index = 0
+  const browser = {
+    get location() { return new URL(stack[index]!.path, "https://example.test") },
+    history: {
+      get state() { return stack[index]!.state },
+      replaceState(state: object) { stack[index]!.state = state },
+    },
+  }
+
+  function change(location: RouteLocationRaw, push: boolean) {
+    const to = resolve(location)
+    const from = currentRoute.value
+    for (const guard of before) guard(to, from)
+    currentRoute.value = to
+    const entry = { path: to.fullPath, state: {} }
+    if (push) stack.splice(++index, stack.length, entry)
+    else stack[index] = entry
+    for (const guard of after) guard(to, from)
+  }
+  function traverse(offset: number) {
+    index += offset
+    change(stack[index]!.path, false)
+  }
+  const router = {
+    currentRoute, resolve,
+    push: (location: RouteLocationRaw) => change(location, true),
+    replace: (location: RouteLocationRaw) => change(location, false),
+    back: () => traverse(-1),
+    beforeEach: (guard: Guard) => before.push(guard),
+    afterEach: (guard: Guard) => after.push(guard),
+  } as unknown as Router
+  const history = browser as unknown as Pick<Window, "history" | "location">
+  trackSkillFormHistory(router, history)
+  return {
+    router, current: () => currentRoute.value.fullPath, traverse, reload: () => change(stack[index]!.path, false),
+    go: (next: View, workspace: string, target?: string) => navigateWorkspace(router, history, next, workspace, target),
+    completeSkill: (workspace: string, itemId: string) => replaceWithCreatedSkill(router, workspace, itemId),
+  }
+}
+
+test("switching workspaces keeps both the section and its workspace in history", async () => {
+  const app = harness("/?changelog=1")
+  assert.equal(app.router.resolve(workspaceDestination(app.router.currentRoute.value, "connections", "personal")).href,
+    "/connections?changelog=1&workspace=personal")
+  await app.go("connections", "personal")
+  await app.go("home", "personal", "work")
+  assert.equal(app.current(), "/?changelog=1&workspace=work")
+  app.traverse(-1)
+  assert.equal(app.current(), "/connections?changelog=1&workspace=personal")
+  app.traverse(-1)
+  assert.equal(app.current(), "/?changelog=1&workspace=personal")
+  await app.go("home", "personal", "work")
+  app.traverse(-1)
+  assert.equal(app.current(), "/?changelog=1&workspace=personal")
+})
+
+test("exiting Add skill from the Skills list returns to its existing entry", async () => {
+  const app = harness("/")
+  await app.go("skills", "personal")
+  await app.go("add-skill", "personal")
+  app.reload()
+  assert.equal(await app.go("skills", "personal"), "back")
+  assert.equal(app.current(), "/skills?workspace=personal")
+  app.traverse(-1)
+  assert.equal(app.current(), "/?workspace=personal")
+  app.traverse(1)
+  app.traverse(1)
+  assert.equal(await app.go("skills", "personal"), "back")
+  app.traverse(-1)
+  assert.equal(app.current(), "/?workspace=personal")
+})
+
+test("Add skill entered from Home or by a direct link falls back to Skills", async () => {
+  const fromHome = harness("/")
+  await fromHome.go("add-skill", "personal")
+  await fromHome.go("skills", "personal")
+  assert.equal(fromHome.current(), "/skills?workspace=personal")
+  fromHome.traverse(-1)
+  assert.equal(fromHome.current(), "/?workspace=personal")
+
+  const direct = harness("/skills/new?workspace=work")
+  await direct.go("skills", "work")
+  assert.equal(direct.current(), "/skills?workspace=work")
+})
+
+test("saving a new skill keeps the previous skill in history without reopening it", async () => {
+  const app = harness("/skills?workspace=personal&item=original")
+  await app.go("add-skill", "personal")
+  await app.completeSkill("personal", "created")
+  assert.equal(app.current(), "/skills?workspace=personal&item=created")
+  app.traverse(-1)
+  assert.equal(app.current(), "/skills?workspace=personal&item=original")
+  app.traverse(1)
+  assert.equal(app.current(), "/skills?workspace=personal&item=created")
+})
+
+test("cancelling Add skill restores the original item deep link", async () => {
+  const app = harness("/skills?workspace=personal&item=original")
+  await app.go("add-skill", "personal")
+  assert.equal(await app.go("skills", "personal"), "back")
+  assert.equal(app.current(), "/skills?workspace=personal&item=original")
+})
