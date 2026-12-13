@@ -14,9 +14,9 @@ const remote = (name: string, url: string) => ({ name, enabled: true, transport:
 const connected = (name: string) => ({ name, authStatus: "oAuth", runtimeStatus: "connected", tools: { read: { description: "private" } } })
 
 function fixture(t: TestContext, connections: unknown, configured: unknown[], pages: unknown[][], refresh?: unknown[][]) {
-  const root = mkdtempSync(join(tmpdir(), "loadout-codex-"))
+  const root = mkdtempSync(join(tmpdir(), "everyplace-codex-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const env = { PATH: root, LOADOUT_HOME: root, CODEX_HOME: join(root, "codex-profile") }
+  const env = { PATH: root, EVERYPLACE_HOME: root, CODEX_HOME: join(root, "codex-profile") }
   mkdirSync(join(root, "workspace"))
   writeFileSync(join(root, "workspace", "connections.json"), JSON.stringify(connections))
   writeFileSync(join(root, "codex"), `#!${process.execPath}
@@ -139,7 +139,7 @@ test("reports the last complete inventory when startup does not settle", { timeo
   const run = fixture(t, [], [], [[{ ...connected("busy"), runtimeStatus: "starting" }]], [])
   const { code, text } = await run("--json")
   assert.equal(code, 2)
-  assert.ok(existsSync(join(run.env.LOADOUT_HOME, "refresh-stalled")))
+  assert.ok(existsSync(join(run.env.EVERYPLACE_HOME, "refresh-stalled")))
   assert.deepEqual(report(text).connections.map(({ name, status }) => [name, status]), [["busy", "unavailable"]])
 })
 
@@ -192,7 +192,7 @@ test("uses fixed errors for invalid input, Codex errors and missing programs", a
   await assert.rejects(fixture(t, [], [], [])("--watch"), /Run everyplace connections check/)
   const root = mkdtempSync(join(tmpdir(), "loadout-missing-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const check = () => main(["connections", "check"], { env: { LOADOUT_HOME: root, PATH: root } })
+  const check = () => main(["connections", "check"], { env: { EVERYPLACE_HOME: root, PATH: root } })
   await assert.rejects(check(), /Cannot read connections.json/)
   mkdirSync(join(root, "workspace"))
   writeFileSync(join(root, "workspace", "connections.json"), "[]")

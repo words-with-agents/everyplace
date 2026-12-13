@@ -34,7 +34,7 @@ async function inventory(env) {
   }
 
   try {
-    await request("initialize", { clientInfo: { name: "loadout", version: "1.0" }, capabilities: { experimentalApi: true } })
+    await request("initialize", { clientInfo: { name: "everyplace", version: "1.0" }, capabilities: { experimentalApi: true } })
     send({ method: "initialized", params: {} })
     const { thread } = await request("thread/start", {
       ephemeral: true, cwd: process.cwd(), approvalPolicy: "never", sandbox: "read-only",
