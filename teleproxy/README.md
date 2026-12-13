@@ -2,7 +2,7 @@
 
 A loopback proxy in TypeScript, for testing a replacement for the CLIProxyAPI server behind **Library → Teleproxy**. It accepts Anthropic Messages and OpenAI Responses requests from local agents and forwards them to a single upstream with one credential. It can also route Messages clients to a Responses upstream, or Responses clients to a Messages upstream, using [ai-protocols](https://github.com/onmax/ai-protocols).
 
-This pilot does not replace the Loadout sign-in flow, the OAuth panel or the account files. It reads its settings from its own environment and writes nothing to disk.
+This pilot does not replace the Loadout sign-in flow, the OAuth panel or the account files. It reads its settings from its own environment and writes nothing to disk by default.
 
 ## Install
 
@@ -71,6 +71,16 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 With `TELEPROXY_ROUTE` set, the matching path is translated in both directions, streaming included. The other path stays native. Messages translated to Responses requests use `store: false`; native Responses requests keep the client's setting. A request using a feature the other API cannot express, such as `stop_sequences` sent to Responses, returns 400 naming the field and is not forwarded. A translated stream cut off upstream ends with an error event in the client's format.
 
 The pilot writes JSON lines to standard error. Each request logs its id, method, allowed path or `-`, route, status, duration and whether it completed. Bodies, headers, tokens and output are never logged. The same id is returned in `x-teleproxy-request-id`.
+
+## Review request totals locally
+
+To record daily totals, set `TELEPROXY_USAGE_DIR` to the `usage` directory under the Everyplace data directory before starting the pilot. For a new installation with default paths, use `export TELEPROXY_USAGE_DIR="$HOME/.local/share/everyplace/usage"`. If your installation still uses the legacy `loadout` directory or overrides the data root, point the pilot at that root's `usage` directory instead. On Node.js 22.12, launch the pilot with `node --experimental-sqlite dist/src/cli.js` when recording is enabled. Unset the variable and restart to stop recording. Delete `teleproxy.db` and any `teleproxy.db-wal` and `teleproxy.db-shm` files there with the pilot and usage MCP server stopped to clear the history.
+
+Start a trusted local MCP client with `everyplace mcp --teleproxy-usage`. Its read-only `get_teleproxy_usage` tool returns the last 30 UTC days by endpoint and route. The client can send the results to its model provider. Workspace sharing excludes this database.
+
+Each row holds request count, total request bytes before translation, elapsed milliseconds and the number of HTTP errors or interrupted transfers. Bytes include history and tool definitions. Model lists, token counting and WebSocket traffic are excluded. The pilot stores no prompt text or response content. Use the agent’s local history to check whether a tool ran.
+
+When embedding the pilot, pass a synchronous callback as the third argument to `createTeleproxy` to receive the same measurements per request. A callback failure logs `usage_error` after the response closes.
 
 ## Roll back
 
