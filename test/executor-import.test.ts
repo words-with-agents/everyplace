@@ -35,7 +35,8 @@ test("custom apps with names from the hosted catalog still need a server choice"
     { kind: "app", name: "ViteHub Console", slug: "vitehub" },
     { kind: "app", name: "Wispr Flow", slug: "wispr-flow" },
   ])
-  assert.deepEqual(rows.map(row => row.body), ["", "", "https://api.wisprflow.ai/connect/mcp"])
+  assert.deepEqual(rows.map(row => row.body), ["", "", ""])
+  assert.deepEqual(rows.map(row => importStatus(row, [])), ["Needs setup", "Needs setup", "Needs setup"])
 })
 
 test("rejects extra credentials, arbitrary endpoints, conflicting names and invalid files", () => {
