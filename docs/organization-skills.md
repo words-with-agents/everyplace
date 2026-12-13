@@ -74,35 +74,16 @@ An admin or owner runs `everyplace skills show it_source --org quiver` to inspec
 
 To publish directly, use `everyplace skills publish ./review it_source --org quiver --version 1 --yes`. To restore version 1 when version 2 is current, run `everyplace skills rollback it_source 1 --org quiver --version 2 --yes`. This creates version 3 and preserves earlier releases.
 
-## Load a release in a ViteHub Agent
+## Read a pinned release from a server
 
-Install the CLI and adapter together. Use a version of ViteHub that exports `skillSource` from `vite-hub/skills`.
+Install `everyplace` and set `EVERYPLACE_SKILL_TOKEN` to a read-only token for the selected skills. The standalone SDK reads the full folder for an exact release:
 
-```sh
-npm install everyplace
-npx everyplace skills --help
+```js
+import { readSkill } from 'everyplace'
+
+const { files } = await readSkill('design/review@2')
 ```
 
-Set `EVERYPLACE_SKILL_TOKEN` on the server to a read-only agent token for the selected skills. The Agent Definition must declare an explicit Workspace with read access to the skill mount path (`skills/` by default). Use the reference printed by `everyplace skills import` in the Agent Definition.
+Everyplace checks the organization, skill and token on each download. Publishing version 3 does not change the pin. Revoking the token stops new downloads but does not erase previously downloaded files.
 
-```ts
-import { skills } from 'vite-hub/agent/capabilities'
-import { everyplace } from 'everyplace/vitehub'
-
-const capabilities = [
-  skills({ source: everyplace('design/review@2') }),
-]
-```
-
-This mounts `skills/SKILL.md` and its attachments. For several skills, give each capability a separate ID and path. Pass a callback as the second argument to read a token from your server's secret store.
-
-```ts
-const source = everyplace('design/review@2', readToken)
-const review = skills({
-  id: `skills.${source.skillName}`,
-  path: `.agents/skills/${source.skillName}`,
-  source,
-})
-```
-
-Everyplace checks the organization, skill and token on each download. ViteHub checks the returned revision and folder. Publishing version 3 leaves this Agent on version 2. Change the reference to adopt a release. Revoking the token stops new downloads. Existing Workspace snapshots can still contain files.
+The `everyplace/vitehub` export is pending a compatible release with [`skillSource` support](https://github.com/vite-hub/vitehub/pull/6991). An Agent using that adapter will need an explicit Workspace with read access to the skill mount path.

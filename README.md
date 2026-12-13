@@ -1,210 +1,38 @@
-# Loadout
+# Everyplace
 
-Keep skills, instructions and app connections together for web chats and paired computers. Read the [illustrated guide](docs/guide.md) or open `/docs` in Loadout.
+Everyplace keeps your skills, instructions and MCP connections together. Try a skill in ChatGPT or Claude, then sync it to Codex or Claude Code on your computers.
 
-Sign in to [Loadout](https://loadout.wordswithagents.com) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one from your user menu at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers. Switch between light and dark beside your avatar. In **Settings → Appearance**, choose **System** to follow your device.
+[Open Everyplace](https://everyplace.dev/dashboard) · [Read the guide](https://everyplace.dev/docs) · [Import existing skills](docs/skill-migration.md)
 
-## Share a skill with your team
+## Try a skill in chat
 
-[Create an organization](docs/organization-skills.md) to give your team a shared library. Import a collection with `everyplace skills import ./skills --org quiver`. Review the preview and add `--yes` to publish.
+1. Open **Skills → Add skill**. Call it `Meeting notes` and set the trigger to `When I paste a meeting transcript`.
+2. Under **Steps**, enter the following lines and choose **Create skill**.
 
-[Use the CLI](docs/skill-releases.md) to publish a folder, invite a coworker, review changes and select a revision for each installation. The public catalog only includes releases you explicitly make public.
+   ```text
+   List the decisions first.
+   List each action with its owner and deadline.
+   Mark missing details as unknown.
+   ```
 
-## Publish a skill
+3. Choose **Use in Claude** or **Use in ChatGPT**. Review the prompt, choose **Copy & open**, then paste it into the chat with a sample transcript.
 
-Open **Skills → Add skill**. Write a task, paste a SKILL.md, upload files or preview a public source. Try `npm:@arcjet/skills` or `github:anthropics/skills/skills/pdf`. A website can share a skill index over HTTPS if it allows the browser to read it. Imports bring in the SKILL.md instructions only. Check the Source tab to review later changes.
+The chat gets a copy. To let an agent fetch later edits, [connect it to your workspace](https://everyplace.dev/docs#connect-an-agent).
 
-Review a skill before publishing it. The editor offers visual and Markdown views. Choose destinations in **Computers**. Shared skills start with no destinations. An offline computer fetches the latest version when sync resumes.
+## Sync with Codex or Claude Code
 
-**Connections** shows your saved servers. Choose **Add custom MCP** to enter a name and HTTPS address. Search by name or host to find a saved connection. Matching apps from the Executor catalog appear below the saved results. If you don’t see your app, choose **Add custom MCP** at the end of the results. Direct MCP apps have a prefilled address. For other apps, create a scoped connection in Executor and paste its MCP URL. Copy the configuration into your agent and sign in to the service there. Loadout syncs the server address. Your Executor account and credentials stay with Executor. Keep tokens and private keys out of the library, including the URLs. Scripts arrive as plain files. Instructions are saved alongside them for your project to reference.
+On a computer with Node.js 22.20 or newer, open **Computers → Pair computer** and copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted. After pairing finishes, run the full second command (`sync --watch`) you copied and leave it running to pick up later edits.
 
-## Import from Executor
+When **Computers** shows **Up to date**, start a new agent session and ask it to use `meeting-notes`.
 
-Choose **Import from Executor** during setup or in **Connections**. Copy the prompt into an agent that already has Executor access. The [migration skill](skills/migrate-from-executor/SKILL.md) asks before checking the last 30 days of activity or reviewing skills and instructions. It writes a local `loadout-executor.json` file.
+## More guides
 
-Open that file in the import dialog. Check the permissions and text for each item before you select it. Loadout builds the addresses from its direct server list and Executor connection IDs. For scopes marked `"selfHosted": true`, enter the installation’s HTTPS origin in the dialog. Use a separate file for each installation. If you use Executor’s default Docker address (`http://localhost:4400`), configure a reachable HTTPS origin for Executor and regenerate the import file. Loadout cannot import or manually save HTTP connection addresses.
-
-Invalid rows are skipped by position. Duplicate names or addresses block the batch. The browser sends only selected items to the workspace. Reopen the file to pick up where you left off. Existing items stay untouched.
-
-For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
-
-## Use a web chat
-
-On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
-
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions, app names and shared daily usage totals. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
-
-The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/loadout`. The plugin targets the hosted Loadout server. Web clients may require administrator approval or restrict plugin installation.
-
-## Pair a computer
-
-Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the command on that computer and enter the one-time code at the prompt. Codes expire in ten minutes.
-
-```sh
-npx --yes everyplace pair
-npx --yes everyplace sync --watch
-```
-
-The [npm package](cli/README.md) provides the `everyplace` command, the server API and the optional ViteHub adapter. The offline archive at `/everyplace.tgz` keeps the npm package name `loadout` and the old command alias so global installs can upgrade in place. Existing pairing and sync commands still work. For a list of commands, run `everyplace --help`. To [share a skill](docs/skill-releases.md), start with `everyplace skills --help`.
-
-You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The computer initiating pairing needs OpenSSH 8.7 or newer. The code travels over SSH on standard input. Run the second command on the paired computer.
-
-To see other computers in Loadout, choose **Link Tailscale** on a paired computer, then run the watcher on that computer with `sync --tailscale --watch`. The workspace can see up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. Choose an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the pairing code. **Disconnect** clears the list and rejects late reports. This leaves Tailscale itself connected.
-
-- Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
-- **Sync computers** requests a new revision from all paired watchers. Look for each computer to report the new revision.
-- Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](docs/guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
-- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map.
-- `status` prints the workspace and local path. New installations use `$XDG_DATA_HOME/everyplace`, defaulting to `~/.local/share/everyplace`. Existing pairings keep their original data directory. Set `EVERYPLACE_HOME` to override it. Keep its private config file safe. The workspace folder contains skills, scripts, instructions and connections.json.
-- Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Loadout keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
-- `unpair` disconnects the computer, removes the links Loadout created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
-
-## Work with an agent
-
-Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
-
-Loadout workspace operations require access to the project in ViteHub Console and a Console request that carries a verified email. If that email matches a verified Loadout account, no link is needed. For a passkey-only account, connect a provider with the same email in Account, then sign out and back in through that provider to verify it.
-
-If your verified addresses differ, open **Account → ViteHub Console** in Loadout and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP. This grants MCP access to all your workspaces. The link does not grant CLI access: Console does not currently forward email verification for CLI requests. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. If the Console email matches a verified Loadout account, MCP uses that account rather than a linked one.
-
-From this checkout, sign in and inspect the CLI commands. Workspace commands such as `workspaces` and `show` require a verified email claim and return 403 without it; use MCP or the signed-in browser in that case.
-
-```sh
-pnpm vitehub login
-pnpm vitehub everyplace --help
-pnpm vitehub everyplace workspaces --url https://loadout.wordswithagents.com
-pnpm vitehub everyplace show <workspace-id> --url https://loadout.wordswithagents.com
-```
-
-With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `everyplace.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. For every write, including workspace creation and feedback, ask the user to approve the change, then call `run_destructive_operation` with `confirm: true`. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
-
-In **Doctor**, choose **Run checks**. In the CLI or MCP, request the same check with the write operation `everyplace.run-doctor`, then read `everyplace.doctor` with the same workspace ID. Each paired computer checks disk space, free memory, managed files and skill links on its next sync. Offline computers respond when they reconnect. Only counts and resource measurements come back from the check. It never uploads files, runs your scripts or repairs local changes. If you were already running an older watcher, restart it with the latest `sync --watch` command above.
-
-To edit, read `everyplace.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `everyplace.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
-
-## Choose the primary computer
-
-Under **Computers**, choose **Make primary** on the computer you use as the reference for local changes. Each workspace starts without a primary. Choose another computer to switch, or **Clear primary** to unset it. Removing the primary clears the choice. Selection alone never publishes local edits or replaces files.
-
-In ViteHub CLI or MCP, read `everyplace.show` and pass its `primaryMachineId` as `previous` to `everyplace.primary`. Use `null` for an empty selection. Pass the new computer ID as `machineId` or `null` to clear it. Use `--input @file.json` in the CLI or confirm with `run_destructive_operation` in MCP. If the selection changed, read it again before confirming.
-
-## Teleproxy
-
-Set `LOADOUT_TELEPROXY_USERS` on the Loadout server to a comma-separated list of Loadout user IDs. The default is empty. Allowed users see **Library → Teleproxy**. Pair the computer that runs the proxy and choose it as the primary server. This uses the same primary as **Computers** and `everyplace.primary` in ViteHub CLI and MCP. Switching it leaves installed services, client routes and account files in place.
-
-Copy the sign-in command from **Library → Teleproxy** and run it in a private terminal on the primary. Loadout checks the paired device and current primary before directing you to the local OAuth panel at `http://127.0.0.1:8317/management.html#/oauth`. The proxy must have a management key configured, but Loadout does not need a key file for the panel handoff. Repeat for each account. For a remote machine, forward the proxy's loopback port 8317 over SSH to reach the panel. This does not forward the provider callback port. If the browser's loopback redirect fails to load, submit the full callback URL only in the same proxy panel. Keep management keys, callback URLs and account files out of the synced library.
-
-For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or later), set `EVERYPLACE_TELEPROXY_KEY_FILE` to a private management key file on the primary. Open the provider link in a browser on the same machine. The existing `pool login` command with `EVERYPLACE_POOL_KEY_FILE` remains local and does not check pairing or primary selection.
-
-## Review agent usage
-
-Use the commands in **Usage** on the computer running your agents. With Node.js 22.20 or newer, run the downloadable CLI directly. The second command is optional and requires pairing.
-
-```sh
-npx --yes everyplace usage
-npx --yes everyplace sync --watch --share-usage
-```
-
-The shorter commands below assume `everyplace` is on your PATH. Once installed, `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Ordinary pairing and sync leave these logs alone.
-
-Use `everyplace usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
-
-To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
-
-- The CLI selects names, times and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `usage/usage.db` (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
-- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows the last 30 UTC days. Uploads clean up expired server rows in batches.
-- Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
-
-### Query usage from an agent
-
-- For local history, configure a trusted MCP client with command `everyplace` and arguments `["mcp"]` over stdio. The `get_local_usage` tool accepts `from`, `to` and `page`, using the same dates and pagination as the CLI. The client can see the returned details and may send them to its model provider. Only starting the server with `everyplace mcp --share-usage` enables `share_usage`, which uploads changed summaries once per call to the existing pairing.
-- For shared totals, use `pnpm vitehub everyplace usage <workspace-id>` or the ViteHub MCP read operation `everyplace.usage`. On the Loadout OAuth connector, `get_usage` requires read or publish access and a separate, default-off opt-in under **Usage → Connector access to usage**. All three take `id`, optional `machineId`, `day` and `page`. Each page holds one computer's daily snapshot. Pass `nextPage` as `page` until it is null. Hosted tools cannot read local events or enable sharing.
-
-### Local proxy input
-
-An adapter at the tool executor on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Everyplace data directory. Run the CLI there. This is a local input contract. The writer is separate. An inference request or a proposed tool call does not confirm execution. Emit only completed calls observed by the executor. Use private files, rotate them on the producer and never include request bodies or credentials.
-
-```json
-{"v":1,"id":"call-42","ts":"2026-12-12T10:00:00Z","kind":"mcp","server":"github","name":"search","session":"s1","durationMs":84,"error":false}
-```
-
-Use a stable call ID and start time in ISO 8601 or Unix milliseconds. Kinds are `tool`, `skill` and `mcp`. MCP calls require a server name. Omit unknown durations. For calls also recorded by a local agent, set `source` to `claude` or `codex` and supply the same session and call IDs so both observations count once. Otherwise the source is `proxy`. Send a given stream from only one computer. Independent computers cannot deduplicate each other's calls from daily totals.
-
-## See activity
-
-In Cloudflare Workers Logs for `wwa-loadout`, filter for `loadout` (server requests) or `loadout-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
-
-Set `POSTHOG_HOST` to the regional ingestion URL and `POSTHOG_PROJECT_TOKEN` to the project token on the server to forward these events to PostHog Logs over OTLP. Anonymous page views also appear in Product Analytics. The log filter removes request bodies, raw URLs, headers, error messages and stacks before logging or forwarding. Keep PostHog unset for local development.
-
-## Develop
-
-Use Node.js 24.15 or newer and the pnpm version pinned in package.json. Set a fresh `BETTER_AUTH_SECRET` in .env. The dev server supports test accounts through Better Auth's email sign-up endpoint. Production uses social login and passkeys.
-
-```sh
-cp .env.example .env
-openssl rand -base64 42
-pnpm install
-pnpm cli:pack
-pnpm plugins:pack
-pnpm dev --host 127.0.0.1
-```
-
-`pnpm cli:pack` builds the npm package in `.data/everyplace-<version>.tgz` and the offline archives in `public/`. The source package stays private because the CLI needs the bundled skill validator.
-
-Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog and logo sheets from Executor. Review `public/executor-catalog.json` and `public/executor-logos-*.webp` together before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
-
-Set each provider's ID and secret together. Configure its callback at `/api/auth/callback/github` or `/api/auth/callback/google` on the deployment origin. For local device tests use `node cli/bin/everyplace.mjs pair --server http://localhost:3000` with an isolated home directory. The Tailscale shortcut targets the hosted app.
-
-```sh
-pnpm lint
-pnpm test
-LOADOUT_LIVE=1 node --test test/import.test.ts
-pnpm typecheck
-LOADOUT_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
-```
-
-Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
-
-The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `LOADOUT_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
-
-## Publish release notes
-
-Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the release date and the user-visible changes. Deploy it with the app. A new version shows **What's new** in the sidebar until the notes are opened in that browser. Selecting the version beside Loadout always reopens [the changelog](https://loadout.wordswithagents.com/?changelog=1) and shows the running build. A new commit alone does not trigger an unread notification.
-
-## Deploy
-
-Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
-
-## Self-host
-
-Run one Loadout per company. Each person still signs in to their own account and workspaces. Team members have separate libraries. The image is the one ViteHub writes to `.output/Dockerfile`, with SQLite in a Docker volume. Build on Linux for the architecture you plan to deploy: the Node build bundles a native SQLite library for the build platform. You need Docker Compose, `zip`, Node.js 24.15 and pnpm on the build machine, and a domain with HTTPS.
-
-```sh
-git clone https://github.com/words-with-agents/loadout && cd loadout
-cp .env.example .env
-${EDITOR:-nano} .env
-pnpm install --frozen-lockfile
-pnpm build
-docker compose up -d --build
-curl -s localhost:3000/_vitehub/health
-```
-
-In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://loadout.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `LOADOUT_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `LOADOUT_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
-
-Compose builds `.output` into `loadout:local`, binds port 3000 to localhost (`LOADOUT_PORT` changes it) and keeps the database in the `loadout-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Loadout uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
-
-```caddy
-loadout.example.com {
-  reverse_proxy 127.0.0.1:3000
-}
-```
-
-`GET /_vitehub/health` answers `{ ok, checks }` without a sign-in and checks the database. The container's health check uses it. Run one instance because SQLite has one writer and rate limits count in memory.
-
-To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Loadout copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
-
-Computers pair with the command that Computers shows, which names your server. The Tailscale pairing shortcut works only with the hosted app.
+- [Create an organization](docs/organization-skills.md) and preview a team library with `everyplace skills import ./skills --org quiver`. Review the preview before adding `--yes` to publish.
+- [Share a skill with your team](docs/skill-releases.md)
+- [Set up project instructions and MCP connections](https://everyplace.dev/docs#computers)
+- [Manage a workspace](docs/reference.md) and [review agent usage](docs/reference.md#review-agent-usage)
+- [Run locally](docs/reference.md#develop) or [self-host with Docker](docs/reference.md#self-host)
 
 ## License
 
-Loadout is under the [Business Source License 1.1](LICENSE). Up to two people may use it in production across all installations combined. Each version becomes Apache 2.0 four years after it is published. For more people or other terms, write to hello@onmax.me.
+The [Business Source License 1.1](LICENSE) allows production use by up to two people across all your installations. Offering Everyplace as a hosted or managed service requires a separate license. Each version becomes Apache 2.0 four years after publication.

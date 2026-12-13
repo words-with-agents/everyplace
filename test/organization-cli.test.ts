@@ -92,6 +92,23 @@ test("server-invalid frontmatter in a later folder prevents any publication", as
   await assert.rejects(owner("skills", "import", root, "--org", "quiver"), /metadata.*string values/)
 })
 
+test("reserved attachment keys are rejected before publishing or parsing away files", async t => {
+  const owner = await accounts(t)("owner")
+  await owner("org", "create", "quiver", "--yes")
+  const { root, add } = collection(t)
+  add("check")
+  const later = add("review")
+  writeFileSync(join(later, "constructor"), "attachment")
+  await assert.rejects(owner("skills", "import", root, "--org", "quiver", "--yes"), /unsupported root attachment name constructor/)
+  assert.deepEqual((await owner("skills", "list", "--org", "quiver")).skills, [])
+
+  for (const key of ["constructor", "prototype", "__proto__"]) {
+    assert.throws(() => parse(OrganizationActionBody, { action: "skills", slug: "quiver", input: {
+      action: "publish", name: "review", body: "body", files: { [key]: "attachment" },
+    } }), /Unsupported root attachment name/)
+  }
+})
+
 test("a pending invitation can be canceled before the recipient joins", async t => {
   const account = accounts(t)
   const owner = await account("owner")

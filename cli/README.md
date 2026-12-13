@@ -27,15 +27,6 @@ console.log(files['SKILL.md'])
 
 The result includes the revision and every file in the release. You can pass `{ token, signal }` as a second argument.
 
-## Use a release in ViteHub
+## ViteHub adapter status
 
-Only the adapter needs ViteHub. Use a version that exports `skillSource` from `vite-hub/skills`.
-
-```js
-import { everyplace } from 'everyplace/vitehub'
-import { skills } from 'vite-hub/agent/capabilities'
-
-const capabilities = [skills({ source: everyplace('design/review@2') })]
-```
-
-The adapter reads the token when ViteHub loads the release. To use your server's secret store, pass a function that returns the token as the second argument to `everyplace`.
+The `everyplace/vitehub` export is pending a compatible ViteHub release with [`skillSource` support](https://github.com/vite-hub/vitehub/pull/6991). The CLI and `readSkill` do not require ViteHub.

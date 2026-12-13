@@ -1,3 +1,5 @@
+import { viewPath } from "../../shared/workspace-routes.ts"
+
 const tasks = {
   home: ["home", "show", "Summarize which computers are up to date and what remains to set up."],
   "create-workspace": ["home", "create-workspace", "Ask me for a workspace name. Check everyplace.workspaces for duplicates before creating it."],
@@ -31,7 +33,7 @@ export interface PromptContext {
   peerId?: string
 }
 
-const pages = { skill: "skills", script: "scripts", instruction: "instructions", connection: "connections" }
+const pages = { skill: "skills", script: "scripts", instruction: "instructions", connection: "connections" } as const
 
 export function resolvePromptItemId(
   workspace: { id: string; items: readonly Pick<NonNullable<PromptContext["item"]>, "id" | "kind">[] } | null,
@@ -67,8 +69,7 @@ export function pairingCommand(origin: string, tailscale?: boolean, peerId?: str
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
 export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string) {
   const [page, command, task] = tasks[action]
-  const link = new URL("/", origin)
-  link.searchParams.set("view", item?.id ? pages[item.kind] : page)
+  const link = new URL(viewPath(item?.id ? pages[item.kind] : page), origin)
   if (workspace) link.searchParams.set("workspace", workspace.id)
   if (workspace && item?.id) link.searchParams.set("item", item.id)
   const target = { id: workspace?.id, itemId: item?.id || undefined, machineId, appId }
