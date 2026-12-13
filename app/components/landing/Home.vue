@@ -64,6 +64,7 @@ useHead({
         <h1>One setup. <br>Any agent.</h1>
         <div class="actions">
           <a class="pill" href="#how-it-works">See how it works <span aria-hidden="true">↓</span></a>
+          <button type="button" class="pill motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
         </div>
       </div>
     </div>
@@ -158,7 +159,6 @@ useHead({
       <div><a href="/docs" class="pill">Read the setup guide <span aria-hidden="true">→</span></a></div>
       <nav>
         <b class="brand"><span class="everyplace-mark" />Everyplace</b>
-        <button class="motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
         <a href="/docs">Docs</a><a href="/dashboard">Dashboard ↗</a>
       </nav>
     </footer>
@@ -223,7 +223,7 @@ nav a:not(.pill):hover { text-decoration: underline; text-underline-offset: 4px;
 .pill:hover { transform: translateY(-2px); }
 nav .pill { font-size: 14px; padding: 10px 18px; }
 .intro { margin: clamp(28px,3.8vw,64px) auto 0; }
-.actions { margin-top: clamp(24px,2.4vw,36px); }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: clamp(24px,2.4vw,36px); }
 h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight: 400; line-height: .99; letter-spacing: -.068em; text-wrap: balance; }
 h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }

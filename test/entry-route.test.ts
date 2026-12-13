@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { isPublicLanding, socialReturnURLs } from "../app/utils/entry-route.ts"
 
@@ -24,4 +25,10 @@ test("social sign-in keeps Dashboard and OAuth entry semantics", () => {
   assert.deepEqual(socialReturnURLs(url("/dashboard")), { callbackURL: "/", errorCallbackURL: "/?auth_error=1" })
   const oauth = "/oauth?client_id=client&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback"
   assert.deepEqual(socialReturnURLs(url(oauth)), { callbackURL: oauth, errorCallbackURL: "/?auth_error=1" })
+})
+
+test("the web chats guide links to the dashboard instead of the public homepage", () => {
+  const guide = readFileSync(new URL("../docs/guide.md", import.meta.url), "utf8")
+  const target = guide.match(/## Web chats\s+1\..*?\[[^\]]+\]\(([^)]+)\)/)?.[1]
+  assert.equal(target, "/dashboard")
 })
