@@ -81,7 +81,8 @@ const selected = ref(0)
 .library,li { background: var(--surface); box-shadow: 0 8px 26px #101c3424; transition: background-color var(--fade),color var(--text-fade); }
 .library { max-width: 700px; margin: auto; overflow: hidden; border-radius: 18px; }
 .choices { display: grid; grid-template-columns: repeat(4,1fr); gap: 4px; padding: 8px; background: var(--paper); transition: background-color var(--fade); }
-button { padding: 10px 4px; min-height: 44px; border-radius: 11px; font-size: 15px; font-weight: 580; transition: none; }
+button { padding: 10px 4px; min-height: 44px; border-radius: 11px; font-size: 15px; font-weight: 580; }
+button,article,article * { transition: none; }
 button:hover { background: var(--soft); }
 button[aria-pressed="true"] { color: var(--sand); background: var(--ink); }
 .setup { display: grid; grid-template-columns: 17% 1fr; gap: 5%; align-items: center; padding: 30px 6%; text-align: left; }
