@@ -32,8 +32,9 @@ export function inventoryDisplay(inventory: Inventory | undefined, items: (Conne
   })
 }
 
-type ConnectionRow<T extends Connection> = {
+export type ConnectionRow<T extends Connection> = {
   app?: ConnectionInventoryApp
+  catalogName?: string
   icon?: number
   items: T[]
   setup?: CatalogApp
@@ -47,7 +48,7 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
   const rows: ConnectionRow<T>[] = []
   for (const app of inventory) {
     const suggestion = catalog.find(entry => entry.id === app.slug)
-    const row: ConnectionRow<T> = { app, icon: suggestion?.icon, items: [] }
+    const row: ConnectionRow<T> = { app, catalogName: suggestion?.name, icon: suggestion?.icon, items: [] }
     const url = app.url ?? suggestion?.url
     const name = app.name.toLowerCase()
     if (url) {
@@ -58,19 +59,21 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
         const label = names.has(name) ? app.name.slice(0, 55) + " (direct)" : app.name
         row.setup = { id: app.slug, name: label, category: "Direct MCP", url }
       }
-    }
+    } else if (suggestion && !names.has(suggestion.name.toLowerCase())) row.setup = suggestion
     byName.set(name, row)
     rows.push(row)
   }
   for (const item of items) {
     const row = byAddress.get(new URL(item.body).href) ?? byName.get(item.name.toLowerCase())
-    if (row) row.items.push(item)
-    else rows.push({ items: [item] })
+    if (row) {
+      row.items.push(item)
+      if (!row.setup?.url) row.setup = undefined
+    } else rows.push({ items: [item] })
   }
   return rows
 }
 
-export function matchesConnection({ app, items }: ConnectionRow<Connection>, term: string) {
-  const fields = [app?.name, app?.slug, ...items.flatMap(item => [item.name, new URL(item.body).host])]
+export function matchesConnection({ app, catalogName, items }: ConnectionRow<Connection>, term: string) {
+  const fields = [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])]
   return fields.join(" ").toLowerCase().includes(term.toLowerCase())
 }

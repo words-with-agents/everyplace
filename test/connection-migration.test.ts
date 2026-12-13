@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { currentConnection, inventoryDisplay, connectionRows, matchesConnection, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
+import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
 const catalog = connectionCatalog([{ id: "github", name: "GitHub", category: "Developer tools" }])
 const github = { name: "GitHub", slug: "github", accounts: ["saved", "saved"], status: "executor" } satisfies ConnectionInventoryApp
@@ -37,6 +38,21 @@ test("setup suggests a separate direct connection and preserves the existing Exe
   const item = { name: "Renamed", body: "https://service.example/" }
   assert.deepEqual(connectionRows([item], [alias], [])[0]?.items, [item])
   assert.equal(connectionRows([], [alias], [])[0]?.setup?.url, alias.url)
+})
+
+test("pending apps match catalog names and offer the existing Executor setup", () => {
+  const apps: ConnectionInventoryApp[] = [
+    { name: "Slack", slug: "slack", accounts: [], status: "pending" },
+    { name: "Perplexityai", slug: "perplexityai", accounts: [], status: "pending" },
+  ]
+  const entries = connectionCatalog(snapshot)
+  const rows = connectionRows([], apps, entries)
+  assert.deepEqual(rows.map(row => [row.setup?.name, row.setup?.url]), [["Slack", undefined], ["Perplexity AI", undefined]])
+  assert.ok(matchesConnection(rows[1]!, "Perplexity AI"))
+  const saved = { name: "Slack", body: "https://executor.example/mcp?connection=slack" }
+  const [row] = connectionRows([saved], apps, entries)
+  assert.deepEqual(row?.items, [saved])
+  assert.equal(row?.setup, undefined)
 })
 
 test("a workspace without an inventory keeps its original saved rows", () => {

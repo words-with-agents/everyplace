@@ -31,7 +31,14 @@ test("only services with known MCP addresses support direct setup", () => {
   const direct = searchCatalog(connectionCatalog(catalog), "", "Direct MCP")
   assert.deepEqual(new Set(direct.map(app => app.id)), new Set(["landingfolio", "drop", "superx", "openseo", "vitehub", "wispr-flow", ...directServers.keys()]))
   assert.equal(directServers.get("github"), "https://api.githubcopilot.com/mcp/")
-  assert.equal(directServers.get("gmail"), "https://gmailmcp.googleapis.com/mcp/v1")
+})
+
+test("Gmail and Google Calendar stay on the Executor setup path", () => {
+  const apps = connectionCatalog(catalog)
+  for (const id of ["gmail", "google-calendar"]) {
+    assert.ok(apps.some(app => app.id === id && !app.url))
+    assert.ok(!searchCatalog(apps, id, "Direct MCP").some(app => app.id === id))
+  }
 })
 
 test("official hosted apps are searchable by name under Direct MCP", () => {

@@ -2,8 +2,8 @@
 import { connectionUrlError, SUPERX_MCP } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
-import { connectionCatalog, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { connectionRows, matchesConnection, type ConnectionInventoryApp } from "~/utils/connection-migration"
+import { logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import { matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
@@ -11,8 +11,15 @@ import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail; itemId?: string; inventory?: ConnectionInventoryApp[] }>()
-const emit = defineEmits<{ refresh: [] }>()
+const props = defineProps<{
+  workspace: WorkspaceDetail
+  itemId?: string
+  inventory: ConnectionInventoryApp[]
+  rows: ConnectionRow<Item>[]
+  catalog?: CatalogApp[]
+  catalogStatus: "idle" | "pending" | "success" | "error"
+}>()
+const emit = defineEmits<{ refresh: []; loadCatalog: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
@@ -31,25 +38,21 @@ const hasInventory = computed(() => !!props.inventory?.length)
 const accountCount = computed(() => props.inventory?.reduce((count, app) => count + app.accounts.length, 0) ?? 0)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
-const { data: catalog, error, status, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", {
-  server: false, deep: false, transform: connectionCatalog, immediate: connections.value.length > 0 || hasInventory.value,
-})
-const rows = computed(() => connectionRows(connections.value, props.inventory, catalog.value ?? []))
-const filtered = computed(() => term.value ? rows.value.filter(row => matchesConnection(row, term.value)) : rows.value)
+const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
 const category = ref("All categories")
-watch([term, hasInventory], ([value, inventory]) => {
+watch(term, value => {
   if (!value) category.value = "All categories"
-  if ((value || inventory) && status.value === "idle") refresh()
+  else if (props.catalogStatus === "idle") emit("loadCatalog")
 })
 const categories = computed(() => {
-  const values = new Set(catalog.value?.map(app => app.category))
+  const values = new Set(props.catalog?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
 })
 const available = computed(() => {
   const slugs = new Set(props.inventory?.map(app => app.slug))
   const names = new Set(connections.value.map(c => c.name))
   const hosts = new Set(connections.value.map(c => host(c.body)))
-  return (catalog.value ?? []).filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
+  return (props.catalog ?? []).filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
 })
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
@@ -69,8 +72,8 @@ function connectedLogo({ items: [item], icon }: { items: Item[]; icon?: number }
   if (icon !== undefined) return logoStyle(icon)
   if (!item) return
   const hostname = host(item.body)
-  const app = catalog.value?.find(app => app.url && host(app.url) === hostname)
-    ?? catalog.value?.find(app => app.name === item.name)
+  const app = props.catalog?.find(app => app.url && host(app.url) === hostname)
+    ?? props.catalog?.find(app => app.name === item.name)
   if (app?.icon !== undefined) return logoStyle(app.icon)
 }
 
@@ -211,7 +214,7 @@ const actions = (item: Item) => [
               <div class="min-w-0">
                 <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" />
               </div>
-              <UiButton v-if="row.setup" size="sm" variant="outline" label="Set up" :aria-label="`Set up ${row.app.name} directly`" @click="edit({ app: row.setup })" />
+              <UiButton v-if="row.setup" size="sm" variant="outline" label="Set up" :aria-label="`Set up ${row.setup.name} via ${row.setup.url ? 'direct MCP' : 'Executor'}`" @click="edit({ app: row.setup })" />
             </div>
             <div v-for="item in row.items" :key="item.id" class="flex items-center justify-between gap-2">
               <div class="min-w-0">
@@ -266,9 +269,9 @@ const actions = (item: Item) => [
           <option v-for="name in categories" :key="name">{{ name }}</option>
         </select>
       </div>
-      <div v-if="error" class="flex items-center gap-2 text-sm text-muted">
+      <div v-if="catalogStatus === 'error'" class="flex items-center gap-2 text-sm text-muted">
         Couldn’t load the app catalog.
-        <UiButton label="Try again" variant="link" @click="refresh()" />
+        <UiButton label="Try again" variant="link" @click="emit('loadCatalog')" />
       </div>
       <p v-else-if="!catalog" class="text-sm text-muted">Loading apps…</p>
       <div v-else-if="!matches.length" class="flex flex-wrap items-center gap-2 text-sm text-muted">
