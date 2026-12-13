@@ -82,6 +82,16 @@ Each row holds request count, total request bytes before translation, elapsed mi
 
 When embedding the pilot, pass a synchronous callback as the third argument to `createTeleproxy` to receive the same measurements per request. A callback failure logs `usage_error` after the response closes.
 
+### Analyze user instructions
+
+With local totals enabled, set `TELEPROXY_PROMPT_PLUGINS` to an absolute path to a trusted analyzer module. Separate multiple paths with the system path delimiter. Unset the variable and restart to disable analysis. **Plugins run inside the pilot with its permissions and can read sensitive text.** Use only code you trust. A slow plugin can delay other requests.
+
+Each module exports `analyzeTurns(turns)`. The pilot passes user text from the last 32 messages of one HTTP request, in order, as `{ thread: "request", role: "user", text }`. It skips bodies larger than 1 MiB, tool results, assistant and system messages, and requests without a final user text. Roles describe input from the client and do not establish authorship.
+
+Return `{ signals: [{ turn, kind }], diagnostics: [{ turn, code }] }` or a promise of that object. Number turns from one. The pilot counts each category once for the final turn after the response finishes. Retries can count again. It accepts `request`, `idea`, `correction`, `constraint`, `condition`, `permission`, `order`, `verification`, `reference`, `turn.reference`, `turn.revision` and `turn.permission`. A thrown error or rejected promise logs only `prompt_analysis_error`.
+
+Pass `{ "promptSignals": true }` to `get_teleproxy_usage` to read daily counts for the last 30 UTC days. The pilot persists only dates, categories and counts for this analysis. A permission cue can be a question. Never use these counts to authorize an action.
+
 ## Roll back
 
 Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediately, gives open streams two seconds, then closes them and frees the port. Point clients back at their previous base URL, or restart with `TELEPROXY_ROUTE=native`. The pilot changes no client or Loadout settings, so stopping it reverts everything.

@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import type { RequestMetrics } from "./server.ts"
 
-export function recordUsage(directory: string) {
+export function recordUsage(directory: string, prompts = false) {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const file = join(directory, "teleproxy.db")
   const db = new DatabaseSync(file)
@@ -16,7 +16,17 @@ export function recordUsage(directory: string) {
     ON CONFLICT(day, endpoint, route) DO UPDATE SET
       requests = requests + 1, errors = errors + excluded.errors,
       bytes = bytes + excluded.bytes, durationMs = durationMs + excluded.durationMs`)
-  return (event: RequestMetrics) => {
+  const request = (event: RequestMetrics) => {
     add.run(event.endpoint, event.route, Number(event.failed), event.bytes, event.durationMs)
   }
+  if (!prompts) return { request }
+  db.exec(`CREATE TABLE IF NOT EXISTS prompt_signals (
+    day TEXT, signal TEXT, hits INTEGER, PRIMARY KEY (day, signal)
+  )`)
+  const increment = db.prepare(`INSERT INTO prompt_signals VALUES (date('now'), ?, 1)
+    ON CONFLICT(day, signal) DO UPDATE SET hits = hits + 1`)
+  const signals = (hits: Set<string>) => {
+    for (const signal of hits) increment.run(signal)
+  }
+  return { request, signals }
 }

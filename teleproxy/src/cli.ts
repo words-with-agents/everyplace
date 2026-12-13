@@ -13,8 +13,11 @@ try {
 }
 
 const directory = process.env.TELEPROXY_USAGE_DIR
-const onRequest = directory ? (await import("./usage.ts")).recordUsage(directory) : undefined
-const server = createTeleproxy(config, undefined, onRequest)
+const plugins = process.env.TELEPROXY_PROMPT_PLUGINS
+if (plugins && !directory) throw new Error("Set TELEPROXY_USAGE_DIR before enabling prompt plugins.")
+const usage = directory ? (await import("./usage.ts")).recordUsage(directory, !!plugins) : undefined
+const analyze = plugins && usage?.signals ? await (await import("./prompts.ts")).promptPlugins(plugins, usage.signals) : undefined
+const server = createTeleproxy(config, undefined, usage?.request, analyze)
 server.on("error", (error: NodeJS.ErrnoException) => {
   process.stderr.write(`${JSON.stringify({ event: "listen_error", code: error.code })}\n`)
   process.exit(1)
