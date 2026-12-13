@@ -4,6 +4,10 @@ import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import type { AddressInfo } from "node:net"
 import { after, before, describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -430,6 +434,57 @@ describe("teleproxy pilot smoke", () => {
     assert.equal(restarted.url, pilot.url)
     const reply = await call(restarted.url, "/v1/messages", { body: ask })
     assert.deepEqual(JSON.parse(reply.text), messagesReply)
+  })
+
+  test("opt-in usage counts inference requests without keeping their contents", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-metrics-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const pilot = await startPilot({ TELEPROXY_USAGE_DIR: dir })
+    const file = join(dir, "teleproxy.db")
+    const reader = new DatabaseSync(file, { readOnly: true })
+    t.after(() => reader.close())
+    reader.exec("BEGIN")
+    assert.equal(reader.prepare("SELECT count(*) AS rows FROM requests").get()?.rows, 0)
+    await call(pilot.url, "/v1/models", { method: "GET" })
+    await call(pilot.url, "/v1/messages/count_tokens", { body: ask })
+    await call(pilot.url, "/v1/messages", { body: ask })
+    const failure = { ...ask, model: "fail-500" }
+    await call(pilot.url, "/v1/messages", { body: failure })
+    const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
+    pilot.child.kill("SIGTERM")
+    await stopped
+    reader.exec("COMMIT")
+    const rows = reader.prepare("SELECT endpoint, route, sum(requests) AS calls, sum(errors) AS errors, sum(bytes) AS bytes FROM requests GROUP BY endpoint, route").all()
+    assert.deepEqual(rows.map(row => ({ ...row })), [{
+      endpoint: "/v1/messages", route: "native", calls: 2, errors: 1,
+      bytes: Buffer.byteLength(JSON.stringify(ask) + JSON.stringify(failure)),
+    }])
+    const stored = Buffer.concat([readFileSync(file), readFileSync(`${file}-wal`)]).toString("latin1")
+    for (const secret of [clientToken, upstreamKey, prompt, output, "fail-500"]) assert.ok(!stored.includes(secret))
+  })
+
+  test("usage counts translated SSE errors despite HTTP 200", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-stream-metrics-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    for (const [route, endpoint, body] of [
+      ["messages-via-responses", "/v1/messages", ask],
+      ["responses-via-messages", "/v1/responses", askResponses],
+    ] as const) {
+      const usageDir = join(dir, route)
+      const pilot = await startPilot({ TELEPROXY_ROUTE: route, TELEPROXY_USAGE_DIR: usageDir })
+      assert.equal((await call(pilot.url, endpoint, { body: { ...body, stream: true } })).status, 200)
+      assert.equal((await call(pilot.url, endpoint, { body: { ...body, model: "truncate", stream: true } })).status, 200)
+      const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
+      pilot.child.kill("SIGTERM")
+      await stopped
+      const db = new DatabaseSync(join(usageDir, "teleproxy.db"), { readOnly: true })
+      try {
+        const totals = db.prepare("SELECT sum(requests) AS requests, sum(errors) AS errors FROM requests WHERE endpoint = ? AND route = ?").get(endpoint, route)
+        assert.deepEqual({ ...totals }, { requests: 2, errors: 1 }, route)
+      } finally {
+        db.close()
+      }
+    }
   })
 
   test("keeps credentials, prompts and outputs out of its logs", () => {

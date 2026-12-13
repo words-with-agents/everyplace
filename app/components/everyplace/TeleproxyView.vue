@@ -68,7 +68,7 @@ const command = (provider: string) => `${cliPrefix(origin, everyplaceCliArchive)
       <details v-if="primary" class="text-sm">
         <summary class="cursor-pointer font-medium">Where do I sign in?</summary>
         <div class="mt-3 space-y-2 text-muted">
-          <p>On the primary server, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> and choose Claude Code or Codex. The proxy must have a management key configured, but the panel does not need a Everyplace key file. Enter the key only in the proxy panel.</p>
+          <p>On the primary server, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> and choose Claude Code or Codex. The proxy must have a management key configured, but the panel does not need an Everyplace key file. Enter the key only in the proxy panel.</p>
           <p>For a remote server, forward its loopback port 8317 over SSH to reach the panel. If the browser's loopback callback fails to load, submit the full callback URL only in the same proxy panel.</p>
           <p>Direct sign-in from the terminal requires a stable 8.x service from 8.1.23 onward and <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> on the server.</p>
         </div>

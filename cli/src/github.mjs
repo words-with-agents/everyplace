@@ -138,13 +138,15 @@ async function checkPublishPaths(paths, root, directory) {
   }
 }
 
-export async function publishGithubSkill(folder, { login, github: repo, yes }) {
+export async function publishGithubSkill(folder, { login, github: repo, yes, pr, direct }) {
   const target = parseGithubTarget({ login, repo })
   const tree = Object.entries({ "SKILL.md": folder.body, ...folder.files }).map(([file, content]) => ({
     path: `skills/${folder.name}/${file}`, type: "blob", mode: "100644", content,
   }))
   const paths = tree.map(entry => entry.path)
-  if (!yes) return { preview: true, repo, login, paths }
+  if (pr && direct) throw new Refusal("Choose either --pr or --direct.")
+  const mode = direct ? "direct" : pr ? "pr" : "branch"
+  if (!yes) return { preview: true, repo, login, paths, mode }
   const { read, verified, checkRepository, latestCommit, directory } = githubReader(target, runGh)
   await verified()
   const repository = await read(api(`repos/${repo}`))
@@ -154,18 +156,32 @@ export async function publishGithubSkill(folder, { login, github: repo, yes }) {
   const base = await latestCommit(defaultBranch)
   const baseTree = base.commit?.tree?.sha
   await checkPublishPaths(paths, baseTree, directory)
-  const post = (kind, body) => {
-    const args = ["api", "--hostname", "github.com", "--method", "POST", "--input", "-", `repos/${repo}/git/${kind}`]
+  const write = (path, body, method = "POST") => {
+    const args = ["api", "--hostname", "github.com", "--method", method, "--input", "-", `repos/${repo}/${path}`]
     const result = spawnSync("gh", args, { env: ghEnvironment(), input: JSON.stringify(body), encoding: "utf8", timeout: 30_000 })
-    if (result.status !== 0) throw new Error(`GitHub could not create ${kind} in ${repo}. Check the repository and your write access.`)
+    if (result.status !== 0) throw new Error(`GitHub could not write ${path} in ${repo}. Check your access and the branch rules.`)
     return JSON.parse(result.stdout)
   }
-  const snapshot = post("trees", { base_tree: baseTree, tree })
-  if (snapshot.sha === baseTree) return { repo, paths, unchanged: true }
-  const commit = post("commits", { tree: snapshot.sha, parents: [base.sha], message: `feat(skills): publish ${folder.name}` })
-  const branch = `everyplace/${folder.name}-${commit.sha.slice(0, 12)}`
-  post("refs", { ref: `refs/heads/${branch}`, sha: commit.sha })
-  return { repo, branch, sha: commit.sha, paths, url: `https://github.com/${repo}/compare/${defaultBranch.split("/").map(encodeURIComponent).join("/")}...${branch}` }
+  const snapshot = write("git/trees", { base_tree: baseTree, tree })
+  if (snapshot.sha === baseTree) return { repo, mode, paths, unchanged: true }
+  const title = `feat(skills): publish ${folder.name}`
+  const { sha } = write("git/commits", { tree: snapshot.sha, parents: [base.sha], message: title })
+  const basePath = defaultBranch.split("/").map(encodeURIComponent).join("/")
+  const origin = `https://github.com/${repo}`
+  if (mode === "direct") {
+    write(`git/refs/heads/${basePath}`, { sha, force: false }, "PATCH")
+    return { repo, mode, branch: defaultBranch, sha, paths, url: `${origin}/commit/${sha}` }
+  }
+  const branch = `everyplace/${folder.name}-${sha.slice(0, 12)}`
+  write("git/refs", { ref: `refs/heads/${branch}`, sha })
+  const compare = `${origin}/compare/${basePath}...${branch}`
+  if (mode === "branch") return { repo, mode, branch, sha, paths, url: compare }
+  try {
+    const { number } = write("pulls", { head: branch, base: defaultBranch, title })
+    return { repo, mode, branch, sha, paths, url: `${origin}/pull/${number}` }
+  } catch {
+    throw new Refusal(`Published to ${branch}. Couldn't confirm the pull request. Continue at ${compare}`)
+  }
 }
 
 export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
