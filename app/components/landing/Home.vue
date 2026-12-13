@@ -19,7 +19,7 @@ const problems = [
   ["Setting up MCP again", "You dig through config files to find each server address and add it to another agent."],
 ]
 const features = [
-  ["Bring your own skills", "Write in Markdown or import a SKILL.md from GitHub, npm, a file or a website."],
+  ["Bring your own skills", "Write in Markdown or import a SKILL.md from a public GitHub repository, npm, a file or a website."],
   ["Work and Personal", "Each workspace has its own skills, agent permissions and paired computers."],
   ["Which computer is up to date?", "Open Computers to see which revision each machine has applied."],
   ["Project settings", "Link AGENTS.md, CLAUDE.md and MCP addresses to a trusted project. Existing settings take precedence."],
@@ -29,7 +29,7 @@ const questions = [
   ["What can my agents see?", "Copilot sees only what you paste. With permission, Claude, ChatGPT and other MCP clients can read published skills, instructions and app names in every workspace you enable, including ones you enable later."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs MCP addresses. Each agent needs its own sign-in and permissions for each app."],
-  ["What if a teammate updates a skill on GitHub?", "Open the skill’s Source tab to review what changed. You decide when to publish the update to your paired computers."],
+  ["What if a teammate updates a skill on GitHub?", "GitHub import and refresh only work with public repositories. Open the imported skill’s Source tab to review what changed, then decide when to publish the update to your paired computers."],
 ]
 
 useHead({
@@ -91,8 +91,8 @@ useHead({
       <section class="sharing">
         <img src="/horizon/hikers.webp" alt="" loading="lazy" width="800" height="1000">
         <div>
-          <h2>Share skills with your team</h2>
-          <p>Share your checkout review skill with a teammate. You can use it in Claude Code while they use the same SKILL.md in Codex.</p>
+          <h2>Use the same skill as your teammates</h2>
+          <p>Share the checkout review <code>SKILL.md</code> outside Everyplace. You and your teammate each import a copy into your own workspace. Use it in Claude Code while they use it in Codex.</p>
         </div>
       </section>
       <Walkthrough />
