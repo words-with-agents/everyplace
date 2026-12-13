@@ -1,0 +1,298 @@
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { Readable } from "node:stream"
+import { pipeline } from "node:stream/promises"
+import type { ReadableStream as NodeReadableStream } from "node:stream/web"
+import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
+import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
+import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError } from "ai-protocols/translate"
+import type { Route, TeleproxyConfig } from "./config.ts"
+
+export { loadConfig } from "./config.ts"
+export type { Route, TeleproxyConfig } from "./config.ts"
+
+type Endpoint = keyof typeof endpoints
+type Format = "messages" | "responses"
+
+const endpoints = {
+  "/v1/models": { method: "GET", query: ["limit", "after_id", "before_id"] },
+  "/v1/messages": { method: "POST", query: ["beta"] },
+  "/v1/responses": { method: "POST", query: [] },
+  "/v1/messages/count_tokens": { method: "POST", query: ["beta"] },
+  "/v1/chat/completions": { method: "POST", query: [] },
+}
+const forwardedRequestHeaders = ["accept", "anthropic-version", "anthropic-beta", "content-type"]
+const returnedResponseHeaders = ["content-type", "cache-control", "retry-after", "request-id", "x-request-id"]
+const maxBodyBytes = 32 * 1024 * 1024
+const anthropicVersion = "2023-06-01"
+
+class HttpError extends Error {
+  readonly status: number
+  readonly type: string
+  constructor(status: number, type: string, message: string) {
+    super(message)
+    this.status = status
+    this.type = type
+  }
+}
+
+/**
+ * Creates the pilot server. Call `listen` on the result yourself.
+ * `log` receives one JSON line per request with method, path, route, status and duration only.
+ */
+export function createTeleproxy(config: TeleproxyConfig, log: (line: string) => void = (line) => process.stderr.write(`${line}\n`)): Server {
+  const tokenDigest = digest(config.clientToken)
+  return createServer((req, res) => {
+    const id = randomUUID()
+    const started = performance.now()
+    const entry = { event: "request", id, method: req.method, path: "-" as Endpoint | "-", route: "native" as Route, status: 0, ms: 0, complete: false }
+    res.setHeader("x-teleproxy-request-id", id)
+    res.on("close", () => {
+      entry.status = res.statusCode
+      entry.ms = Math.round(performance.now() - started)
+      entry.complete = res.writableFinished
+      log(JSON.stringify(entry))
+    })
+    handle(config, tokenDigest, req, res, entry).catch((error: unknown) => {
+      if (res.headersSent) return void res.destroy()
+      const known = error instanceof HttpError ? error : new HttpError(502, "api_error", "upstream request failed")
+      fail(res, entry.path, known)
+    })
+  })
+}
+
+async function handle(
+  config: TeleproxyConfig,
+  tokenDigest: Buffer,
+  req: IncomingMessage,
+  res: ServerResponse,
+  entry: { path: Endpoint | "-", route: Route },
+): Promise<void> {
+  const port = req.socket.localPort
+  if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]).has(req.headers.host ?? "")) {
+    throw new HttpError(421, "invalid_request_error", "unexpected host")
+  }
+  if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
+  if (!authorized(req, tokenDigest)) throw new HttpError(401, "authentication_error", "invalid client token")
+
+  const url = new URL(req.url ?? "/", "http://pilot")
+  if (!Object.hasOwn(endpoints, url.pathname)) throw new HttpError(404, "not_found_error", "path not allowed")
+  const endpoint = url.pathname as Endpoint
+  entry.path = endpoint
+  const { method, query } = endpoints[endpoint]
+  if (req.method !== method) throw new HttpError(405, "invalid_request_error", `use ${method}`)
+
+  const search = new URLSearchParams()
+  for (const name of query) {
+    const value = url.searchParams.get(name)
+    if (value !== null) search.set(name, value)
+  }
+
+  const headers = new Headers()
+  for (const name of forwardedRequestHeaders) {
+    const value = req.headers[name]
+    if (typeof value === "string") headers.set(name, value)
+  }
+
+  let body: Buffer | undefined
+  if (method === "POST") {
+    if (!headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+      throw new HttpError(415, "invalid_request_error", "send application/json")
+    }
+    body = await readBody(req)
+  }
+
+  const route = translation(config.route, endpoint)
+  if (!route || !body) return passthrough(config, res, endpoint, search, headers, body)
+  entry.route = config.route
+  return translated(config, res, route.from, route.to, body)
+}
+
+function translation(route: Route, endpoint: Endpoint): { from: Format, to: Format } | undefined {
+  if (route === "messages-via-responses" && endpoint === "/v1/messages") return { from: "messages", to: "responses" }
+  if (route === "responses-via-messages" && endpoint === "/v1/responses") return { from: "responses", to: "messages" }
+  return undefined
+}
+
+async function passthrough(
+  config: TeleproxyConfig,
+  res: ServerResponse,
+  endpoint: Endpoint,
+  search: URLSearchParams,
+  headers: Headers,
+  body: Buffer | undefined,
+): Promise<void> {
+  const upstream = await send(config, res, endpoint, search, headers, body)
+  res.writeHead(upstream.status, returned(upstream.headers, returnedResponseHeaders))
+  if (!upstream.body) return void res.end()
+  await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
+}
+
+async function translated(config: TeleproxyConfig, res: ServerResponse, from: Format, to: Format, raw: Buffer): Promise<void> {
+  let payload: unknown
+  try {
+    payload = JSON.parse(raw.toString("utf8"))
+  } catch {
+    throw new HttpError(400, "invalid_request_error", "body is not valid JSON")
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new HttpError(400, "invalid_request_error", "body must be a JSON object")
+  const request = payload as Record<string, unknown>
+
+  let body: unknown
+  try {
+    const converted = translateRequest(from, to, request, { maxTokens: config.maxTokens })
+    body = to === "responses" ? { ...converted, store: false } : converted
+  } catch (error) {
+    const detail = error instanceof UnsupportedFeatureError ? `unsupported field ${error.path}` : "request could not be translated"
+    throw new HttpError(400, "invalid_request_error", detail)
+  }
+
+  const stream = request.stream === true
+  const headers = new Headers({ "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json" })
+  if (to === "messages") headers.set("anthropic-version", anthropicVersion)
+  const clientPath: Endpoint = from === "messages" ? "/v1/messages" : "/v1/responses"
+  const upstreamPath: Endpoint = to === "messages" ? "/v1/messages" : "/v1/responses"
+
+  const upstream = await send(config, res, upstreamPath, new URLSearchParams(), headers, Buffer.from(JSON.stringify(body)))
+
+  if (!upstream.ok) {
+    const message = await upstreamErrorMessage(upstream)
+    return fail(res, clientPath, new HttpError(upstream.status, errorType(upstream.status), message), returned(upstream.headers, ["retry-after"]))
+  }
+
+  if (stream) {
+    if (!upstream.body) throw new HttpError(502, "api_error", "upstream sent no stream")
+    const events = from === "messages"
+      ? writeMessagesStream(translateStream("responses", "messages", endOnUpstreamStreamFailure(readResponsesStream(upstream.body))))
+      : writeResponsesStream(translateStream("messages", "responses", endOnUpstreamStreamFailure(readMessagesStream(upstream.body))))
+    res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
+    await pipeline(Readable.fromWeb(events as NodeReadableStream), res)
+    return
+  }
+
+  let reply: unknown
+  try {
+    reply = translateResponse(to, from, await upstream.json() as Record<string, unknown>)
+  } catch {
+    throw new HttpError(502, "api_error", "upstream reply could not be translated")
+  }
+  json(res, 200, reply)
+}
+
+/** Treats upstream read and decode failures as EOF so the translator can detect a missing terminator. */
+async function* endOnUpstreamStreamFailure<Event>(events: AsyncIterable<Event>): AsyncGenerator<Event> {
+  try {
+    yield* events
+  } catch {
+    return
+  }
+}
+
+/** Sends one request upstream with the configured credential. Refuses redirects and aborts when the client leaves. */
+async function send(
+  config: TeleproxyConfig,
+  res: ServerResponse,
+  endpoint: Endpoint,
+  search: URLSearchParams,
+  headers: Headers,
+  body: Buffer | undefined,
+): Promise<Response> {
+  const target = new URL(config.upstream)
+  target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
+  target.search = search.toString()
+  if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
+  else headers.set("x-api-key", config.upstreamKey)
+  headers.set("user-agent", "loadout-teleproxy-pilot")
+
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, config.timeoutMs)
+  res.on("close", () => controller.abort())
+
+  let upstream: Response
+  try {
+    upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal: controller.signal })
+  } catch {
+    throw timedOut
+      ? new HttpError(504, "api_error", "upstream timed out")
+      : new HttpError(502, "api_error", "upstream unreachable")
+  } finally {
+    clearTimeout(timer)
+  }
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel()
+    throw new HttpError(502, "api_error", "upstream redirect refused")
+  }
+  return upstream
+}
+
+function authorized(req: IncomingMessage, tokenDigest: Buffer): boolean {
+  const header = req.headers.authorization
+  const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7) : req.headers["x-api-key"]
+  return typeof presented === "string" && timingSafeEqual(digest(presented), tokenDigest)
+}
+
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value).digest()
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > maxBodyBytes) throw new HttpError(413, "request_too_large", "body too large")
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+async function upstreamErrorMessage(upstream: Response): Promise<string> {
+  const fallback = `upstream returned HTTP ${upstream.status}`
+  try {
+    const parsed = JSON.parse((await upstream.text()).slice(0, 65_536)) as { error?: { message?: unknown } }
+    const message = parsed.error?.message
+    return typeof message === "string" && message ? message.slice(0, 500) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function errorType(status: number): string {
+  const types: Record<number, string> = {
+    400: "invalid_request_error",
+    401: "authentication_error",
+    403: "permission_error",
+    404: "not_found_error",
+    413: "request_too_large",
+    429: "rate_limit_error",
+    529: "overloaded_error",
+  }
+  return types[status] ?? (status >= 500 ? "api_error" : "invalid_request_error")
+}
+
+function returned(headers: Headers, names: string[]): Record<string, string> {
+  const picked: Record<string, string> = {}
+  for (const name of names) {
+    const value = headers.get(name)
+    if (value !== null) picked[name] = value
+  }
+  return picked
+}
+
+function fail(res: ServerResponse, path: Endpoint | "-", error: HttpError, extra: Record<string, string> = {}): void {
+  const body = path === "/v1/messages" || path === "/v1/messages/count_tokens"
+    ? { type: "error", error: { type: error.type, message: error.message } }
+    : { error: { type: error.type, message: error.message, code: null } }
+  res.setHeader("connection", "close")
+  json(res, error.status, body, extra)
+}
+
+function json(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
+  const text = JSON.stringify(body)
+  res.writeHead(status, { ...extra, "content-type": "application/json", "content-length": Buffer.byteLength(text) })
+  res.end(text)
+}

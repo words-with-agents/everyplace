@@ -118,11 +118,12 @@ export function sidecarFiles(dir, name, body, requirement) {
 }
 
 function matchingFiles(dir, name, body, kept, requirement) {
+  const paths = Object.keys(kept.files)
+  if (requirement === undefined && !paths.length) return { files: [] }
   if (hash(body) !== kept.skill) return { files: [], conflict: `${name} as they were: its published SKILL.md differs from the one imported` }
   const original = join(dir, name, "SKILL.md")
   if (linkOnPath(dir, name + "/SKILL.md") || !lstatSync(original, { throwIfNoEntry: false })?.isFile() || hash(readFileSync(original)) !== kept.skill)
     return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
-  const paths = Object.keys(kept.files)
   if (requirement && (!paths.length || attachmentDigest(paths) !== requirement))
     return { files: [], conflict: `${name} pending: the imported folder does not match the required file list; check it and use --refresh-sidecars` }
   const files = []
