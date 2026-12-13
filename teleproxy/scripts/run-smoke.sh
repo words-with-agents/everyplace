@@ -8,4 +8,5 @@ cd "$work"
 printf '{"name":"teleproxy-smoke","private":true,"type":"module"}\n' > package.json
 npm_config_cache="$work/.npm" npm install --offline --ignore-scripts --no-audit --no-fund --silent \
   "$here/ai-protocols-0.0.0.tgz" "$here/loadout-teleproxy-0.0.0.tgz"
-node node_modules/@loadout/teleproxy/dist/test/smoke.test.js
+cd node_modules/@loadout/teleproxy
+node --test dist/test/*.test.js
