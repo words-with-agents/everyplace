@@ -72,13 +72,13 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 
 <template>
   <div class="computers flex h-full min-w-0">
-    <aside class="hidden w-[182px] shrink-0 flex-col border-r border-default bg-muted min-[661px]:flex min-[831px]:w-[208px] min-[1021px]:w-[238px]">
+    <aside class="explorer-list hidden w-[182px] shrink-0 flex-col border-r border-default bg-muted min-[661px]:flex min-[831px]:w-[208px]">
       <nav class="flex h-[var(--bar)] shrink-0 items-center gap-2.5 border-b border-default px-[18px] text-[13px] max-[831px]:gap-1.5 max-[831px]:px-3 max-[831px]:text-xs" aria-label="Breadcrumb">
         <button type="button" class="truncate hover:underline" @click="$emit('home')">{{ workspace.name }}</button>
         <span aria-hidden="true" class="text-dimmed">/</span>
         <span class="font-semibold">Computers</span>
       </nav>
-      <ComputerList v-bind="list" class="overflow-y-auto px-[9px] py-3 max-[831px]:px-1.5" @select="select" @inbox="select(null, true)" @add="pair()" />
+      <ComputerList v-bind="list" class="overflow-y-auto px-2 py-2.5 max-[831px]:px-1.5" @select="select" @inbox="select(null, true)" @add="pair()" />
     </aside>
     <div class="flex min-w-0 flex-1 flex-col">
       <header class="shrink-0 border-b border-default px-[22px] max-[831px]:px-[14px] max-[661px]:px-[var(--pad)]">
@@ -161,7 +161,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 </template>
 
 <style scoped>
-.computers { --bar: 55px; --pad: clamp(35px, 5.5vw, 96px); }
+.computers { --bar: var(--explorer-bar-height); --pad: clamp(35px, 5.5vw, 96px); }
 .computer-tab {
   position: relative;
   color: var(--ui-text-muted);

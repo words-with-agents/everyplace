@@ -1,5 +1,6 @@
 /* Everyplace's shell: Geist, Drop's neutral sidebar rows, mono counts, and the few shapes Tailwind classes can't say. */
 .everyplace {
+  --explorer-bar-height: 55px;
   font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   font-feature-settings: "ss01";
   -webkit-font-smoothing: antialiased;
@@ -201,7 +202,7 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 55px;
+  min-height: var(--explorer-bar-height);
   font-size: 13px;
 }
 .explorer-tree { display: none; }
@@ -209,12 +210,13 @@
 @media (min-width: 64rem) {
   .explorer {
     display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     height: 100%;
     min-height: 0;
   }
   .explorer-list {
+    width: 260px;
     display: flex;
     flex-direction: column;
     background: var(--ui-bg-muted);
@@ -236,14 +238,14 @@
     padding: 10px 8px;
     scrollbar-width: thin;
   }
-  .explorer-tree .everyplace-nav {
+  .explorer-list .everyplace-nav {
     height: 32px;
     gap: 8px;
     font-size: 13px;
     border-radius: 6px;
   }
-  .explorer-tree .everyplace-count { font: inherit; font-size: 11px; }
-  .explorer-tree .everyplace-nav[aria-current="page"] {
+  .explorer-list .everyplace-count { font: inherit; font-size: 11px; }
+  .explorer-list .everyplace-nav[aria-current="page"] {
     background: color-mix(in srgb, var(--color-blue-500) 10%, transparent);
     color: light-dark(var(--color-blue-700), var(--color-blue-300));
   }

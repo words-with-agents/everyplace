@@ -114,8 +114,7 @@ const connectionsView = ref<InstanceType<typeof ConnectionsView>>()
 const computersView = ref<InstanceType<typeof ComputersView>>()
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
 const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 1024px)", { ssrWidth: 1280 })
-const explorer = computed(() => view.value === "skills" || view.value === "connections")
-const rail = computed(() => desktop.value && (computers.value || explorer.value || view.value === "add-skill" || view.value === "teleproxy"))
+const explorer = computed(() => ["skills", "connections", "scripts", "instructions"].includes(view.value))
 const sidebarOpen = ref(false)
 const sidebar = ref<HTMLElement>()
 const openMenu = ref<{ $el: HTMLElement }>()
@@ -222,7 +221,7 @@ const workspaceItems = computed(() => [
       type: "checkbox" as const,
       onSelect: () => go("home", w.id),
     })),
-    ...(rail.value && current.value ? [{ label: "Edit workspace", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }] : []),
+    ...(desktop.value && current.value ? [{ label: "Edit workspace", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }] : []),
     { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
   ],
 ])
@@ -247,19 +246,24 @@ const railMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
-    <PrimitiveRail v-if="rail" label="Main">
+    <PrimitiveRail v-if="desktop" label="Main">
       <template #header>
         <PrimitiveRailItem label="Everyplace" @click="go('home')">
           <span aria-hidden="true" class="everyplace-mark size-5" />
         </PrimitiveRailItem>
       </template>
-      <PrimitiveRailItem v-if="explorer && (view === 'connections' || count('skill'))" :label="view === 'skills' ? 'Find a skill' : 'Find a connection'" @click="view === 'skills' ? skillsView?.search() : connectionsView?.search()">
-        <UiIcon name="i-lucide-search" />
-      </PrimitiveRailItem>
-      <PrimitiveRailGroup v-for="(group, index) in [sections, library]" :key="index">
-        <PrimitiveRailItem v-if="computers && !index" label="Find a computer" @click="computersView?.search()">
+      <div class="h-(--vh-primitive-rail-item) shrink-0">
+        <PrimitiveRailItem v-if="computers" label="Find a computer" @click="computersView?.search()">
           <UiIcon name="i-lucide-search" />
         </PrimitiveRailItem>
+        <PrimitiveRailItem v-else-if="view === 'skills' && count('skill')" label="Find a skill" @click="skillsView?.search()">
+          <UiIcon name="i-lucide-search" />
+        </PrimitiveRailItem>
+        <PrimitiveRailItem v-else-if="view === 'connections'" label="Find a connection" @click="connectionsView?.search()">
+          <UiIcon name="i-lucide-search" />
+        </PrimitiveRailItem>
+      </div>
+      <PrimitiveRailGroup v-for="(group, index) in [sections, library]" :key="index">
         <PrimitiveRailItem v-for="link in group" :key="link.view" :current="activeSection === link.view" :label="link.label">
           <UiIcon :name="link.icon" />
           <template #render="{ props: attrs, children }">
@@ -290,12 +294,12 @@ const railMenu = computed(() => [
       @click="sidebarOpen = false"
     />
     <aside
-      v-if="!rail"
+      v-if="!desktop"
       id="everyplace-sidebar"
-      class="everyplace-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200 lg:static lg:translate-x-0"
+      class="everyplace-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200"
       :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
       ref="sidebar"
-      :inert="!desktop && !sidebarOpen"
+      :inert="!sidebarOpen"
       aria-label="Sidebar"
       @keydown.esc="sidebarOpen = false"
     >
