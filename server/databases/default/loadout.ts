@@ -13,12 +13,16 @@ export const loadoutWorkspaces = sqliteTable(
     primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => loadoutMachines.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     logo: text("logo"),
+    importProfile: text("import_profile").notNull().default(""),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
     agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],
+  (table) => [
+    uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name),
+    uniqueIndex("loadout_workspaces_user_profile_idx").on(table.userId, table.importProfile),
+  ],
 )
 
 export const connectionInventory = sqliteTable("connection_inventory", {

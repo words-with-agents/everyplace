@@ -12,6 +12,7 @@ export type { Item, Machine }
 export interface WorkspaceDetail {
   id: string
   name: string
+  importProfile: string
   revision: number
   agentAccess: "off" | "read" | "publish"
   agentUsageAccess: boolean

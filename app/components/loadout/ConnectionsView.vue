@@ -195,7 +195,7 @@ const actions = (item: Item) => [
 </script>
 
 <template>
-  <div class="grid min-w-0 flex-1 items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
+  <div class="grid min-w-0 flex-1 content-start items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
     <aside class="flex min-w-0 flex-col gap-3 lg:sticky lg:top-5 lg:max-h-[calc(100dvh-3rem)]" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
       <div class="flex items-center justify-between gap-1">
         <h1 tabindex="-1" class="text-lg font-semibold tracking-tight">Connections</h1>

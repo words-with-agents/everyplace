@@ -105,7 +105,7 @@ export function reviewImport(input: unknown, origin = "", workspaceName?: string
   if (destinations.size > 1) throw new ImportProfileError("This file mixes destinations. Export one workspace at a time.")
   const [destination] = destinations
   const profile = v.parse(v.optional(ImportProfile), destination)
-  if (profile && profile !== workspaceName) throw new ImportProfileError(`Open the ${profile} workspace and choose this file again.`)
+  if (profile && profile !== workspaceName) throw new ImportProfileError(`Open the workspace with Executor profile ${profile} and choose this file again.`)
   const skipped: number[] = []
   const rows = []
   let selfHosted = false

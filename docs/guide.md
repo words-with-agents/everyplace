@@ -47,7 +47,7 @@ If your workspace allows [custom MCP plugins](https://developers.openai.com/plug
 
 ### Check the connection
 
-In a new chat, select Everyplace if needed. Ask “Which Everyplace workspaces can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
+In a new chat, select Everyplace if needed. The bundled Codex plugin appears as **Loadout**. Ask “Which Everyplace workspaces can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
 
 To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Settings → Account → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
 
@@ -105,7 +105,7 @@ Copy the configuration into your agent, sign in and check the account and permis
 
 ### Review Executor accounts
 
-Choose **More ways to add and set up → Import from Executor → Copy prompt**. Ask your agent for an account inventory for the current workspace. Open it with **Choose file**. An inventory looks like this.
+Choose **More ways to add and set up → Import from Executor → Copy prompt**. Ask your agent for an account inventory for the current workspace. Use the Executor profile shown in the import dialog, which stays the same when you rename the workspace. Open the inventory with **Choose file**. An inventory looks like this.
 
 ```json
 {

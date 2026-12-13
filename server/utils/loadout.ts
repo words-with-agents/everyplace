@@ -86,7 +86,7 @@ export async function listWorkspaces(db: Db, userId: string, includeLogos = fals
   const now = Date.now()
   await db
     .insert(loadoutWorkspaces)
-    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, createdAt: now + i })))
+    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, importProfile: name, createdAt: now + i })))
     .onConflictDoNothing()
   return find()
 }
@@ -94,7 +94,10 @@ export async function listWorkspaces(db: Db, userId: string, includeLogos = fals
 export async function createWorkspace(db: Db, userId: string, name: string) {
   const row = { id: newId("ws_"), userId, name, createdAt: Date.now() }
   try {
-    await db.insert(loadoutWorkspaces).values(row)
+    const [created] = await db.insert(loadoutWorkspaces).values({ ...row, importProfile: name })
+      .onConflictDoNothing({ target: [loadoutWorkspaces.userId, loadoutWorkspaces.importProfile] })
+      .returning({ id: loadoutWorkspaces.id })
+    if (!created) await db.insert(loadoutWorkspaces).values({ ...row, importProfile: row.id })
   } catch (error) {
     if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
     throw error
@@ -167,6 +170,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
   return {
     id: workspace.id,
     name: workspace.name,
+    importProfile: workspace.importProfile,
     revision: workspace.revision,
     agentAccess: workspace.agentAccess,
     agentUsageAccess: workspace.agentUsageAccess,
@@ -205,7 +209,7 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
   const workspace = await ownWorkspace(db, userId, workspaceId)
-  if (input.profile !== undefined && input.profile !== workspace.name) {
+  if (input.profile !== undefined && input.profile !== workspace.importProfile) {
     throw new HTTPError({ status: 409, message: "This import targets a different workspace." })
   }
   const now = Date.now()
