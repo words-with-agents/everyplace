@@ -1,6 +1,6 @@
 # Share skills with the Everyplace CLI
 
-Use the CLI to publish a folder, invite a colleague and choose which version a computer receives. A publication keeps `SKILL.md` together with its text files. You can also publish to a new GitHub branch or import from GitHub and npm. To leave all attachments on each machine, use [local skill files](skill-sidecars.md).
+Use the CLI to publish a folder, invite a colleague and choose which version a computer receives. A publication keeps `SKILL.md` together with its text files. You can also publish to GitHub or import from GitHub and npm. To leave all attachments on each machine, use [local skill files](skill-sidecars.md).
 
 For a library owned by your team, [create an organization](organization-skills.md). Members can propose edits, and each workspace can pin its own versions.
 
@@ -21,14 +21,20 @@ You can also pass `--workspace` and `--server`. Use the HTTPS origin that issued
 
 ## Publish to GitHub
 
-Use the GitHub CLI account that can write to the destination repository. Preview the paths offline and check who can read the repository before publishing. Anyone with access can read the new branch immediately.
+Use the GitHub CLI account that can write to the destination repository. Preview the paths offline and check who can read the repository before publishing. Anyone with access can read the published files immediately.
 
 ```sh
-everyplace skills publish ./review --github acme/tools --login octo
-everyplace skills publish ./review --github acme/tools --login octo --yes
+everyplace skills publish ./review --github acme/tools --login octo --pr
+everyplace skills publish ./review --github acme/tools --login octo --pr --yes
 ```
 
-This writes `skills/review/SKILL.md` and its attachments in one commit on a new branch based on the default branch. The repository needs an initial commit. Review the comparison link to open a pull request. Files absent from the local folder stay in GitHub. If a local file would replace a directory, or vice versa, publishing stops without writing.
+Choose how to publish before adding `--yes`.
+
+- `--pr` creates a branch and opens a pull request against the default branch. If the branch was created but the PR could not be confirmed, follow the comparison link to finish on GitHub.
+- `--direct` updates the default branch immediately. GitHub branch rules apply. The CLI never force-pushes.
+- Omit both flags to create a branch and get a comparison link.
+
+The CLI writes `skills/review/SKILL.md` and its attachments in one commit. The repository needs an initial commit. Files absent from the local folder stay in GitHub. If a local file would replace a directory, or vice versa, publishing stops without writing.
 
 To keep a copy in Everyplace as well, publish the same folder to your workspace separately. Neither destination tracks later edits to the other.
 
