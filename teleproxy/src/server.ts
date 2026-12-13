@@ -13,7 +13,7 @@ export { loadConfig } from "./config.ts"
 export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
-type RequestInfo = { path: Endpoint | "-", route: Route, bytes?: number }
+type RequestInfo = { path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
 
 export interface RequestMetrics {
   endpoint: Endpoint
@@ -70,7 +70,7 @@ export function createTeleproxy(
       log(JSON.stringify({ event: "request", id, method: req.method, path, route, status, ms, complete }))
       if (onRequest && bytes !== undefined && path !== "-") {
         try {
-          onRequest({ endpoint: path, route, bytes, durationMs: ms, failed: !complete || status >= 400 })
+          onRequest({ endpoint: path, route, bytes, durationMs: ms, failed: !complete || status >= 400 || entry.streamFailed === true })
         } catch {
           log(JSON.stringify({ event: "usage_error" }))
         }
@@ -170,7 +170,7 @@ async function handle(
   const route = translation(config.route, endpoint)
   if (!route || !body) return passthrough(config, res, endpoint, search, headers, body)
   entry.route = config.route
-  return translated(config, res, route.from, route.to, body)
+  return translated(config, res, route.from, route.to, body, entry)
 }
 
 function translation(route: Route, endpoint: Endpoint): { from: Format, to: Format } | undefined {
@@ -193,7 +193,7 @@ async function passthrough(
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
 }
 
-async function translated(config: TeleproxyConfig, res: ServerResponse, from: Format, to: Format, raw: Buffer): Promise<void> {
+async function translated(config: TeleproxyConfig, res: ServerResponse, from: Format, to: Format, raw: Buffer, entry: RequestInfo): Promise<void> {
   let payload: unknown
   try {
     payload = JSON.parse(raw.toString("utf8"))
@@ -228,8 +228,8 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
   if (stream) {
     if (!upstream.body) throw new HttpError(502, "api_error", "upstream sent no stream")
     const events = from === "messages"
-      ? writeMessagesStream(translateStream("responses", "messages", endOnUpstreamStreamFailure(readResponsesStream(upstream.body))))
-      : writeResponsesStream(translateStream("messages", "responses", endOnUpstreamStreamFailure(readMessagesStream(upstream.body))))
+      ? writeMessagesStream(trackStreamFailure(translateStream("responses", "messages", endOnUpstreamStreamFailure(readResponsesStream(upstream.body))), entry))
+      : writeResponsesStream(trackStreamFailure(translateStream("messages", "responses", endOnUpstreamStreamFailure(readMessagesStream(upstream.body))), entry))
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
     await pipeline(Readable.fromWeb(events as NodeReadableStream), res)
     return
@@ -242,6 +242,13 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
     throw new HttpError(502, "api_error", "upstream reply could not be translated")
   }
   json(res, 200, reply)
+}
+
+async function* trackStreamFailure<Event extends { type: string }>(events: AsyncIterable<Event>, entry: RequestInfo): AsyncGenerator<Event> {
+  for await (const event of events) {
+    if (event.type === "error" || event.type === "response.failed") entry.streamFailed = true
+    yield event
+  }
 }
 
 /** Treats upstream read and decode failures as EOF so the translator can detect a missing terminator. */

@@ -25,8 +25,11 @@ function userText(message: { role?: string; content?: unknown }) {
 function turnsFrom(body: Buffer): Turn[] {
   const request = JSON.parse(body.toString("utf8"))
   const messages = typeof request.input === "string" ? [{ role: "user", content: request.input }] : request.input ?? request.messages
-  if (!Array.isArray(messages) || !userText(messages.at(-1))) return []
-  return messages.slice(-32).map(userText).filter(Boolean).map(text => ({ thread: "request", role: "user", text }))
+  if (!Array.isArray(messages)) return []
+  let last = messages.length - 1
+  while (messages[last]?.role === "system" || messages[last]?.role === "developer") last--
+  if (last < 0 || !userText(messages[last])) return []
+  return messages.slice(Math.max(0, last - 31), last + 1).map(userText).filter(Boolean).map(text => ({ thread: "request", role: "user", text }))
 }
 
 export async function promptPlugins(paths: string, record: (signals: Set<string>) => void) {

@@ -440,6 +440,11 @@ describe("teleproxy pilot smoke", () => {
     const dir = mkdtempSync(join(tmpdir(), "teleproxy-metrics-"))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const pilot = await startPilot({ TELEPROXY_USAGE_DIR: dir })
+    const file = join(dir, "teleproxy.db")
+    const reader = new DatabaseSync(file, { readOnly: true })
+    t.after(() => reader.close())
+    reader.exec("BEGIN")
+    assert.equal(reader.prepare("SELECT count(*) AS rows FROM requests").get()?.rows, 0)
     await call(pilot.url, "/v1/models", { method: "GET" })
     await call(pilot.url, "/v1/messages/count_tokens", { body: ask })
     await call(pilot.url, "/v1/messages", { body: ask })
@@ -448,15 +453,13 @@ describe("teleproxy pilot smoke", () => {
     const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
     pilot.child.kill("SIGTERM")
     await stopped
-    const file = join(dir, "teleproxy.db")
-    const db = new DatabaseSync(file, { readOnly: true })
-    const rows = db.prepare("SELECT endpoint, route, sum(requests) AS calls, sum(errors) AS errors, sum(bytes) AS bytes FROM requests GROUP BY endpoint, route").all()
-    db.close()
+    reader.exec("COMMIT")
+    const rows = reader.prepare("SELECT endpoint, route, sum(requests) AS calls, sum(errors) AS errors, sum(bytes) AS bytes FROM requests GROUP BY endpoint, route").all()
     assert.deepEqual(rows.map(row => ({ ...row })), [{
       endpoint: "/v1/messages", route: "native", calls: 2, errors: 1,
       bytes: Buffer.byteLength(JSON.stringify(ask) + JSON.stringify(failure)),
     }])
-    const stored = readFileSync(file).toString("latin1")
+    const stored = Buffer.concat([readFileSync(file), readFileSync(`${file}-wal`)]).toString("latin1")
     for (const secret of [clientToken, upstreamKey, prompt, output, "fail-500"]) assert.ok(!stored.includes(secret))
   })
 
@@ -467,6 +470,10 @@ describe("teleproxy pilot smoke", () => {
     writeFileSync(plugin, `export async function analyzeTurns(turns) {
       if (turns.some(t => t.text.includes("excluded"))) throw Error("excluded")
       if (turns.at(-1).text === "fail") throw Error("${prompt}")
+      if (turns.at(-1).text === "drain") {
+        await new Promise(resolve => process.once("SIGTERM", resolve))
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
       return { signals: [
         { turn: 1, kind: "idea" },
         { turn: turns.length, kind: "request" },
@@ -481,10 +488,15 @@ describe("teleproxy pilot smoke", () => {
     await call(pilot.url, "/v1/messages", { body: { messages, system: "excluded" } })
     await call(pilot.url, "/v1/responses", { body: { input: prompt } })
     await call(pilot.url, "/v1/responses", { body: { input: [{ role: "user", content: [{ type: "input_text", text: prompt }] }] } })
-    await call(pilot.url, "/v1/responses", { body: { input: [{ role: "user", content: prompt }, { type: "function_call_output", output: "excluded" }] } })
-    await call(pilot.url, "/v1/messages", { body: { messages: [...messages, { role: "user", content: [{ type: "tool_result", content: "excluded" }] }] } })
+    const system = { role: "system", content: "excluded" }
+    const developer = { role: "developer", content: "excluded" }
+    await call(pilot.url, "/v1/messages", { body: { messages: [...messages, system] } })
+    await call(pilot.url, "/v1/responses", { body: { input: [{ role: "user", content: prompt }, developer] } })
+    await call(pilot.url, "/v1/responses", { body: { input: [{ role: "user", content: prompt }, { type: "function_call_output", output: "excluded" }, developer] } })
+    await call(pilot.url, "/v1/messages", { body: { messages: [...messages, { role: "user", content: [{ type: "tool_result", content: "excluded" }] }, system] } })
     const reply = await call(pilot.url, "/v1/responses", { body: { input: "fail" } })
     assert.equal(reply.status, 200)
+    await call(pilot.url, "/v1/responses", { body: { input: "drain" } })
     const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
     pilot.child.kill("SIGTERM")
     await stopped
@@ -494,10 +506,34 @@ describe("teleproxy pilot smoke", () => {
     assert.ok(table)
     const rows = db.prepare("SELECT signal, sum(hits) AS hits FROM prompt_signals GROUP BY signal ORDER BY signal").all()
     db.close()
-    assert.deepEqual(rows.map(row => [row.signal, row.hits]), [["idea", 2], ["request", 3], ["turn.revision", 3]])
+    assert.deepEqual(rows.map(row => [row.signal, row.hits]), [["idea", 4], ["request", 6], ["turn.revision", 6]])
     assert.ok(!readFileSync(file).toString("latin1").includes(prompt))
     assert.ok(!pilot.logs().includes(prompt))
     assert.match(pilot.logs(), /prompt_analysis_error/)
+  })
+
+  test("usage counts translated SSE errors despite HTTP 200", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-stream-metrics-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    for (const [route, endpoint, body] of [
+      ["messages-via-responses", "/v1/messages", ask],
+      ["responses-via-messages", "/v1/responses", askResponses],
+    ] as const) {
+      const usageDir = join(dir, route)
+      const pilot = await startPilot({ TELEPROXY_ROUTE: route, TELEPROXY_USAGE_DIR: usageDir })
+      assert.equal((await call(pilot.url, endpoint, { body: { ...body, stream: true } })).status, 200)
+      assert.equal((await call(pilot.url, endpoint, { body: { ...body, model: "truncate", stream: true } })).status, 200)
+      const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
+      pilot.child.kill("SIGTERM")
+      await stopped
+      const db = new DatabaseSync(join(usageDir, "teleproxy.db"), { readOnly: true })
+      try {
+        const totals = db.prepare("SELECT sum(requests) AS requests, sum(errors) AS errors FROM requests WHERE endpoint = ? AND route = ?").get(endpoint, route)
+        assert.deepEqual({ ...totals }, { requests: 2, errors: 1 }, route)
+      } finally {
+        db.close()
+      }
+    }
   })
 
   test("keeps credentials, prompts and outputs out of its logs", () => {

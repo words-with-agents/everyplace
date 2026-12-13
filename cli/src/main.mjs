@@ -17,7 +17,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
-  everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
+  everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
@@ -46,7 +46,7 @@ export function paths(env = process.env) {
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
   // Keep the original data directory so existing skill links still point at the synced files.
-  const hasLocalData = dir => ["usage/usage.db", "usage/teleproxy.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
+  const hasLocalData = dir => ["usage/usage.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
   const useLegacy = !existsSync(join(current, "config.json")) &&
     (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
@@ -173,6 +173,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       from: { type: "string" },
       to: { type: "string" },
       page: { type: "string" },
+      "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
       "teleproxy-usage": { type: "boolean" },
       watch: { type: "boolean" },
@@ -282,9 +283,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "usage") {
     const { localUsage } = await import("./usage/index.mjs")
-    const report = await localUsage(where, { from: values.from, to: values.to, page: values.page === undefined ? undefined : Number(values.page) })
+    const report = await localUsage(where, { from: values.from, to: values.to, sampleSkills: values["sample-skills"], page: values.page === undefined ? undefined : Number(values.page) })
     if (values.json) log(JSON.stringify(report))
-    else {
+    else if (report.samples) {
+      log("Skill samples · UTC · first of every three calls per skill")
+      if (!report.samples.length) log("No skill calls on this page.")
+      for (const row of report.samples) {
+        log(`${row.at}  ${row.source}  ${row.previous ?? "–"} → ${row.name}${row.error ? " (failed)" : ""} → ${row.next ?? "–"}`)
+      }
+      if (report.nextPage) log(`Continue with --page ${report.nextPage}`)
+    } else {
       const { days } = report
       log("Local activity · UTC · all projects")
       if (!days.length) log("No Claude Code, Codex or proxy activity found.")

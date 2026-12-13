@@ -17,7 +17,16 @@ const plugins = process.env.TELEPROXY_PROMPT_PLUGINS
 if (plugins && !directory) throw new Error("Set TELEPROXY_USAGE_DIR before enabling prompt plugins.")
 const usage = directory ? (await import("./usage.ts")).recordUsage(directory, !!plugins) : undefined
 const analyze = plugins && usage?.signals ? await (await import("./prompts.ts")).promptPlugins(plugins, usage.signals) : undefined
-const server = createTeleproxy(config, undefined, usage?.request, analyze)
+const pending = new Set<Promise<void>>()
+const server = createTeleproxy(config, undefined, usage?.request, analyze && (async body => {
+  const task = analyze(body)
+  pending.add(task)
+  try {
+    await task
+  } finally {
+    pending.delete(task)
+  }
+}))
 server.on("error", (error: NodeJS.ErrnoException) => {
   process.stderr.write(`${JSON.stringify({ event: "listen_error", code: error.code })}\n`)
   process.exit(1)
@@ -32,11 +41,11 @@ server.listen(config.port, config.host, () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     process.stderr.write(`${JSON.stringify({ event: "stopping", signal })}\n`)
-    server.close(() => process.exit(0))
+    server.close(() => void Promise.allSettled(pending).then(() => process.exit(0)))
     server.closeIdleConnections()
     setTimeout(() => {
       server.closeAllConnections()
       process.exit(0)
-    }, drainMs).unref()
+    }, drainMs)
   })
 }

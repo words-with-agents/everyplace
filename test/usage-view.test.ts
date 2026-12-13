@@ -68,3 +68,17 @@ test("durations, error rates and empty summaries", () => {
   assert.equal(none.empty, true)
   assert.equal(none.days.length, 30)
 })
+
+test("the library distinguishes no reported calls from no shared activity", () => {
+  const options = { range: 30, now, skillNames: ["review", "notes"] } as const
+  const rows = [
+    row({ kind: "skill", name: "review", calls: 3, errors: 1 }),
+    row({ kind: "skill", name: "review", machineId: "b", calls: 2 }),
+    row({ kind: "skill", name: "notes", day: "2026-11-01" }),
+  ]
+  const summary = summarize(rows, options)
+  assert.deepEqual(summary.skills.map(r => [r.name, r.calls, r.errors]), [["review", 5, 1], ["notes", 0, 0]])
+  assert.equal(summary.totals.activity.calls, 5)
+  assert.deepEqual(summarize(rows, { ...options, machineId: "c" }).skills, [])
+  assert.deepEqual(summarize([row({})], options).skills.map(r => r.calls), [0, 0])
+})
