@@ -10,22 +10,23 @@ watch(() => props.night, (night, _, onCleanup) => {
   changed.value = true
   if (!night) return
   phase.value = (phase.value + 1) % 28
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
-  let timer: number
-  function shoot() {
-    if (!document.hidden && meteor.value && meteor.value.getBoundingClientRect().bottom > 0) {
-      meteor.value.style.left = 5 + Math.random() * 15 + "%"
-      meteor.value.style.top = 12 + Math.random() * 13 + "%"
-      meteor.value.animate([
-        { opacity: 0, transform: "rotate(25deg) translateX(0)" },
-        { opacity: 1, offset: 0.35 },
-        { opacity: 0, transform: "rotate(25deg) translateX(110px)" },
-      ], 840)
-    }
-    timer = window.setTimeout(shoot, 5300 + Math.random() * 8000)
-  }
-  timer = window.setTimeout(shoot, 4100)
-  onCleanup(() => clearTimeout(timer))
+  const motion = matchMedia("(prefers-reduced-motion: no-preference)")
+  if (!motion.matches) return
+  let flight: Animation | undefined
+  const timer = window.setTimeout(() => {
+    if (!motion.matches || document.hidden || !meteor.value || meteor.value.getBoundingClientRect().bottom <= 0) return
+    meteor.value.style.left = 5 + Math.random() * 15 + "%"
+    meteor.value.style.top = 12 + Math.random() * 13 + "%"
+    flight = meteor.value.animate([
+      { opacity: 0, transform: "rotate(25deg) translateX(0)" },
+      { opacity: 1, offset: 0.35 },
+      { opacity: 0, transform: "rotate(25deg) translateX(110px)" },
+    ], 840)
+  }, 4100)
+  onCleanup(() => {
+    clearTimeout(timer)
+    flight?.cancel()
+  })
 })
 </script>
 
@@ -50,11 +51,9 @@ watch(() => props.night, (night, _, onCleanup) => {
 <style scoped>
 .sky,.sky img,.twilight,.stars { position: absolute; inset: 0; width: 100%; height: 100%; }
 .sky { z-index: -1; overflow: hidden; background: #227ac1; }
-.sky img { transition: filter 2.8s; }
 .night img { filter: brightness(.48) saturate(.72) hue-rotate(10deg); }
 .twilight { background: linear-gradient(#101730 1%,#192d5aee 17%,#54437760 50%,#16244666); }
 .twilight,.stars,.moon { opacity: 0; }
-.twilight,.stars,.flock { transition: opacity 2.4s; }
 .night .twilight,.night .stars { opacity: 1; }
 .stars { height: 39%; mask-image: linear-gradient(black 50%,transparent); }
 .stars i,.stars span,.flock svg { position: absolute; }
@@ -68,8 +67,10 @@ watch(() => props.night, (night, _, onCleanup) => {
 .flock { position: absolute; left: 15%; top: 23%; width: 12%; height: 60px; }
 .flock svg { width: clamp(10px,1.3vw,20px); fill: #203350; }
 @media (prefers-reduced-motion: no-preference) {
-  .flock { animation: glide 19s ease-in-out infinite alternate; }
-  .flock svg { animation: beat 1.2s ease-in-out infinite; }
+  .sky img { transition: filter 2.8s; }
+  .twilight,.stars,.flock { transition: opacity 2.4s; }
+  .flock { animation: glide 4.8s ease-in-out forwards; }
+  .flock svg { animation: beat 1.2s ease-in-out 4; }
   @supports (animation-timeline: view()) { .sky img { animation: drift linear both; animation-timeline: view(); animation-range: exit 0% exit 100%; } }
   .changed.night .sun,.changed:not(.night) .moon { animation: set 1.6s ease-in both; }
   .changed.night .moon,.changed:not(.night) .sun { animation: enter 2.1s 1.7s ease-out both; }

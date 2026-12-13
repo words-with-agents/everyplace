@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { isPublicLanding } from "./utils/entry-route"
+
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 
-const { pathname: path, searchParams } = useRequestURL()
-const showLanding = path === "/" && !["auth_error", "account", "changelog", "pair"].some(key => searchParams.has(key))
+const url = useRequestURL()
+const path = url.pathname
+const showLanding = isPublicLanding(url)
 const $auth = useAuthClient()
 const { data: session, refresh } = await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
