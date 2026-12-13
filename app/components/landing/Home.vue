@@ -2,7 +2,6 @@
 import { useElementVisibility, useMounted } from "@vueuse/core"
 import { computed, ref, useTemplateRef } from "vue"
 import { useClock } from "../../composables/useClock"
-import ProblemArt from "./ProblemArt.vue"
 import Sky from "./Sky.vue"
 import Walkthrough from "./Walkthrough.vue"
 
@@ -11,7 +10,7 @@ const now = useClock(60_000)
 const choice = ref<boolean>()
 const personal = computed(() => {
   const hour = now.value.getHours()
-  return choice.value ?? (mounted.value && (hour < 7 || hour >= 19))
+  return choice.value ?? (mounted.value && (hour < 7 || hour >= 17))
 })
 const routesVisible = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"))
 const sources = [
@@ -33,19 +32,19 @@ const pulses = computed(() => routesVisible.value
   ? { incoming: sources.map(pulseTiming), outgoing: agents.map(pulseTiming) }
   : null)
 const problems = [
-  ["Same rules, different tools", "You write instructions for Claude Code, copy them into Codex, then paste them into chat."],
-  ["Skills fall out of sync", "You update a skill on your laptop. Your desktop still runs the old copy."],
-  ["Setting up connections again", "You already connected Notion and Slack to one agent. Now you have to find the same settings for the next one."],
-  ["No shared source for team skills", "Send a skill in Slack and everyone gets a copy. Where do you edit it so the whole team stays in sync?"],
+  ["journals.webp", "Same rules, different tools", "You tell every agent how to write in your voice."],
+  ["watch.webp", "Skills fall out of sync", "You update a skill on your laptop. Your desktop still has the old one."],
+  ["puzzle.webp", "Connecting apps twice", "You set up Notion in ChatGPT, then again in Claude Code."],
+  ["signpost.webp", "No shared source for team skills", "You can send a skill to your team, but edits don’t sync."],
 ]
 const features = [
-  ["Bring your own skills", "Write in Markdown or import a SKILL.md from a public GitHub repository, npm, a file or a website."],
-  ["Work and Personal", "Each workspace has its own skills, agent permissions and paired computers."],
-  ["Which computer is up to date?", "Open Computers to see which revision each machine has applied."],
-  ["Connections", "Save the addresses for apps like Notion and Linear once. Sync them to linked projects and sign in to each app separately."],
+  ["Skills", "Save how you write a weekly update so each agent can follow the same steps."],
+  ["Instructions", "Set your tone and preferred format once for the agents you use."],
+  ["Connections", "Save app addresses once. Sync them to linked projects and sign in to each app yourself."],
+  ["Agent settings", "Choose whether agents can read your skills or publish changes too. Set access separately for Work and Personal."],
 ]
 const questions = [
-  ["What syncs automatically?", "Run everyplace sync --watch on each paired computer to fetch published changes. Offline machines catch up when they reconnect. Web chats don’t refresh automatically."],
+  ["What syncs automatically?", "Turn on automatic sync on each paired computer to get published changes. Offline machines catch up when they reconnect. Web chats don’t refresh automatically."],
   ["What can my agents see?", "You choose which workspaces agents can read. In those workspaces, they can see published skills, instructions and the names of connected apps. Copilot sees only what you paste."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs connection details. You still decide which apps each agent can access."],
@@ -135,20 +134,17 @@ useHead({
       <section class="problems">
         <h2>What breaks when you switch agents</h2>
         <div class="cards">
-          <article v-for="([title, text], i) in problems" :key="title">
-            <ProblemArt :index="i" />
-            <h3>{{ title }}</h3><p>{{ text }}</p>
+          <article v-for="[icon, title, text] in problems" :key="title">
+            <img :src="'/horizon/' + icon" alt="" loading="lazy" width="112" height="112">
+            <div><h3>{{ title }}</h3><p>{{ text }}</p></div>
           </article>
         </div>
       </section>
       <Walkthrough />
       <section class="features">
-        <h2>What goes with you</h2>
-        <div class="folder" aria-hidden="true">
-          <span v-for="file in ['SKILL.md', 'AGENTS.md', 'CLAUDE.md']" :key="file">{{ file }}</span>
-          <b class="brand"><i class="everyplace-mark" />Everyplace</b>
-        </div>
-        <div class="cards">
+        <img src="/horizon/kit.webp" alt="" width="1080" height="720" loading="lazy">
+        <div>
+          <h2>What goes with you</h2>
           <article v-for="[title, text] in features" :key="title"><h3>{{ title }}</h3><p>{{ text }}</p></article>
         </div>
       </section>
@@ -235,8 +231,8 @@ h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight
 h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
 .agents,.cards { display: grid; grid-template-columns: repeat(5,1fr); }
-.routes { --source-height: clamp(180px,16vw,270px); --overlap: clamp(64px,7vw,120px); position: relative; margin-top: calc(-1 * var(--overlap)); }
-.routes > svg { width: 100%; height: calc(var(--overlap) + clamp(32px,3vw,52px)); fill: none; stroke: var(--accent); stroke-width: 1.4; transition: stroke var(--fade); }
+.routes { --source-height: clamp(218px,21vw,338px); position: relative; margin-top: clamp(-18px,-1vw,-10px); }
+.routes > svg { width: 100%; height: clamp(96px,9vw,162px); fill: none; stroke: var(--accent); stroke-width: 1.4; transition: stroke var(--fade); }
 .routes g path:first-child { opacity: .72; }
 .sources { position: absolute; bottom: 100%; left: 50%; translate: -50%; width: min(94%,900px); height: var(--source-height); }
 .routes::before { content: ''; position: absolute; inset: auto 0 100%; height: calc(var(--source-height) + 22px); }
@@ -337,17 +333,16 @@ h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
 .problems h2 { max-width: 17ch; margin: auto; }
 .cards { gap: 14px; grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: 46px; }
 .cards article { border-radius: 16px; background: var(--surface); text-align: left; padding: clamp(20px,2.1vw,36px); }
-.problems article { display: grid; align-content: center; grid-template-columns: 31% 1fr; column-gap: 6%; }
-.problems svg { width: 100%; align-self: center; grid-row: span 2; }
+.problems article { display: grid; align-items: center; grid-template-columns: 24% 1fr; gap: 5%; }
+.problems img { width: 100%; aspect-ratio: 1; object-fit: contain; }
 h3 { font-weight: 600; font-size: 21px; line-height: 1.18; letter-spacing: -.044em; text-wrap: balance; }
 .wrap p { color: var(--muted); text-wrap: pretty; margin-top: 12px; line-height: 1.55; }
-.folder { width: 260px; position: relative; height: 220px; margin: 64px auto 0; }
-.folder span { position: absolute; top: 12%; left: 26%; width: 48%; height: 63%; padding: 16px; font: 12px monospace; color: #1d1b19; background: white; border-radius: 6px; box-shadow: 0 4px 26px #6b481624; }
-.folder span::after { content: ''; display: block; height: 42px; margin-top: 14px; background: repeating-linear-gradient(#ede9e0 0 4px,transparent 4px 10px); }
-.folder span:first-child { transform: translate(-78%,10%) rotate(-12deg); }
-.folder span:last-of-type { transform: translate(78%,10%) rotate(12deg); }
-.folder b { position: absolute; inset: 46% 0 0; background: #1d1b19; color: var(--honey); justify-content: center; border-radius: 6px 16px 16px 16px; }
-.folder b::before { content: ''; position: absolute; background: inherit; top: -12px; left: 0; width: 40%; height: 16px; border-radius: 14px 28px 0 0; }
+.problems p,.features p { margin-top: 5px; line-height: 1.4; }
+.features { display: grid; grid-template-columns: 1fr 1fr; gap: 6%; text-align: left; }
+.features img { width: 100%; height: 100%; object-fit: cover; object-position: 14% center; border-radius: 22px; transition: filter var(--fade); }
+.personal .features img { filter: brightness(.78) saturate(.86); }
+.features h2 { margin-bottom: 30px; }
+.features article + article { border-top: 1px solid var(--edge); padding-top: 16px; margin-top: 16px; }
 .faq { text-align: left; display: grid; grid-template-columns: 36% 56%; gap: 8%; margin-bottom: var(--gutter); }
 details { border-top: 1px solid var(--edge); }
 details:last-child { border-bottom: 1px solid var(--edge); }
@@ -366,7 +361,9 @@ footer b { margin-right: auto; }
 @media(max-width: 900px) {
   .wrap { width: 90%; }
   .problems article { display: block; }
-  .problems svg { width: 132px; margin: 0 auto 15px; }
+  .problems img { width: 96px; margin: 0 0 14px; }
+  .features { grid-template-columns: 1fr; gap: 28px; }
+  .features img { height: auto; }
   .agents li { font-size: 14px; gap: 6px; }
   .faq { grid-template-columns: 1fr; gap: 38px; }
 }
@@ -379,7 +376,7 @@ footer b { margin-right: auto; }
   nav { gap: 12px; font-size: 13px; }
   h1 { font-size: clamp(44px,13vw,68px); }
   .intro { margin-top: 44px; }
-  .routes { --source-height: 150px; }
+  .routes { --source-height: 200px; }
   .sources { width: 100%; }
   .sources li { font-size: 12px; gap: 5px; padding: 7px 9px; border-radius: 9px; }
   .sources li:nth-child(3) { left: max(13%,54px); }
@@ -388,10 +385,8 @@ footer b { margin-right: auto; }
   .agents li { font-size: clamp(10px,2.6vw,13px); line-height: 1.12; }
   .agents img { height: 22px; }
   .pulse { stroke-width: 6; }
-  .cards { grid-template-columns: 1fr; }
-  .cards { margin-top: 30px; }
-  .folder { scale: .8; margin-top: 20px; }
-  .features .cards { margin-top: 10px; }
+  .cards { grid-template-columns: 1fr; margin-top: 30px; }
+  .problems p { font-size: 15px; }
   h2,.landing :deep(.walk h2) { font-size: clamp(36px,9vw,48px); }
   footer nav { flex-wrap: wrap; }
 }
