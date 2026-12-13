@@ -9,22 +9,22 @@ import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
 const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
-const HELP = `loadout: your Loadout skills, scripts, instructions and connections on this computer
+const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
-  loadout antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
-  loadout antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
-  loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
-  loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
-  loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
-  loadout usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
-  loadout mcp [--share-usage]                               serve local usage over stdio (read only by default)
-  loadout github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
-  loadout gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
-  loadout unpair                                             disconnect and keep a local backup
-  loadout status                                            show the workspace and where files go
-  loadout skills --help                                     publish, share and install skills with Everyplace
-  loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
-  loadout connections check [--json]                        compare synced connections with the current Codex profile
+  everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
+  everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
+  everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
+  everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
+  everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
+  everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
+  everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
+  everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
+  everyplace unpair                                             disconnect and keep a local backup
+  everyplace status                                            show the workspace and where files go
+  everyplace skills --help                                     publish, share and install skills with Everyplace
+  everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
+  everyplace connections check [--json]                        compare synced connections with the current Codex profile
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
@@ -38,8 +38,15 @@ beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
-  const home = env.LOADOUT_TEST_HOME || homedir()
-  const data = env.LOADOUT_HOME || join(env.XDG_DATA_HOME || join(home, ".local", "share"), "loadout")
+  const home = env.EVERYPLACE_TEST_HOME || homedir()
+  const base = env.XDG_DATA_HOME || join(home, ".local", "share")
+  const legacy = join(base, "loadout")
+  const current = join(base, "everyplace")
+  // Keep the original data directory so existing skill links still point at the synced files.
+  const hasLocalData = dir => ["usage", "antigravity"].some(path => existsSync(join(dir, path)))
+  const useLegacy = !existsSync(join(current, "config.json")) &&
+    (existsSync(join(legacy, "config.json")) || (!hasLocalData(current) && hasLocalData(legacy)))
+  const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
   return { home, data, config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
@@ -179,23 +186,24 @@ export async function main(argv, { env = process.env, log = console.log, input =
   const [command, arg] = positionals
   const where = paths(env)
 
-  const keyFile = env.LOADOUT_TELEPROXY_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
+  const poolKey = env.EVERYPLACE_POOL_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
+  const keyFile = env.EVERYPLACE_TELEPROXY_KEY_FILE || env.LOADOUT_TELEPROXY_KEY_FILE || poolKey
   if (!command || values.help) {
     log(HELP)
-    if (env.LOADOUT_POOL_KEY_FILE) log("  loadout pool login <claude|codex>                         add an account on this computer")
-    if (keyFile) log("  loadout teleproxy login <claude|codex>                   add an account on the primary server")
+    if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
+    if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     return 0
   }
 
   if (values.profile || values.profiles) {
-    if (command !== "migrate") throw new Error("--profile and --profiles apply only to loadout migrate.")
+    if (command !== "migrate") throw new Error("--profile and --profiles apply only to everyplace migrate.")
     if (values.profile?.length !== 1 || values.profiles?.length !== 1 || !values.profile[0].trim() || !values.profiles[0]) {
       throw new Error("Specify --profile <name> and --profiles <file.json> together, once each.")
     }
   }
 
-  if (command === "teleproxy" || (command === "pool" && env.LOADOUT_POOL_KEY_FILE)) {
-    if (arg !== "login" || positionals.length !== 3) throw new Error(`Run loadout ${command} login <claude|codex>.`)
+  if (command === "teleproxy" || (command === "pool" && poolKey)) {
+    if (arg !== "login" || positionals.length !== 3) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
     if (command === "teleproxy") {
       const config = readConfig(where.config)
       if (!config) throw new Error("Pair this server in Computers first.")
@@ -206,15 +214,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
     }
     const { login } = await import("./pool.mjs")
-    return login(positionals[2], command === "pool" ? env.LOADOUT_POOL_KEY_FILE : keyFile, output, command)
+    return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
   }
 
   if (command !== "gateway" && (values.allow || values["codex-home"] !== undefined || values["skills-from"] !== undefined)) {
-    throw new Error("--allow, --codex-home and --skills-from apply only to loadout gateway.")
+    throw new Error("--allow, --codex-home and --skills-from apply only to everyplace gateway.")
   }
   if (command === "gateway") {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "codex-home", "skills-from"].includes(key))) {
-      throw new Error("Run loadout gateway --codex-home <dir> --allow <server.tool>.")
+      throw new Error("Run everyplace gateway --codex-home <dir> --allow <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
     return serveGateway({ env, home: values["codex-home"], allowed: values.allow, manifest: values["skills-from"], input, output })
@@ -222,29 +230,29 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "github") {
     if (positionals.length !== 1 || Object.keys(values).some(key => key !== "login" && key !== "repo" && key !== "file")) {
-      throw new Error("Run loadout github --login <github login> --repo <owner/name>.")
+      throw new Error("Run everyplace github --login <github login> --repo <owner/name>.")
     }
     const { serveGithub } = await import("./github.mjs")
     return serveGithub({ login: values.login, repo: values.repo, files: values.file, input, output })
   }
 
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
-    throw new Error("Copy the pair command from Computers in Loadout.")
+    throw new Error("Copy the pair command from Computers in Everyplace.")
   }
   if (command === "pair") {
     if (values.tailscale) {
-      if (arg || values.name || values.server) throw new Error("Run loadout pair --tailscale and enter the code when asked.")
+      if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
       return pairPeer({ input, output, log, server: DEFAULT_SERVER, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
-      throw new Error("Already paired. Run loadout unpair before switching workspaces.")
+      throw new Error("Already paired. Run everyplace unpair before switching workspaces.")
     }
-    const server = values.server || env.LOADOUT_SERVER || DEFAULT_SERVER
+    const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || DEFAULT_SERVER
     let code = arg
     if (!code) {
       const rl = createInterface({ input, output })
-      code = await rl.question("Pairing code from Loadout: ")
+      code = await rl.question("Pairing code from Everyplace: ")
       rl.close()
     }
     const name = values.name || hostname()
@@ -254,7 +262,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     log(`Paired ${name} with ${paired.workspaceName}.`)
     const revision = await syncOnce({ config, where, since: -1, applied: -1, log })
     if (revision < 0) return 2
-    log("Keep it in sync with: loadout sync --watch")
+    log("Keep it in sync with: everyplace sync --watch")
     return 0
   }
 
@@ -309,7 +317,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "connections") {
     if (arg !== "check" || positionals.length !== 2 || Object.keys(values).some(key => key !== "json")) {
-      throw new Error("Run loadout connections check [--json].")
+      throw new Error("Run everyplace connections check [--json].")
     }
     const { checkConnections } = await import("./connections.mjs")
     return checkConnections(where.store, env, log, values.json)
@@ -318,7 +326,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command === "status") {
     const config = readConfig(where.config)
     if (!config) {
-      log("Not paired. Run: loadout pair")
+      log("Not paired. Run: everyplace pair")
       return 1
     }
     log(`Workspace ${config.workspaceName} on ${config.server}`)
@@ -340,8 +348,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values.out) {
       const out = resolve(values.out)
       const next = report.profile
-        ? "Choose the destination workspace in Loadout, then open the file in Import from Executor."
-        : "Open it in Loadout → Import from Executor in Personal or Work."
+        ? "Choose the destination workspace in Everyplace, then open the file in Import from Executor."
+        : "Open it in Everyplace → Import from Executor in Personal or Work."
       log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. ${next}`)
       return 0
     }
@@ -357,11 +365,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Use both --workspace and --server with sync --share-usage.")
     const config = readConfig(where.config)
     if (!config) {
-      log("Not paired. Run: loadout pair")
+      log("Not paired. Run: everyplace pair")
       return 1
     }
     if (bound && (config.workspaceId !== expectedWorkspace || new URL(config.server).origin !== new URL(expectedServer).origin))
-      throw new Error("The saved pairing does not match this workspace and server. Check loadout status and copy the command from the paired workspace.")
+      throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
     if (values.project) where.project = resolve(values.project)
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
     if (values["sidecars-from"]) {

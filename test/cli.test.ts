@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
-import { main, syncOnce } from "../cli/src/main.mjs"
+import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
@@ -20,6 +22,46 @@ const temp = (t: TestContext) => {
   t.after(() => rmSync(home, { recursive: true, force: true }))
   return { home, store: join(home, "store") }
 }
+
+test("the package and both help screens advertise everyplace, including skills", (t) => {
+  const { home } = temp(t)
+  const root = new URL("../cli/", import.meta.url)
+  const { name, bin } = JSON.parse(readFileSync(new URL("package.json", root), "utf8"))
+  assert.equal(name, "everyplace")
+  assert.equal(bin.loadout, bin.everyplace)
+  const entry = fileURLToPath(new URL(bin.everyplace, root))
+  const help = (...args: string[]) => execFileSync(process.execPath, [entry, ...args, "--help"], {
+    encoding: "utf8", env: { HOME: home, EVERYPLACE_POOL_KEY_FILE: "unused" },
+  })
+  const commands = help()
+  const skills = help("skills")
+  assert.match(commands, /everyplace skills --help/)
+  assert.match(commands, /everyplace teleproxy login/)
+  assert.match(skills, /everyplace skills <command>/)
+  assert.doesNotMatch(commands + skills, /loadout/i)
+})
+
+test("existing pairings keep their data directory and managed files after the rename", (t) => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
+  assert.equal(paths(env).data, join(home, "everyplace"))
+  const legacy = join(home, "loadout")
+  const store = join(legacy, "workspace")
+  mkdirSync(store, { recursive: true })
+  mkdirSync(join(legacy, "usage"))
+  assert.equal(paths(env).data, legacy)
+  mkdirSync(join(home, "everyplace", "usage"), { recursive: true })
+  writeFileSync(join(legacy, "config.json"), "{}")
+  writeFileSync(join(store, ".loadout-manifest.json"), '{"files":{},"links":{}}')
+  assert.equal(paths(env).store, store)
+  assert.equal(paths({ ...env, LOADOUT_HOME: home }).data, home)
+  assert.equal(paths({ ...env, EVERYPLACE_HOME: home, LOADOUT_HOME: legacy }).data, home)
+  const skill = (body: string) => apply({ items: [item("skill", "review", body)], store, home })
+  skill("first")
+  skill("second")
+  assert.equal(readFileSync(join(home, ".agents/skills/review/SKILL.md"), "utf8"), "second")
+  assert.equal(existsSync(join(store, ".everyplace-manifest.json")), false)
+})
 
 test("writes skills and links them into each agent folder, never over an existing one", (t) => {
   const { home, store } = temp(t)
@@ -65,7 +107,7 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   const [ws] = await listWorkspaces(db, "u1")
   await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf-tools", body: "pdf" })
   const { home } = temp(t)
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: join(home, "data"), PATH: "" }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
   const log: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
   const server = await deviceServer(db)
@@ -128,7 +170,7 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Original" })
   const { home } = temp(t)
   const data = join(home, "data")
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
   const server = await deviceServer(db)
   t.after(() => server.close())
   const { code } = await createPairing(db, "u1", id)
@@ -152,7 +194,7 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   assert.deepEqual(Object.keys(result!).sort(), ["changed", "completedAt"])
   assert.equal(readFileSync(file, "utf8"), "private local changes")
   assert.equal(existsSync(link), false)
-  rmSync(join(store, ".loadout-manifest.json"))
+  rmSync(join(store, ".everyplace-manifest.json"))
   assert.equal((await check())?.changed, null)
 })
 
@@ -219,7 +261,7 @@ test("sync imports local files and unpair backs them up outside the next workspa
   writeFileSync(join(from, "notes", "SKILL.md"), "read")
   writeFileSync(join(from, "notes", "notes.txt"), "local only")
   writeFileSync(join(from, "notes", "package.json"), "{}")
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data, PATH: "" }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
   const run = (...args: string[]) => main(args, { env, log: () => {} })
   const server = await deviceServer(db)
   try {

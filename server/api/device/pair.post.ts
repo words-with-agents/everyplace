@@ -4,7 +4,7 @@ import { db } from "vite-hub/database"
 import { claimPairing } from "../../utils/loadout"
 import { PairBody } from "../../utils/loadout-schemas"
 
-/** Called by `loadout pair` with no session: the one-use code is the credential. */
+/** Called by `everyplace pair` with no session: the one-use code is the credential. */
 export default defineValidatedHandler({
   validate: { body: PairBody },
   async handler(event) {

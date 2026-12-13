@@ -7,7 +7,7 @@ import { SKILL_NAME, writeFile } from "./files.mjs"
 import { inspectSidecars } from "./sidecars.mjs"
 import { checkPublishedName, MAX_FOLDER, releaseFiles } from "./skill-files.mjs"
 
-const HELP = `Manage Everyplace skills with loadout skills <command> --workspace <id> [--server <url>] [--json]
+const HELP = `Manage Everyplace skills with everyplace skills <command> --workspace <id> [--server <url>] [--json]
 
   list                                      skills, invitations and paired computers
   show <item> [--version N] [--out <dir>]   inspect a revision or save it in a new directory
@@ -31,7 +31,7 @@ const HELP = `Manage Everyplace skills with loadout skills <command> --workspace
 
 Set EVERYPLACE_SKILLS_TOKEN to a workspace management token. EVERYPLACE_WORKSPACE
 and EVERYPLACE_SERVER supply defaults. Preview changes locally, then repeat with
---yes to apply. Run sync on a selected computer to fetch the new files.`
+--yes to apply. Run everyplace sync on a selected computer to fetch the new files.`
 
 function folderInput(folder) {
   const root = resolve(folder)
@@ -96,7 +96,7 @@ function request(args, values) {
       return { action, itemId, machineId: second, agent: third, enabled: fourth === "on" }
     }
   }
-  throw new Error("Check the skill command and version with loadout skills --help.")
+  throw new Error("Check the skill command and version with everyplace skills --help.")
 }
 
 function printFolder(folder, print) {
@@ -106,7 +106,7 @@ function printFolder(folder, print) {
 
 function describe(action, result, print) {
   if (action === "list") {
-    if (!result.skills.length) print("No skills yet. Use skills publish or skills browse.")
+    if (!result.skills.length) print("No skills yet. Use everyplace skills publish or everyplace skills browse.")
     for (const skill of result.skills) {
       const mode = skill.role === "owner" ? "owner" : skill.role + (skill.following ? " · following" : " · pinned")
       const update = skill.latest === skill.version ? "" : ` · v${skill.latest} available`
@@ -135,7 +135,7 @@ function describe(action, result, print) {
     }
   } else {
     print(`Saved · ${result.itemId}`)
-    if (action === "install" || action === "accept") print("Use skills target to select a computer and agent.")
+    if (action === "install" || action === "accept") print("Use everyplace skills target to select a computer and agent.")
   }
 }
 

@@ -1,10 +1,19 @@
 export const releases = [
   {
+    version: "0.1.6",
+    date: "2026-12-13",
+    title: "Run the Everyplace CLI",
+    changes: [
+      "Use everyplace skills --help to share a skill or everyplace sync to update this computer.",
+      "Existing pairings and loadout scripts keep working. Use pnpm vitehub everyplace for workspace operations.",
+    ],
+  },
+  {
     version: "0.1.4",
     date: "2026-12-12",
     title: "See how your agents use tools and skills",
     changes: [
-      "Review full local history with loadout usage or loadout mcp. Add --share-usage to sync to share 30 days of totals with this workspace.",
+      "Review full local history with everyplace usage or everyplace mcp. Add --share-usage to sync to share 30 days of totals with this workspace.",
       "Open Usage to compare computers, review failed calls and see how much time each MCP server takes.",
     ],
   },
