@@ -1,49 +1,68 @@
 # Everyplace
 
-**One home for your agent skills.** Write a skill once, share it with Claude or ChatGPT, and use it in Codex on another computer. Your library stays yours when you switch AI providers.
+**One setup. Any agent.**
+
+Keep your skills, instructions and app connections in one place. Take them with you when you switch agents, AI providers or computers.
 
 [Open Everyplace](https://everyplace.dev) · [Read the guide](https://everyplace.dev/docs) · [Bring your existing skills](docs/skill-migration.md)
 
-## Try a code review skill
+## From ChatGPT to Claude Code
 
-A skill is a set of instructions you want an agent to reuse. Try this one in a web chat before you install anything.
+Suppose ChatGPT helps you spot a bug in your checkout flow. Clicking twice could place two orders. Here’s how to make that check part of the next review in Claude Code.
 
-1. Sign in with GitHub, Google or a passkey. Open [Skills → Add skill](https://everyplace.dev/?view=add-skill) in **Personal** or **Work**. Each workspace has its own library and computers.
-2. Enter **Code review** for the task and **When I share a pull request diff** for the trigger. Paste these steps, one per line.
+### 1. Start in ChatGPT
+
+In the conversation where you found the bug, ask for a reusable checklist.
+
+> Turn this review into a short checklist for future checkout changes. Include double clicks and retries after a timeout. Leave out customer data and code from this conversation.
+
+### 2. Save it in Everyplace
+
+Sign in to [Everyplace](https://everyplace.dev) and choose **Work**. Each workspace has its own library and paired computers.
+
+1. **Save a skill.** Open [Skills → Add skill](https://everyplace.dev/?view=add-skill). Enter **Checkout review** as the task and **When I review a checkout change** as the trigger. Review the checklist from ChatGPT and paste the steps you want to keep. You can also use this example and choose **Create skill**.
 
    ```text
-   Flag changes that could break an existing caller.
-   Point out missing tests and give an input that would expose each problem.
-   For each finding, cite the file and explain what the user would see.
+   Check that clicking Place order twice creates only one order.
+   Check that retrying after a timeout doesn’t charge the customer twice.
+   Flag missing tests for either case.
    ```
 
-3. Choose **Create skill**. On **Home**, choose **Use in Claude** or **Use in ChatGPT**, select the skill and review the prompt.
-4. Choose **Copy & open**, paste the prompt into the chat and send it. Give the agent a diff you can share and ask for a review.
+2. **Add instructions.** In [Instructions](https://everyplace.dev/?view=instructions), choose **New instructions**. Write “Run `pnpm test` before you finish a review.” Substitute your project’s test command and publish the instructions.
+3. **Connect an app.** In [Connections](https://everyplace.dev/?view=connections), search for **Linear**. Verify the server address (`https://mcp.linear.app/mcp`) and save it.
 
-## Use the same skill elsewhere
+### 3. Review in Claude Code
 
-| Where you need it | How to share it | After you edit the skill |
+[Pair your computer](#pair-a-computer) and run sync with `--project .` in your trusted checkout. Open Claude Code there and sign in to Linear. Replace `SHOP-42` with your issue ID and try this prompt.
+
+> Read SHOP-42 in Linear. Use the Checkout review skill to review the current diff against the issue, then run the project tests. Tell me which cases still need coverage.
+
+## Choose what to share
+
+| Where you work | What the agent gets | How to use it |
 | --- | --- | --- |
-| One conversation | Copy the selected text into a chat. | Paste a fresh copy. |
-| A connected agent | [Authorize the MCP connector](https://everyplace.dev/docs#connect-an-agent) for a workspace. | Ask the agent to read the latest version. |
-| Claude Code or Codex on your computer | [Pair the computer](#pair-a-computer) and leave sync running. | The watcher fetches published changes. Offline computers catch up when they reconnect. |
+| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, choose **Use in Claude** or **Use in ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
+| An agent connected over MCP | The current published skills, instructions and app names in an authorized workspace. | [Connect the agent](https://everyplace.dev/docs#connect-an-agent) and ask it to read the latest version. |
+| Claude Code or Codex on a paired computer | Published skills on disk, plus instructions and MCP server addresses when you link a project. | [Pair the computer](#pair-a-computer) and run sync in your project. |
 
 ## Pair a computer
 
-Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the first command on the computer you want to pair. Enter the one-time code in the terminal within ten minutes, then leave the second command running.
+Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Open the trusted project directory and run the first command. Enter the one-time code in the terminal within ten minutes. Use a fresh code for each computer.
 
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace pair
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
 ```
 
-Pair a second computer with the same workspace. Add “Check that the database migration preserves existing records” to your review skill and publish the edit. Open **Computers** to see when both machines report the new revision.
+Leave the second command running. The `--project .` flag links instructions as `AGENTS.md` and `CLAUDE.md`, and MCP settings as `.codex/config.toml` and `.mcp.json`. Read [project configuration](docs/guide.md#project-configuration) before linking a repository that already has these files. Omit the flag to sync your library without linking files into the project.
+
+To try an update, add “Check that refreshing the confirmation page never submits another order” to the skill and publish the edit. Open **Computers** to see when your computer reports the new revision.
 
 Every paired computer in that workspace receives every published skill. The watcher links them into `~/.agents/skills` and `~/.claude/skills`.
 
 - Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
 - **Sync computers** requests a new revision from all paired watchers. Look for each computer to report the new revision.
-- Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](docs/guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
+- Run sync again without `--project` to detach the project links.
 
 <details>
 <summary>Local files, conflicts and unpairing</summary>
@@ -189,3 +208,37 @@ Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the r
 Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
 
 </details>
+
+## Self-host
+
+Run one Everyplace per company. Each person still signs in to their own account and workspaces. Team members have separate libraries. The image is the one ViteHub writes to `.output/Dockerfile`, with SQLite in a Docker volume. Build on Linux for the architecture you plan to deploy: the Node build bundles a native SQLite library for the build platform. You need Docker Compose, `zip`, Node.js 24.15 and pnpm on the build machine, and a domain with HTTPS.
+
+```sh
+git clone https://github.com/words-with-agents/everyplace && cd everyplace
+cp .env.example .env
+${EDITOR:-nano} .env
+pnpm install --frozen-lockfile
+pnpm build
+docker compose up -d --build
+curl -s localhost:3000/_vitehub/health
+```
+
+In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://everyplace.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `EVERYPLACE_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `EVERYPLACE_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
+
+Compose builds `.output` into `everyplace:local`, binds port 3000 to localhost (`EVERYPLACE_PORT` changes it) and keeps the database in the `everyplace-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
+
+```caddy
+everyplace.example.com {
+  reverse_proxy 127.0.0.1:3000
+}
+```
+
+`GET /_vitehub/health` answers `{ ok, checks }` without a sign-in and checks the database. The container's health check uses it. Run one instance because SQLite has one writer and rate limits count in memory.
+
+To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Everyplace copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
+
+Computers pair with the command that Computers shows, which names your server. The Tailscale pairing shortcut works only with the hosted app.
+
+## License
+
+Everyplace is under the [Business Source License 1.1](LICENSE). Up to two people may use it in production across all installations combined. Each version becomes Apache 2.0 four years after it is published. For more people or other terms, write to hello@onmax.me.

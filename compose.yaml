@@ -1,0 +1,18 @@
+# One Everyplace for one company. Build first, which writes .output/Dockerfile: pnpm install && pnpm build
+# Then: docker compose up -d --build
+services:
+  everyplace:
+    build: .output
+    image: everyplace:local
+    init: true
+    env_file: .env
+    ports:
+      - "127.0.0.1:${EVERYPLACE_PORT:-3000}:3000"
+    volumes:
+      - everyplace-data:/app/.data
+      - everyplace-vitehub:/app/.vitehub
+    restart: unless-stopped
+
+volumes:
+  everyplace-data:
+  everyplace-vitehub:

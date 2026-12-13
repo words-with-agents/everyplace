@@ -32,7 +32,11 @@ export default defineNuxtConfig({
   },
   vitehub: {
     host: hosted ? "cloudflare" : "node",
+    // A self-hosted build reads its origin from VITEHUB_PUBLIC_URL when it starts.
     publicUrl: hosted ? "https://everyplace.dev" : undefined,
+    // Mount the SQLite directory as a persistent volume in the generated Docker image.
+    dataDir: hosted ? undefined : "/app/.data",
+    health: !hosted,
     database: hosted ? {
       driver: "cloudflare",
       databaseName: "wwa-loadout",

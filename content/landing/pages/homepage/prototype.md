@@ -2,6 +2,7 @@
 
 **Status: confirmed**
 **Lead:** product-led
+**Left out:** Trust line, promise strip, features, showcase, numbers, comparison, testimonials, pricing, FAQ and footer.
 
 ## 01. Nav
 <!-- Layout: nav -->
@@ -10,39 +11,40 @@ Everyplace
 
 ## 02. Hero
 <!-- Layout: split -->
+<!-- Headline break after the first sentence. -->
 
-# One home for your agent skills.
+# One setup. Any agent.
 
-Write a skill once. Share it with Claude, use it in Codex, and take it with you when you switch computers. Your library stays yours, whichever AI provider you choose.
+Keep your skills, instructions and app connections in one place. Take them with you when you switch agents, AI providers or computers.
 
 **CTA:** [See how it works](https://everyplace.dev/docs)
 
-> **Visual:** One code review skill in Everyplace, with the same three checks visible in Claude and Codex.
+> **Visual:** A checkout review checklist from ChatGPT saved in Everyplace alongside the test command and Linear connection, then used in Claude Code.
 
 ## 06. How it works
 <!-- Layout: cards -->
 
-## Take your code review checklist with you
+## From ChatGPT to Claude Code
 
-You’ve taught Claude to check for missing tests, flag breaking changes and explain each finding. Tomorrow you’re reviewing a pull request in Codex on a different computer. The same checklist is already there.
+ChatGPT helped you spot a checkout bug. Clicking twice could place two orders. Take that lesson into your next code review.
 
-### Save the way you work
+### Start in ChatGPT
 
-Write your instructions in Markdown or bring in a SKILL.md you already use. Keep personal and work skills in separate libraries.
+Ask ChatGPT to turn the review into a checklist. Keep the checks for double clicks and retries. Leave out customer details.
 
-> **Visual:** The code review checklist open in the Markdown editor in Work.
+> **Visual:** A ChatGPT conversation with the request to make a checklist and two checks for double clicks and retries. (file: visuals/chatgpt.svg)
 
-### Choose what to share
+### Save it in Everyplace
 
-Send one skill to a conversation in Claude or ChatGPT. For ongoing access, connect a compatible agent to your published library. You decide which workspace it can read.
+Paste the checklist into a new skill. Add your project’s test command to Instructions and save Linear under Connections.
 
-> **Visual:** The Claude prompt preview with just the code review skill selected.
+> **Visual:** The Work workspace with a Checkout review skill, the pnpm test instruction and a Linear connection. (file: visuals/everyplace.svg)
 
-### Make the next edit once
+### Review in Claude Code
 
-Add a check for database migrations. Publish the change and each paired computer running sync picks it up. Your laptop catches up when it comes back online.
+Pair your computer, link the project and sign in to Linear. Ask Claude Code to check the next change against the issue, use your checklist and run the tests.
 
-> **Visual:** A new database migration check in the skill and the updated revision on the paired laptop.
+> **Visual:** An example Claude Code session reading the Linear issue, applying Checkout review and running pnpm test. (file: visuals/claude-code.svg)
 
 ## 15. Final CTA
 <!-- Layout: banner -->

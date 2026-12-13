@@ -1,6 +1,6 @@
 # Everyplace
 
-Everyplace gives your skills one home. Share them with your agents and keep using them when you switch AI providers or computers.
+Everyplace keeps your skills, instructions and app connections in one workspace so you can use the same setup across agents, AI providers and computers.
 
 - **Live URL:** https://everyplace.dev
 - **Stage:** pre-launch
@@ -9,7 +9,9 @@ Everyplace gives your skills one home. Share them with your agents and keep usin
 
 ## Positioning
 
-Lead with ownership and sharing. A skill belongs to the person who wrote it. They can take it from a Claude conversation to a project in Codex without rebuilding it around a particular AI provider. Show this with one real skill, such as a code review checklist, used in two places.
+**One setup. Any agent.**
+
+Start with a checkout bug spotted in ChatGPT. Save a reusable checklist in Everyplace, add the project’s test command and a Linear connection, then use that setup in Claude Code. The user chooses what to save from the chat and signs in to Linear in the agent.
 
 ## Offer
 
