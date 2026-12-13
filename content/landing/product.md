@@ -11,7 +11,7 @@ Everyplace keeps your skills, instructions and app connections in one workspace 
 
 **One setup. Any agent.**
 
-Show one project moving between Claude Code and Codex. The review skill, test command and Linear server address come from the same workspace. Each agent handles its own sign-in. A skill is one part of the setup and can also be shared on its own in a chat.
+Start with a checkout bug spotted in ChatGPT. Save a reusable checklist in Everyplace, add the project’s test command and a Linear connection, then use that setup in Claude Code. The user chooses what to save from the chat and signs in to Linear in the agent.
 
 ## Offer
 

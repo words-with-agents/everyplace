@@ -19,32 +19,32 @@ Keep your skills, instructions and app connections in one place. Take them with 
 
 **CTA:** [See how it works](https://everyplace.dev/docs)
 
-> **Visual:** One Everyplace workspace with a review skill, project instructions and a Linear connection. Show the same setup in Claude Code and Codex.
+> **Visual:** A checkout review checklist from ChatGPT saved in Everyplace alongside the test command and Linear connection, then used in Claude Code.
 
 ## 06. How it works
 <!-- Layout: cards -->
 
-## From Claude Code on your laptop to Codex on your desktop
+## From ChatGPT to Claude Code
 
-You’ve already taught your agent how to review a pull request, which tests to run and where to find the issue. Why set it all up again when you switch tools?
+ChatGPT helped you spot a checkout bug. Clicking twice could place two orders. Take that lesson into your next code review.
 
-### Build your workspace
+### Start in ChatGPT
 
-Save your review checklist as a skill, add your project’s test command to Instructions and connect Linear. Keep work and personal projects separate.
+Ask ChatGPT to turn the review into a checklist. Keep the checks for double clicks and retries. Leave out customer details.
 
-> **Visual:** The Work library with Code review under Skills, a test command under Instructions and Linear under Connections.
+> **Visual:** A ChatGPT conversation with the request to make a checklist and two checks for double clicks and retries. (file: visuals/chatgpt.svg)
 
-### Choose what to share
+### Save it in Everyplace
 
-Send just the checklist to a chat in Claude or ChatGPT. For a coding project, link your instructions and app connections on each paired computer. Sign in to Linear in each agent.
+Paste the checklist into a new skill. Add your project’s test command to Instructions and save Linear under Connections.
 
-> **Visual:** A chat preview with only Code review selected, alongside the project settings for a paired computer.
+> **Visual:** The Work workspace with a Checkout review skill, the pnpm test instruction and a Linear connection. (file: visuals/everyplace.svg)
 
-### Update it once
+### Review in Claude Code
 
-Add a check for database migrations to your review skill and publish it. Every paired computer running sync picks up the change. Your laptop catches up when it comes back online.
+Pair your computer, link the project and sign in to Linear. Ask Claude Code to check the next change against the issue, use your checklist and run the tests.
 
-> **Visual:** The edited checklist and the matching revision on the laptop and desktop in Computers.
+> **Visual:** An example Claude Code session reading the Linear issue, applying Checkout review and running pnpm test. (file: visuals/claude-code.svg)
 
 ## 15. Final CTA
 <!-- Layout: banner -->

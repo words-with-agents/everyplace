@@ -6,22 +6,36 @@ Keep your skills, instructions and app connections in one place. Take them with 
 
 [Open Everyplace](https://everyplace.dev) · [Read the guide](https://everyplace.dev/docs) · [Bring your existing skills](docs/skill-migration.md)
 
-## Set up a project for Claude Code and Codex
+## From ChatGPT to Claude Code
 
-Suppose you review pull requests on a laptop with Claude Code and on a desktop with Codex. Both agents need your review checklist, the command that runs your tests and a way to look up the issue in Linear.
+Suppose ChatGPT helps you spot a bug in your checkout flow. Clicking twice could place two orders. Here’s how to make that check part of the next review in Claude Code.
 
-Sign in to [Everyplace](https://everyplace.dev) with GitHub, Google or a passkey. Choose **Work** in the sidebar. Each workspace has its own library and paired computers.
+### 1. Start in ChatGPT
 
-1. **Save a skill.** Open [Skills → Add skill](https://everyplace.dev/?view=add-skill). Enter **Code review** for the task and **When I share a pull request diff** for the trigger. Paste these steps and choose **Create skill**.
+In the conversation where you found the bug, ask for a reusable checklist.
+
+> Turn this review into a short checklist for future checkout changes. Include double clicks and retries after a timeout. Leave out customer data and code from this conversation.
+
+### 2. Save it in Everyplace
+
+Sign in to [Everyplace](https://everyplace.dev) and choose **Work**. Each workspace has its own library and paired computers.
+
+1. **Save a skill.** Open [Skills → Add skill](https://everyplace.dev/?view=add-skill). Enter **Checkout review** as the task and **When I review a checkout change** as the trigger. Review the checklist from ChatGPT and paste the steps you want to keep. You can also use this example and choose **Create skill**.
 
    ```text
-   Flag changes that could break an existing caller.
-   Point out missing tests and give an input that would expose each problem.
-   For each finding, cite the file and explain what the user would see.
+   Check that clicking Place order twice creates only one order.
+   Check that retrying after a timeout doesn’t charge the customer twice.
+   Flag missing tests for either case.
    ```
 
 2. **Add instructions.** In [Instructions](https://everyplace.dev/?view=instructions), choose **New instructions**. Write “Run `pnpm test` before you finish a review.” Substitute your project’s test command and publish the instructions.
-3. **Connect an app.** In [Connections](https://everyplace.dev/?view=connections), search for **Linear**. Verify the server address (`https://mcp.linear.app/mcp`) and save it. Each agent signs in to Linear separately.
+3. **Connect an app.** In [Connections](https://everyplace.dev/?view=connections), search for **Linear**. Verify the server address (`https://mcp.linear.app/mcp`) and save it.
+
+### 3. Review in Claude Code
+
+[Pair your computer](#pair-a-computer) and run sync with `--project .` in your trusted checkout. Open Claude Code there and sign in to Linear. Replace `SHOP-42` with your issue ID and try this prompt.
+
+> Read SHOP-42 in Linear. Use the Checkout review skill to review the current diff against the issue, then run the project tests. Tell me which cases still need coverage.
 
 ## Choose what to share
 
@@ -33,7 +47,7 @@ Sign in to [Everyplace](https://everyplace.dev) with GitHub, Google or a passkey
 
 ## Pair a computer
 
-Open **Computers → Pair computer**. Install Node.js 22.20 or newer. On each computer, open the trusted project directory and run the first command. Enter the one-time code in the terminal within ten minutes. Use a fresh code for each computer.
+Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Open the trusted project directory and run the first command. Enter the one-time code in the terminal within ten minutes. Use a fresh code for each computer.
 
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace pair
@@ -42,7 +56,7 @@ npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watc
 
 Leave the second command running. The `--project .` flag links instructions as `AGENTS.md` and `CLAUDE.md`, and MCP settings as `.codex/config.toml` and `.mcp.json`. Read [project configuration](docs/guide.md#project-configuration) before linking a repository that already has these files. Omit the flag to sync your library without linking files into the project.
 
-Add “Check that the database migration preserves existing records” to your review skill and publish the edit. Open **Computers** to see when both machines report the new revision.
+To try an update, add “Check that refreshing the confirmation page never submits another order” to the skill and publish the edit. Open **Computers** to see when your computer reports the new revision.
 
 Every paired computer in that workspace receives every published skill. The watcher links them into `~/.agents/skills` and `~/.claude/skills`.
 
