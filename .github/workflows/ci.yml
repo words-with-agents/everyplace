@@ -58,6 +58,15 @@ jobs:
         env:
           LOADOUT_HOST: cloudflare
           VITEHUB_HOST: cloudflare
+      - name: Install the npm package without ViteHub
+        run: |
+          archive="$PWD/.data/everyplace-$(node -p "require('./cli/package.json').version").tgz"
+          cd "$(mktemp -d)"
+          npm install --ignore-scripts --no-audit --no-fund "$archive"
+          test ! -d node_modules/vite-hub
+          node_modules/.bin/everyplace skills --help
+          node --input-type=module -e "import { parseSkillRef } from 'everyplace'; parseSkillRef('design/review@2')"
+          node --input-type=module -e "import assert from 'node:assert/strict'; await assert.rejects(import('everyplace/vitehub'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })"
       - name: Check the self-hosted image, HTTPS discovery, and SQLite persistence
         env:
           VITEHUB_PUBLIC_URL: https://loadout.example.test

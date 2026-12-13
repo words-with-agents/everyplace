@@ -54,6 +54,8 @@ Enter the one-time code at the terminal prompt within ten minutes. Tailscale pai
 
 The CLI keeps `loadout` as an alias. If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your workspace. Run `everyplace --help` to see which commands your version supports.
 
+For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and `npx --yes everyplace sync --watch`. The offline archive keeps the npm name `loadout` so global installations can upgrade in place.
+
 To list peers in the app, select a paired computer, choose **Settings → Link Tailscale** and run `everyplace sync --tailscale --watch` there. The workspace sees up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. On the hosted app, select an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the code. **Disconnect** clears the list and leaves Tailscale connected.
 
 - Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
@@ -135,6 +137,8 @@ node cli/bin/everyplace.mjs usage
 
 In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs only when you share usage or agent activity.
 
+With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
+
 Use `everyplace usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
 
 To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
@@ -175,6 +179,8 @@ pnpm cli:pack
 pnpm plugins:pack
 pnpm dev --host 127.0.0.1
 ```
+
+`pnpm cli:pack` builds the npm package in `.data/everyplace-<version>.tgz` and the offline archives in `public/`. The source package stays private because the CLI needs the bundled skill validator.
 
 Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog and logo sheets from Executor. Review `public/executor-catalog.json` and `public/executor-logos-*.webp` together before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
 

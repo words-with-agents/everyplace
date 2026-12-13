@@ -206,6 +206,9 @@ importers:
       drizzle-kit:
         specifier: 1.0.0-rc.6
         version: 1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@libsql/client@0.18.0)(postgres@3.4.11)(valibot@1.6.0(typescript@6.0.3))(zod@4.6.7))
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       nitro:
         specifier: 3.0.261103-rc
         version: 3.0.261103-rc

@@ -153,7 +153,7 @@ function submit(body: string, action: "publish" | "propose") {
               @click="change({ action: 'update', itemId, version: detail.release.version, following: false }, 'Version pinned')"
             />
             <UiButton
-              v-if="!detail.following && detail.release.version === detail.latest" variant="outline" label="Follow future updates"
+              v-if="!detail.organizationInstall && !detail.following && detail.release.version === detail.latest" variant="outline" label="Follow future updates"
               @click="change({ action: 'update', itemId, version: detail.latest, following: true }, 'Following updates')"
             />
           </div>
@@ -168,7 +168,7 @@ function submit(body: string, action: "publish" | "propose") {
           </section>
           <section v-if="detail.grantId && !editing" class="space-y-2 border-t border-default pt-4">
             <template v-if="confirm === 'leave'">
-              <p>This removes the skill from your workspace and synced computers. You’ll need another invitation to get it back.</p>
+              <p>This removes the skill from your workspace and synced computers. {{ item.source.startsWith('org:') ? 'You can install it again in Organizations.' : 'You’ll need another invitation to get it back.' }}</p>
               <UiButton label="Cancel" variant="ghost" @click="confirm = ''" />
               <UiButton label="Confirm leaving" color="error" @click="leave(detail.grantId)" />
             </template>

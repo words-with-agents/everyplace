@@ -98,9 +98,11 @@ export const passkey = sqliteTable(
   (table) => [index("passkey_userId_idx").on(table.userId), index("passkey_credentialID_idx").on(table.credentialID)],
 )
 
-const { jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion } = createAuthSqliteSchema({})
+const { organization, member, invitation, jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion } = createAuthSqliteSchema({})
+
+export { organization, member, invitation }
 
 /** Spread into the app's `defineDatabase({ schema })`; Better Auth finds its models there by these names. */
-export const authSchema = { user, session, account, verification, passkey,
+export const authSchema = { organization, member, invitation, user, session, account, verification, passkey,
   jwks, oauthClient, oauthResource, oauthClientResource, oauthRefreshToken, oauthAccessToken, oauthConsent, oauthClientAssertion,
 }
