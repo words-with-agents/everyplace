@@ -44,6 +44,7 @@ const questions = [
   ["What can my agents see?", "Copilot sees only what you paste. With permission, Claude, ChatGPT and other MCP clients can read published skills, instructions and app names in every workspace you enable, including ones you enable later."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs MCP addresses. Each agent needs its own sign-in and permissions for each app."],
+  ["How do I share a skill with a teammate?", "Share the SKILL.md file outside Everyplace. You and your teammate each import a copy into your own workspace."],
   ["What if a teammate updates a skill on GitHub?", "GitHub import and refresh only work with public repositories. Open the imported skill’s Source tab to review what changed, then decide when to publish the update to your paired computers."],
 ]
 
@@ -65,7 +66,10 @@ useHead({
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
         <p>Keep your skills and instructions in one place. Use them across agents and computers.</p>
-        <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
+        <div class="actions">
+          <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
+          <button type="button" class="pill motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
+        </div>
       </div>
     </div>
 
@@ -123,7 +127,6 @@ useHead({
       <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
         <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
       </ul>
-      <button type="button" class="motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
       <section class="problems">
         <h2>What breaks when you switch agents</h2>
         <div class="cards">
@@ -221,7 +224,9 @@ nav a:not(.pill):hover { text-decoration: underline; text-underline-offset: 4px;
 .pill:hover { transform: translateY(-2px); }
 .intro { margin: clamp(28px,3.8vw,64px) auto 0; }
 .intro p { width: min(85%,440px); margin: 18px auto 20px; font-size: clamp(16px,1.3vw,19px); font-weight: 500; line-height: 1.4; text-wrap: balance; text-shadow: 0 1px 5px #00325c99; }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-inline: 12px; }
 .intro .pill { min-height: 44px; padding: 10px 18px; font-size: 14px; gap: 9px; }
+.intro .motion { background: #19273c; color: white; }
 h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight: 400; line-height: .99; letter-spacing: -.068em; text-wrap: balance; }
 h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
@@ -264,8 +269,7 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
   padding: 0 16px 0 calc(var(--diameter) / 2 + 11px);
   border-radius: 40px; background: #19273c; color: white;
   font-size: 14px; font-weight: 600; white-space: nowrap;
-  visibility: hidden; transform: translateX(var(--hide));
-  transition: transform .24s ease-in, visibility 0s .24s;
+  pointer-events: auto;
 }
 .switch-tab svg { color: var(--honey); }
 .personal .tab-slot { --hide: 100%; left: auto; right: 50%; }
@@ -274,9 +278,10 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
   padding: 0 calc(var(--diameter) / 2 + 11px) 0 16px; background: var(--honey); color: #1d1b19;
 }
 .personal .switch-tab svg { color: inherit; }
-.switch:focus-visible .switch-tab { pointer-events: auto; visibility: visible; transform: none; transition: transform .36s ease-out; }
 @media (hover: hover) {
-  .switch:hover .switch-tab { pointer-events: auto; visibility: visible; transform: none; transition: transform .36s cubic-bezier(.2,.8,.24,1); }
+  .switch:not(:hover,:focus-visible) .switch-tab {
+    pointer-events: none; visibility: hidden; transform: translateX(var(--hide));
+  }
 }
 .toss,.coin,.face { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
 .toss,.coin { transform-style: preserve-3d; }
@@ -302,8 +307,12 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
   .flipped .toss { animation: toss 1.45s both; }
   .flipped .coin { animation: flip 1.16s .07s cubic-bezier(.36,0,.54,1) both; }
   .landing:not(.personal) .flipped .coin { animation-direction: reverse; }
-  .flipped .switch-tab { animation: reveal .36s 1.16s cubic-bezier(.2,.8,.24,1) backwards; }
   .flipped .face::after { animation: glint .42s .02s 3; }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .switch-tab { transition: transform .36s cubic-bezier(.2,.8,.24,1); }
+  .switch:not(:hover,:focus-visible) .switch-tab { transition: transform .24s ease-in, visibility 0s .24s; }
+  .flipped:is(:hover,:focus-visible) .switch-tab { animation: reveal .36s 1.16s cubic-bezier(.2,.8,.24,1) backwards; }
 }
 @keyframes reveal { from { transform: translateX(var(--hide)); } }
 @keyframes glint { to { background-position: -20% 0; } }
@@ -317,15 +326,10 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 }
 @media (prefers-reduced-motion: reduce) {
   .motion { display: none; }
-  .switch .switch-tab { transition: none; }
 }
 .agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
 .agents li { flex-direction: column; gap: 9px; font-size: 16px; font-weight: 600; letter-spacing: -.04em; }
 .agents img { height: 26px; object-fit: contain; }
-.motion { position: absolute; left: 50%; translate: -50% 0; padding: 12px; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
-@media (hover: hover) {
-  .wrap:not(:has(.agents:hover,.routes:hover,.motion:hover,.motion:focus-visible)) .motion { opacity: 0; }
-}
 .wrap > section { margin-top: var(--gutter); }
 h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
 .problems h2 { max-width: 17ch; margin: auto; }
