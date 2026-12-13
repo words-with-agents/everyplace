@@ -32,6 +32,16 @@ For each server, the report shows the agent, the scope (`user` or the project), 
 
 Nothing from MCP config goes into the import file. Add each server in **Connections** of the target workspace, then sign in again in each agent. The existing config stays as it is until you have checked the new connection.
 
+### Check the selected Codex profile
+
+Run `loadout connections check` in the trusted project where you use Codex. Set `LOADOUT_HOME` to the paired workspace's data directory and `CODEX_HOME` to the matching Codex profile if you use separate profiles. Add `--json` for scripts.
+
+The command compares the synced `connections.json` with `codex mcp list --json` and an ephemeral Codex app-server thread. It matches the full URL, including its path and query, and lists extra registrations as `local`. Codex starts configured MCP servers and can contact them. Loadout reports names, sign-in state and tool counts. It never opens the credential store, starts a model turn, approves requests or calls tools.
+
+`discovered` means Codex reports a connected server and a nonempty catalog, which can be cached. The check briefly retries servers that are still starting. If Codex does not report a full runtime URL, the configured URL alone cannot confirm discovery of the workspace connection. Before removing Executor, verify an authorized read from the intended account in Codex. The check flags the hosted Executor endpoint, URLs shaped like `/mcp?connection=…` and the `executor` executable. A custom wrapper can hide that dependency.
+
+Exit code 2 means a possible Executor dependency or a server that needs attention, including `missing`, `disabled`, `login-required`, `failed`, `unavailable` and `no-tools`. Code 1 means the check could not run. Otherwise it exits 0.
+
 ## Write the import file
 
 Choose skills by name, or take every ready one with `--all`. The file must not exist yet. It is written with mode 0600.
@@ -67,4 +77,6 @@ loadout migrate --profiles profiles.json --profile Personal --skill travel-notes
 
 The report still lists every local skill and MCP server. Skills outside the selected profile and skills missing from the file appear as blocked. `--all` takes only ready skills in the selected profile. Naming a blocked skill stops the entire export, including with `--with-sidecars`. Each skill can appear only once in the file.
 
-Use both flags on every export. Omitting both restores the unfiltered behavior. The profile only selects skills locally. Check the destination workspace before importing each file, since the bundle carries no profile information. Keep separate home directories and `LOADOUT_HOME` values when syncing both profiles on one computer.
+Use both flags on every export. The CLI writes the exact destination workspace name in each skill’s `profile` field. **Import from Executor** shows that destination and checks the whole file before you select skills. Open the matching workspace to continue. A file that mixes profiles or combines tagged and untagged entries must be split at export. The server checks the destination again for each selected skill.
+
+Omitting both flags keeps the original unfiltered format. Older files without a destination still work in any workspace. To protect an earlier export, regenerate it with both flags and use a version of Loadout that understands `profile`. The label is editable and only guards against mistakes. Keep separate home directories and `LOADOUT_HOME` values when syncing both profiles on one computer.

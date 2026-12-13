@@ -26,7 +26,7 @@ For each new server, copy its configuration from **Connections** into your agent
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
+For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions, app names and shared daily usage totals. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
 
 The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/loadout`. The plugin targets the hosted Loadout server. Web clients may require administrator approval or restrict plugin installation.
 
@@ -88,6 +88,40 @@ Copy the sign-in command from **Library → Teleproxy** and run it in a private 
 
 For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or later), set `LOADOUT_TELEPROXY_KEY_FILE` to a private management key file on the primary. Open the provider link in a browser on the same machine. The existing `pool login` command with `LOADOUT_POOL_KEY_FILE` remains local and does not check pairing or primary selection.
 
+## Review agent usage
+
+Use the commands in **Usage** on the computer running your agents. With Node.js 22.20 or newer, run the downloadable CLI directly. The second command is optional and requires pairing.
+
+```sh
+npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout usage
+npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch --share-usage
+```
+
+The shorter commands below assume `loadout` is on your PATH. Once installed, `loadout usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Ordinary pairing and sync leave these logs alone.
+
+Use `loadout usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
+
+To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `loadout sync --share-usage` uses the saved pairing; check `loadout status` first. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
+
+- The CLI selects names, times and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `$XDG_DATA_HOME/loadout/usage/usage.db` (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
+- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows the last 30 UTC days. Uploads clean up expired server rows in batches.
+- Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
+
+### Query usage from an agent
+
+- For local history, configure a trusted MCP client with command `loadout` and arguments `["mcp"]` over stdio. The `get_local_usage` tool accepts `from`, `to` and `page`, using the same dates and pagination as the CLI. The client can see the returned details and may send them to its model provider. Only starting the server with `loadout mcp --share-usage` enables `share_usage`, which uploads changed summaries once per call to the existing pairing.
+- For shared totals, use `pnpm vitehub loadout usage <workspace-id>` or the ViteHub MCP read operation `loadout.usage`. On the Loadout OAuth connector, `get_usage` requires read or publish access and a separate, default-off opt-in under **Usage → Connector access to usage**. All three take `id`, optional `machineId`, `day` and `page`. Each page holds one computer's daily snapshot. Pass `nextPage` as `page` until it is null. Hosted tools cannot read local events or enable sharing.
+
+### Local proxy input
+
+An adapter at the tool executor on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Loadout data directory. Run the CLI there. This is a local input contract. The writer is separate. An inference request or a proposed tool call does not confirm execution. Emit only completed calls observed by the executor. Use private files, rotate them on the producer and never include request bodies or credentials.
+
+```json
+{"v":1,"id":"call-42","ts":"2026-12-12T10:00:00Z","kind":"mcp","server":"github","name":"search","session":"s1","durationMs":84,"error":false}
+```
+
+Use a stable call ID and start time in ISO 8601 or Unix milliseconds. Kinds are `tool`, `skill` and `mcp`. MCP calls require a server name. Omit unknown durations. For calls also recorded by a local agent, set `source` to `claude` or `codex` and supply the same session and call IDs so both observations count once. Otherwise the source is `proxy`. Send a given stream from only one computer. Independent computers cannot deduplicate each other's calls from daily totals.
+
 ## See activity
 
 In Cloudflare Workers Logs for `wwa-loadout`, filter for `loadout` (server requests) or `loadout-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
@@ -130,3 +164,37 @@ Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the r
 ## Deploy
 
 Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+
+## Self-host
+
+Run one Loadout per company. Each person still signs in to their own account and workspaces. Team members have separate libraries. The image is the one ViteHub writes to `.output/Dockerfile`, with SQLite in a Docker volume. Build on Linux for the architecture you plan to deploy: the Node build bundles a native SQLite library for the build platform. You need Docker Compose, `zip`, Node.js 24.15 and pnpm on the build machine, and a domain with HTTPS.
+
+```sh
+git clone https://github.com/words-with-agents/loadout && cd loadout
+cp .env.example .env
+${EDITOR:-nano} .env
+pnpm install --frozen-lockfile
+pnpm build
+docker compose up -d --build
+curl -s localhost:3000/_vitehub/health
+```
+
+In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://loadout.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `LOADOUT_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `LOADOUT_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
+
+Compose builds `.output` into `loadout:local`, binds port 3000 to localhost (`LOADOUT_PORT` changes it) and keeps the database in the `loadout-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Loadout uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
+
+```caddy
+loadout.example.com {
+  reverse_proxy 127.0.0.1:3000
+}
+```
+
+`GET /_vitehub/health` answers `{ ok, checks }` without a sign-in and checks the database. The container's health check uses it. Run one instance because SQLite has one writer and rate limits count in memory.
+
+To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Loadout copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
+
+Computers pair with the command that Computers shows, which names your server. The Tailscale pairing shortcut works only with the hosted app.
+
+## License
+
+Loadout is under the [Business Source License 1.1](LICENSE). Up to two people may use it in production across all installations combined. Each version becomes Apache 2.0 four years after it is published. For more people or other terms, write to hello@onmax.me.

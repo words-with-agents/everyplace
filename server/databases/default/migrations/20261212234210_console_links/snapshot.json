@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "d9687542-891f-4d42-a8e6-7e378e130cb5",
   "prevIds": [
-    "81a82a97-33e7-4176-bd7f-3d7f79f2369c"
+    "2af72da7-5001-4541-8509-1aeeeaa50188"
   ],
   "ddl": [
     {
@@ -28,6 +28,10 @@
     },
     {
       "name": "loadout_pairings",
+      "entityType": "tables"
+    },
+    {
+      "name": "loadout_usage",
       "entityType": "tables"
     },
     {
@@ -101,6 +105,56 @@
       "notNull": false,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_usage",
+      "name": "day",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_usage",
+      "name": "machine_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_usage",
+      "name": "rows",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_usage",
+      "name": "updated_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
+      "name": "agent_usage_access",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
       "generated": null,
       "entityType": "columns"
     },
@@ -2509,6 +2563,20 @@
       "entityType": "indexes"
     },
     {
+      "table": "loadout_usage",
+      "name": "loadout_usage_day_idx",
+      "columns": [
+        {
+          "value": "day",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "loadout_workspaces",
       "name": "loadout_workspaces_user_name_idx",
       "columns": [
@@ -2994,6 +3062,21 @@
       "entityType": "fks"
     },
     {
+      "table": "loadout_usage",
+      "name": "fk_loadout_usage_machine_id_loadout_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "loadout_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "loadout_workspaces",
       "name": "fk_loadout_workspaces_primary_machine_id_loadout_machines_id_fk",
       "columns": [
@@ -3268,6 +3351,16 @@
       "name": "loadout_pairings_pk",
       "columns": [
         "code_hash"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "loadout_usage",
+      "name": "loadout_usage_pk",
+      "columns": [
+        "machine_id",
+        "day"
       ],
       "nameExplicit": false,
       "entityType": "pks"

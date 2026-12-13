@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 
@@ -8,14 +8,19 @@ const INDEX = ".loadout-sidecars.json"
 const safeAttachment = (rel) => rel !== "SKILL.md" && rel !== INDEX && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
 export const attachmentDigest = (paths) => hash(JSON.stringify([...paths].sort()))
 
+export function isDependencyDirectory(path) {
+  return basename(path) === "node_modules" && lstatSync(join(dirname(path), "package.json"), { throwIfNoEntry: false })?.isFile()
+}
+
 export function inspectSidecars(source, visit) {
   const budget = skillBudget()
   const walk = (rel) => {
     if (rel) budget.depth(rel)
     for (const entry of readdirSync(join(source, rel), { withFileTypes: true })) {
       const file = rel ? `${rel}/${entry.name}` : entry.name
-      const stat = lstatSync(join(source, file))
-      if (stat.isDirectory() && entry.name === "__pycache__") continue
+      const path = join(source, file)
+      const stat = lstatSync(path)
+      if (stat.isDirectory() && (entry.name === "__pycache__" || isDependencyDirectory(path))) continue
       if (stat.isFile()) budget.file(stat.size)
       visit(file, stat)
       if (stat.isDirectory()) walk(file)
@@ -128,6 +133,10 @@ function matchingFiles(dir, name, body, kept, requirement) {
     return { files: [], conflict: `${name} pending: the imported folder does not match the required file list; check it and use --refresh-sidecars` }
   const files = []
   for (const [rel, { hash: expected, mode }] of Object.entries(kept.files)) {
+    // Older imports may have copied dependencies before the directory was excluded.
+    const folders = rel.split("/").slice(0, -1)
+    if (folders.some((part, i) => part === "node_modules" && Object.hasOwn(kept.files, [...folders.slice(0, i), "package.json"].join("/"))))
+      return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
     const path = join(dir, name, rel)
     // The index is ours, but a path in it still has to stay inside the skill's folder.
     const data = safeAttachment(rel) && !linkOnPath(join(dir, name), rel) && lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path) : null

@@ -14,12 +14,19 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
   loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  loadout usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
+  loadout mcp [--share-usage]                               serve local usage over stdio (read only by default)
+  loadout github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
   loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
+  loadout connections check [--json]                        compare synced connections with the current Codex profile
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
+Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
+from all projects on this computer with the paired workspace. Plain sync never collects usage.
+Use --workspace <id> and --server <url> together to require a specific pairing for usage sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Add --sidecars-from <trusted directory> to sync once to keep the full skill folders there on this computer,
@@ -45,9 +52,10 @@ export class ApiError extends Error {
   }
 }
 
-async function post(server, path, body, token) {
+async function post(server, path, body, token, redirect) {
   const res = await fetch(new URL(path, server), {
     method: "POST",
+    redirect,
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   })
@@ -110,6 +118,15 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   return revision
 }
 
+async function uploadUsage(where, config) {
+  const { collect, sharedSummary } = await import("./usage/index.mjs")
+  const { shareUsage } = await import("./share-usage.mjs")
+  await collect(where)
+  if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  await shareUsage(where.data, config.machineId, sharedSummary(where.data), body =>
+    post(config.server, "/api/device/usage", body, config.token, "error"))
+}
+
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -119,9 +136,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
       peer: { type: "string" },
       machine: { type: "string" },
       name: { type: "string" },
+      login: { type: "string" },
+      repo: { type: "string" },
+      file: { type: "string", multiple: true },
       server: { type: "string" },
+      workspace: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
+      from: { type: "string" },
+      to: { type: "string" },
+      page: { type: "string" },
+      "share-usage": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
       skill: { type: "string", multiple: true },
@@ -169,6 +194,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return login(positionals[2], command === "pool" ? env.LOADOUT_POOL_KEY_FILE : keyFile, output, command)
   }
 
+  if (command === "github") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => key !== "login" && key !== "repo" && key !== "file")) {
+      throw new Error("Run loadout github --login <github login> --repo <owner/name>.")
+    }
+    const { serveGithub } = await import("./github.mjs")
+    return serveGithub({ login: values.login, repo: values.repo, files: values.file, input, output })
+  }
+
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
     throw new Error("Copy the pair command from Computers in Loadout.")
   }
@@ -199,6 +232,31 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
+  if (command === "mcp") {
+    const { serveUsage } = await import("./usage/mcp.mjs")
+    const config = values["share-usage"] ? readConfig(where.config) : null
+    if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
+    await serveUsage(input, output, where, config ? () => uploadUsage(where, config) : undefined)
+    return 0
+  }
+
+  if (command === "usage") {
+    const { localUsage } = await import("./usage/index.mjs")
+    const report = await localUsage(where, { from: values.from, to: values.to, page: values.page === undefined ? undefined : Number(values.page) })
+    if (values.json) log(JSON.stringify(report))
+    else {
+      const { days } = report
+      log("Local activity · UTC · all projects")
+      if (!days.length) log("No Claude Code, Codex or proxy activity found.")
+      for (const row of days.reverse()) {
+        const name = row.server ? row.server + "/" + row.name : row.name
+        const time = row.timed ? `${row.durationMs} ms across ${row.timed} timed` : "time unknown"
+        log(`${row.day}  ${row.kind}  ${name}  ×${row.calls}  ${row.errors} failed  ${time}`)
+      }
+    }
+    return 0
+  }
+
   if (command === "unpair") {
     const config = readConfig(where.config)
     if (!config) return 0
@@ -221,6 +279,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     unlinkSync(where.config)
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
+  }
+
+  if (command === "connections") {
+    if (arg !== "check" || positionals.length !== 2 || Object.keys(values).some(key => key !== "json")) {
+      throw new Error("Run loadout connections check [--json].")
+    }
+    const { checkConnections } = await import("./connections.mjs")
+    return checkConnections(where.store, env, log, values.json)
   }
 
   if (command === "status") {
@@ -258,11 +324,18 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "sync") {
+    const expectedWorkspace = values.workspace
+    const expectedServer = values.server
+    const bound = expectedWorkspace !== undefined || expectedServer !== undefined
+    if (bound && (!values["share-usage"] || !expectedWorkspace || !expectedServer))
+      throw new Error("Use both --workspace and --server with sync --share-usage.")
     const config = readConfig(where.config)
     if (!config) {
       log("Not paired. Run: loadout pair")
       return 1
     }
+    if (bound && (config.workspaceId !== expectedWorkspace || new URL(config.server).origin !== new URL(expectedServer).origin))
+      throw new Error("The saved pairing does not match this workspace and server. Check loadout status and copy the command from the paired workspace.")
     if (values.project) where.project = resolve(values.project)
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
     if (values["sidecars-from"]) {
@@ -278,6 +351,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
       try {
         applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale })
         failures = 0
+        if (values["share-usage"]) {
+          try {
+            await uploadUsage(where, config)
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) throw error
+            log("Couldn't share usage. Run the same command again to retry.")
+            if (!values.watch) return 1
+          }
+        }
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           log(`${error.message}`)

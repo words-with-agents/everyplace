@@ -32,7 +32,12 @@ export default defineNuxtConfig({
   },
   vitehub: {
     host: hosted ? "cloudflare" : "node",
+    // A self-hosted build reads its origin from VITEHUB_PUBLIC_URL when it starts.
     publicUrl: hosted ? "https://loadout.wordswithagents.com" : undefined,
+    // The generated .output/Dockerfile runs in /app, where the database below is /app/.data/loadout.db. dataDir makes
+    // that folder a volume the node user owns. Loadout keeps no KV or Blob, so dev and other paths are unaffected.
+    dataDir: hosted ? undefined : "/app/.data",
+    health: !hosted,
     database: hosted ? {
       driver: "cloudflare",
       databaseName: "wwa-loadout",
@@ -46,7 +51,7 @@ export default defineNuxtConfig({
     console: true,
     comments: { overlay: { presence: false } },
     rateLimit: true,
-    sameOriginWrites: { exclude: ["/mcp", "/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale"] },
+    sameOriginWrites: { exclude: ["/mcp", "/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale", "/api/device/usage"] },
     env: {
       server: {
         auth: {

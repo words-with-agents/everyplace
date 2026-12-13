@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { eq } from "drizzle-orm"
 import type { OperationContext } from "vite-hub/operations"
-import { actionPrompt, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, cliPrefix, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
-import operations from "../server/operations/loadout.ts"
+import operations, { searchConnectionCatalog } from "../server/operations/loadout.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { testDb } from "./helpers.ts"
 
@@ -14,7 +14,19 @@ const context: OperationContext = {
   access: { mode: "token", via: "console", sections: "all" },
 }
 
-test("unlinked accounts require the same verified email on both surfaces", async () => {
+test("agent catalog searches include hosted servers and return their endpoints", async () => {
+  const { total, apps } = await searchConnectionCatalog({ category: "Direct MCP" })
+  assert.equal(total, apps.length)
+  assert.ok(apps.every(app => app.endpoint))
+  assert.equal(apps.find(app => app.id === "github")?.endpoint, "https://api.githubcopilot.com/mcp/")
+  assert.equal(apps.find(app => app.id === "drop")?.endpoint, "https://drop.vitehub.dev/mcp")
+  assert.equal(apps.find(app => app.id === "superx")?.endpoint, "https://api.superx.so/v1/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "Drop" })).apps.find(app => app.id === "drop")?.endpoint, "https://drop.vitehub.dev/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "SuperX" })).apps[0]?.endpoint, "https://api.superx.so/v1/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "Gmail" })).apps.find(app => app.id === "gmail")?.endpoint, undefined)
+})
+
+test("unlinked accounts require the same verified email on both surfaces, never a caller-supplied ID", async () => {
   const db = testDb()
   await db.insert(user).values([
     { id: "alice", name: "Alice", email: "alice@example.org", emailVerified: true },
@@ -31,7 +43,7 @@ test("unlinked accounts require the same verified email on both surfaces", async
 })
 
 test("every prompt points to an exposed CLI and MCP operation", () => {
-  const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "doctor", "feedback"]
+  const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "usage", "doctor", "feedback"]
   const exposed = new Set(operations.filter(o => o.mcp !== false && o.cli !== false).map(o => o.name))
   for (const action of actions) {
     const prompt = actionPrompt({ action, workspace: { id: "ws_test" } }, "https://loadout.example")
@@ -59,6 +71,11 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
       assert.equal(link.searchParams.get("item"), item.id)
     }
   }
+})
+
+test("usage commands use the current installation and its versioned CLI", () => {
+  assert.equal(cliPrefix("https://preview.example", "loadout-cli/abc.tgz"), "npx --yes --package=https://preview.example/loadout-cli/abc.tgz loadout")
+  assert.equal(cliPrefix("https://preview.example"), "npx --yes --package=https://preview.example/loadout.tgz loadout")
 })
 
 test("pairing prompts use the current server and only use the hosted Tailscale shortcut", () => {

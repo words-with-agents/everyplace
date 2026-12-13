@@ -1,5 +1,14 @@
 export const releases = [
   {
+    version: "0.1.4",
+    date: "2026-12-12",
+    title: "See how your agents use tools and skills",
+    changes: [
+      "Review full local history with loadout usage or loadout mcp. Add --share-usage to sync to share 30 days of totals with this workspace.",
+      "Open Usage to compare computers, review failed calls and see how much time each MCP server takes.",
+    ],
+  },
+  {
     version: "0.1.3",
     date: "2026-12-12",
     title: "Import from Executor",

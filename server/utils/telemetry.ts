@@ -1,10 +1,11 @@
 import type { WideEvent } from "evlog"
 import { is } from "valibot"
+import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { browserEvent } from "../../shared/telemetry.ts"
 
 const paths = [
   "/", "/api/session", "/api/workspaces", "/api/import", "/api/feedback", "/api/telemetry",
-  "/api/device/pair", "/api/device/unpair", "/api/device/sync", "/api/device/tailscale",
+  "/api/device/pair", "/api/device/unpair", "/api/device/sync", "/api/device/tailscale", "/api/device/usage",
   "/api/auth/sign-in/social", "/api/auth/sign-out", "/api/auth/callback/github", "/api/auth/callback/google",
 ]
 
@@ -12,7 +13,7 @@ export function routeName(path: string) {
   if (paths.includes(path)) return path
   if (path.startsWith("/api/auth/passkey/")) return "/api/auth/passkey"
   if (path.startsWith("/api/auth/")) return "/api/auth"
-  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair|primary|doctor|access|sync)(\/[^/]+)?)?$/)
+  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair|primary|doctor|access|sync|usage)(\/[^/]+)?)?$/)
   if (!ws) return "/other"
   return "/api/workspaces/:workspace" + (ws[1] ? "/" + ws[1] : "") + (ws[2] ? "/:id" : "")
 }
@@ -20,7 +21,7 @@ export function routeName(path: string) {
 // Replace the raw event before both the Worker console and the OTLP drain see it.
 // Error messages, stacks, headers and request bodies can contain user-written instructions.
 export function scrubEvent(event: WideEvent) {
-  const { timestamp, environment, durationMs, status, method, requestId, visit, kind } = event
+  const { timestamp, environment, durationMs, status, method, requestId, visit, kind, usageRows } = event
   const browser = is(browserEvent, event.browser) ? event.browser : undefined
   const path = routeName(String(event.path).split("?")[0]!)
   const failed = browser && browser.action !== "view"
@@ -33,7 +34,13 @@ export function scrubEvent(event: WideEvent) {
     ...(typeof visit === "string" && /^[0-9a-f-]{36}$/.test(visit) ? { visit } : {}),
     ...(browser ? { ...browser } : {}),
     ...(typeof kind === "string" && ["skill", "connection", "script", "instruction"].includes(kind) ? { kind } : {}),
+    ...(Number.isSafeInteger(usageRows) && Number(usageRows) >= 0 ? { usageRows } : {}),
   }
   for (const key of Object.keys(event)) delete event[key]
   Object.assign(event, safe)
+}
+
+/** The address PostHog records for a page view, on this deployment's public origin. */
+export function pageviewUrl(view: string, origin = process.env.VITEHUB_PUBLIC_URL || HOSTED_ORIGIN) {
+  return new URL(origin).origin + "/?view=" + view
 }

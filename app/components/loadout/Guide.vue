@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue"
 import guide from "~~/docs/guide.md?raw"
+import { HOSTED_ORIGIN } from "~~/shared/origin"
 
 useHead({ title: "Documentation · Loadout" })
-const sections = guide.trim().split(/^## /m).filter(Boolean).map(section => {
+// A self-hosted Loadout shows its own address in commands and links.
+const origin = useRequestURL().origin
+const sections = guide.replaceAll(HOSTED_ORIGIN, origin).trim().split(/^## /m).filter(Boolean).map(section => {
   const [title, ...body] = section.split("\n")
   return { title, id: title!.toLowerCase().replaceAll(" ", "-"), body: body.join("\n") }
 })

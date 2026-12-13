@@ -22,11 +22,12 @@ export interface WorkspaceDetail {
   name: string
   revision: number
   agentAccess: "off" | "read" | "publish"
+  agentUsageAccess: boolean
   items: Item[]
   primaryMachineId: string | null
   machines: Machine[]
 }
-export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "teleproxy" | "doctor" | "feedback"
+export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "teleproxy" | "usage" | "doctor" | "feedback"
 </script>
 
 <script setup lang="ts">
@@ -45,6 +46,7 @@ import ItemsView from "./loadout/ItemsView.vue"
 import ConnectionsView from "./loadout/ConnectionsView.vue"
 import TeleproxyView from "./loadout/TeleproxyView.vue"
 import ComputersView from "./loadout/ComputersView.vue"
+import UsageView from "./loadout/UsageView.vue"
 import DoctorView from "./loadout/DoctorView.vue"
 import FeedbackView from "./loadout/FeedbackView.vue"
 
@@ -97,7 +99,7 @@ const {
 
 const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
 
-const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "doctor", "feedback"]
+const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "usage", "doctor", "feedback"]
 const view = computed<View>(() => {
   const value = String(route.query.view ?? "")
   if (value === "teleproxy" && props.user.teleproxy) return value
@@ -254,6 +256,10 @@ const userItems = computed(() => [
           <span v-if="machineCount" class="loadout-count">{{ machineCount }}</span>
         </button>
 
+        <button type="button" class="loadout-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click="go('usage')">
+          <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
+        </button>
+
         <p class="loadout-section">Library</p>
         <button
           v-for="link in library"
@@ -401,6 +407,7 @@ const userItems = computed(() => [
           />
           <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
+          <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
         </template>
