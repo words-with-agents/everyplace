@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { currentConnection, inventoryDisplay, connectionRows, matchesConnection, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
+import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
 const catalog = connectionCatalog([{ id: "github", name: "GitHub", category: "Developer tools" }])
 const github = { name: "GitHub", slug: "github", accounts: ["saved", "saved"], status: "executor" } satisfies ConnectionInventoryApp
@@ -37,6 +38,34 @@ test("setup suggests a separate direct connection and preserves the existing Exe
   const item = { name: "Renamed", body: "https://service.example/" }
   assert.deepEqual(connectionRows([item], [alias], [])[0]?.items, [item])
   assert.equal(connectionRows([], [alias], [])[0]?.setup?.url, alias.url)
+})
+
+test("pending apps match catalog names and offer the existing Executor setup", () => {
+  const apps: ConnectionInventoryApp[] = [
+    { name: "Slack", slug: "slack", accounts: [], status: "pending" },
+    { name: "Perplexityai", slug: "perplexityai", accounts: [], status: "pending" },
+  ]
+  const entries = connectionCatalog(snapshot)
+  const rows = connectionRows([], apps, entries)
+  assert.deepEqual(rows.map(row => [row.setup?.name, row.setup?.url]), [["Slack", undefined], ["Perplexity AI", undefined]])
+  assert.ok(matchesConnection(rows[1]!, "Perplexity AI"))
+  const saved = { name: "Slack", body: "https://executor.example/mcp?connection=slack" }
+  const [row] = connectionRows([saved], apps, entries)
+  assert.deepEqual(row?.items, [saved])
+  assert.equal(row?.setup, undefined)
+})
+
+test("an Executor connection saved with the setup name stays on its inventory row", () => {
+  const inventory = { version: 1, apps: [{ slug: "perplexityai", accounts: ["reconnect" as const] }] }
+  const entries = connectionCatalog(snapshot)
+  const [before] = connectionRows([], inventoryDisplay(inventory, []), entries)
+  assert.equal(before?.setup?.name, "Perplexity AI")
+  const saved = { id: "it_p", version: 1, name: before!.setup!.name, body: "https://executor.example/mcp?connection=perplexity" }
+  const rows = connectionRows([saved], inventoryDisplay(inventory, [saved]), entries)
+  assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0]?.items, [saved])
+  assert.equal(rows[0]?.setup, undefined)
+  assert.deepEqual(rows[0]?.app, before?.app)
 })
 
 test("a workspace without an inventory keeps its original saved rows", () => {

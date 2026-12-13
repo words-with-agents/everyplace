@@ -20,8 +20,6 @@ export const directServers = new Map([
   ["airtable", "https://mcp.airtable.com/mcp"],
   ["cloudflare", "https://mcp.cloudflare.com/mcp"],
   ["posthog", "https://mcp.posthog.com/mcp"],
-  ["gmail", "https://gmailmcp.googleapis.com/mcp/v1"],
-  ["google-calendar", "https://calendarmcp.googleapis.com/mcp/v1"],
   ["netlify", "https://mcp.netlify.com/mcp"],
   ["productlane", "https://productlane.com/api/mcp"],
   ["mobbin", "https://api.mobbin.com/mcp"],
