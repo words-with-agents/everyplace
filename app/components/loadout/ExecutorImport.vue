@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
-import { executorOrigin, importSource, importStatus, reviewImport } from "~/utils/executor-import"
+import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -10,19 +10,25 @@ const open = ref(false)
 const { open: choose, onChange } = useFileDialog({ accept: ".json,application/json", multiple: false, reset: true })
 const failure = ref("")
 const busy = ref(false)
-const entries = ref<ReturnType<typeof reviewImport>["rows"]>([])
+type Entry = ReturnType<typeof reviewImport>["rows"][number] & { update?: Pick<Item, "id" | "version"> }
+const entries = ref<Entry[]>([])
+const profile = ref<string>()
 const skipped = ref<number[]>([])
 const pending = shallowRef<unknown>()
 const origin = ref("")
 
 function review(value: unknown, server = "") {
-  const result = reviewImport(value, server)
+  const result = reviewImport(value, server, props.workspace.name)
   if (result.selfHosted && !server) {
     pending.value = value
     return
   }
   pending.value = undefined
-  entries.value = result.rows
+  profile.value = result.profile
+  entries.value = result.rows.map(row => ({
+    ...row,
+    update: legacySkillUpdate(row, props.workspace.items, result.profile),
+  }))
   skipped.value = result.skipped
   if (!result.rows.length) failure.value = "No items could be imported. Check the file format and remove unsupported fields."
 }
@@ -47,10 +53,14 @@ const viaExecutor = computed(() => imported.value.filter(item => {
 }).length)
 const rows = computed(() => {
   const items = [...props.workspace.items, ...added.value]
-  return entries.value.map((row, index) => ({ ...row, index, status: importStatus(row, items) }))
+  return entries.value.map((row, index) => {
+    const status = importStatus(row, items)
+    const upgrade = row.update && status === "Name in use"
+    return { ...row, index, status: upgrade ? "Update file list" : status, selectable: upgrade || status === "Available" }
+  })
 })
 const saved = computed(() => rows.value.filter(row => row.status === "Saved").length)
-const batch = computed(() => rows.value.filter(row => row.status === "Available" && selected.value[row.index]))
+const batch = computed(() => rows.value.filter(row => row.selectable && selected.value[row.index]))
 
 function close() {
   if (busy.value) return
@@ -60,6 +70,7 @@ function close() {
 
 function reset() {
   failure.value = ""
+  profile.value = undefined
   skipped.value = []
   pending.value = undefined
   origin.value = ""
@@ -79,8 +90,10 @@ onChange(async files => {
   busy.value = true
   try {
     review(JSON.parse(await file.text()))
-  } catch {
-    failure.value = "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
+  } catch (error) {
+    failure.value = error instanceof ImportProfileError
+      ? error.message
+      : "Check the file with your agent. Use the JSON format in the prompt, with unique names and no extra fields."
   } finally {
     busy.value = false
   }
@@ -94,7 +107,7 @@ async function save() {
     try {
       const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
         method: "POST",
-        body: { kind, name, body, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
+        body: { ...row.update, kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
       })
       added.value.push(item)
       selected.value[index] = false
@@ -142,14 +155,18 @@ async function save() {
         </template>
         <template v-else>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
-          <p class="text-muted">Loadout cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-if="profile" class="text-muted">Destination workspace · <strong>{{ profile }}</strong></p>
+          <p v-else class="text-muted">Loadout cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-if="rows.some(row => row.status === 'Update file list')" class="text-muted">
+            Select “Update file list” to record which local files an existing skill needs. Its text stays the same.
+          </p>
           <p v-if="rows.some(row => row.status === 'Name in use')" class="text-muted">
             A name in use has different content in Loadout. To keep both, change the name in the file and choose it again.
           </p>
           <ul class="divide-y divide-default">
             <li v-for="row in rows" :key="row.index" class="py-3 wrap-anywhere">
               <label class="flex items-start gap-3">
-                <UiCheckbox v-model="selected[row.index]" class="mt-1" :disabled="busy || row.status !== 'Available'" />
+                <UiCheckbox v-model="selected[row.index]" class="mt-1" :disabled="busy || !row.selectable" />
                 <span class="min-w-0 flex-1">
                   <span class="font-medium">{{ row.name }}</span>
                   <span v-if="row.recent" class="ml-2 text-xs text-muted">Used in the last 30 days</span>
@@ -161,7 +178,7 @@ async function save() {
               <pre v-else class="mt-2 max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{{ row.body }}</pre>
             </li>
           </ul>
-          <p v-if="saved" class="text-muted">Saved servers still need a sign-in check. Copy the configuration from Connections and test a familiar task in your agent. Use OAuth for each Executor scope.</p>
+          <p v-if="saved && rows.some(row => row.kind === 'connection' && row.status === 'Saved')" class="text-muted">Saved servers still need a sign-in check. Copy the configuration from Connections and test a familiar task in your agent. Use OAuth for each Executor scope.</p>
         </template>
         <p v-if="skipped.length" role="alert" class="text-warning">
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.

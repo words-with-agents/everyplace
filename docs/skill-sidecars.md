@@ -10,7 +10,9 @@ For a skill named `notes` with its own scripts, run this on the computer that al
 loadout migrate --skill notes --with-sidecars --out ~/notes.json
 ```
 
-Open the file in **Import from Executor**. Check for **Local files required on every computer** before saving. Only the text and a fingerprint of the attachment paths travel to the workspace, not the paths or the files themselves. Migration refuses links and other unsupported attachments. If you have an older bundle with only a yes/no marker, export it again before using it.
+Open the file in **Import from Executor**. Check for **Local files required on every computer** before saving. Only the text and a fingerprint of the attachment paths travel to the workspace, not the paths or the files themselves. Migration refuses links and other unsupported attachments.
+
+If you imported an older bundle that only marked the skill as needing local files, [export it with a profile](skill-migration.md#split-skills-between-profiles) and `--with-sidecars`. Open the matching workspace and select the skill marked **Update file list**. This keeps the original item and records its file list fingerprint. The option appears only when the name and text match exactly. If another edit lands before you save, reopen the file to review the current version.
 
 For a Node project, keep `package.json` and the lockfile with the skill. Loadout skips a real `node_modules` directory beside a regular `package.json`, including in subfolders like `scripts`. Installed dependencies stay on each computer. Sync leaves them in place and unpair keeps them in the workspace backup. Loadout never installs packages. Links named `node_modules` or `package.json` still block migration.
 

@@ -183,6 +183,7 @@ test("migrate writes an import-compatible bundle of only the selected plain skil
   const bundle = readFileSync(out, "utf8")
   assert.deepEqual(leaks(bundle), [])
   assert.equal(statSync(out).mode & 0o777, 0o600)
+  assert.ok(JSON.parse(bundle).every((row: object) => !Object.hasOwn(row, "profile")))
   const rows = executorImport(JSON.parse(bundle))
   assert.deepEqual(rows.map(row => [row.kind, row.name]), [["skill", "plain-notes"], ["skill", "team-review"], ["skill", "linked-out"]])
   assert.equal(rows[0]!.body, skill("plain-notes"))
@@ -304,7 +305,9 @@ test("migrate --all bundles only ready skills assigned to the selected profile",
     const out = join(home, profile + ".json")
     const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", profile, "--all", "--out", out)
     assert.match(text, /Choose the destination workspace in Loadout/)
-    const rows = executorImport(JSON.parse(readFileSync(out, "utf8")))
+    const bundle = JSON.parse(readFileSync(out, "utf8"))
+    assert.equal(bundle[0].profile, profile)
+    const rows = executorImport(bundle, "", profile)
     assert.deepEqual(rows.map(row => row.name), [expected])
   }
 })
@@ -339,7 +342,7 @@ test("migrate explains exclusions and refuses a mixed bundle even with local fil
   const [row] = JSON.parse(readFileSync(out, "utf8"))
   assert.equal(row.name, "with-script")
   assert.equal(typeof row.localFiles, "string")
-  assert.equal(Object.hasOwn(row, "profile"), false)
+  assert.equal(row.profile, "Work")
 })
 
 test("migrate rejects partial, repeated or ambiguous profile selections before writing", async t => {
