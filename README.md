@@ -43,7 +43,7 @@ npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplac
 npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch
 ```
 
-The package installs `everyplace` and keeps `loadout` as an alias. Existing pairing and sync commands still work. For a list of commands, run `everyplace --help`. To [share a skill](docs/skill-releases.md), start with `everyplace skills --help`.
+The package installs `everyplace` and keeps `loadout` as an alias. The archive keeps the npm package name `loadout` so a global install upgrades in place. Existing pairing and sync commands still work. For a list of commands, run `everyplace --help`. To [share a skill](docs/skill-releases.md), start with `everyplace skills --help`.
 
 You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The computer initiating pairing needs OpenSSH 8.7 or newer. The code travels over SSH on standard input. Run the second command on the paired computer.
 

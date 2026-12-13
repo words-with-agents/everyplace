@@ -9,6 +9,7 @@ import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
 const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
+const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
@@ -45,9 +46,9 @@ export function paths(env = process.env) {
   // Keep the original data directory so existing skill links still point at the synced files.
   const hasLocalData = dir => ["usage", "antigravity"].some(path => existsSync(join(dir, path)))
   const useLegacy = !existsSync(join(current, "config.json")) &&
-    (existsSync(join(legacy, "config.json")) || (!hasLocalData(current) && hasLocalData(legacy)))
+    (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
-  return { home, data, config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
+  return { home, data, legacy: resolve(data) === resolve(legacy), config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
@@ -310,6 +311,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       renameSync(where.sidecars, backup)
       log(`Local skill files kept in ${backup}`)
     }
+    if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
     unlinkSync(where.config)
     log(`Disconnected from ${config.workspaceName}.`)
     return 0

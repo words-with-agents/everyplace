@@ -63,6 +63,27 @@ test("existing pairings keep their data directory and managed files after the re
   assert.equal(existsSync(join(store, ".everyplace-manifest.json")), false)
 })
 
+test("unpairing a legacy pairing keeps its data directory when both have local state", async (t) => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
+  const legacy = join(home, "loadout")
+  const current = join(home, "everyplace")
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 401 }))
+  mkdirSync(join(current, "usage"), { recursive: true })
+  mkdirSync(join(legacy, "usage"), { recursive: true })
+  const pairing = join(legacy, "config.json")
+  writeFileSync(pairing, JSON.stringify({ server: "https://example.test", token: "revoked", workspaceName: "Legacy" }))
+
+  assert.equal(paths(env).data, legacy)
+  assert.equal(await main(["unpair"], { env, log() {} }), 0)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(existsSync(pairing), false)
+  assert.equal(paths(env).data, legacy)
+  assert.equal(paths({ ...env, EVERYPLACE_HOME: current }).data, current)
+  writeFileSync(join(current, "config.json"), "{}")
+  assert.equal(paths(env).data, current)
+})
+
 test("writes skills and links them into each agent folder, never over an existing one", (t) => {
   const { home, store } = temp(t)
   mkdirSync(join(home, ".claude", "skills", "mine"), { recursive: true })
