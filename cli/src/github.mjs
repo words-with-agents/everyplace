@@ -30,6 +30,12 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { number: POSITIVE_INTEGER }, required: ["number"], additionalProperties: false },
     annotations: { title: "Pull request and checks", ...READ_ONLY },
   },
+  {
+    name: "github_search_pulls",
+    description: "Search open and closed PR titles in the pinned repository for a phrase. Use letters, numbers, spaces, dots, underscores or hyphens. Up to 50 pages of 20 summaries.",
+    inputSchema: { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 100 }, page: { ...POSITIVE_INTEGER, maximum: 50 } }, required: ["title"], additionalProperties: false },
+    annotations: { title: "Search pull request titles", ...READ_ONLY },
+  },
 ]
 
 class Refusal extends Error {}
@@ -105,6 +111,9 @@ export async function serveGithub({ login, repo, files = [], input = process.std
   }
   function pullSummary(pull) {
     checkRepository(pull.base?.repo?.full_name)
+    return summaryFields(pull)
+  }
+  function summaryFields(pull) {
     const { number, title, state, draft } = pull
     if (!positiveInteger(number) || !["open", "closed"].includes(state)) throw new Refusal("GitHub returned an unexpected pull request.")
     return { number, title: text(title), state: pull.merged ? "merged" : state, draft: draft === true, url: `https://github.com/${target.repo}/pull/${number}` }
@@ -114,6 +123,20 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       await verified()
       const pulls = await read(api(`repos/${target.repo}/pulls?state=open&per_page=20&page=${page}`, `map(${PULL_FIELDS})`))
       return pulls.map(pullSummary)
+    },
+    async github_search_pulls({ title, page = 1 }) {
+      await verified()
+      const q = `repo:${target.repo} is:pr in:title "${title.trim()}"`
+      const query = new URLSearchParams({ q, per_page: "20", page: String(page) })
+      const data = await read(api(`search/issues?${query}`,
+        "{total_count, incomplete_results, items: [.items[] | {repository_url, number, title, state, draft, pull_request}]}",
+      ))
+      const pulls = data.items.map(item => {
+        checkRepositoryLink(item.repository_url, "api.github.com", "repos/")
+        if (!item.pull_request) throw new Refusal("GitHub returned an issue instead of a pull request.")
+        return summaryFields({ ...item, merged: !!item.pull_request.merged_at })
+      })
+      return { total: data.total_count, incomplete: data.incomplete_results || data.total_count > 1000, pulls }
     },
     async github_pull({ number }) {
       await verified()
@@ -211,6 +234,12 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       if (keys?.length !== 1 || keys[0] !== "path" || !paths.includes(args.path)) return failure(id, -32602, "Choose one of the allowed paths.")
     } else if (params.name === "github_pull") {
       if (keys?.length !== 1 || keys[0] !== "number" || !positiveInteger(args.number)) return failure(id, -32602, "Choose a positive pull request number.")
+    } else if (params.name === "github_search_pulls") {
+      if (!keys || keys.some(key => key !== "title" && key !== "page") || typeof args.title !== "string" ||
+          !args.title.trim() || !/^[\p{L}\p{N} ._-]{1,100}$/u.test(args.title) ||
+          (args.page !== undefined && (!positiveInteger(args.page) || args.page > 50))) {
+        return failure(id, -32602, "Use a title phrase of 1–100 characters and a page from 1 to 50.")
+      }
     } else if (params.name === "github_open_pulls") {
       if (args !== undefined && (!keys || keys.some(key => key !== "page" || !positiveInteger(args.page)))) return failure(id, -32602, "Choose a positive page number.")
     } else if (args !== undefined && (!keys || keys.length > 0)) {
