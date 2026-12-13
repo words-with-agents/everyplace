@@ -200,6 +200,7 @@ async function remove() {
 
 // Source: a skill imported from npm, GitHub or an index can be checked against its origin.
 const source = computed(() => props.item.source)
+const organization = computed(() => props.item.shared && source.value.startsWith("org:") ? source.value.slice(4) : "")
 const checkable = computed(() => /^(npm|github|index):/.test(source.value))
 const sourceLabel = computed(() => {
   if (!source.value) return "Written in Everyplace"
@@ -284,7 +285,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
 
     <div class="min-h-80 flex-1 py-5">
       <div v-if="tab === 'edit' && item.shared" class="space-y-4">
-        <p class="text-sm text-muted">Shared with you. Choose Computers to install this skill.</p>
+        <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
         <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
         <pre class="rounded-lg bg-muted p-4 text-[13px] whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
       </div>
@@ -429,7 +430,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       v-model:open="confirmDelete"
       :title="`Remove ${item.name}?`"
       :description="item.shared
-        ? 'This removes the skill from your computers on the next sync. You can accept it again in Invitations and CLI.'
+        ? `This removes the skill from your computers on the next sync. ${organization ? 'You can install it again in Organizations.' : 'You can accept it again in Invitations and CLI.'}`
         : item.managed
           ? 'People who use this skill will lose access. The public listing and release history will be removed.'
           : `Every computer in ${workspace.name} removes it on its next sync.`"

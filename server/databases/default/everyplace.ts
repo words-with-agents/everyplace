@@ -1,7 +1,7 @@
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
-import { user } from "./auth.ts"
+import { member, user } from "./auth.ts"
 import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
@@ -148,6 +148,7 @@ export const skillReleases = sqliteTable("skill_releases", {
 }, t => [primaryKey({ columns: [t.itemId, t.version] })])
 
 export const skillGrants = sqliteTable("skill_grants", {
+  memberId: text("member_id").references(() => member.id, { onDelete: "cascade" }),
   id: text("id").primaryKey(),
   itemId: skillId(),
   email: text("email").notNull(),
@@ -173,5 +174,14 @@ export const skillTokens = sqliteTable("skill_tokens", {
   workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
   itemId: text("item_id").references(() => everyplaceItems.id, { onDelete: "cascade" }),
   tokenHash: text("token_hash").notNull().unique(),
+  createdAt: integer("created_at").notNull(),
+})
+
+export const organizationTokens = sqliteTable("organization_tokens", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  name: text("name").notNull(),
+  itemIds: text("item_ids", { mode: "json" }).$type<string[]>(),
   createdAt: integer("created_at").notNull(),
 })

@@ -28,6 +28,7 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 ## More guides
 
 - [Bring a ChatGPT review to Claude Code](docs/reference.md#from-chatgpt-to-claude-code)
+- [Create an organization](docs/organization-skills.md) and preview a team library with `everyplace skills import ./skills --org quiver`. Review the preview before adding `--yes` to publish.
 - [Share a skill with your team](docs/skill-releases.md)
 - [Set up project instructions and MCP connections](https://everyplace.dev/docs#computers)
 - [Manage a workspace](docs/reference.md) and [review agent usage](docs/reference.md#review-agent-usage)
