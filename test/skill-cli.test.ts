@@ -10,7 +10,7 @@ import { apply } from "../cli/src/apply.mjs"
 import { main } from "../cli/src/main.mjs"
 import { releaseFiles } from "../cli/src/skill-files.mjs"
 import { user } from "../server/databases/default/auth.ts"
-import { createPairing, listWorkspaces } from "../server/utils/everyplace.ts"
+import { createPairing, initializeWorkspaces } from "../server/utils/everyplace.ts"
 import { parse } from "valibot"
 import { skillToken } from "../server/utils/skill-access.ts"
 import { folderSkill } from "../server/utils/skill-catalog.ts"
@@ -90,7 +90,7 @@ async function cliUsers(t: TestContext) {
   return async (id: string) => {
     const { home } = setup(t)
     await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })
-    const [workspace] = await listWorkspaces(db, id)
+    const [workspace] = await initializeWorkspaces(db, id)
     const issued = await skillRequest(db, id, workspace!.id, { action: "token" })
     assert.ok("token" in issued)
     const env = {

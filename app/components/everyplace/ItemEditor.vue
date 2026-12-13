@@ -3,6 +3,8 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the workspace. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
+import { SKILL_NAME } from "../../../shared/item-rules"
+import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
 import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ChatSetup from "./ChatSetup.vue"
@@ -33,27 +35,11 @@ watch(
   },
 )
 
-// Skill frontmatter: the visual view edits `description` as a field and the rest as blocks.
-const FRONT = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/
-const nameLine = (body: string) => body.match(FRONT)?.[1]?.match(/^name:[^\r\n]*/m)?.[0]
-function field(body: string, key: string) {
-  const value = body.match(FRONT)?.[1]?.match(new RegExp(`^${key}:[ \\t]*(.*)$`, "m"))?.[1]?.trim() ?? ""
-  return /^["'].*["']$/.test(value) ? value.slice(1, -1) : value
-}
-function withField(body: string, key: string, value: string) {
-  const line = `${key}: ${/[:#'"]|^\s|\s$/.test(value) ? JSON.stringify(value) : value}`
-  const front = body.match(FRONT)
-  if (!front) return `---\n${line}\n---\n\n${body}`
-  const lines = front[1]!.split(/\r?\n/)
-  const at = lines.findIndex((l) => l.startsWith(`${key}:`))
-  if (at >= 0) lines[at] = line
-  else lines.push(line)
-  return `${body.startsWith("\uFEFF") ? "\uFEFF" : ""}---\n${lines.join("\n")}\n---\n${body.slice(front[0].length)}`
-}
 const isSkill = computed(() => props.item.kind === "skill")
-const missingFields = computed(() => isSkill.value && !props.item.shared && (!field(draft.value, "name") || !field(draft.value, "description")))
+const fields = computed(() => skillFields(draft.value))
+const missingFields = computed(() => isSkill.value && !props.item.shared && (!fields.value.name || !fields.value.description.trim()))
 const description = computed({
-  get: () => field(draft.value, "description"),
+  get: () => fields.value.description,
   set: (value) => (draft.value = withField(draft.value, "description", value)),
 })
 const content = computed({
@@ -64,7 +50,6 @@ const content = computed({
   },
 })
 
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const nameError = computed(() => {
   if (!name.value.trim()) return "Give it a name"
   if (isSkill.value && !SKILL_NAME.test(name.value)) return "Use lowercase words joined by dashes, like meeting-notes"
@@ -126,7 +111,7 @@ async function save() {
     })
     base.value = saved
     if (draft.value === submitted) draft.value = saved.body
-    else if (rename && isSkill.value && nameLine(draft.value) === nameLine(submitted)) {
+    else if (rename && isSkill.value && fields.value.name === skillFields(submitted).name) {
       draft.value = withField(draft.value, "name", saved.name)
     }
     if (!automatic.value) toast.add({ title: `Published ${saved.name}`, description: "Computers pick it up on their next sync." })
@@ -245,7 +230,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <div class="min-w-0 flex-1">
         <input
           v-model="name"
-          :readonly="item.managed"
+          :readonly="item.managed || (isSkill && !fields.editable.name)"
           class="w-full truncate rounded-sm bg-transparent text-[15px] font-semibold placeholder:text-dimmed"
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
@@ -317,15 +302,20 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             <label :for="`desc-${item.id || 'new'}`" class="text-sm font-medium">
               When to use it
             </label>
-            <UiInput
+            <UiTextarea
               :id="`desc-${item.id || 'new'}`"
               v-model="description"
+              :rows="2"
+              :disabled="!fields.editable.description"
               placeholder="Use this when you turn meeting notes into decisions and owners"
             />
           </div>
           <BlockEditor v-model="content" />
         </div>
-        <p v-if="missingFields" class="mt-3 text-xs text-warning">
+        <p v-if="isSkill && (!fields.editable.name || !fields.editable.description)" class="mt-3 text-xs text-warning">
+          Use Markdown to edit the YAML header.
+        </p>
+        <p v-else-if="missingFields" class="mt-3 text-xs text-warning">
           To share this skill, start SKILL.md with YAML frontmatter. In Markdown, put <code>name: {{ name }}</code>
           and a <code>description</code> on separate lines between two <code>---</code> lines.
         </p>
