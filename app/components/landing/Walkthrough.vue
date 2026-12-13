@@ -94,12 +94,11 @@ const current = shallowRef<(typeof examples)[number]>(examples[0])
 <style scoped>
 .walk { scroll-margin-top: 40px; }
 .walk > p { text-wrap: balance; margin: 16px auto 30px; color: var(--muted); transition: color var(--text-fade); }
-.scene { padding: clamp(32px,5vw,68px) 5%; border-radius: 24px; background: linear-gradient(#1b293322,#141a2955),var(--scene) center 25% / cover; }
-.library,.destinations li { background: var(--surface); box-shadow: 0 8px 26px #101c3424; transition: background-color var(--fade),color var(--text-fade); }
+.scene { padding: clamp(32px,5vw,68px) 5%; border-radius: 24px; color: var(--ink); background: linear-gradient(#1b293322,#141a2955),var(--scene) center 25% / cover; }
+.library,.destinations li { background: var(--surface); box-shadow: 0 8px 26px #101c3424; }
 .library { max-width: 700px; margin: auto; overflow: hidden; border-radius: 18px; }
-.choices { display: grid; grid-template-columns: repeat(4,1fr); gap: 4px; padding: 8px; background: var(--paper); transition: background-color var(--fade); }
-button { padding: 10px 4px; min-height: 44px; border-radius: 11px; font-size: 15px; font-weight: 580; }
-button,article,article *,.saved,.destinations,.destinations * { transition: none; }
+.choices { display: grid; grid-template-columns: repeat(4,1fr); gap: 4px; padding: 8px; background: var(--paper); }
+button { padding: 10px 4px; min-height: 44px; border-radius: 11px; font-size: 15px; font-weight: 580; transition: none; }
 button:hover { background: var(--soft); }
 button[aria-pressed="true"] { color: var(--sand); background: var(--ink); }
 .setup { display: grid; grid-template-columns: 17% 1fr; gap: 5%; align-items: center; padding: 30px 6%; text-align: left; }
