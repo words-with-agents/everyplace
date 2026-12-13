@@ -98,13 +98,44 @@ function githubReader(target, run) {
     }
     checkRepository(link.pathname.slice(1 + prefix.length).split("/").slice(0, 2).join("/"))
   }
-  const latestCommit = async () => {
-    const [commit] = await read(api(`repos/${target.repo}/commits?per_page=1`))
+  const latestCommit = async (branch) => {
+    const ref = branch ? `&sha=${encodeURIComponent(branch)}` : ""
+    const [commit] = await read(api(`repos/${target.repo}/commits?per_page=1${ref}`))
     if (!commit) throw new Refusal("The pinned repository has no commits.")
     checkRepositoryLink(commit.html_url, "github.com")
     return commit
   }
-  return { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit }
+  const gitObject = async (kind, sha) => {
+    if (!gitSha(sha)) throw new Refusal("GitHub returned an unexpected Git object.")
+    const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
+    if (data?.sha !== sha) throw new Refusal("GitHub returned an unexpected Git object.")
+    checkRepositoryLink(data.url, "api.github.com", "repos/")
+    return data
+  }
+  const directory = async (sha) => {
+    const { tree, truncated } = await gitObject("trees", sha)
+    if (truncated || !Array.isArray(tree)) throw new Refusal("GitHub did not return a complete directory tree.")
+    return tree
+  }
+  return { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory }
+}
+
+async function checkPublishPaths(paths, root, directory) {
+  const directories = new Map()
+  for (const path of paths) {
+    let sha = root
+    const segments = path.split("/")
+    for (const [index, segment] of segments.entries()) {
+      if (!directories.has(sha)) {
+        directories.set(sha, new Map((await directory(sha)).map(entry => [entry.path, entry])))
+      }
+      const entry = directories.get(sha).get(segment)
+      if (!entry) break
+      const expected = index === segments.length - 1 ? "blob" : "tree"
+      if (entry.type !== expected) throw new Refusal(`GitHub path collision at ${segments.slice(0, index + 1).join("/")}. Rename the conflicting path before publishing.`)
+      sha = entry.sha
+    }
+  }
 }
 
 export async function publishGithubSkill(folder, { login, github: repo, yes }) {
@@ -114,34 +145,33 @@ export async function publishGithubSkill(folder, { login, github: repo, yes }) {
   }))
   const paths = tree.map(entry => entry.path)
   if (!yes) return { preview: true, repo, login, paths }
-  const { verified, latestCommit } = githubReader(target, runGh)
+  const { read, verified, checkRepository, latestCommit, directory } = githubReader(target, runGh)
   await verified()
-  const base = await latestCommit()
+  const repository = await read(api(`repos/${repo}`))
+  checkRepository(repository?.full_name)
+  const defaultBranch = repository.default_branch
+  if (typeof defaultBranch !== "string" || !defaultBranch) throw new Refusal("GitHub did not return a default branch.")
+  const base = await latestCommit(defaultBranch)
+  const baseTree = base.commit?.tree?.sha
+  await checkPublishPaths(paths, baseTree, directory)
   const post = (kind, body) => {
     const args = ["api", "--hostname", "github.com", "--method", "POST", "--input", "-", `repos/${repo}/git/${kind}`]
     const result = spawnSync("gh", args, { env: ghEnvironment(), input: JSON.stringify(body), encoding: "utf8", timeout: 30_000 })
     if (result.status !== 0) throw new Error(`GitHub could not create ${kind} in ${repo}. Check the repository and your write access.`)
     return JSON.parse(result.stdout)
   }
-  const snapshot = post("trees", { base_tree: base.commit.tree.sha, tree })
-  if (snapshot.sha === base.commit.tree.sha) return { repo, paths, unchanged: true }
+  const snapshot = post("trees", { base_tree: baseTree, tree })
+  if (snapshot.sha === baseTree) return { repo, paths, unchanged: true }
   const commit = post("commits", { tree: snapshot.sha, parents: [base.sha], message: `feat(skills): publish ${folder.name}` })
   const branch = `everyplace/${folder.name}-${commit.sha.slice(0, 12)}`
   post("refs", { ref: `refs/heads/${branch}`, sha: commit.sha })
-  return { repo, branch, sha: commit.sha, paths, url: `https://github.com/${repo}/compare/${base.sha}...${branch}` }
+  return { repo, branch, sha: commit.sha, paths, url: `https://github.com/${repo}/compare/${defaultBranch.split("/").map(encodeURIComponent).join("/")}...${branch}` }
 }
 
 export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
   const target = parseGithubTarget({ login, repo })
   const paths = parseFiles(files)
-  const { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit } = githubReader(target, run)
-  const gitObject = async (kind, sha) => {
-    if (!gitSha(sha)) throw new Refusal("GitHub returned an unexpected Git object.")
-    const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
-    if (data?.sha !== sha) throw new Refusal("GitHub returned an unexpected Git object.")
-    checkRepositoryLink(data.url, "api.github.com", "repos/")
-    return data
-  }
+  const { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory } = githubReader(target, run)
   function pullSummary(pull) {
     checkRepository(pull.base?.repo?.full_name)
     return summaryFields(pull)
@@ -200,8 +230,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       let sha = commit.commit?.tree?.sha
       const segments = path.split("/")
       for (const [index, segment] of segments.entries()) {
-        const { tree, truncated } = await gitObject("trees", sha)
-        if (truncated || !Array.isArray(tree)) throw new Refusal("GitHub did not return a complete directory tree.")
+        const tree = await directory(sha)
         const entry = tree.find((item) => item.path === segment)
         const leaf = index === segments.length - 1
         const matches = leaf

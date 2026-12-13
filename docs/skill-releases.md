@@ -28,7 +28,7 @@ everyplace skills publish ./review --github acme/tools --login octo
 everyplace skills publish ./review --github acme/tools --login octo --yes
 ```
 
-This writes `skills/review/SKILL.md` and its attachments in one commit on a new branch based on the default branch. The repository needs an initial commit. Review the comparison link to open a pull request. Files absent from the local folder stay in GitHub.
+This writes `skills/review/SKILL.md` and its attachments in one commit on a new branch based on the default branch. The repository needs an initial commit. Review the comparison link to open a pull request. Files absent from the local folder stay in GitHub. If a local file would replace a directory, or vice versa, publishing stops without writing.
 
 To keep a copy in Everyplace as well, publish the same folder to your workspace separately. Neither destination tracks later edits to the other.
 
