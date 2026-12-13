@@ -8,7 +8,10 @@ const getUsage = {
   annotations: { readOnlyHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false,
-    properties: { from: date, to: date, page: { type: "integer", minimum: 1, maximum: 1_000_000 } },
+    properties: {
+      from: date, to: date, page: { type: "integer", minimum: 1, maximum: 1_000_000 },
+      sampleSkills: { type: "boolean", description: "Return only the first of every three calls per skill with adjacent activity, an execution assessment and optional current skill checks. Completion does not establish task success. Up to 50 samples per page." },
+    },
   },
 }
 const share = {

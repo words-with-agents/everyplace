@@ -60,9 +60,10 @@ function codexOutput(output) {
       if (meta) return { error: Number.isInteger(meta.exit_code) ? meta.exit_code !== 0 : undefined, durationMs: duration(meta.duration_seconds * 1000) }
     } catch {}
   }
-  const code = /^Exit code: (-?\d+)$/m.exec(output.slice(0, 4096))
-  const wall = /^Wall time: ([\d.]+) seconds$/m.exec(output.slice(0, 4096))
-  return { error: code ? code[1] !== "0" : undefined, durationMs: wall ? duration(Number(wall[1]) * 1000) : null }
+  const [header] = output.slice(0, 4096).split(/^(?:Final output|Output):/m, 1)
+  const code = /^(?:Exit code:|Process exited with code) (-?\d+)\r?$/m.exec(header)
+  const wall = /^Wall time: ([\d.]+) seconds\r?$/m.exec(header)
+  return { error: code ? Number(code[1]) !== 0 : undefined, durationMs: wall ? duration(Number(wall[1]) * 1000) : null }
 }
 
 const mcpError = (result) => !!result && typeof result === "object" && ("Err" in result || result.Ok?.isError === true || result.Ok?.is_error === true)
@@ -94,7 +95,7 @@ export function codexLine(o, ctx, emit) {
       emit({ ...base, key: id, ...classify(p.type === "local_shell_call" ? "local_shell" : p.name), ts })
       const args = typeof p.arguments === "string" ? p.arguments : typeof p.input === "string" ? p.input : JSON.stringify(p.action ?? "")
       const skill = SKILL_FILE.exec(args.slice(0, 8192))
-      if (skill) emit({ ...base, key: `skill:${id}`, kind: "skill", name: label(skill[1]), server: "", ts })
+      if (skill) emit({ ...base, key: `skill:${id}`, invocationKey: id, kind: "skill", name: label(skill[1]), server: "", ts })
     } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
       const out = codexOutput(typeof p.output === "string" ? p.output : p.output?.content)
       emit({ ...base, key: id, endTs: ts, error: out.error === true, durationMs: out.durationMs ?? null })

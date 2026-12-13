@@ -24,6 +24,17 @@ export const lexists = (path) => {
   }
 }
 
+export function regularFile(store, rel) {
+  let path = store
+  const parts = rel.split("/")
+  const file = parts.pop()
+  for (const part of parts) {
+    path = join(path, part)
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return false
+  }
+  return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
+}
+
 export function writeFile(path, text, mode = 0o600) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = join(dirname(path), `.everyplace-${randomUUID()}`)

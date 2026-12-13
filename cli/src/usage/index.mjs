@@ -1,9 +1,11 @@
-import { statSync } from "node:fs"
-import { join } from "node:path"
+import { readFileSync, statSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { MAX_BODY, regularFile, SKILL_NAME } from "../files.mjs"
 import { initLogger, log } from "evlog"
 import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { readNew, walk } from "./read.mjs"
-import { DAY, hasher, open, recentQuery, summaryQuery, writer } from "./store.mjs"
+import { DAY, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, writer } from "./store.mjs"
 
 const SOURCES = [
   { parse: claudeLine, root: (home) => join(home, ".claude", "projects"), match: /\.jsonl$/ },
@@ -12,6 +14,7 @@ const SOURCES = [
   { parse: proxyLine, root: (_home, data) => join(data, "usage", "inbox"), match: /\.jsonl$/, depth: 0 },
 ]
 const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
+const CODEX_CURSOR_VERSION = 1
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 
 export async function collect({ home, data, now = Date.now() }) {
@@ -45,7 +48,7 @@ export async function collect({ home, data, now = Date.now() }) {
   }
 
   const sessions = new Map()
-  function emit({ key, session, ...record }) {
+  function emit({ key, invocationKey, session, ...record }) {
     const at = record.ts ?? record.endTs
     if (at < 0 || at > now + 300_000) return
     if (record.kind === "session") {
@@ -60,7 +63,10 @@ export async function collect({ home, data, now = Date.now() }) {
       return
     }
     const sid = session ? hash(record.source, "session", session) : null
-    batch.push({ ...record, id: hash(record.source, sid, "call", key), session: sid })
+    batch.push({
+      ...record, id: hash(record.source, sid, "call", key), session: sid,
+      invocationId: invocationKey ? hash(record.source, sid, "call", invocationKey) : null,
+    })
     if (batch.length >= 128) flush()
   }
 
@@ -75,8 +81,10 @@ export async function collect({ home, data, now = Date.now() }) {
         const id = hash("file", path)
         const row = getCursor.get(id)
         const cursor = row && JSON.parse(row.cursor)
-        const rollout = source.parse === codexLine && ROLLOUT_ID.exec(path)?.[1]
-        const next = readNew(path, stat, cursor, (line, ctx) => {
+        const codex = source.parse === codexLine
+        const rollout = codex && ROLLOUT_ID.exec(path)?.[1]
+        const resume = !codex || cursor?.parserVersion === CODEX_CURSOR_VERSION ? cursor : undefined
+        const next = readNew(path, stat, resume, (line, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
           let o
@@ -93,6 +101,7 @@ export async function collect({ home, data, now = Date.now() }) {
           if (batch.length >= 128) flush()
         }
         sessions.clear()
+        if (codex) next.parserVersion = CODEX_CURSOR_VERSION
         putCursor.run(id, JSON.stringify(next), stat.mtimeMs)
         stats.files++
         if (stats.files % 100 === 0) {
@@ -145,15 +154,52 @@ function dayStart(value) {
   return ms
 }
 
-export async function localUsage(where, { from, to, page } = {}) {
+async function auditCurrentSkills({ store, skillAuditor }, samples) {
+  if (!isAbsolute(skillAuditor)) throw new Error("Use an absolute path for EVERYPLACE_SKILL_AUDITOR.")
+  const { audit } = await import(pathToFileURL(skillAuditor).href)
+  const results = []
+  for (const name of new Set(samples.map(row => row.name))) {
+    if (!SKILL_NAME.test(name) || name === "other") continue
+    const path = `skills/${name}/SKILL.md`
+    const file = join(store, path)
+    if (!regularFile(store, path) || statSync(file).size > MAX_BODY) continue
+    const { clauses, diagnostics, review } = audit([{ path, text: readFileSync(file, "utf8") }])
+    const conflicts = diagnostics.filter(d => d.code === "logic.conflict").length
+    results.push({ name, clauses, conflicts, review: review.total })
+  }
+  return results
+}
+
+function assess(row) {
+  if (row.error) return "failed"
+  if (row.read_error) return "read-failed"
+  if (row.previous_kind === "skill" && row.previous === row.name && row.name !== "other") return "repeated"
+  if (row.invocation_id) return "inferred"
+  return row.end_ts == null ? "unconfirmed" : "completed"
+}
+
+export async function localUsage(where, { from, to, page, sampleSkills = false } = {}) {
   const start = from === undefined ? 0 : dayStart(from)
   const end = to === undefined ? Math.floor(Date.now() / DAY) * DAY + DAY : dayStart(to) + DAY
   if (start >= end) throw new Error("Choose an end date on or after the start date.")
   if (page !== undefined && (!Number.isInteger(page) || page < 1 || page > 1_000_000))
     throw new Error("Choose a page between 1 and 1000000.")
+  if (typeof sampleSkills !== "boolean") throw new Error("Use a boolean for sampleSkills.")
   await collect(where)
   const size = 50
   const range = { start, end, offset: ((page ?? 1) - 1) * size }
+  if (sampleSkills) {
+    const samples = read(where.data, db => db.prepare(skillSamplesQuery).all(start, end, size + 1, range.offset))
+    const visible = samples.slice(0, size)
+    return {
+      ...(where.skillAuditor && { currentSkills: await auditCurrentSkills(where, visible) }),
+      samples: visible.map(r => ({
+        at: new Date(r.at).toISOString(), source: r.source, name: r.name, session: r.session,
+        assessment: assess(r), error: r.error === 1, durationMs: r.dur, previous: r.previous, next: r.next,
+      })),
+      nextPage: samples.length > size ? (page ?? 1) + 1 : null,
+    }
+  }
   const days = summary(where.data, { ...range, limit: page ? size + 1 : -1 })
   const events = recent(where.data, page ? size + 1 : size, range)
   if (!page) return { days, recent: events }
