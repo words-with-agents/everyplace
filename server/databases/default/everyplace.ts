@@ -199,3 +199,8 @@ export const teleproxyReports = sqliteTable("teleproxy_reports", {
     state: "queued" | "running" | "applied" | "unconfirmed"
   }>(),
 })
+
+export const teleproxyReaders = sqliteTable("teleproxy_readers", {
+  workspaceId: text("workspace_id").primaryKey().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+})

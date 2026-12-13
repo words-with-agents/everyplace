@@ -196,7 +196,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
-    if (env.EVERYPLACE_QUOTA_BAR) log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
+    if (keyFile) log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
     if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     return 0
   }
@@ -221,7 +221,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
       if (sharing) {
         const { shareQuotas } = await import("./teleproxy.mjs")
-        return shareQuotas({ file: env.EVERYPLACE_QUOTA_BAR, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
+        return shareQuotas({ keyFile, data: where.data, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
       }
     }
     const { login } = await import("./pool.mjs")

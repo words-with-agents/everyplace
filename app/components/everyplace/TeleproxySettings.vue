@@ -3,8 +3,8 @@ import { useClipboard, useTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import { cliPrefix } from "../../utils/action-prompt"
 
-const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
-defineEmits<{ computers: [] }>()
+const props = defineProps<{ workspace: WorkspaceDetail; hasReader?: boolean; refresh: () => Promise<void> }>()
+const emit = defineEmits<{ computers: []; readerChanged: [] }>()
 const { busy, changePrimary } = usePrimaryComputer(props)
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
 const seen = useTimeAgo(() => primary.value?.lastSeen ?? 0)
@@ -19,6 +19,21 @@ const command = (provider: string) => `${cliPrefix(origin, everyplaceCliArchive)
 const allowResets = ref(false)
 const share = computed(() => `${cliPrefix(origin, everyplaceCliArchive)} teleproxy share --machine ${primary.value?.id} --watch${allowResets.value ? " --allow-resets" : ""}`)
 watch(() => primary.value?.id, () => { allowResets.value = false })
+const token = ref<string | null>(null)
+const changing = ref(false)
+const toast = useToast()
+async function changeReader(action: "create" | "revoke") {
+  changing.value = true
+  try {
+    const result = await $fetch(`/api/workspaces/${props.workspace.id}/teleproxy-reader`, { method: "POST", body: { action } })
+    token.value = result.token
+  } catch {
+    toast.add({ title: "Couldn't update the read key. Check your connection and try again.", color: "error" })
+  } finally {
+    changing.value = false
+    emit("readerChanged")
+  }
+}
 </script>
 
 <template>
@@ -50,10 +65,9 @@ watch(() => primary.value?.id, () => { allowResets.value = false })
     <section v-if="primary" class="space-y-3 text-sm">
       <h2 class="font-medium">Account reporting</h2>
       <p class="text-muted">
-        On {{ primary.name }}, configure <a class="underline" target="_blank" rel="noreferrer" href="https://github.com/onmax/quota-bar/tree/a5f80b4b474673419a43f2e179a706e668f83415">Quota Bar</a>
-        and set <code>EVERYPLACE_QUOTA_BAR</code> to the full path of <code>pool.py</code>.
-        Keep this command running to share Codex aliases, quota, saved reset counts and recent request counts every five minutes.
-        Other accounts use generated names.
+        On {{ primary.name }}, set <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> to the path of the local proxy management key file.
+        Run this command to share limits, saved reset counts and recent request counts every five minutes.
+        Set a proxy account note like <code>alias: Studio</code> to replace its generated name.
       </p>
       <label class="flex items-center gap-2">
         <input v-model="allowResets" type="checkbox" />
@@ -61,6 +75,18 @@ watch(() => primary.value?.id, () => { allowResets.value = false })
       </label>
       <code class="block rounded-md bg-muted p-3 text-xs wrap-anywhere">{{ share }}</code>
       <UiButton :label="copied && text === share ? 'Copied' : 'Copy reporting command'" variant="outline" size="sm" icon="i-lucide-copy" :disabled="!everyplaceCliArchive || busy" @click="copy(share)" />
+    </section>
+
+    <section class="space-y-3 text-sm">
+      <h2 class="font-medium">Read-only API</h2>
+      <p class="text-muted">Give an app access to this workspace’s account aliases, limits and activity. It can’t apply resets. Send the key as a Bearer token.</p>
+      <code class="block rounded-md bg-muted p-3 text-xs wrap-anywhere">{{ origin }}/api/teleproxy/v1/summary</code>
+      <div v-if="token" class="space-y-2">
+        <p>Copy this key now. You won’t see it again.</p>
+        <UiButton :label="copied && text === token ? 'Copied' : 'Copy read key'" size="sm" icon="i-lucide-copy" @click="copy(token)" />
+      </div>
+      <UiButton v-if="hasReader || token" label="Revoke read key" size="sm" variant="outline" :loading="changing" @click="changeReader('revoke')" />
+      <UiButton v-else label="Create read key" size="sm" variant="outline" :loading="changing" :disabled="hasReader === undefined" @click="changeReader('create')" />
     </section>
 
     <section class="space-y-3">

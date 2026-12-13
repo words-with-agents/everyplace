@@ -149,7 +149,7 @@ async function applyReset() {
         </div>
         <template v-else>
           <p v-if="reset" role="status" class="text-muted">
-            {{ reset.state === 'applied' ? 'Reset applied.' : reset.state === 'unconfirmed' || now - reset.requestedAt > 180000 ? 'Reset unconfirmed. Check Quota Bar before trying again.' : 'Waiting for the primary server to confirm the reset…' }}
+            {{ reset.state === 'applied' ? 'Reset applied.' : reset.state === 'unconfirmed' || now - reset.requestedAt > 180000 ? 'Reset unconfirmed. Check the account on the primary server before trying again.' : 'Waiting for the primary server to confirm the reset…' }}
           </p>
           <template v-if="detail">
             <p class="font-medium">{{ providers[detail.provider].label }} · {{ state(detail) }}</p>
@@ -198,13 +198,13 @@ async function applyReset() {
     </div>
 
     <UiModal v-model:open="settings" title="Teleproxy settings" description="Choose a primary server, share quotas or add an account.">
-      <template #body><TeleproxySettings :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
+      <template #body><TeleproxySettings :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
     </UiModal>
     <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" description="The sidebar shows the lower of the 5-hour and weekly quotas." @update:open="peek = ''">
       <template #body><TeleproxyLimits v-if="limits" :account="limits" :now="now" /></template>
       <template #footer><UiButton v-if="limits" label="Open account" @click="open(limits.id)" /></template>
     </UiModal>
-    <UiModal :open="!!confirmation" title="Use one Codex reset?" description="Quota Bar will check that the account is still eligible." @update:open="confirmation = undefined">
+    <UiModal :open="!!confirmation" title="Use one Codex reset?" description="The primary server will check that the account is still eligible." @update:open="confirmation = undefined">
       <template #body>
         <p v-if="confirmation">This spends one of {{ confirmation.account.credits }} saved resets for <strong>{{ confirmation.account.name }}</strong> on {{ primary?.name }}. You can't undo it.</p>
       </template>

@@ -1,81 +1,156 @@
-import { execFile } from "node:child_process"
 import { createHmac, randomUUID } from "node:crypto"
-import { isAbsolute } from "node:path"
+import { existsSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { localProxy } from "./pool.mjs"
 
 const label = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u
-const millis = seconds => seconds == null ? null : Math.round(seconds * 1000)
-const quota = (left, reset) => left == null ? null : { left, renews: millis(reset) }
+const renews = value => typeof value === "number" ? value * 1000 : Date.parse(value) || null
+const quota = (used, reset) => Number.isFinite(used) && used >= 0 && used <= 100 ? { left: 100 - used, renews: renews(reset) } : null
+const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
 
-export function quotaReport(summary, key, allowResets) {
-  const resets = new Map()
-  function account(row, provider) {
-    const id = createHmac("sha256", key).update(provider + "\0" + row.id).digest("hex").slice(0, 32)
-    const alias = provider === "codex" && row.name && label.test(row.name) ? row.name : null
-    const name = alias || (row.apiKey ? "API " : "Acct ") + id.slice(0, 5)
-    const state = row.disabled ? "paused" : row.error?.includes("Sign in") ? "signin"
-      : row.error || row.unavailable ? "unavailable" : row.apiKey ? "metered" : !row.name ? "untracked" : "ready"
-    if (allowResets && provider === "codex" && row.eligible && row.revision && !summary.pending)
-      resets.set(id, { account: row.id, revision: row.revision })
-    return {
-      id, name, provider, state, checkedAt: millis(row.checkedAt ?? summary.updated),
-      session: quota(row.sessionRemaining, row.sessionReset),
-      week: quota(row.remaining, row.weeklyReset),
-      models: (row.modelQuotas ?? []).filter(m => m.remaining != null && label.test(m.name))
-        .map(m => ({ name: m.name, ...quota(m.remaining, m.reset) })),
-      credits: row.available ?? null, eligible: resets.has(id),
-      activity: (row.recentRequests ?? []).map(({ time, success, failed }) => ({ time, success, failed })),
-    }
+// The local management service authenticates these fixed operations. No provider
+// credential, URL or request body comes from the workspace.
+async function providerQuota(proxy, file, operation, requestId) {
+  const codex = file.provider === "codex"
+  const headers = codex
+    ? { "Chatgpt-Account-Id": file.id_token?.chatgpt_account_id, "Content-Type": "application/json" }
+    : { "anthropic-beta": "oauth-2025-04-20" }
+  const base = codex ? "https://chatgpt.com/backend-api/wham/" : "https://api.anthropic.com/api/oauth/"
+  const result = await proxy("api-call", {
+    auth_index: file.auth_index, method: requestId ? "POST" : "GET", url: base + operation,
+    header: { Authorization: "Bearer $TOKEN$", Accept: "application/json", ...headers },
+    ...(requestId && { data: JSON.stringify({ redeem_request_id: requestId }) }),
+  })
+  if (!(result.status_code >= 200 && result.status_code < 300))
+    throw new Error(result.status_code === 401 ? "signin" : "unavailable")
+  if (!requestId) return typeof result.body === "string" ? JSON.parse(result.body) : result.body
+}
+
+async function codexQuota(proxy, file, row, allowResets) {
+  const usage = await providerQuota(proxy, file, "usage")
+  if (["pro", "promax", "plus"].includes(usage.plan_type)) row.plan = usage.plan_type
+  for (const window of Object.values(usage.rate_limit ?? {})) {
+    if (!window) continue
+    const reset = window.reset_at ?? (Number.isFinite(window.reset_after_seconds) ? Math.floor(Date.now() / 1000) + window.reset_after_seconds : null)
+    if (window.limit_window_seconds === 18000) row.session = quota(window.used_percent, reset)
+    if (window.limit_window_seconds === 604800) row.week = quota(window.used_percent, reset)
   }
-  const accounts = [
-    ...summary.accounts.map(row => account(row, "codex")),
-    ...summary.claude.map(row => account(row, "claude")),
-    ...(summary.activity ?? []).map(row => account(row, row.provider)),
-  ]
+  const credits = usage.rate_limit_reset_credits
+  row.credits = count(credits?.available_count)
+  if (!allowResets || !row.credits || !row.week || row.week.left > 10 || !(row.week.renews > Date.now() + 3600000)
+    || !(count(credits.applicable_available_count) > 0)) return
+  const details = await providerQuota(proxy, file, "rate-limit-reset-credits").catch(() => null)
+  const usable = details?.credits?.filter(c => c.reset_type === "codex_rate_limits" && c.status === "available"
+    && c.is_supported_by_plan === true && renews(c.expires_at) > Date.now()).map(c => c.id).sort()
+  if (usable?.length) return JSON.stringify([file.auth_index, file.id_token?.chatgpt_account_id, row.week, row.credits, credits.applicable_available_count, usable])
+}
+
+async function claudeQuota(proxy, file) {
+  const usage = await providerQuota(proxy, file, "usage")
+  const models = new Map()
+  for (const limit of usage.limits ?? []) {
+    const model = limit.scope?.model
+    const name = model?.display_name || model?.id
+    const window = quota(limit.percent, limit.resets_at)
+    if (limit.kind === "weekly_scoped" && name && label.test(name) && window) models.set(name, { name, ...window })
+  }
+  const profile = await providerQuota(proxy, file, "profile").catch(() => null)
+  const org = profile?.organization
+  const plans = new Map([["default_claude_max_20x", "max20"], ["default_claude_max_5x", "max5"], ["default_claude_pro", "pro"]])
+  return {
+    session: quota(usage.five_hour?.utilization, usage.five_hour?.resets_at),
+    week: quota(usage.seven_day?.utilization, usage.seven_day?.resets_at),
+    plan: org?.seat_tier === "team_standard" ? "team" : plans.get(org?.rate_limit_tier) ?? null,
+    checkedAt: Date.now(), models: [...models.values()].slice(0, 16),
+  }
+}
+
+export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
+  const { files } = await proxy("auth-files")
+  const resets = new Map()
+  async function account(file) {
+    const api = file.account_type === "api_key"
+    const provider = file.provider === "claude" && api ? "anthropic" : file.provider
+    const id = createHmac("sha256", key).update(provider + "\0" + file.id).digest("hex").slice(0, 32)
+    const alias = file.note?.match(/^alias: (.+)$/)?.[1]
+    const row = {
+      id, provider, name: alias && label.test(alias) ? alias : (api ? "API " : "Acct ") + id.slice(0, 5),
+      state: file.disabled ? "paused" : file.unavailable ? "unavailable" : api ? "metered" : "ready",
+      checkedAt: Date.now(), session: null, week: null, models: [], plan: null, credits: null, eligible: false,
+      activity: (file.recent_requests ?? []).map(({ time, success, failed }) => ({ time, success, failed })),
+    }
+    if (file.disabled || api) return row
+    if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))
+      return { ...row, state: "signin" }
+    try {
+      if (provider === "codex") {
+        const revision = await codexQuota(proxy, file, row, allowResets)
+        if (revision) {
+          resets.set(id, { id: file.id, index: file.auth_index, revision })
+          row.eligible = true
+          row.state = "ready"
+        }
+      } else {
+        const cached = cache.get(file.auth_index)
+        if (!cached || Date.now() - cached.checkedAt >= 900_000)
+          cache.set(file.auth_index, await claudeQuota(proxy, file))
+        Object.assign(row, cache.get(file.auth_index))
+      }
+      if (!row.session && !row.week && row.state === "ready") row.state = "untracked"
+    } catch (error) {
+      row.state = error.message === "signin" ? "signin" : "unavailable"
+    }
+    return row
+  }
+  const accounts = []
+  const supported = files.filter(f => f.provider === "codex" || f.provider === "claude")
+  for (let i = 0; i < supported.length; i += 4)
+    accounts.push(...await Promise.all(supported.slice(i, i + 4).map(account)))
   return { report: { snapshot: randomUUID(), accounts }, resets }
 }
 
-function pool(file, reset) {
-  return new Promise((resolve, reject) => {
-    const child = execFile("python3", [file, reset ? "reset" : "summary"], { timeout: 120_000 }, (error, stdout) => {
-      if (error) return reject(new Error("Check Quota Bar on the primary server."))
-      try {
-        resolve(JSON.parse(stdout))
-      } catch {
-        reject(new Error("Quota Bar returned an unreadable report."))
-      }
-    })
-    child.stdin.end(reset ? JSON.stringify(reset) : "")
-  })
+export async function applyReset(proxy, preview, requestId, pending) {
+  const { files } = await proxy("auth-files")
+  const file = files.find(f => f.id === preview.id && f.auth_index === preview.index)
+  if (!file || file.disabled || file.account_type === "api_key" || file.provider !== "codex"
+    || !file.id_token?.chatgpt_account_id || await codexQuota(proxy, file, {}, true) !== preview.revision)
+    throw new Error("Account or limits changed. Review a new report.")
+  // An interrupted response may already have spent the credit. Never retry it.
+  writeFileSync(pending, requestId, { flag: "wx", mode: 0o600 })
+  await providerQuota(proxy, file, "rate-limit-reset-credits/consume", requestId)
+  unlinkSync(pending)
+  // Only release a local cooldown after the provider confirms redemption.
+  if (file.unavailable) await proxy("reset-quota", { auth_index: file.auth_index }).catch(() => null)
 }
 
-export async function shareQuotas({ file, config, watch, allowResets, post, log }) {
-  if (!file || !isAbsolute(file)) throw new Error("Set EVERYPLACE_QUOTA_BAR to the absolute path of Quota Bar’s pool.py.")
+export async function shareQuotas({ keyFile, data, config, watch, allowResets, post, log }) {
   if (allowResets && !watch) throw new Error("Use --watch with --allow-resets.")
+  const proxy = localProxy(keyFile)
+  const pending = join(data, "teleproxy-reset.pending")
+  const cache = new Map()
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
   do {
-    const { report, resets } = quotaReport(await pool(file), config.token, allowResets)
+    const { report, resets } = await quotaReport(proxy, config.token, allowResets && !existsSync(pending), cache)
     await send({ action: "report", ...report })
     log(`Shared ${report.accounts.length} Teleproxy accounts.`)
     if (!watch) return 0
-    let refreshAt = Date.now() + 300_000
+    const refreshAt = Date.now() + 300_000
     while (resets.size && Date.now() < refreshAt) {
       await sleep(10_000)
       const { reset } = await send({ action: "claim", snapshot: report.snapshot })
       if (!reset) continue
       const preview = resets.get(reset.account)
       if (!preview) throw new Error("Reset unavailable. Review a new report.")
-      let result
       try {
-        result = await pool(file, { ...preview, requestID: reset.id })
-      } catch (error) {
+        await applyReset(proxy, preview, reset.id, pending)
+      } catch {
         await send({ action: "finish", request: reset.id, report: null })
-        throw error
+        throw new Error("Reset unconfirmed. Check the account on the primary before continuing.")
       }
-      const updated = quotaReport(result.snapshot, config.token, false)
+      const updated = await quotaReport(proxy, config.token, false, cache)
       await send({ action: "finish", request: reset.id, report: updated.report })
       log("One reset applied.")
-      refreshAt = Date.now() + 300_000
       break
     }
     await sleep(Math.max(0, refreshAt - Date.now()))

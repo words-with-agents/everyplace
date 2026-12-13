@@ -20,6 +20,7 @@ const account = v.strictObject({
   session: v.nullable(limit),
   week: v.nullable(limit),
   models: v.pipe(v.array(v.strictObject({ name: label, ...limit.entries })), v.maxLength(16)),
+  plan: v.nullable(v.picklist(["pro", "plus", "promax", "max5", "max20", "team"])),
   credits: v.nullable(count),
   eligible: v.boolean(),
   activity: v.pipe(v.array(bucket), v.maxLength(20)),
