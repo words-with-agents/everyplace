@@ -12,9 +12,10 @@ export const releases = [
     version: "0.1.4",
     date: "2026-12-12",
     title: "See how your agents use tools and skills",
+    example: "usage",
     changes: [
+      "Open Usage to compare computers, review failed calls and see how much time each MCP server takes. Your history stays local unless you opt in.",
       "Review full local history with everyplace usage or everyplace mcp. Add --share-usage to sync to share 30 days of totals with this workspace.",
-      "Open Usage to compare computers, review failed calls and see how much time each MCP server takes.",
     ],
   },
   {
