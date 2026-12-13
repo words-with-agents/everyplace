@@ -1,10 +1,11 @@
 ---
 version: alpha
 name: Everyplace
-description: A quiet, monochrome workspace with crisp type and a branching E.
+description: A quiet workspace with jade accents and a branching E.
 colors:
-  primary: "#171717"
-  main-action: "#171717"
+  primary: "#007d6c"
+  jade-on-dark: "#5fd6bd"
+  main-action: "{colors.primary}"
   on-main-action: "#ffffff"
   ink: "#0a0a0a"
   body: "#262626"
@@ -62,6 +63,8 @@ components:
     textColor: "{colors.on-main-action}"
     rounded: "{rounded.sm}"
     typography: "{typography.label}"
+  route-on-dark:
+    textColor: "{colors.jade-on-dark}"
   headline:
     textColor: "{colors.ink}"
     typography: "{typography.display}"
@@ -78,7 +81,7 @@ components:
 
 # Everyplace
 
-Rutas is the chosen mark. Review the layout in [the hero study](brand/hero.html). The type scale is proposed for the landing page. [The app theme](../../app/assets/css/main.css) supplies the palette, fonts and controls. The live [sign-in](https://everyplace.dev) and [docs](https://everyplace.dev/docs) use the same Geist families and neutral text. Use the app’s solid button for the main action and keep the white provider buttons on sign-in. The [homepage copy](pages/homepage/prototype.md) and [wireframe](pages/homepage/wireframe.html) define the content and order.
+Use Rutas and the jade accent in [the selected split layout](brand/hero.html). [The app theme](../../app/assets/css/main.css) supplies the neutrals, fonts and control shapes. The live [sign-in](https://everyplace.dev) and [docs](https://everyplace.dev/docs) use the same Geist families and neutral text. Keep the white provider buttons on sign-in. The [homepage copy](pages/homepage/prototype.md) and [wireframe](pages/homepage/wireframe.html) define the content and order.
 
 ## Overview
 
@@ -90,13 +93,13 @@ People switching agents should recognize their own work at a glance. Lead with t
 
 - Use the mark alone at 16 px in a tab and 32 px at sign-in. Keep the silhouette intact and the background transparent.
 - Pair a 20 px mark with a 14 px wordmark in the sidebar. On the site use 24 px and 18 px respectively. Set Everyplace in Geist 600 with −0.04em tracking, centered vertically with an 8 px gap.
-- Leave a quarter of the mark’s width clear on all sides. Use one solid ink, inverted on dark surfaces. Keep the logo still, including during sync.
+- Leave a quarter of the mark’s width clear on all sides. Use jade on light surfaces, light jade on dark surfaces and white inside a solid jade tile. Keep the logo still, including during sync.
 
 ## Colors
 
-White is the canvas. Surface groups related content. Line separates rows on white. Ink sets headings, body sets instructions and muted sets supporting text. Primary identifies the mark and the main action. Use white for the main action’s label and icon.
+Use **jade** (`#007D6C`) for Rutas, the main button, focus rings and the selected route. Keep the button and center tile solid jade with white text or artwork in both themes. On dark surfaces, use **light jade** (`#5FD6BD`) for the standalone mark, focus rings and active lines.
 
-For dark surfaces, use the app’s dark theme. Use semantic color only for a real state with a text label or icon. Keep provider names equally prominent in one ink.
+Keep headings, labels and supporting text neutral. Give selected items a 2 px outline and a subtle jade tint. Pair the route with a text summary so the color is never the only cue. Preserve each provider’s official artwork.
 
 ## Typography
 
@@ -112,7 +115,7 @@ Use a 1 px rule between rows. A foreground workspace may cast `0 1px 3px rgb(0 0
 
 ## Shapes
 
-Use 6 px corners on controls, 8 px on icon tiles and 12 px on the workspace. Align each branch with the center of its row. End the shared line at the destination icon.
+Use 6 px corners on controls, 8 px on icon tiles and 12 px on the workspace. Align each branch with the center of its row. Join the inputs and destinations at the Rutas tile.
 
 ## Components
 
@@ -121,7 +124,7 @@ Use one solid main action per section. Secondary actions are text links. Give ke
 ### Landing page sections
 
 - **Navigation.** Show the Rutas lockup alone, aligned with the headline.
-- **Hero.** Set “One setup. Any agent.” beside the Work workspace. Keep “See how it works” directly below the lede. Show the checklist, command and connection together on the way to Claude Code.
+- **Hero.** Set “One setup. Any agent.” beside the routing diagram. Keep “See how it works” directly below the lede. Connect the checklist, test command and Linear to Claude Code, Codex, ChatGPT and MCP clients through Rutas. Highlight the checklist and Codex by default.
 - **From ChatGPT to Claude Code.** Use three equal columns with one legible crop per step. Repeat “Checkout review” to connect the conversation, library and terminal. Stack in that order on phones.
 - **Closing action.** Use a single rule and “Read the setup guide”. Both actions lead to the docs.
 
@@ -129,7 +132,8 @@ Use one solid main action per section. Secondary actions are text links. Give ke
 
 ```css
 :root {
-  --primary: #171717; --main-action: var(--primary); --on-main-action: #fff;
+  --primary: #007d6c; --jade-on-dark: #5fd6bd;
+  --active: var(--primary); --main-action: var(--primary); --on-main-action: #fff;
   --ink: #0a0a0a; --body: #262626; --muted: #525252;
   --background: #fff; --surface: #fafafa; --line: #e6e6e6;
   --sans: Geist, "Geist Variable", system-ui, sans-serif;
@@ -157,4 +161,4 @@ Use one solid main action per section. Secondary actions are text links. Give ke
 
 ### Prompt for any agent
 
-> Design a calm Everyplace page in Geist. Place Rutas beside the name. Use white space, fine neutral dividers and one dark action. Make a single task easy to follow across providers. Draw only the rows that explain it, use Geist Mono for commands and keep the labels readable on a phone.
+> Design a calm Everyplace page in Geist. Place Rutas beside the name. Use white space, fine neutral dividers and one jade action. Make a single task easy to follow across providers. Draw only the rows that explain it, use Geist Mono for commands and keep the labels readable on a phone.

@@ -8,7 +8,8 @@
     @font-face { font-family: Geist; font-weight: 100 900; src: url("../../../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2"); }
     @font-face { font-family: "Geist Mono"; font-weight: 100 900; src: url("../../../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2"); }
     :root {
-      --primary: #171717; --main-action: var(--primary); --on-main-action: #fff;
+      --primary: #007d6c; --jade-on-dark: #5fd6bd;
+      --active: var(--primary); --main-action: var(--primary); --on-main-action: #fff;
       --ink: #0a0a0a; --body: #262626; --muted: #525252;
       --background: #fff; --surface: #fafafa; --line: #e6e6e6;
       --sans: Geist, "Geist Variable", system-ui, sans-serif;
@@ -23,48 +24,59 @@
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--background); color: var(--ink); font: var(--copy); }
     header, main { width: min(1120px, 100% - var(--xl)); margin: auto; }
-    header, .word, .action, .row, .workspace, .agent { display: flex; align-items: center; gap: var(--sm); }
+    header, .word, .action, .row, figcaption { display: flex; align-items: center; gap: var(--sm); }
     header { height: 80px; border-bottom: 1px solid var(--line); }
     .word { font-size: 18px; font-weight: 600; letter-spacing: -.04em; }
-    .mark { width: 24px; fill: currentColor; }
+    .mark { width: 24px; fill: var(--active); }
     main { display: grid; grid-template-columns: 5fr 7fr; gap: var(--xl); align-items: center; padding-block: var(--section); }
     h1 { font: var(--display); letter-spacing: -.06em; margin: 0; }
     p { font: var(--lede); color: var(--muted); margin: var(--lg) 0; max-width: 40ch; }
     .action { display: inline-flex; background: var(--main-action); color: var(--on-main-action); font: var(--label); border-radius: var(--radius-sm); padding: 0 var(--md); min-height: 44px; text-decoration: none; }
-    .action:hover { background: var(--body); }
-    .action:focus-visible { outline: 2px solid var(--body); outline-offset: 3px; }
+    .action:hover { background: color-mix(in srgb, var(--primary), black 10%); }
+    .action:focus-visible { outline: 2px solid var(--active); outline-offset: 3px; }
     .icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
-    figure { position: relative; margin: 0; display: grid; grid-template-columns: minmax(210px, 1fr) 18% 104px; align-items: center; background: var(--surface); padding: 68px 6%; border-radius: var(--radius-lg); }
-    .library { background: var(--background); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: 0 1px 3px rgb(0 0 0 / 6%); }
-    .workspace { height: 52px; padding-inline: var(--md); font-size: 13px; color: var(--muted); }
-    .workspace .word { font-size: 14px; color: var(--ink); }
-    .workspace .mark { width: 20px; }
-    .row { font: var(--label); border-top: 1px solid var(--line); padding-inline: var(--md); height: 68px; gap: 12px; }
-    .row .icon { flex: none; }
-    small, figcaption { color: var(--muted); font: 400 12px/1.5 var(--sans); display: block; }
+    figure { container-type: inline-size; margin: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
+    .graph {
+      display: grid; align-items: center; grid-template-columns: 34% 1fr 52px 1fr 27%; padding: 48px 5%;
+      background: radial-gradient(color-mix(in srgb, var(--active) 14%, var(--line)) .85px, transparent 1px) center / 16px 16px var(--surface);
+    }
+    .stack { display: grid; gap: 12px; }
+    .row { height: 52px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--background); padding: 0 12px; font: 500 13px/1.3 var(--sans); }
+    .inputs .row { height: 70px; }
+    .selected { border-color: var(--active); box-shadow: 0 0 0 1px var(--active); background: color-mix(in srgb, var(--active) 6%, var(--background)); }
+    .row img { width: 21px; height: 21px; }
+    .inputs img { width: 18px; height: 18px; }
+    .inputs .icon { color: var(--active); }
+    small { display: block; color: var(--muted); font: 400 12px/1.5 var(--sans); }
     code { font: 500 13px/1.5 var(--mono); }
-    .routes { width: calc(100% + 31px); height: 140px; margin-top: 52px; fill: none; stroke: var(--primary); stroke-width: 1.5; }
-    .agent { position: relative; margin-top: 52px; justify-content: center; font: var(--label); }
-    .agent span { position: absolute; top: calc(100% + var(--sm)); white-space: nowrap; }
-    .agent .icon { background: var(--primary); color: var(--background); width: 42px; height: 42px; padding: 10px; border-radius: var(--radius-md); }
-    figcaption { position: absolute; bottom: 12px; right: var(--md); }
+    .routes { width: 100%; height: 168px; fill: none; stroke: color-mix(in srgb, var(--active) 23%, var(--line)); }
+    .outgoing { height: 196px; }
+    .routes path { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+    .routes .active { stroke: var(--active); stroke-width: 2; }
+    .hub { width: 100%; padding: 20%; fill: white; background: var(--primary); border-radius: var(--radius-lg); }
+    figcaption { padding: 16px 5%; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+    figcaption b { color: var(--ink); }
+    figcaption b::after { content: "·"; color: var(--active); margin-left: var(--sm); }
+    @media (prefers-color-scheme: dark) {
+      :root { --active: var(--jade-on-dark); --background: #0a0a0a; --surface: #141414; --ink: #fff; --muted: #bcbcbc; --line: #303030; }
+      .mcp { filter: invert(1); }
+    }
     @media (max-width: 899px) {
       header, main { width: min(600px, 100% - 40px); }
       main { grid-template-columns: 1fr; padding-block: var(--xl); }
       p { max-width: 46ch; }
     }
-    @media (max-width: 540px) {
-      figure { grid-template-columns: minmax(0, 1fr) 12% 82px; padding: 40px 10px; }
-      .workspace, .row { padding-inline: 10px; gap: 6px; }
-      .row, .workspace, .agent { font-size: 12px; }
-      .row .icon { display: none; }
-      .routes { width: calc(100% + 24px); }
-      .workspace .word { font-size: 12px; gap: 4px; }
-      .workspace .mark { width: 16px; }
-      .agent .icon { width: 34px; height: 34px; padding: 7px; }
-      figcaption { bottom: 6px; }
+    @container (max-width: 550px) {
+      .graph { grid-template-columns: 36% 1fr 38px 1fr 30%; padding: 28px 3%; }
+      .inputs :is(img, svg) { display: none; }
+      .row { padding: 0 6px; gap: 5px; font-size: 12px; }
+      small { font-size: 11px; }
     }
-    @media (max-width: 359px) { .workspace .mark { display: none; } }
+    @container (max-width: 365px) {
+      .row { justify-content: center; flex-direction: column; font-size: 11px; gap: 3px; padding: 0 3px; text-align: center; }
+      .row img { width: 17px; height: 17px; }
+      small, code { font-size: 10px; }
+    }
   </style>
 </head>
 <body>
@@ -83,31 +95,38 @@
       </a>
     </div>
     <figure>
-      <div class="library">
-        <div class="workspace">
-          <span class="word"><svg class="mark" aria-hidden="true" viewBox="0 0 32 32"><use href="#rutas"/></svg>Everyplace</span> / Work
+      <div class="graph">
+        <div class="stack inputs">
+          <div class="row selected">
+            <img src="logos/chatgpt.svg" alt="">
+            <div><small>Skill from ChatGPT</small>Checkout review</div>
+          </div>
+          <div class="row">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM9 12h6m-6 4h4M14 3v5h5"/></svg>
+            <div><small>Instructions</small><code>pnpm test</code></div>
+          </div>
+          <div class="row">
+            <img src="logos/linear.svg" alt="">
+            <div><small>Connection</small>Linear</div>
+          </div>
         </div>
-        <div class="row">
-          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m3 6 2 2 4-5m-6 13 2 2 4-5m4-7h8m-8 10h8"/></svg>
-          <div><small>Skill from ChatGPT</small>Checkout review</div>
-        </div>
-        <div class="row">
-          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM9 12h6m-6 4h4M14 3v5h5"/></svg>
-          <div><small>Instructions</small><code>pnpm test</code></div>
-        </div>
-        <div class="row">
-          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m10 14 4-4m-6 1-3 3a4 4 0 0 0 6 6l3-3m-4-10 3-3a4 4 0 0 1 6 6l-3 3"/></svg>
-          <div><small>Connection</small>Linear</div>
+        <svg class="routes" aria-hidden="true" viewBox="0 0 100 204" preserveAspectRatio="none">
+          <path d="M0 102H100M0 202C55 202 30 102 91 102H100"/>
+          <path class="active" d="M0 2C55 2 30 102 91 102H100"/>
+        </svg>
+        <svg class="hub" aria-hidden="true" viewBox="0 0 32 32"><use href="#rutas"/></svg>
+        <svg class="routes outgoing" aria-hidden="true" viewBox="0 0 100 304" preserveAspectRatio="none">
+          <path d="M0 152C54 152 39 2 100 2M0 152C54 152 39 202 100 202M0 152C54 152 39 302 100 302"/>
+          <path class="active" d="M0 152C54 152 39 102 100 102"/>
+        </svg>
+        <div class="stack">
+          <div class="row"><img src="logos/claude.svg" alt="">Claude Code</div>
+          <div class="row selected"><img src="logos/codex.png" alt="">Codex</div>
+          <div class="row"><img src="logos/chatgpt.svg" alt="">ChatGPT</div>
+          <div class="row"><img class="mcp" src="logos/mcp.svg" alt="">MCP clients</div>
         </div>
       </div>
-      <svg class="routes" aria-hidden="true" viewBox="0 0 100 140" preserveAspectRatio="none">
-        <path vector-effect="non-scaling-stroke" d="M0 2C52 2 26 70 76 70M0 70H100M0 138C52 138 26 70 76 70"/>
-      </svg>
-      <div class="agent">
-        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-1h7"/></svg>
-        <span>Claude Code</span>
-      </div>
-      <figcaption>Visual stand-in</figcaption>
+      <figcaption><b>Codex</b> Applied Checkout review</figcaption>
     </figure>
   </main>
 </body>
