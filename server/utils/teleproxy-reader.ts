@@ -1,0 +1,37 @@
+import { eq } from "drizzle-orm"
+import { HTTPError } from "h3"
+import * as v from "valibot"
+import { user } from "../databases/default/auth.ts"
+import { everyplaceWorkspaces as spaces, teleproxyReaders as readers, teleproxyReports as reports } from "../databases/default/everyplace.ts"
+import { canUseTeleproxy } from "./access.ts"
+import { ownWorkspace, sha256, type Db } from "./everyplace.ts"
+
+export const ReaderAction = v.strictObject({ action: v.picklist(["create", "revoke"]) })
+
+export async function manageReader(db: Db, userId: string, workspaceId: string, users: string, action: v.InferOutput<typeof ReaderAction>["action"]) {
+  await ownWorkspace(db, userId, workspaceId)
+  if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
+  if (action === "revoke") {
+    await db.delete(readers).where(eq(readers.workspaceId, workspaceId))
+    return { token: null }
+  }
+  const token = "epq_" + crypto.randomUUID()
+  const [created] = await db.insert(readers).values({ workspaceId, tokenHash: await sha256(token) })
+    .onConflictDoNothing().returning({ id: readers.workspaceId })
+  if (!created) throw new HTTPError({ status: 409, message: "Revoke the current key before creating another." })
+  return { token }
+}
+
+export async function teleproxySummary(db: Db, authorization: string | null, users: string, member: (person: { email: string; emailVerified: boolean }) => boolean) {
+  const token = authorization?.match(/^Bearer (epq_[a-f0-9-]+)$/i)?.[1]
+  const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid Teleproxy read key." })
+  if (!token) throw unauthorized()
+  const [row] = await db.select({ owner: { id: user.id, email: user.email, emailVerified: user.emailVerified }, updatedAt: reports.updatedAt, accounts: reports.accounts })
+    .from(readers)
+    .innerJoin(spaces, eq(spaces.id, readers.workspaceId))
+    .innerJoin(user, eq(user.id, spaces.userId))
+    .leftJoin(reports, eq(reports.machineId, spaces.primaryMachineId))
+    .where(eq(readers.tokenHash, await sha256(token)))
+  if (!row || !canUseTeleproxy(row.owner.id, users) || !member(row.owner)) throw unauthorized()
+  return { updatedAt: row.updatedAt, accounts: (row.accounts ?? []).map(({ eligible: _eligible, ...account }) => account) }
+}
