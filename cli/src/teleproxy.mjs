@@ -136,6 +136,20 @@ export async function shareQuotas({ keyFile, data, config, watch, allowResets, p
   const pending = join(data, "teleproxy-reset.pending")
   const cache = new Map()
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
+  async function finish(request, result) {
+    let delay = 10_000
+    while (true) {
+      try {
+        await send({ action: "finish", request, ...result })
+        return
+      } catch (error) {
+        if (!transient(error)) throw error
+        log("Couldn't share the Teleproxy reset outcome. Retrying.")
+        await timers.setTimeout(delay)
+        delay = Math.min(delay * 2, 60_000)
+      }
+    }
+  }
   let delay = 10_000
   do {
     const { report, resets } = await quotaReport(proxy, config.token, allowResets && !existsSync(pending), cache)
@@ -165,16 +179,16 @@ export async function shareQuotas({ keyFile, data, config, watch, allowResets, p
       try {
         outcome = await applyReset(proxy, preview, reset.id, pending)
       } catch {
-        await send({ action: "finish", request: reset.id, report: null })
+        await finish(reset.id, { report: null })
         throw new Error("Reset unconfirmed. Check the account on the primary before continuing.")
       }
       if (outcome === "not_applied") {
-        await send({ action: "finish", request: reset.id, report: null, outcome })
+        await finish(reset.id, { report: null, outcome })
         log("Codex did not apply the reset.")
         break
       }
       const updated = await quotaReport(proxy, config.token, false, cache)
-      await send({ action: "finish", request: reset.id, report: updated.report })
+      await finish(reset.id, { report: updated.report })
       log("One reset applied.")
       break
     }

@@ -181,6 +181,7 @@ test("only the owner's current report can queue a reset, and the primary can cla
   const completion = safeParse(DeviceQuotaBody, { action: "finish", request: skipped.id, report: null, outcome: "not_applied" })
   assert.ok(completion.success)
   await deviceQuota(db, machineId, completion.output)
+  assert.deepEqual(await deviceQuota(db, machineId, completion.output), { reset: null })
   assert.equal((await read())?.reset?.state, "not_applied")
   assert.equal((await read())?.snapshot, next.snapshot)
   await deviceQuota(db, machineId, { action: "report", ...await makeReport() })
@@ -238,6 +239,61 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
   t.mock.timers.tick(10_000)
   await watching
   assert.equal(uploads, 3)
+})
+
+test("the reset watcher retries a failed completion upload without redeeming again", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-reset-watch-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const file = join(home, "key")
+  writeFileSync(file, "private")
+  writeFileSync(join(home, "config.json"), JSON.stringify({ machineId: "mc_a", server: "https://example.test", token: "lo_test" }))
+  let redemptions = 0
+  const proxy = service(0, () => { redemptions++; return { outcome: "no_credit" } })
+  function respond(callback: (response: Readable) => void, body: unknown) {
+    callback(Object.assign(Readable.from([JSON.stringify(body)]), { statusCode: 200, headers: { "x-cpa-version": "v8.1.23" } }))
+  }
+  t.mock.method(http, "get", (_options: http.RequestOptions, callback: (response: Readable) => void) => {
+    queueMicrotask(() => respond(callback, { files }))
+    return new EventEmitter()
+  })
+  t.mock.method(http, "request", (options: http.RequestOptions, callback: (response: Readable) => void) => Object.assign(new EventEmitter(), {
+    end: async (body: string) => respond(callback, await proxy(options.path!.split("/").at(-1)!, JSON.parse(body))),
+  }))
+
+  const request = crypto.randomUUID()
+  let reports = 0
+  let account: string
+  const completions: unknown[] = []
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    if (!init.method) return Response.json({ machineId: "mc_a" })
+    const body = JSON.parse(String(init.body))
+    if (body.action === "report") {
+      account = body.accounts[0].id
+      return ++reports === 1 ? Response.json({ stored: true }) : Response.json({}, { status: 401 })
+    }
+    if (body.action === "claim") return Response.json({ reset: { id: request, account } })
+    completions.push(body)
+    return completions.length === 1 ? Response.json({}, { status: 503 }) : Response.json({ reset: { id: request, state: "not_applied" } })
+  })
+
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() })
+  const watching = main(["teleproxy", "share", "--machine", "mc_a", "--watch", "--allow-resets"], {
+    env: { EVERYPLACE_HOME: home, EVERYPLACE_TELEPROXY_KEY_FILE: file }, log: () => {},
+  }).catch((error: unknown) => error)
+  const advance = async (ms: number) => {
+    t.mock.timers.tick(ms)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  await advance(0)
+  await advance(10_000)
+  assert.equal(completions.length, 1)
+  await advance(10_000)
+  const finish = { action: "finish", request, report: null, outcome: "not_applied" }
+  assert.deepEqual(completions, [finish, finish])
+  await advance(300_000)
+  assert.equal(reports, 2)
+  assert.equal(redemptions, 1)
+  assert.match(String(await watching), /401/)
 })
 
 test("a read key follows the workspace primary and cannot act as a device or expose reset state", async () => {
