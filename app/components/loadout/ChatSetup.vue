@@ -86,12 +86,12 @@ async function changeAccess(event: Event) {
           </label>
           <p v-if="workspace.agentAccess === 'off'" class="mt-3 text-muted">Enable access here first. A copied prompt still works while access is off.</p>
           <template v-else>
-            <p class="mt-3 text-muted">{{ destination === "Claude" ? "Review the connector and sign in to Loadout. Choose automatic registration (DCR) if asked." : "If your workspace allows custom plugins, add this MCP address with OAuth, install the plugin and sign in." }}</p>
+            <p class="mt-3 text-muted">{{ destination === "Claude" ? "Review the connector and sign in to Everyplace. Choose automatic registration (DCR) if asked." : "If your workspace allows custom plugins, add this MCP address with OAuth, install the plugin and sign in." }}</p>
             <div class="mt-3 flex flex-wrap items-center gap-2">
               <code class="min-w-0 flex-1 break-all text-xs">{{ address }}</code>
               <UiButton size="sm" variant="outline" :label="copied === address ? 'Copied' : 'Copy URL'" @click="copy(address)" />
             </div>
-            <a v-if="destination === 'Claude'" class="mt-3 inline-block font-medium underline" :href="claudeConnector('Loadout', address)" target="_blank" rel="noreferrer">Connect to Claude</a>
+            <a v-if="destination === 'Claude'" class="mt-3 inline-block font-medium underline" :href="claudeConnector('Everyplace', address)" target="_blank" rel="noreferrer">Connect to Claude</a>
           </template>
           <a class="mt-3 block text-xs underline" href="/docs#connect-an-agent" target="_blank" rel="noreferrer">Setup, permissions and limits</a>
         </details>

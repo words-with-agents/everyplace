@@ -10,15 +10,15 @@
 :root {
   color-scheme: light;
   --ui-bg: white;
-  --ui-bg-muted: var(--color-neutral-50);
-  --ui-bg-elevated: var(--color-neutral-100);
-  --ui-bg-accented: var(--color-neutral-200);
-  --ui-bg-inverted: var(--color-neutral-900);
-  --ui-text: var(--color-neutral-800);
-  --ui-text-muted: var(--color-neutral-600);
-  --ui-text-dimmed: oklch(51% 0 0);
+  --ui-bg-muted: #faf9f7;
+  --ui-bg-elevated: #f6f5f2;
+  --ui-bg-accented: #eae8e2;
+  --ui-bg-inverted: #242323;
+  --ui-text: #242323;
+  --ui-text-muted: #5b5855;
+  --ui-text-dimmed: #6a6867;
   --ui-text-highlighted: var(--color-neutral-950);
-  --ui-border: rgb(0 0 0 / 10%);
+  --ui-border: #e7e5df;
   --ui-border-accented: var(--color-neutral-300);
   --ui-error: var(--color-red-700);
   --ui-warning: var(--color-amber-800);

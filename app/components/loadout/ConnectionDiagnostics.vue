@@ -44,7 +44,7 @@ const icons = { error: "i-lucide-circle-x", warn: "i-lucide-triangle-alert", inf
     <p class="text-muted">
       Check a saved <code>tools/list</code> response against what each MCP client does with it, using
       <a href="https://ismcpok.dev/docs" target="_blank" rel="noreferrer" class="text-default underline">is-mcp-ok</a>.
-      Loadout reads only the file you choose and doesn’t contact the server, so this can’t tell you whether sign-in works.
+      Everyplace reads only the file you choose and doesn’t contact the server, so this can’t tell you whether sign-in works.
     </p>
     <div class="flex flex-wrap items-center gap-2">
       <select v-if="connections.length > 1" v-model="server" :disabled="busy" aria-label="Connection the file belongs to" data-slot="select-trigger" class="cursor-pointer sm:w-56 pointer-coarse:min-h-11 pointer-coarse:text-base">

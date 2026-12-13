@@ -8,7 +8,7 @@ const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC
 </script>
 
 <template>
-  <UiModal v-model:open="open" title="What's new" :description="`Loadout · Build ${buildId.slice(0, 7)}`">
+  <UiModal v-model:open="open" title="What's new" :description="`Everyplace · Build ${buildId.slice(0, 7)}`">
     <template #body>
       <div class="ml-1">
         <article v-for="release in releases" :key="release.version" class="relative border-l border-default pb-9 pl-5 last:border-transparent last:pb-0">

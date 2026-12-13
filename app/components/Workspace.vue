@@ -30,6 +30,7 @@ import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/cor
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import "./loadout/workspace.css"
+import WorkspaceSettings from "./loadout/WorkspaceSettings.vue"
 import Changelog from "./loadout/Changelog.vue"
 import CopyPrompt from "./loadout/CopyPrompt.vue"
 import UpdateReady from "./loadout/UpdateReady.vue"
@@ -73,7 +74,7 @@ watch(changelogOpen, markRead)
 const versionButton = ref<HTMLButtonElement>()
 
 const { data: list, refresh: refreshList } = await useAsyncData(`loadout-workspaces-${props.user.id}`, () =>
-  requestFetch<{ workspaces: { id: string; name: string }[] }>("/api/workspaces"),
+  requestFetch<{ workspaces: { id: string; name: string; logo: string | null }[] }>("/api/workspaces"),
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("loadout-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
@@ -185,11 +186,18 @@ async function createWorkspace() {
   }
 }
 
-const userItems = computed(() => [
+const editingWorkspace = ref(false)
+async function workspaceSaved() {
+  editingWorkspace.value = false
+  await Promise.all([refreshList(), refresh()])
+}
+
+const workspaceItems = computed(() => [
   [
     { label: "Workspaces", type: "label" as const },
     ...workspaces.value.map((w) => ({
       label: w.name,
+      image: w.logo,
       icon: w.name === "Personal" ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
       checked: w.id === workspaceId.value,
       type: "checkbox" as const,
@@ -197,6 +205,8 @@ const userItems = computed(() => [
     })),
     { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
   ],
+])
+const userItems = computed(() => [
   [
     { label: props.user.email, type: "label" as const },
     { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") },
@@ -225,13 +235,13 @@ const userItems = computed(() => [
     >
       <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="loadout-mark size-5" />
-        <span class="font-semibold tracking-tight">Loadout</span>
+        <span class="text-[17px] font-semibold tracking-[-0.05em]">Everyplace</span>
         <UiTooltip text="What's new">
           <button
             ref="versionButton"
             type="button"
             class="group rounded-md font-mono text-[11px] text-muted hover:text-highlighted"
-            :aria-label="`What's new in Loadout v${latestRelease.version}`"
+            :aria-label="`What's new in Everyplace v${latestRelease.version}`"
             aria-haspopup="dialog"
             @click="changelogOpen = true"
           >
@@ -280,6 +290,16 @@ const userItems = computed(() => [
         </button>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
+          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
+            <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
+              <button type="button" class="loadout-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
+                <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
+                <span class="font-medium text-default">{{ current.name }}</span>
+                <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+              </button>
+            </UiDropdownMenu>
+            <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
+          </div>
           <a href="/docs" class="loadout-nav">
             <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
           </a>
@@ -326,7 +346,7 @@ const userItems = computed(() => [
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-medium">{{ user.name }}</span>
                 <span class="block truncate text-xs text-muted">
-                  <span class="sr-only">Workspace </span>{{ current?.name ?? "No workspace" }}
+                  {{ user.email }}
                 </span>
               </span>
               <UiIcon name="i-mingcute-selector-vertical-line" class="text-dimmed" />
@@ -426,6 +446,7 @@ const userItems = computed(() => [
       </div>
     </main>
 
+    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" @close="editingWorkspace = false" @saved="workspaceSaved" />
     <Changelog v-model:open="changelogOpen" />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>

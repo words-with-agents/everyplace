@@ -40,7 +40,7 @@ const SEGMENT = /^[A-Za-z0-9._@+-]+$/
 
 function cleanPath(path: string) {
   const parts = path.split("/").filter(Boolean)
-  if (parts.some((part) => part === "." || part === ".." || !SEGMENT.test(part))) throw new ImportError("That path has a part Loadout can't read.")
+  if (parts.some((part) => part === "." || part === ".." || !SEGMENT.test(part))) throw new ImportError("That path has a part Everyplace can't read.")
   return parts.join("/")
 }
 
@@ -102,7 +102,7 @@ export async function readLimited(stream: ReadableStream<Uint8Array> | null, lim
     size += value.byteLength
     if (size > limit) {
       await reader.cancel()
-      throw new ImportError(`${what} is larger than ${Math.round(limit / 1024 ** 2) || 1} MB, which is more than Loadout imports.`, 413)
+      throw new ImportError(`${what} is larger than ${Math.round(limit / 1024 ** 2) || 1} MB, which is more than Everyplace imports.`, 413)
     }
     chunks.push(value)
   }
@@ -128,7 +128,7 @@ export async function untar(data: Uint8Array, keep: (path: string) => boolean) {
   try {
     return parseTar(own, { filter: (file) => file.type === "file" && keep(file.name) })
   } catch {
-    throw new ImportError("That archive isn't a tar file Loadout can read.", 422)
+    throw new ImportError("That archive isn't a tar file Everyplace can read.", 422)
   }
 }
 

@@ -1,6 +1,6 @@
 ## Getting started
 
-A Loadout workspace keeps the skills, instructions and app connections you use together. Start in **Personal** or switch to **Work** at the bottom of the sidebar. Each has its own library, permissions and computers.
+An Everyplace workspace keeps the skills, instructions and app connections you use together. Start in **Personal** or switch to **Work** at the bottom of the sidebar. Choose the pencil beside the workspace name to rename it or upload a logo. Each workspace has its own library, permissions and computers.
 
 Suppose you turn meeting transcripts into action lists. Open [Skills → Add skill](/?view=add-skill), enter “Meeting notes” as the task and “When I paste a transcript” as the trigger. In **Steps**, ask for decisions first, an owner and deadline for each action, and a flag for missing dates. Choose **Create skill**. You’ll see `meeting-notes` in your library. You can try it in a web chat without pairing a computer.
 
@@ -8,8 +8,8 @@ Suppose you turn meeting transcripts into action lists. Open [Skills → Add ski
 
 ### Choose how changes travel
 
-- **One conversation.** Copy the selected text. Changes you make later stay in Loadout until you copy again.
-- **Connected chat.** Authorize the Loadout connector once. Ask for the latest version when you need it. A service may limit which accounts can add connectors.
+- **One conversation.** Copy the selected text. Changes you make later stay in Everyplace until you copy again.
+- **Connected chat.** Authorize the Everyplace connector once. Ask for the latest version when you need it. A service may limit which accounts can add connectors.
 - **Paired computer.** A local program checks for updates and applies the latest files. Use this for Claude Code, Codex or another agent that reads skills from disk.
 
 ## Web chats
@@ -21,17 +21,17 @@ Suppose you turn meeting transcripts into action lists. Open [Skills → Add ski
 
 ![The user selects a skill, a writing instruction and an app name before copying](/guide/prompt.png)
 
-The message goes through the provider’s regular chat and counts toward its limits. Loadout leaves the message out of the web address. Anyone who can access your clipboard or the conversation may see the text.
+The message goes through the provider’s regular chat and counts toward its limits. Everyplace leaves the message out of the web address. Anyone who can access your clipboard or the conversation may see the text.
 
-With nothing selected you get a setup prompt. It asks the assistant to check for Loadout and guide you through connecting it. If you want a lasting preference, ask the assistant how to save it and check the provider’s settings. Sending a prompt alone cannot guarantee an installation, a change to account settings or an update to another chat.
+With nothing selected you get a setup prompt. It asks the assistant to check for Everyplace and guide you through connecting it. If you want a lasting preference, ask the assistant how to save it and check the provider’s settings. Sending a prompt alone cannot guarantee an installation, a change to account settings or an update to another chat.
 
 ### Save a copy in the chat app
 
-If your provider supports custom skills, select a single skill, paste the prompt and add “Help me save this as a reusable skill here. Show me the draft and wait for confirmation.” Review the draft, complete any save or upload step in the app and check its skills list. Try the skill in a new conversation. A provider’s copy can drift from your Loadout version. See [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt) for account availability.
+If your provider supports custom skills, select a single skill, paste the prompt and add “Help me save this as a reusable skill here. Show me the draft and wait for confirmation.” Review the draft, complete any save or upload step in the app and check its skills list. Try the skill in a new conversation. A provider’s copy can drift from your Everyplace version. See [Skills in ChatGPT](https://help.openai.com/en/articles/20001066-skills-in-chatgpt) for account availability.
 
 ## Connect an agent
 
-Open either chat option on Home and expand **Connect for live access**. Set **Agent access** for this workspace. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Loadout connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and a matching verified email in both services.
+Open either chat option on Home and expand **Connect for live access**. Set **Agent access** for this workspace. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and a matching verified email in both services.
 
 - **Off** is the default. The connector cannot see this workspace. Copying a prompt and syncing computers still work.
 - **Read only** lets agents read published skills, instructions and connection names. Start here. To also give your authorized connectors access to shared daily totals, opt in on the **Usage** page.
@@ -39,7 +39,7 @@ Open either chat option on Home and expand **Connect for live access**. Set **Ag
 
 ### Claude on the web
 
-Choose **Connect to Claude**. Check the server address in Claude’s dialog, then confirm. Choose OAuth with automatic registration (DCR) if asked. Sign in to Loadout and review the return destination before allowing access. You can also [download the Claude plugin](/loadout-claude.zip) and upload it from Plugins if your account supports it. Connect its server on the plugin page.
+Choose **Connect to Claude**. Check the server address in Claude’s dialog, then confirm. Choose OAuth with automatic registration (DCR) if asked. Sign in to Everyplace and review the return destination before allowing access. You can also [download the Claude plugin](/loadout-claude.zip) and upload it from Plugins if your account supports it. Connect its server on the plugin page.
 
 ### ChatGPT on the web
 
@@ -47,13 +47,13 @@ If your workspace allows [custom MCP plugins](https://developers.openai.com/plug
 
 ### Check the connection
 
-In a new chat, select Loadout if needed. Ask “Which Loadout workspaces can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
+In a new chat, select Everyplace if needed. Ask “Which Everyplace workspaces can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
 
 To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Settings → Account → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
 
 ## Computers
 
-On [Computers](/?view=computers), choose **Pair computer** and copy the pairing command shown there. It names the Loadout server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
+On [Computers](/?view=computers), choose **Pair computer** and copy the pairing command shown there. It names the Everyplace server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
 
 ```sh
 npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch
@@ -65,7 +65,7 @@ Publishing automatically advances the workspace revision. **Sync computers** req
 
 ### Project configuration
 
-By default, Loadout links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `everyplace status` with the same CLI to find it.
+By default, Everyplace links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `everyplace status` with the same CLI to find it.
 
 To apply instructions and MCP settings to one trusted project, run the watcher there with the optional flag below, in place of the ordinary watcher.
 
@@ -73,11 +73,11 @@ To apply instructions and MCP settings to one trusted project, run the watcher t
 npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch --project .
 ```
 
-Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Loadout uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
+Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Everyplace uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
 
 ## Accounts and apps
 
-**Settings → Account** manages the ways you sign in to Loadout and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
+**Settings → Account** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
 
 For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
 
@@ -91,7 +91,7 @@ The agent uses the local `gh` login. Its permissions outside these tools stay th
 
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `EVERYPLACE_POOL_KEY_FILE` set, run `everyplace pool login claude` or `everyplace pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
-In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
+In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Select the app in the list to check its accounts or choose **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
 
 Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
 
@@ -123,9 +123,9 @@ The preview stays in memory until you choose **Save inventory**. This saves app 
 
 ### Check an MCP server
 
-If you build an MCP server, open **Developer tools** in Connections and choose a saved `tools/list` response as JSON. [is-mcp-ok](https://ismcpok.dev/docs) lists what each MCP client drops, cuts or rewrites, worst first, with the fix. With more than one connection, pick the one the file belongs to, since some clients count the server name in a tool’s name. Loadout reads only that file and never contacts the server, so the check can’t show whether sign-in or a live call works.
+If you build an MCP server, open **Developer tools** in Connections and choose a saved `tools/list` response as JSON. [is-mcp-ok](https://ismcpok.dev/docs) lists what each MCP client drops, cuts or rewrites, worst first, with the fix. With more than one connection, pick the one the file belongs to, since some clients count the server name in a tool’s name. Everyplace reads only that file and never contacts the server, so the check can’t show whether sign-in or a live call works.
 
-A connector to Loadout can list app names. Each app still needs its own connection and permissions. Keep credentials, private keys and API tokens out of URLs, skills, prompts and instructions.
+A connector to Everyplace can list app names. Each app still needs its own connection and permissions. Keep credentials, private keys and API tokens out of URLs, skills, prompts and instructions.
 
 ## For agents
 

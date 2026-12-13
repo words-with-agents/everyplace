@@ -11,7 +11,7 @@ const origin = useRequestURL().origin
 const manual = ref("")
 async function copyPrompt() {
   const prompt = props.action === "migrate-from-executor"
-    ? `Help me migrate from Executor to Loadout. The direct MCP options are ${[...directServers.keys()].join(", ")}. Follow this skill.\n\n${skill}`
+    ? `Help me migrate from Executor to Everyplace. The direct MCP options are ${[...directServers.keys()].join(", ")}. Follow this skill.\n\n${skill}`
     : actionPrompt(props, origin)
   try {
     await navigator.clipboard.writeText(prompt)

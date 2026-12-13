@@ -202,7 +202,7 @@ async function remove() {
 const source = computed(() => props.item.source)
 const checkable = computed(() => /^(npm|github|index):/.test(source.value))
 const sourceLabel = computed(() => {
-  if (!source.value) return "Written in Loadout"
+  if (!source.value) return "Written in Everyplace"
   if (source.value.startsWith("file:")) return `Uploaded from ${source.value.slice(5)}`
   return source.value
 })

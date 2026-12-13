@@ -1,7 +1,7 @@
 import { and, asc, eq, exists, gt, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { SkillTargetBody, SyncBody, TailscaleBody } from "./loadout-schemas.ts"
+import type { SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./loadout-schemas.ts"
 import { HTTPError } from "h3"
 import { canUseTeleproxy } from "./access.ts"
 import { loadoutItems, loadoutMachines, loadoutPairings, loadoutWorkspaces, skillExclusions } from "../databases/default/loadout.ts"
@@ -74,10 +74,10 @@ export function normalizeCode(code: string): string {
 export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
 
 /** Lists the user's workspaces, creating Personal and Work the first time. */
-export async function listWorkspaces(db: Db, userId: string) {
+export async function listWorkspaces(db: Db, userId: string, includeLogos = false) {
   const find = () =>
     db
-      .select({ id: loadoutWorkspaces.id, name: loadoutWorkspaces.name })
+      .select({ id: loadoutWorkspaces.id, name: loadoutWorkspaces.name, ...(includeLogos && { logo: loadoutWorkspaces.logo }) })
       .from(loadoutWorkspaces)
       .where(eq(loadoutWorkspaces.userId, userId))
       .orderBy(asc(loadoutWorkspaces.createdAt), asc(loadoutWorkspaces.name))
@@ -100,6 +100,20 @@ export async function createWorkspace(db: Db, userId: string, name: string) {
     throw error
   }
   return { id: row.id, name: row.name }
+}
+
+export async function updateWorkspace(db: Db, userId: string, workspaceId: string, settings: InferOutput<typeof WorkspaceSettings>) {
+  try {
+    const [updated] = await db.update(loadoutWorkspaces)
+      .set(settings)
+      .where(and(eq(loadoutWorkspaces.id, workspaceId), eq(loadoutWorkspaces.userId, userId)))
+      .returning({ id: loadoutWorkspaces.id })
+    if (!updated) throw notFound()
+    return updated
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
+    throw error
+  }
 }
 
 /** Every read and write goes through this, so another user's workspace id is a 404, never a 403. */

@@ -24,7 +24,7 @@ function status(m: Machine) {
   if (check?.result) return "Checked " + formatTimeAgo(new Date(check.result.completedAt), {}, now.value)
   if (now.value.getTime() - m.lastSeen >= 120_000) return check ? "Queued until next sync" : "Offline"
   if (!check) return "Ready"
-  return waiting(m) ? "Waiting for next sync…" : "Restart sync with the latest Loadout CLI"
+  return waiting(m) ? "Waiting for next sync…" : "Restart sync with the latest Everyplace CLI"
 }
 
 async function run() {

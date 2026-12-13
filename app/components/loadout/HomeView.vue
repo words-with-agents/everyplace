@@ -95,7 +95,7 @@ const stats = computed(() => [
           <UiIcon name="i-lucide-monitor" class="size-5 shrink-0" />
           <div class="min-w-0 flex-1 text-sm">
             <h3 class="font-medium">Claude Code &amp; Codex</h3>
-            <p class="text-muted">Sync files on paired computers with the Loadout watcher.</p>
+            <p class="text-muted">Sync files on paired computers with the Everyplace watcher.</p>
           </div>
           <SyncButton v-if="machines.length" :workspace-id="workspace.id" @refresh="emit('refresh')" />
           <UiButton v-else class="rounded-full" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />

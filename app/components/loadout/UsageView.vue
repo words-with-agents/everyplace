@@ -97,7 +97,7 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
     <section class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-default p-3 text-sm">
       <div class="space-y-1">
         <h2 class="font-medium">Connector access to usage</h2>
-        <p class="text-muted">Allow all your authorized Loadout connectors to read shared totals, including tool and server names. This does not start uploading from your computers.</p>
+        <p class="text-muted">Allow all your authorized Everyplace connectors to read shared totals, including tool and server names. This does not start uploading from your computers.</p>
         <p v-if="workspace.agentAccess === 'off'" class="text-muted">Library access is off. Enable it on Home before connectors can read usage.</p>
       </div>
       <UiButton variant="outline" :label="allowed ? 'Revoke usage access' : 'Allow usage access'" :loading="savingAccess" :disabled="savingAccess || (!allowed && workspace.agentAccess === 'off')" @click="changeAccess" />
@@ -118,7 +118,7 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
             <UiButton size="sm" variant="ghost" :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy command to ${step.title.toLowerCase()}`" @click="copy(step.command)" />
           </div>
         </div>
-        <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to this workspace, including activity before pairing. Loadout connectors need separate usage access to see those totals.</p>
+        <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to this workspace, including activity before pairing. Everyplace connectors need separate usage access to see those totals.</p>
       </section>
     </details>
 

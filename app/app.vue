@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type Workspace from "./components/Workspace.vue"
 
-useHead({ htmlAttrs: { lang: "en" }, title: "Loadout" })
+useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 
 const path = useRequestURL().pathname
 const $auth = useAuthClient()
@@ -18,7 +18,7 @@ onMounted(() => {
   if (!url.searchParams.has("account") && !url.searchParams.has("auth_error")) return
   if (user.value && url.searchParams.has("account")) accountOpen.value = true
   if (url.searchParams.has("auth_error") && user.value)
-    useToast().add({ title: "That account didn't connect. It may belong to another Loadout user.", color: "error" })
+    useToast().add({ title: "That account didn't connect. It may belong to another Everyplace user.", color: "error" })
   url.searchParams.delete("account")
   if (user.value) url.searchParams.delete("auth_error")
   history.replaceState(history.state, "", url)

@@ -4,7 +4,7 @@ const confirmOpen = ref(false)
 </script>
 
 <template>
-  <span class="sr-only" role="status">{{ ready ? "A new version of Loadout is available." : "" }}</span>
+  <span class="sr-only" role="status">{{ ready ? "A new version of Everyplace is available." : "" }}</span>
   <button v-if="ready" class="loadout-nav mb-1" type="button" @click="confirmOpen = true">
     <UiIcon name="i-mingcute-refresh-2-line" />
     <span class="font-medium text-highlighted">Update ready</span>
@@ -13,7 +13,7 @@ const confirmOpen = ref(false)
   <UiModal
     v-if="ready"
     v-model:open="confirmOpen"
-    title="Reload Loadout?"
+    title="Reload Everyplace?"
     description="Save your edits first. Reloading will discard any unsaved changes."
   >
     <template #footer>

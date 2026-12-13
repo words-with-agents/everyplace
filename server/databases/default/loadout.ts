@@ -12,6 +12,7 @@ export const loadoutWorkspaces = sqliteTable(
     userId: text("user_id").notNull(),
     primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => loadoutMachines.id, { onDelete: "set null" }),
     name: text("name").notNull(),
+    logo: text("logo"),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
     agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),

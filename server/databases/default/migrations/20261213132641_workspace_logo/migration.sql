@@ -1,0 +1,1 @@
+ALTER TABLE `loadout_workspaces` ADD `logo` text;

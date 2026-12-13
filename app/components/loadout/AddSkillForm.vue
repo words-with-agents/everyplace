@@ -215,7 +215,7 @@ async function save() {
 
         <div v-else-if="way === 'file'" class="flex flex-col gap-3">
           <UiButton class="self-start rounded-full" variant="outline" icon="i-lucide-upload" label="Choose SKILL.md files" @click="pickFiles()" />
-          <p class="text-sm text-muted">Each file becomes a skill. Loadout uses the name in the file when available.</p>
+          <p class="text-sm text-muted">Each file becomes a skill. Everyplace uses the name in the file when available.</p>
         </div>
 
         <div v-else class="flex flex-col gap-2">

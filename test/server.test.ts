@@ -15,8 +15,9 @@ import {
   saveItem,
   setPrimary,
   teleproxyServer,
+  updateWorkspace,
 } from "../server/utils/loadout.ts"
-import { ItemBody, SyncBody } from "../server/utils/loadout-schemas.ts"
+import { ItemBody, SyncBody, WorkspaceSettings } from "../server/utils/loadout-schemas.ts"
 import { testDb } from "./helpers.ts"
 
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
@@ -31,6 +32,26 @@ test("each account starts with Personal and Work, once", async () => {
   assert.equal((await listWorkspaces(db, "u1")).length, 3)
   await rejects(createWorkspace(db, "u1", "Side"), 409)
   assert.deepEqual((await listWorkspaces(db, "u2")).map((w) => w.name), ["Personal", "Work"])
+})
+
+test("workspace names and logos belong to the owner and stay out of agent listings", async () => {
+  const db = testDb()
+  const [mine] = await listWorkspaces(db, "u1")
+  const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  const settings = v.parse(WorkspaceSettings, { name: "  Studio  ", logo })
+  assert.equal(v.is(WorkspaceSettings, { name: " ", logo }), false)
+  assert.equal(v.is(WorkspaceSettings, { name: "Studio", logo: "https://example.com/image.png" }), false)
+  assert.equal(v.is(WorkspaceSettings, { name: "Studio", logo: logo.repeat(1000) }), false)
+  await rejects(updateWorkspace(db, "u2", mine!.id, settings), 404)
+  await rejects(updateWorkspace(db, "u1", mine!.id, { name: "Work", logo }), 409)
+  await updateWorkspace(db, "u1", mine!.id, settings)
+  assert.deepEqual((await listWorkspaces(db, "u1", true))[0], { id: mine!.id, name: "Studio", logo })
+  assert.deepEqual((await listWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio" })
+  const detail = await getWorkspace(db, "u1", mine!.id)
+  assert.equal(detail.name, "Studio")
+  assert.equal(detail.revision, 0)
+  await updateWorkspace(db, "u1", mine!.id, { name: "Studio", logo: null })
+  assert.deepEqual((await listWorkspaces(db, "u1", true))[0], { id: mine!.id, name: "Studio", logo: null })
 })
 
 test("another user's workspace is a 404 for every operation", async () => {

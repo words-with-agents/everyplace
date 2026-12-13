@@ -231,12 +231,12 @@ async function save() {
         <template v-else>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
           <p v-if="profile" class="text-muted">Destination workspace · <strong>{{ profile }}</strong></p>
-          <p v-else class="text-muted">Loadout cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-else class="text-muted">Everyplace cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
           <p v-if="rows.some(row => row.status === 'Update file list')" class="text-muted">
             Select “Update file list” to record which local files an existing skill needs. Its text stays the same.
           </p>
           <p v-if="rows.some(row => row.status === 'Name in use')" class="text-muted">
-            A name in use has different content in Loadout. To keep both, change the name in the file and choose it again.
+            A name in use has different content in Everyplace. To keep both, change the name in the file and choose it again.
           </p>
           <ul class="divide-y divide-default">
             <li v-for="row in rows" :key="row.index" class="py-3 wrap-anywhere">

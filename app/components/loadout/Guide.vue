@@ -3,8 +3,8 @@ import { Markdown } from "@comark/vue"
 import guide from "~~/docs/guide.md?raw"
 import { HOSTED_ORIGIN } from "~~/shared/origin"
 
-useHead({ title: "Documentation · Loadout" })
-// A self-hosted Loadout shows its own address in commands and links.
+useHead({ title: "Documentation · Everyplace" })
+// A self-hosted Everyplace shows its own address in commands and links.
 const origin = useRequestURL().origin
 const sections = guide.replaceAll(HOSTED_ORIGIN, origin).trim().split(/^## /m).filter(Boolean).map(section => {
   const [title, ...body] = section.split("\n")
@@ -15,8 +15,8 @@ const sections = guide.replaceAll(HOSTED_ORIGIN, origin).trim().split(/^## /m).f
 <template>
   <div class="mx-auto max-w-5xl px-5 pb-24">
     <header class="mb-9 flex items-center justify-between border-b border-default py-5">
-      <a href="/" class="flex items-center gap-2 font-semibold"><UiIcon name="i-lucide-layers" /> Loadout</a>
-      <a href="/" class="text-sm">Open Loadout ↗</a>
+      <a href="/" class="flex items-center gap-2 font-semibold"><span aria-hidden="true" class="loadout-mark size-5" /> Everyplace</a>
+      <a href="/" class="text-sm">Open Everyplace ↗</a>
     </header>
     <div class="grid gap-8 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">
       <nav class="self-start md:sticky md:top-8" aria-label="Documentation">

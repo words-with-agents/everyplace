@@ -87,7 +87,7 @@ const commands = computed(() => [
           </p>
         </div>
 
-        <p class="text-xs text-muted">Loadout reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
+        <p class="text-xs text-muted">Everyplace reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
         <div class="flex flex-col items-center gap-1 py-1 text-center">
           <p class="text-[13px] font-medium text-muted">Pairing code</p>
           <p v-if="failed" class="text-sm text-error">Couldn't create a code. Try again.</p>
