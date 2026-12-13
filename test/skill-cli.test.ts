@@ -298,7 +298,7 @@ test("publishing refuses hidden files, links, likely credentials and non-text co
   await assert.rejects(preview(), /private file/)
 })
 
-function githubPublishing(t: TestContext, collision?: "directory" | "ancestor") {
+function githubPublishing(t: TestContext, failure?: "directory" | "ancestor" | "pulls" | "protected") {
   const { home } = setup(t)
   const dir = folder(home)
   const calls = join(home, "requests")
@@ -306,12 +306,14 @@ function githubPublishing(t: TestContext, collision?: "directory" | "ancestor") 
 const fs = require("node:fs")
 const path = process.argv.at(-1)
 const body = process.argv.includes("--input") ? JSON.parse(fs.readFileSync(0, "utf8")) : null
-fs.appendFileSync("requests", JSON.stringify({path, body}) + "\\n")
+fs.appendFileSync("requests", JSON.stringify({path, body, method: process.argv[process.argv.indexOf("--method") + 1]}) + "\\n")
 const gitTree = (sha, tree) => ({ sha, tree, truncated: false, url: "https://api.github.com/repos/acme/tools/git/trees/" + sha })
 const treeEntry = (path, digit) => ({ path, type: "tree", mode: "040000", sha: digit.repeat(40) })
 const blobEntry = path => ({ path, type: "blob", mode: "100644", sha: "1".repeat(40) })
 const commits = [{ sha: "a".repeat(40), html_url: "https://github.com/acme/tools/commit/abc", commit: { tree: { sha: "b".repeat(40) } } }]
-const collision = ${JSON.stringify(collision ?? null)}
+const failure = ${JSON.stringify(failure ?? null)}
+if (failure === "pulls" && path.endsWith("/pulls")) process.exit(1)
+if (failure === "protected" && path.endsWith("/heads/stable")) process.exit(1)
 const response = {
   user: { login: "octo" },
   "repos/acme/tools": { full_name: "acme/tools", default_branch: "stable" },
@@ -320,11 +322,13 @@ const response = {
   ["repos/acme/tools/git/trees/" + "b".repeat(40)]: gitTree("b".repeat(40), [treeEntry("skills", "2")]),
   ["repos/acme/tools/git/trees/" + "2".repeat(40)]: gitTree("2".repeat(40), [treeEntry("review", "3")]),
   ["repos/acme/tools/git/trees/" + "3".repeat(40)]: gitTree("3".repeat(40), [blobEntry("SKILL.md"),
-    collision === "ancestor" ? blobEntry("references") : treeEntry("references", "4")]),
+    failure === "ancestor" ? blobEntry("references") : treeEntry("references", "4")]),
   ["repos/acme/tools/git/trees/" + "4".repeat(40)]: gitTree("4".repeat(40), [blobEntry("keep.md"),
-    collision === "directory" ? treeEntry("list.md", "5") : blobEntry("list.md")]),
+    failure === "directory" ? treeEntry("list.md", "5") : blobEntry("list.md")]),
   "repos/acme/tools/git/trees": { sha: "c".repeat(40) },
   "repos/acme/tools/git/commits": { sha: "d".repeat(40) },
+  "repos/acme/tools/git/refs/heads/stable": { object: { sha: body?.sha } },
+  "repos/acme/tools/pulls": { number: 42 },
   "repos/acme/tools/git/refs": { ref: body?.ref, object: { sha: body?.sha } },
 }
 console.log(JSON.stringify(response[path]))
@@ -374,4 +378,41 @@ test("GitHub publishing refuses file and directory collisions before writing", t
     assert.ok(published.stderr.includes(`GitHub path collision at ${path}.`), published.stderr)
     assert.equal(requests().some(call => call.body), false)
   }
+})
+
+test("GitHub publishing can open a pull request or fast-forward the default branch", t => {
+  const { run, calls, requests } = githubPublishing(t)
+  assert.match(run("octo", "--direct", "--pr", "--yes").stderr, /Choose either/)
+  assert.equal(JSON.parse(run("octo", "--direct").stdout).mode, "direct")
+  assert.equal(JSON.parse(run("octo", "--pr").stdout).mode, "pr")
+  assert.equal(existsSync(calls), false)
+  const direct = run("octo", "--direct", "--yes")
+  assert.equal(direct.status, 0, direct.stderr)
+  assert.equal(JSON.parse(direct.stdout).url, "https://github.com/acme/tools/commit/" + "d".repeat(40))
+  assert.deepEqual(requests().filter(r => r.body).slice(2), [{
+    method: "PATCH", path: "repos/acme/tools/git/refs/heads/stable", body: { sha: "d".repeat(40), force: false },
+  }])
+  const pull = run("octo", "--pr", "--yes")
+  assert.equal(pull.status, 0, pull.stderr)
+  assert.equal(JSON.parse(pull.stdout).url, "https://github.com/acme/tools/pull/42")
+  const head = "everyplace/review-" + "d".repeat(12)
+  assert.deepEqual(requests().slice(-2), [
+    { method: "POST", path: "repos/acme/tools/git/refs", body: { ref: "refs/heads/" + head, sha: "d".repeat(40) } },
+    { method: "POST", path: "repos/acme/tools/pulls", body: { head, base: "stable", title: "feat(skills): publish review" } },
+  ])
+})
+
+test("GitHub publishing keeps the selected mode if a write fails", t => {
+  const pr = githubPublishing(t, "pulls")
+  const partial = pr.run("octo", "--pr", "--yes")
+  assert.notEqual(partial.status, 0)
+  assert.ok(partial.stderr.includes("https://github.com/acme/tools/compare/stable...everyplace/review-"))
+  assert.equal(pr.requests().at(-1).path, "repos/acme/tools/pulls")
+  assert.equal(pr.requests().some(r => r.method === "PATCH"), false)
+
+  const direct = githubPublishing(t, "protected")
+  const refused = direct.run("octo", "--direct", "--yes")
+  assert.notEqual(refused.status, 0)
+  assert.match(refused.stderr, /branch rules/)
+  assert.equal(direct.requests().at(-1).path, "repos/acme/tools/git/refs/heads/stable")
 })
