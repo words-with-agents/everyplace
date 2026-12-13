@@ -153,7 +153,7 @@ function submit(body: string, action: "publish" | "propose") {
               @click="change({ action: 'update', itemId, version: detail.release.version, following: false }, 'Version pinned')"
             />
             <UiButton
-              v-if="!detail.following && detail.release.version === detail.latest" variant="outline" label="Follow future updates"
+              v-if="!detail.organizationInstall && !detail.following && detail.release.version === detail.latest" variant="outline" label="Follow future updates"
               @click="change({ action: 'update', itemId, version: detail.latest, following: true }, 'Following updates')"
             />
           </div>

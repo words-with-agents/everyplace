@@ -80,6 +80,18 @@ test("all folders are checked offline and personal tokens cannot be used for org
   assert.equal(network.mock.callCount(), 0)
 })
 
+test("server-invalid frontmatter in a later folder prevents any publication", async t => {
+  const owner = await accounts(t)("owner")
+  await owner("org", "create", "quiver", "--yes")
+  const { root, add } = collection(t)
+  add("check")
+  const later = add("review")
+  writeFileSync(join(later, "SKILL.md"), "---\nname: review\ndescription: Check files\nmetadata:\n  version: 1\n---\nRead")
+  await assert.rejects(owner("skills", "import", root, "--org", "quiver", "--yes"), /metadata.*string values/)
+  assert.deepEqual((await owner("skills", "list", "--org", "quiver")).skills, [])
+  await assert.rejects(owner("skills", "import", root, "--org", "quiver"), /metadata.*string values/)
+})
+
 test("a pending invitation can be canceled before the recipient joins", async t => {
   const account = accounts(t)
   const owner = await account("owner")

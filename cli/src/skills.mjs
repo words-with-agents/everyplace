@@ -2,11 +2,11 @@ import { isUtf8 } from "node:buffer"
 import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { isDeepStrictEqual, parseArgs, stripVTControlCharacters } from "node:util"
-import { parseDocument } from "yaml"
 import { SKILL_NAME, writeFile } from "./files.mjs"
 import { ORG_HELP, describeOrganization, organizationInstall, organizationRequest, organizationSlug } from "./organizations.mjs"
 import { inspectSidecars } from "./sidecars.mjs"
-import { checkPublishedName, MAX_FOLDER, releaseFiles } from "./skill-files.mjs"
+import { checkPublishedName, MAX_FOLDER } from "./skill-files.mjs"
+import { validateSkillFolder } from "./skill-folder.mjs"
 
 const HELP = `Manage Everyplace skills with everyplace skills <command> --workspace <id> [--server <url>] [--json]
 
@@ -59,12 +59,8 @@ function folderInput(folder) {
   })
   const body = files["SKILL.md"]
   delete files["SKILL.md"]
-  const doc = parseDocument(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)?.[1] ?? "")
-  if (doc.errors.length || doc.get("name") !== name || typeof doc.get("description") !== "string" || !doc.get("description").trim()) {
-    throw new Error("SKILL.md needs frontmatter with the folder name and a description.")
-  }
   const skill = { name, body, files }
-  releaseFiles(skill)
+  validateSkillFolder(skill)
   return skill
 }
 

@@ -49,7 +49,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const [item] = await db.select().from(items).where(and(local, eq(items.id, itemId)))
     if (!item) throw missing()
     if (!item.grantId) return { item, original: item, role: localRole }
-    const [shared] = await db.select({ original: items, role: grants.role, from: sql<string>`coalesce(${organization.slug}, ${user.email})` }).from(grants)
+    const [shared] = await db.select({ original: items, role: grants.role, memberId: grants.memberId,
+      from: sql<string>`coalesce(${organization.slug}, ${user.email})` }).from(grants)
       .innerJoin(items, eq(items.id, grants.itemId))
       .innerJoin(loadoutWorkspaces, eq(loadoutWorkspaces.id, items.workspaceId))
       .leftJoin(user, eq(user.id, loadoutWorkspaces.userId))
@@ -80,7 +81,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const pending = access.role === "owner" || access.role === "publish"
       ? await db.select().from(proposals).where(eq(proposals.itemId, original.id)) : []
     return { ...await summary(access), release, history, grants: recipients, proposals: pending,
-      ...("from" in access && { from: access.from, grantId: item.grantId ?? undefined }) }
+      ...("from" in access && { from: access.from, grantId: item.grantId ?? undefined, organizationInstall: access.memberId !== null }) }
   }
 
   async function validateEdit(original: Access["original"], folder: SkillFolder) {
@@ -196,7 +197,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         await db.delete(grants).where(and(eq(grants.id, input.grantId), eq(grants.itemId, item.id)))
         break
       case "update": {
-        if (!item.grantId) throw forbidden()
+        if (!item.grantId || (input.following && access.memberId != null)) throw forbidden()
         if (input.following && input.version !== original.version) throw stale()
         const { name, version, body, files, digest } = await releaseAt(original.id, input.version)
         const [updated] = await db.update(items).set({ name, version, body, files, digest, following: input.following, updatedAt: Date.now() })

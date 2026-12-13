@@ -1,17 +1,14 @@
 import { and, eq } from "drizzle-orm"
-import { defineSkill, serveSkills } from "vite-hub/skills"
+import { serveSkills } from "vite-hub/skills"
 import { HTTPError } from "h3"
-import { releaseFiles } from "../../cli/src/skill-files.mjs"
+import { validateSkillFolder } from "../../cli/src/skill-folder.mjs"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { publicSkills, skillReleases as releases } from "../databases/default/loadout.ts"
 import type { Db } from "./loadout.ts"
 
 export function folderSkill(folder: SkillFolder) {
   try {
-    releaseFiles(folder)
-    const skill = defineSkill({ ...folder.files, "SKILL.md": folder.body })
-    if (skill.name !== folder.name) throw new Error("The folder and SKILL.md must have the same name.")
-    return skill
+    return validateSkillFolder(folder)
   } catch (cause) {
     throw new HTTPError({ status: 400, message: cause instanceof Error ? cause.message : "Invalid skill folder." })
   }

@@ -110,6 +110,23 @@ test("membership owns each opt-in installation and removing it revokes dependent
   await owner.skills({ action: "show", itemId })
 })
 
+test("organization installs stay pinned through publication but allow explicit version changes", async () => {
+  const { owner, guest, join } = await setup()
+  await join()
+  const { itemId } = await owner.publish()
+  const installed = await guest.run({ action: "install", slug, name: "review", version: 1 }) as { itemId: string }
+  const update = { action: "update" as const, itemId: installed.itemId, version: 1 }
+  await assert.rejects(guest.personal.run({ ...update, following: true }), { status: 403 })
+  await owner.skills({ action: "rollback", itemId, version: 1, restore: 1 })
+  const pinned = await guest.personal.show(installed.itemId)
+  assert.equal(pinned.organizationInstall, true)
+  assert.equal(pinned.version, 1)
+  assert.equal(pinned.latest, 2)
+  assert.equal(pinned.following, false)
+  await guest.personal.run({ ...update, version: 2, following: false })
+  assert.equal((await guest.personal.show(installed.itemId)).version, 2)
+})
+
 test("CLI tokens manage one workspace and agent tokens only read selected releases until revoked", async () => {
   const { db, owner, guest, join } = await setup()
   const { itemId } = await owner.publish()

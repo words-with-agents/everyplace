@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { build } from "esbuild"
 
 const manifest = (dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))
 
@@ -29,6 +30,10 @@ function bundle(name, modules, parent) {
 
 try {
   for (const path of ["bin", "src"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
+  await build({
+    entryPoints: ["cli/src/skill-folder.mjs"], outfile: join(stage, "src/skill-folder.mjs"),
+    bundle: true, platform: "node", format: "esm", target: "node22", external: ["./skill-files.mjs"],
+  })
   const cli = manifest("cli")
   const globalUpgradeName = "loadout"
   writeFileSync(join(stage, "package.json"), JSON.stringify({ ...cli, name: globalUpgradeName }, null, 2) + "\n")
