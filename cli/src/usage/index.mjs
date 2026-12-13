@@ -45,7 +45,7 @@ export async function collect({ home, data, now = Date.now() }) {
   }
 
   const sessions = new Map()
-  function emit({ key, session, ...record }) {
+  function emit({ key, invocationKey, session, ...record }) {
     const at = record.ts ?? record.endTs
     if (at < 0 || at > now + 300_000) return
     if (record.kind === "session") {
@@ -60,7 +60,10 @@ export async function collect({ home, data, now = Date.now() }) {
       return
     }
     const sid = session ? hash(record.source, "session", session) : null
-    batch.push({ ...record, id: hash(record.source, sid, "call", key), session: sid })
+    batch.push({
+      ...record, id: hash(record.source, sid, "call", key), session: sid,
+      invocationId: invocationKey ? hash(record.source, sid, "call", invocationKey) : null,
+    })
     if (batch.length >= 128) flush()
   }
 

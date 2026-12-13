@@ -169,3 +169,38 @@ test("sample one call per three for each skill, keeping adjacent tools in the sa
   await main(["mcp"], { env, input, output })
   assert.deepEqual(JSON.parse(JSON.parse(output.read().toString()).result.content[0].text), report)
 })
+
+test("Codex skill samples skip their own tool call, not separate calls at the same time", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-codex-review-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const folder = join(home, ".codex", "sessions")
+  mkdirSync(folder, { recursive: true })
+  const timestamp = "2026-01-03T12:00:00.000Z"
+  const call = (call_id: string, name: string, args = "{}") => ({
+    timestamp, type: "response_item", payload: { type: "function_call", call_id, name, arguments: args },
+  })
+  const events = [
+    { timestamp, type: "session_meta", payload: { id: "local-session" } },
+    call("a", "list_files"),
+    call("b", "exec_command", '{"cmd":"cat skills/review/SKILL.md"}'),
+    call("c", "exec_command", '{"cmd":"cat skills/notes/SKILL.md"}'),
+    call("d", "run_checks"),
+  ]
+  writeFileSync(join(folder, "rollout-review.jsonl"), events.map(event => JSON.stringify(event)).join("\n") + "\n")
+  const samples = async () => {
+    const logs: string[] = []
+    await main(["usage", "--sample-skills", "--json"], { env, log: (line: string) => logs.push(line) })
+    return JSON.parse(logs[0]!).samples.map(({ name, previous, next }: { name: string, previous: string | null, next: string | null }) => [name, previous, next])
+  }
+  const expected = [
+    ["notes", "review", "run_checks"],
+    ["review", "list_files", "notes"],
+  ]
+  assert.deepEqual(await samples(), expected)
+  const { DatabaseSync } = await import("node:sqlite")
+  const db = new DatabaseSync(join(env.EVERYPLACE_HOME, "usage", "usage.db"))
+  db.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
+  db.close()
+  assert.deepEqual(await samples(), expected)
+})
