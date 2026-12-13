@@ -401,12 +401,21 @@ test("title search uses a quoted phrase in the pinned repository and returns onl
   }
 })
 
-test("title search rejects a mismatched account and accepts no search operators or extra fields", async () => {
+test("title search sends a full conventional PR title as one quoted phrase", async () => {
+  const title = "feat(cli)!: read one github repository, preserve the user's setup"
+  const path = "search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+in%3Atitle+%22feat%28cli%29%21%3A+read+one+github+repository%2C+preserve+the+user%27s+setup%22&per_page=20&page=1"
+  const response = { total_count: 0, incomplete_results: false, items: [] }
+  const { calls, replies } = await session([call(1, "github_search_pulls", { title })], { bodies: { [path]: response } })
+  assert.deepEqual(calls.map(args => args.at(-1)), ["user", path])
+  assert.deepEqual(payload(replies[0]), { total: 0, incomplete: false, pulls: [] })
+})
+
+test("title search rejects a mismatched account, unsafe phrases and extra fields", async () => {
   const search = (args: unknown) => call(1, "github_search_pulls", args)
   const wrong = await session([search({ title: "test" })], { user: "other" })
   assert.deepEqual(wrong.calls.map(args => args.at(-1)), ["user"])
   assert.equal(wrong.replies[0].result.isError, true)
-  const bad = ["", " ", "repo:other/widgets", 'x" OR "y', "a\nb", "a".repeat(101), 1].map(title => search({ title }))
+  const bad = ["", " ", "repo:other/widgets", 'x" OR "y', "a\\b", "a\nb", "a\n", "a".repeat(101), 1].map(title => search({ title }))
   bad.push(search({}), search({ title: "hi", page: 51 }), search({ title: "hi", repo: "other/widgets" }))
   const { calls, replies } = await session(bad)
   assert.ok(replies.every(reply => reply.error.code === -32602))

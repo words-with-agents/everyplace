@@ -32,7 +32,7 @@ const TOOLS = [
   },
   {
     name: "github_search_pulls",
-    description: "Search open and closed PR titles in the pinned repository for a phrase. Use letters, numbers, spaces, dots, underscores or hyphens. Up to 50 pages of 20 summaries.",
+    description: "Search open and closed PR titles in the pinned repository for a phrase. Use letters, numbers, spaces and punctuation from ._()-:!,?'. Up to 50 pages of 20 summaries.",
     inputSchema: { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 100 }, page: { ...POSITIVE_INTEGER, maximum: 50 } }, required: ["title"], additionalProperties: false },
     annotations: { title: "Search pull request titles", ...READ_ONLY },
   },
@@ -236,7 +236,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       if (keys?.length !== 1 || keys[0] !== "number" || !positiveInteger(args.number)) return failure(id, -32602, "Choose a positive pull request number.")
     } else if (params.name === "github_search_pulls") {
       if (!keys || keys.some(key => key !== "title" && key !== "page") || typeof args.title !== "string" ||
-          !args.title.trim() || !/^[\p{L}\p{N} ._-]{1,100}$/u.test(args.title) ||
+          !args.title.trim() || !/^[\p{L}\p{N} ._():!,?'-]{1,100}$/u.test(args.title) ||
           (args.page !== undefined && (!positiveInteger(args.page) || args.page > 50))) {
         return failure(id, -32602, "Use a title phrase of 1–100 characters and a page from 1 to 50.")
       }
