@@ -5,8 +5,11 @@ import Walkthrough from "./Walkthrough.vue"
 
 const personal = ref(false)
 const agents = [
-  ["Claude Code", "claude.svg"], ["Codex", "codex.webp"], ["ChatGPT", "chatgpt.svg"],
-  ["Copilot", "copilot.png"], ["MCP clients", "mcp.svg"],
+  ["Claude Code", "claude.svg", "M500 0C412 50 100 8 100 100"],
+  ["Codex", "codex.webp", "M500 0C457 60 300 43 300 100"],
+  ["ChatGPT", "chatgpt.svg", "M500 0V100"],
+  ["Copilot", "copilot.png", "M500 0C538 57 700 31 700 100"],
+  ["MCP clients", "mcp.svg", "M500 0C622 39 900 14 900 100"],
 ]
 const problems = [
   ["Same rules, different tools", "You symlink skills into Claude Code and Codex, then paste the same rules into chat."],
@@ -24,7 +27,7 @@ const questions = [
   ["What can my agents see?", "Copilot sees only what you paste. With permission, Claude, ChatGPT and other MCP clients can read published skills, instructions and app names in every workspace you enable, including ones you enable later."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs MCP addresses. Each agent needs its own sign-in and permissions for each app."],
-  ["Can I share a workspace?", "Each workspace belongs to one account. Direct skill sharing with coworkers is planned."],
+  ["What if a teammate updates a skill on GitHub?", "Open the skill’s Source tab to review what changed. You decide when to publish the update to your paired computers."],
 ]
 
 useHead({
@@ -62,7 +65,13 @@ useHead({
     </div>
 
     <div class="wrap">
-      <ul class="agents">
+      <div class="routes" aria-hidden="true">
+        <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
+          <path v-for="[name, , route] in agents" :key="name" :d="route" vector-effect="non-scaling-stroke" />
+        </svg>
+        <span class="route-origin"><i class="everyplace-mark" /></span>
+      </div>
+      <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
         <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
       </ul>
       <section class="problems">
@@ -76,9 +85,8 @@ useHead({
       <section class="sharing">
         <img src="/horizon/hikers.webp" alt="" loading="lazy" width="800" height="1000">
         <div>
-          <small>Planned</small>
           <h2>Share skills with your team</h2>
-          <p>A coworker improves the checkout review skill. We’re working on a way to share it directly so nobody has to hunt through Slack for the latest copy.</p>
+          <p>Share your checkout review skill with a teammate. You can use it in Claude Code while they use the same SKILL.md in Codex.</p>
         </div>
       </section>
       <Walkthrough />
@@ -180,9 +188,12 @@ h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
 .intro p { grid-area: 1 / 1; width: min(465px,80%); margin: 22px auto 24px; font-size: clamp(16px,1.3vw,20px); line-height: 1.42; font-weight: 500; text-wrap: balance; text-shadow: 0 1px 6px #00376790; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
 .agents,.cards { display: grid; grid-template-columns: repeat(5,1fr); }
-.agents { padding-top: 16px; }
+.routes { position: relative; margin: -4px 0 12px; }
+.routes svg { width: 100%; height: clamp(68px,8vw,108px); fill: none; stroke: var(--accent); stroke-width: 1.4; opacity: .63; transition: stroke var(--fade); }
+.route-origin { position: absolute; top: 0; left: 50%; translate: -50% -50%; display: grid; place-items: center; width: clamp(48px,5vw,68px); aspect-ratio: 1; background: #1d1b19; border: 1px solid var(--honey); border-radius: 50%; box-shadow: 0 4px 16px #2c1a1021; }
+.route-origin .everyplace-mark { width: 55%; aspect-ratio: 1; background: var(--honey); }
 .agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
-.agents li { justify-content: center; gap: 9px; font-size: 17px; font-weight: 600; letter-spacing: -.04em; }
+.agents li { flex-direction: column; gap: 9px; font-size: 16px; font-weight: 600; letter-spacing: -.04em; }
 .agents img { height: 26px; object-fit: contain; }
 .wrap > section { margin-top: var(--gutter); }
 h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
@@ -197,8 +208,7 @@ h3 { font-weight: 600; font-size: 21px; line-height: 1.18; letter-spacing: -.044
 .sharing img { border-radius: 9px; width: 100%; transition: filter var(--fade); }
 .personal .sharing img { filter: brightness(.75) saturate(.8); }
 .sharing > div { padding: 32px 9%; }
-.sharing small { text-transform: uppercase; letter-spacing: .12em; font-size: 12px; }
-.sharing h2 { margin: 22px auto; }
+.sharing h2 { margin-bottom: 22px; }
 .sharing p { max-width: 38ch; margin: auto; text-wrap: balance; }
 .folder { width: 260px; position: relative; height: 220px; margin: 64px auto 0; }
 .folder span { position: absolute; top: 12%; left: 26%; width: 48%; height: 63%; padding: 16px; font: 12px monospace; color: #1d1b19; background: white; border-radius: 6px; box-shadow: 0 4px 26px #6b481624; }
@@ -243,7 +253,7 @@ footer b { margin-right: auto; }
   h1 { font-size: clamp(46px,14vw,76px); }
   .intro { margin-top: 36px; }
   .intro p { width: min(86%,380px); margin: 18px auto 22px; font-size: 16px; }
-  .agents li { flex-direction: column; font-size: clamp(10px,2.6vw,13px); line-height: 1.12; justify-content: start; }
+  .agents li { font-size: clamp(10px,2.6vw,13px); line-height: 1.12; }
   .agents img { height: 22px; }
   .cards,.features .cards,.sharing { grid-template-columns: 1fr; }
   .cards { margin-top: 30px; }
@@ -251,7 +261,7 @@ footer b { margin-right: auto; }
   .sharing { padding: 12px; }
   .sharing img { height: 280px; object-position: center 70%; }
   .sharing > div { padding: 27px 12px; }
-  .sharing h2 { margin: 12px 0 18px; }
+  .sharing h2 { margin-bottom: 18px; }
   .folder { scale: .8; margin-top: 20px; }
   .features .cards { margin-top: 10px; }
   h2,.landing :deep(.walk h2) { font-size: clamp(36px,9vw,48px); }
