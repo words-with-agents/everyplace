@@ -8,7 +8,7 @@ import { testDb } from "./helpers.ts"
 test("the editor publishes the reviewed skill directly or on a separate pull request branch", async t => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const skill = { kind: "skill" as const, name: "notes", body: "Añade un resumen.\n", source: "github:team/tools/skills/notes#dev/notes" }
+  const skill = { kind: "skill" as const, name: "notes", body: "---\nname: summarize\ndescription: Summarize notes\n---\nAñade un resumen.\n", source: "github:team/tools/skills/notes#dev/notes" }
   const item = await saveItem(db, "owner", id, skill)
   const root = "https://api.github.com/repos/team/tools"
   const file = "/contents/skills/notes/SKILL.md"
@@ -90,5 +90,10 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   const oversized = await saveItem(db, "owner", id, { ...skill, id: item.id, version: 1, body: "é".repeat(LIMITS.skillFile / 2 + 1) })
   await assert.rejects(compare(direct), /saved skill changed/)
   await assert.rejects(githubSkill(db, "owner", id, item.id, { version: oversized.version, push: pull }, "example"), { status: 422 })
+  const draft = await saveItem(db, "owner", id, { ...skill, id: item.id, version: oversized.version, body: "Añade un resumen.\n" })
+  const sync = (push?: typeof direct | typeof pull) => githubSkill(db, "owner", id, item.id, { version: draft.version, push }, "example")
+  assert.equal((await sync()).state, "review")
+  for (const push of [direct, pull]) await assert.rejects(sync(push), { status: 422, message: /frontmatter/ })
   assert.deepEqual(updates, [])
+  assert.deepEqual(branches, [head, retry])
 })
