@@ -68,11 +68,12 @@ test("initialize, tools/list and ping speak MCP over stdio", async () => {
   assert.equal(replies.length, 3)
   assert.equal(replies[0].result.protocolVersion, "2025-06-18")
   assert.ok(replies[0].result.capabilities.tools)
-  assert.deepEqual(replies[1].result.tools.map((tool: { name: string }) => tool.name), ["github_identity", "github_repo", "github_last_commit", "github_open_pulls", "github_pull"])
+  assert.deepEqual(replies[1].result.tools.map((tool: { name: string }) => tool.name), ["github_identity", "github_repo", "github_last_commit", "github_open_pulls", "github_pull", "github_search_pulls"])
   for (const tool of replies[1].result.tools) {
     const integer = { type: "integer", minimum: 1 }
     const fields = tool.name === "github_pull" ? { properties: { number: integer }, required: ["number"] }
-      : { properties: tool.name === "github_open_pulls" ? { page: integer } : {} }
+      : tool.name === "github_search_pulls" ? { properties: { title: { type: "string", minLength: 1, maxLength: 100 }, page: { ...integer, maximum: 50 } }, required: ["title"] }
+        : { properties: tool.name === "github_open_pulls" ? { page: integer } : {} }
     assert.deepEqual(tool.inputSchema, { type: "object", ...fields, additionalProperties: false })
     assert.equal(tool.annotations.readOnlyHint, true)
     assert.equal(typeof tool.annotations.title, "string")
@@ -374,6 +375,49 @@ test("PR tools reject other identities, repos, numbers, invalid heads and extra 
   const invalid = [0, -1, 0.1, "1", null, 2 ** 53].flatMap(n => [call(1, "github_open_pulls", { page: n }), call(2, "github_pull", { number: n })])
   invalid.push(call(3, "github_pull"), call(4, "github_pull", { number: 42, repo: "other/repo" }), call(5, "github_open_pulls", { head: "other" }))
   const { calls, replies } = await session(invalid)
+  assert.ok(replies.every(reply => reply.error.code === -32602))
+  assert.equal(calls.length, 0)
+})
+
+test("title search uses a quoted phrase in the pinned repository and returns only PR summaries", async () => {
+  const request = call(1, "github_search_pulls", { title: "Test change", page: 2 })
+  const path = "search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+in%3Atitle+%22Test+change%22&per_page=20&page=2"
+  const hit = { ...pull, repository_url: "https://api.github.com/repos/acme/widgets", state: "closed", draft: false, pull_request: { merged_at: "2026-01-01" } }
+  const response = { total_count: 21, incomplete_results: false, items: [hit] }
+  const { calls, replies, text } = await session([request], { bodies: { [path]: response } })
+  assert.deepEqual(calls.map(args => args.at(-1)), ["user", path])
+  assert.deepEqual(payload(replies[0]), {
+    total: 21, incomplete: false,
+    pulls: [{ number: 42, title: "Test change", state: "merged", draft: false, url: "https://github.com/acme/widgets/pull/42" }],
+  })
+  assert.ok(!text.includes(SECRET))
+  for (const bad of [{ ...hit, repository_url: "https://api.github.com/repos/other/widgets" }, { ...hit, pull_request: null }]) {
+    const { replies } = await session([request], { bodies: { [path]: { ...response, items: [bad] } } })
+    assert.equal(replies[0].result.isError, true)
+  }
+  for (const limit of [{ incomplete_results: true }, { total_count: 1001 }]) {
+    const { replies: partial } = await session([request], { bodies: { [path]: { ...response, ...limit } } })
+    assert.equal(payload(partial[0]).incomplete, true)
+  }
+})
+
+test("title search sends a full conventional PR title as one quoted phrase", async () => {
+  const title = "feat(cli)!: read one github repository, preserve the user's setup"
+  const path = "search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+in%3Atitle+%22feat%28cli%29%21%3A+read+one+github+repository%2C+preserve+the+user%27s+setup%22&per_page=20&page=1"
+  const response = { total_count: 0, incomplete_results: false, items: [] }
+  const { calls, replies } = await session([call(1, "github_search_pulls", { title })], { bodies: { [path]: response } })
+  assert.deepEqual(calls.map(args => args.at(-1)), ["user", path])
+  assert.deepEqual(payload(replies[0]), { total: 0, incomplete: false, pulls: [] })
+})
+
+test("title search rejects a mismatched account, unsafe phrases and extra fields", async () => {
+  const search = (args: unknown) => call(1, "github_search_pulls", args)
+  const wrong = await session([search({ title: "test" })], { user: "other" })
+  assert.deepEqual(wrong.calls.map(args => args.at(-1)), ["user"])
+  assert.equal(wrong.replies[0].result.isError, true)
+  const bad = ["", " ", "repo:other/widgets", 'x" OR "y', "a\\b", "a\nb", "a\n", "a".repeat(101), 1].map(title => search({ title }))
+  bad.push(search({}), search({ title: "hi", page: 51 }), search({ title: "hi", repo: "other/widgets" }))
+  const { calls, replies } = await session(bad)
   assert.ok(replies.every(reply => reply.error.code === -32602))
   assert.equal(calls.length, 0)
 })
