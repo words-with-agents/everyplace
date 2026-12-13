@@ -1,0 +1,11 @@
+#!/bin/sh
+# Installs both archives offline into a temporary project, runs the synthetic smoke test and deletes everything.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+printf '{"name":"teleproxy-smoke","private":true,"type":"module"}\n' > package.json
+npm_config_cache="$work/.npm" npm install --offline --ignore-scripts --no-audit --no-fund --silent \
+  "$here/ai-protocols-0.0.0.tgz" "$here/loadout-teleproxy-0.0.0.tgz"
+node node_modules/@loadout/teleproxy/dist/test/smoke.test.js
