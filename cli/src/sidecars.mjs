@@ -23,6 +23,12 @@ export function isDependencyDirectory(path) {
   return basename(path) === "node_modules" && lstatSync(join(dirname(path), "package.json"), { throwIfNoEntry: false })?.isFile()
 }
 
+export function isTrackedDependency(rel, paths) {
+  return rel.split("/").slice(0, -1).some((part, index, folders) =>
+    part === "node_modules" && paths.has([...folders.slice(0, index), "package.json"].join("/")),
+  )
+}
+
 export function inspectSidecars(source, visit) {
   const budget = skillBudget()
   const walk = (rel) => {
@@ -143,11 +149,11 @@ function matchingFiles(dir, name, body, kept, requirement) {
     return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
   if (requirement && (!paths.length || attachmentDigest(paths) !== requirement))
     return { files: [], conflict: `${name} pending: the imported folder does not match the required file list; check it and use --refresh-sidecars` }
+  const tracked = new Set(paths)
   const files = []
   for (const [rel, { hash: expected, mode }] of Object.entries(kept.files)) {
     // Older imports may have copied dependencies before the directory was excluded.
-    const folders = rel.split("/").slice(0, -1)
-    if (folders.some((part, i) => part === "node_modules" && Object.hasOwn(kept.files, [...folders.slice(0, i), "package.json"].join("/"))))
+    if (isTrackedDependency(rel, tracked))
       return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
     const path = join(dir, name, rel)
     // The index is ours, but a path in it still has to stay inside the skill's folder.

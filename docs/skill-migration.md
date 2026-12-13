@@ -36,6 +36,8 @@ Nothing from MCP config goes into the import file. Add each server in **Connecti
 
 Run `everyplace connections check` in the trusted project where you use Codex. Set `EVERYPLACE_HOME` to the paired workspace's data directory and `CODEX_HOME` to the matching Codex profile if you use separate profiles. Add `--json` for scripts.
 
+Use a Codex release that reports the full HTTP endpoint (`httpUrl`) in its app-server status. Older versions that report only the origin can show a working connection as `unavailable` and exit 2. Upgrade Codex before relying on the check to confirm discovery.
+
 The command compares the synced `connections.json` with `codex mcp list --json` and an ephemeral Codex app-server thread. It matches the full URL, including its path and query, and lists extra registrations as `local`. Codex starts configured MCP servers and can contact them. Everyplace reports names, sign-in state and tool counts. It never opens the credential store, starts a model turn, approves requests or calls tools.
 
 `discovered` means Codex reports a connected server and a nonempty catalog, which can be cached. The check briefly retries servers that are still starting. If Codex does not report a full runtime URL, the configured URL alone cannot confirm discovery of the workspace connection. Before removing Executor, verify an authorized read from the intended account in Codex. The check flags the hosted Executor endpoint, URLs shaped like `/mcp?connection=…` and the `executor` executable. A custom wrapper can hide that dependency.
