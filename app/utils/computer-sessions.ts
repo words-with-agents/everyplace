@@ -1,14 +1,17 @@
 import type { ComputerSession } from "../../shared/computer-activity.ts"
 import { utcDay, windowDays, type UsageRange } from "../../shared/usage-view.ts"
 
+export const sessionDay = (row: ComputerSession) => utcDay(row.updatedAt)
+
 export function sessionHistory(rows: ComputerSession[], range: UsageRange, now: number) {
   const days = windowDays(range, now).map(day => ({ day, count: 0, agents: new Map<string, number>() }))
   const byDay = new Map(days.map(day => [day.day, day]))
   const agents = new Map<string, number>()
   let count = 0
-  for (const { startedAt, agent } of rows) {
-    const day = byDay.get(utcDay(startedAt))
+  for (const row of rows) {
+    const day = byDay.get(sessionDay(row))
     if (!day) continue
+    const { agent } = row
     day.count++
     day.agents.set(agent, (day.agents.get(agent) ?? 0) + 1)
     agents.set(agent, (agents.get(agent) ?? 0) + 1)

@@ -142,7 +142,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
             <p v-else-if="!data && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
             <ComputerActivity
               v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :tab="tab" :needs-input="needsInput"
-              @machine="select" @sessions="tab = 'sessions'" @capacity="tab = 'capacity'" @refresh="refreshActivity()"
+              @machine="select" @sessions="tab = 'sessions'; needsInput = false" @capacity="tab = 'capacity'" @refresh="refreshActivity()"
             />
             <JobMap v-if="tab === 'overview'" class="mt-8" :machines="machine ? [machine] : workspace.machines" />
           </template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { Machine } from "../Workspace.vue"
-import { bytes } from "../../utils/computer"
+import { bytes, online } from "../../utils/computer"
 import ComputerDevice from "./ComputerDevice.vue"
 
 const props = defineProps<{ machines: Machine[]; sessions: ComputerSession[] }>()
@@ -13,7 +13,7 @@ const rows = computed(() => props.machines.map(machine => {
   const sessions = props.sessions.filter(s => s.machineId === machine.id)
   return {
     machine,
-    online: now.value.getTime() - machine.lastSeen < 120_000,
+    online: online(machine, now.value),
     running: sessions.length ? sessions.filter(s => s.status === "running").length : null,
   }
 }).sort((a, b) => (b.machine[sort.value] ?? -1) - (a.machine[sort.value] ?? -1)))

@@ -3,10 +3,17 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
+import { activityShareCommand } from "../app/utils/action-prompt.ts"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { ask } from "../cli/src/share-activity.mjs"
+
+test("activity sharing targets the current workspace and server with the configured CLI archive", () => {
+  assert.equal(activityShareCommand("https://preview.example.test", "ws_one", "everyplace-cli/abc.tgz"),
+    "npx --yes --package=https://preview.example.test/everyplace-cli/abc.tgz everyplace sync --watch --share-activity --workspace 'ws_one' --server 'https://preview.example.test'")
+  assert.match(activityShareCommand("https://example.test", "ws_two"), /example\.test\/everyplace\.tgz /)
+})
 
 function setup(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "everyplace-activity-"))

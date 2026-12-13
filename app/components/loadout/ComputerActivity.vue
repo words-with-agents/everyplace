@@ -2,7 +2,8 @@
 import type { ComputerSession } from "../../../shared/computer-activity"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
-import { agentName, sessionTrack } from "../../utils/computer-sessions"
+import { activityShareCommand } from "../../utils/action-prompt"
+import { agentName, sessionDay, sessionTrack } from "../../utils/computer-sessions"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import ComputerHistory from "./ComputerHistory.vue"
@@ -16,6 +17,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ sessions: []; machine: [id: string]; refresh: []; capacity: [] }>()
 const toast = useToast()
+const origin = useRequestURL().origin
+const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
+const shareCommand = computed(() => activityShareCommand(origin, props.workspace.id, archive))
 const now = useClock(15_000)
 const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m])))
 const rows = computed(() => props.sessions.filter(s => props.machine ? s.machineId === props.machine.id : machines.value.has(s.machineId)))
@@ -61,11 +65,11 @@ const matches = computed(() => {
   return rows.value.filter(s => {
     if (props.needsInput ? s.status !== "waiting" : status.value && s.status !== status.value) return false
     if (agent.value && s.agent !== agent.value) return false
-    const date = utcDay(s.startedAt)
+    const date = sessionDay(s)
     if (!props.needsInput && (day.value ? date !== day.value : !days.value.has(date))) return false
     return !needle || [title(s), s.project, s.branch, machines.value.get(s.machineId)?.name, agentName(s.agent)]
       .some(value => value?.toLowerCase().includes(needle))
-  }).sort((a, b) => b.startedAt - a.startedAt)
+  }).sort((a, b) => b.updatedAt - a.updatedAt)
 })
 const visible = computed(() => props.tab === "sessions" ? matches.value.slice(0, limit.value) : active.value)
 const selected = ref("")
@@ -182,8 +186,8 @@ async function reply(row: ComputerSession, answer: string) {
       </template>
 
       <template v-for="(row, index) in visible" :key="key(row)">
-        <h3 v-if="tab === 'sessions' && (!index || utcDay(visible[index - 1]!.startedAt) !== utcDay(row.startedAt))" class="pt-6 pb-1 text-xs font-medium text-muted">
-          {{ utcDay(row.startedAt) === utcDay(now.getTime()) ? 'Today' : shortDay(utcDay(row.startedAt)) }} · UTC
+        <h3 v-if="tab === 'sessions' && (!index || sessionDay(visible[index - 1]!) !== sessionDay(row))" class="pt-6 pb-1 text-xs font-medium text-muted">
+          {{ sessionDay(row) === utcDay(now.getTime()) ? 'Today' : shortDay(sessionDay(row)) }} · UTC
         </h3>
         <button type="button" class="session w-full text-left hover:bg-muted" @click="selected = key(row)">
           <UiIcon
@@ -199,15 +203,16 @@ async function reply(row: ComputerSession, answer: string) {
           <span class="flex items-center justify-end gap-1.5 text-xs" :class="{ 'text-muted': row.status !== 'waiting' }">
             <i :class="['size-1.5 rounded-full', states[row.status].color]" />{{ states[row.status].label }}
           </span>
-          <span class="text-right text-xs text-muted tabular-nums">{{ tab === 'sessions' ? time(row.startedAt) + ' · ' : '' }}{{ duration(row) }}</span>
+          <span class="text-right text-xs text-muted tabular-nums">{{ tab === 'sessions' ? time(row.updatedAt) + ' · ' : '' }}{{ duration(row) }}</span>
           <UiIcon name="i-lucide-chevron-right" class="text-xs text-dimmed" />
         </button>
       </template>
       <p v-if="!visible.length" class="my-5 text-sm text-muted">
         <template v-if="needsInput">{{ query || agent ? "No questions match these filters." : "No agents need input." }}</template>
         <template v-else-if="!rows.length">
-          No sessions shared. To share 30 days of session metadata, run
-          <code class="wrap-anywhere">everyplace sync --share-activity --watch</code> on the paired computer.
+          No sessions shared. Run this on the paired computer to share session status, Git project labels and 30 days of history with this workspace.
+          <code class="my-2 block rounded-md bg-muted p-3 text-xs wrap-anywhere select-all">{{ shareCommand }}</code>
+          Sharing stays on for future syncs. Replace <code>--share-activity</code> with <code>--no-share-activity</code> to stop sharing and delete shared activity.
         </template>
         <template v-else>{{ tab === "overview" ? "No agents running." : "No sessions match these filters." }}</template>
       </p>
