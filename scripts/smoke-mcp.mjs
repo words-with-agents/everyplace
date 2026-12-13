@@ -45,6 +45,7 @@ try {
     })
     server = spawn(wrangler, [
       "dev", "-c", config, "--local", "--local-protocol", "https",
+      "--infer-origin-from-routes=false", "--upstream-protocol", "https",
       "--ip", "127.0.0.1", "--port", String(port), "--persist-to", data,
       "--var", `BETTER_AUTH_SECRET:${randomBytes(32).toString("hex")}`,
     ], { stdio: ["ignore", "ignore", "inherit", "ipc"], env })
