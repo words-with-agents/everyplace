@@ -8,6 +8,7 @@ node_modules
 !.env.example
 .dev.vars*
 public/everyplace.tgz
+public/everyplace-cli/
 public/loadout.tgz
 public/everyplace-cli/
 *.log

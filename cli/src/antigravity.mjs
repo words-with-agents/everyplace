@@ -55,7 +55,7 @@ export function antigravity(argv, { home, data }, log) {
     if (error || (record && (record.key !== name || record.file !== file))) throw new Error("Invalid Antigravity ownership record.")
     const path = ["mcpServers", name]
     let decision
-    const result = editConfigFile({ program: "loadout" }, file, root => {
+    const result = editConfigFile({ program: "everyplace" }, file, root => {
       decision = decideEntry({ file, key: name, current: valueAt(root, path), record, desired })
       switch (decision.action) {
         case "write":

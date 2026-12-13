@@ -19,6 +19,7 @@ test("an unpaired Loadout installation retains its local usage after upgrading",
   const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
   assert.equal(paths(env).data, join(home, "everyplace"))
   mkdirSync(join(home, "loadout", "usage"), { recursive: true })
+  writeFileSync(join(home, "loadout", "usage", "usage.db"), "")
   assert.equal(paths(env).data, join(home, "loadout"))
   mkdirSync(join(home, "everyplace", "usage"), { recursive: true })
   assert.equal(paths(env).data, join(home, "loadout"))

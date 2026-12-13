@@ -33,6 +33,16 @@ function setup(t: TestContext) {
   return { root, home, from, store: join(data, "workspace"), dir: join(data, "sidecars") }
 }
 
+test("sync can still read an existing Loadout sidecar index", t => {
+  const { home, from, store, dir } = setup(t)
+  importSidecars({ from, dir, home, store })
+  renameSync(join(dir, "pdf", ".everyplace-sidecars.json"), join(dir, "pdf", ".loadout-sidecars.json"))
+  assert.deepEqual(importSidecars({ from, dir, home, store }).refused, [])
+  const report = apply({ items: [skill()], store, home, sidecars: dir })
+  assert.deepEqual(report.conflicts, [])
+  assert.deepEqual(readFileSync(join(store, "skills/pdf/assets/logo.png")), PNG)
+})
+
 test("keeps a skill's full folder beside a matching published SKILL.md, without following links", (t) => {
   const { root, home, from, store, dir } = setup(t)
   const imported = importSidecars({ from, dir, home, store })

@@ -28,6 +28,9 @@ function clear(id: string) {
 }
 onBeforeUnmount(() => changes.forEach((_, id) => clear(id)))
 
+function supportsSkill(machine: Machine) {
+  return machine.skillTargets && (machine.skillFiles || !Object.keys(props.item.files ?? {}).length)
+}
 function enabled(machine: Machine, agent: Agent) {
   const change = changes.get(machine.id)
   if (change?.agent === agent && (change.revision === undefined || props.workspace.revision < change.revision)) return change.enabled
@@ -55,7 +58,7 @@ watchEffect(() => {
   for (const [id, change] of changes) {
     if (change.revision === undefined || change.done) continue
     const machine = props.workspace.machines.find(m => m.id === id)
-    if (!machine || machine.conflict || !machine.skillTargets) clear(id)
+    if (!machine || machine.conflict || !supportsSkill(machine)) clear(id)
     else if (machine.revision >= change.revision) {
       if (enabled(machine, change.agent) !== change.enabled) clear(id)
       else {
@@ -89,15 +92,15 @@ watchEffect(() => {
       <tr v-for="machine in workspace.machines" :key="machine.id" class="border-b border-default last:border-0">
         <th scope="row" class="py-3 pr-2 text-left font-normal">
           <span class="block break-words font-medium">{{ machine.name }}</span>
-          <MachineStatus :machine="machine" :revision="workspace.revision" />
-          <p v-if="!machine.skillTargets" class="text-xs text-warning">Update the CLI and sync to choose agents.</p>
+          <MachineStatus v-if="supportsSkill(machine)" :machine="machine" :revision="workspace.revision" />
+          <p v-else class="text-xs text-warning">Update the CLI and sync to install this skill.</p>
         </th>
         <td v-for="agent in agents" :key="agent.id" class="text-center">
           <label class="inline-grid size-11 place-items-center">
             <UiCheckbox
               :aria-label="`${agent.name} on ${machine.name}`"
               :model-value="enabled(machine, agent.id)"
-              :disabled="!machine.skillTargets || (changes.has(machine.id) && changes.get(machine.id)?.revision === undefined)"
+              :disabled="!supportsSkill(machine) || (changes.has(machine.id) && changes.get(machine.id)?.revision === undefined)"
               @update:model-value="update(machine, agent.id, !!$event)"
             />
           </label>

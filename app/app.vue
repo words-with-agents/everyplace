@@ -4,6 +4,7 @@ import type Workspace from "./components/Workspace.vue"
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 
 const path = useRequestURL().pathname
+const router = useRouter()
 const $auth = useAuthClient()
 const { data: session, refresh } = await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
@@ -21,7 +22,7 @@ onMounted(() => {
     useToast().add({ title: "That account didn't connect. It may belong to another Everyplace user.", color: "error" })
   url.searchParams.delete("account")
   if (user.value) url.searchParams.delete("auth_error")
-  history.replaceState(history.state, "", url)
+  void router.replace(url.pathname + url.search + url.hash)
 })
 
 async function logout() {

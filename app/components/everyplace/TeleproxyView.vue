@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useClipboard, useTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import { cliPrefix } from "../../utils/action-prompt"
 import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
@@ -15,7 +16,7 @@ const providers = [
   { id: "claude", label: "Claude Code", icon: "i-simple-icons-claude" },
   { id: "codex", label: "Codex", icon: "i-simple-icons-openai" },
 ]
-const command = (provider: string) => `npx --yes --package=${origin}/${everyplaceCliArchive} everyplace teleproxy login ${provider} --machine ${primary.value?.id}`
+const command = (provider: string) => `${cliPrefix(origin, everyplaceCliArchive)} teleproxy login ${provider} --machine ${primary.value?.id}`
 </script>
 
 <template>

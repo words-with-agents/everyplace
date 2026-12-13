@@ -3,12 +3,17 @@ import { isIP } from "node:net"
 import { createInterface } from "node:readline/promises"
 import { sshRun, standardPlaces, tailnet } from "fleethosts"
 
+function places(tool) {
+  const legacy = process.env[`LOADOUT_${tool}`] && !process.env[`EVERYPLACE_${tool}`]
+  return standardPlaces(legacy ? "loadout" : "everyplace")
+}
+
 // Scoped to the reporting computer so Everyplace never gets a Tailscale node ID.
 const peerId = (token, id) => createHmac("sha256", token).update(id).digest("hex").slice(0, 32)
 const address = (ips) => ips.find((ip) => isIP(ip) && !ip.includes("%"))
 
 export async function discoverPeers(token) {
-  const net = await tailnet(standardPlaces("everyplace"))
+  const net = await tailnet(places("TAILSCALE"))
   if ("error" in net) return null
   const peers = new Map()
   for (const { id, host, ips, online } of net.peers) {
@@ -19,7 +24,7 @@ export async function discoverPeers(token) {
 }
 
 async function computers() {
-  const net = await tailnet(standardPlaces("everyplace"))
+  const net = await tailnet(places("TAILSCALE"))
   if ("error" in net) throw new Error("Start Tailscale and sign in, or run everyplace pair on the other computer.")
   return net.peers.flatMap(({ id, host, ips, online }) => {
     const ip = address(ips)
@@ -67,7 +72,7 @@ export async function pairPeer({ input, output, log, server, selected, token }) 
   }
 
   const cli = `npx --yes --package=${server}/everyplace.tgz everyplace`
-  const tried = await sshRun(standardPlaces("everyplace"), peer.ip, `${cli} pair --server ${server}`, 120_000, {
+  const tried = await sshRun(places("SSH"), peer.ip, `${cli} pair --server ${server}`, 120_000, {
     once: { input: code + "\n", connectTimeoutMs: 10_000 },
   })
   const result = "run" in tried ? tried.run : undefined

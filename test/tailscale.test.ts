@@ -81,6 +81,15 @@ test("lists online Tailscale peers and pairs only the selected one over trusted 
   assert.match(run("2\nABCD-EFGH\n").stderr, /already paired/)
 })
 
+test("existing Tailscale and SSH overrides still work with the new binary", t => {
+  const { run, env } = fixture(t)
+  const result = run("2\nABCD-EFGH\n", {
+    LOADOUT_SSH: env.EVERYPLACE_SSH, LOADOUT_TAILSCALE: env.EVERYPLACE_TAILSCALE,
+    EVERYPLACE_SSH: "", EVERYPLACE_TAILSCALE: "",
+  })
+  assert.equal(result.status, 0, result.stderr)
+})
+
 test("cancel, unknown selection and a reassigned IP never reach SSH", (t) => {
   const { cwd, run } = fixture(t)
   assert.equal(run("\n").status, 0)

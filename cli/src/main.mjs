@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -9,6 +9,7 @@ import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
 const DEFAULT_SERVER = "https://everyplace.dev"
+const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
@@ -22,6 +23,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
+  everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
 
@@ -37,15 +39,18 @@ beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
-  const home = env.EVERYPLACE_TEST_HOME || homedir()
+  const home = env.EVERYPLACE_TEST_HOME || env.LOADOUT_TEST_HOME || homedir()
   const base = env.XDG_DATA_HOME || join(home, ".local", "share")
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
   // Keep the original data directory so existing skill links still point at the synced files.
-  const legacyUsage = existsSync(join(legacy, "usage")) && !["config.json", "usage/usage.db", "usage/inbox"].some(path => existsSync(join(current, path)))
-  const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME ||
-    (existsSync(join(legacy, "config.json")) || legacyUsage ? legacy : current)
-  return { home, data, config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
+  const hasLocalData = dir => ["usage/usage.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
+  const useLegacy = !existsSync(join(current, "config.json")) &&
+    (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
+  const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
+  const legacyMarker = join(legacy, UNPAIRED)
+  return { home, data, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
+    config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
@@ -101,7 +106,7 @@ async function machineState(home, jobs) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = { ...await machineState(home, jobs), skillTargets: true }
+  const state = { ...await machineState(home, jobs), skillTargets: true, skillFiles: true }
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state }, config.token)
   if (tailscale && res.discoveryId) {
     try {
@@ -137,6 +142,10 @@ async function uploadUsage(where, config) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
+  if (argv[0] === "skills") {
+    const { skills } = await import("./skills.mjs")
+    return skills(argv.slice(1), { env, log, post })
+  }
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")
     return antigravity(argv.slice(1), paths(env), log)
@@ -304,7 +313,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
       renameSync(where.sidecars, backup)
       log(`Local skill files kept in ${backup}`)
     }
+    if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
     unlinkSync(where.config)
+    if (where.staleMarker && existsSync(where.staleMarker)) {
+      try {
+        rmdirSync(where.staleMarker)
+      } catch {
+        log("Warning: could not clear the legacy marker. The loadout directory may become the default again.")
+      }
+    }
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
   }

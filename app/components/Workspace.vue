@@ -1,23 +1,14 @@
 <script lang="ts">
 import type { Inventory } from "../../shared/connection-inventory"
-import type { Machine } from "../../server/utils/everyplace"
+import type { Item, Machine } from "../../server/utils/everyplace"
 
-export type Kind = "skill" | "connection" | "script" | "instruction"
-export interface Item {
-  id: string
-  kind: Kind
-  name: string
-  body: string
-  source: string
-  version: number
-  updatedAt: number
-}
+export type Kind = Item["kind"]
 export interface TailscalePeer {
   id: string
   name: string
   online: boolean
 }
-export type { Machine }
+export type { Item, Machine }
 export interface WorkspaceDetail {
   id: string
   name: string
@@ -29,15 +20,17 @@ export interface WorkspaceDetail {
   primaryMachineId: string | null
   machines: Machine[]
 }
-export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "teleproxy" | "usage" | "doctor" | "feedback"
+export type { View } from "../../shared/workspace-routes"
 </script>
 
 <script setup lang="ts">
 // The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
 // view, since each workspace owns its own skills, connections, scripts, instructions and computers.
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
+import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
@@ -86,11 +79,10 @@ const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-work
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("everyplace-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
-watch(() => route.query.workspace, (id) => {
-  if (typeof id === "string" && workspaces.value.some((w) => w.id === id)) savedId.value = id
-}, { immediate: true })
+const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
+watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
 const workspaceId = computed(
-  () => workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
+  () => linkedId.value ?? workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
 )
 const current = computed(() => workspaces.value.find((w) => w.id === workspaceId.value))
 
@@ -106,12 +98,7 @@ const {
 
 const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
 
-const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "usage", "doctor", "feedback"]
-const view = computed<View>(() => {
-  const value = String(route.query.view ?? "")
-  if (value === "teleproxy" && props.user.teleproxy) return value
-  return VIEWS.includes(value as View) ? (value as View) : "home"
-})
+const view = computed(() => workspaceView(route.path, props.user.teleproxy))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item]))
 const main = ref<HTMLElement>()
@@ -127,22 +114,30 @@ watch(sidebarOpen, async (open) => {
   if (open) sidebar.value?.querySelector("button")?.focus()
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
+function href(next: View) {
+  return router.resolve(workspaceDestination(route, next, workspaceId.value)).href
+}
+
 function go(next: View, targetWorkspace?: string) {
-  const query = {
-    ...route.query,
-    workspace: targetWorkspace ?? (route.query.workspace ? workspaceId.value : undefined),
-    view: next === "home" ? undefined : next,
-    item: undefined,
-  }
-  const target = { path: route.path, query }
   sidebarOpen.value = false
-  return next === "add-skill" ? router.push(target) : router.replace(target)
+  return navigateWorkspace(router, window, next, workspaceId.value, targetWorkspace)
+}
+
+function skillCreated(itemId: string) {
+  if (view.value === "add-skill" && workspaceId.value)
+    return replaceWithCreatedSkill(router, workspaceId.value, itemId)
 }
 
 async function followBreadcrumb(next: "home" | "skills") {
-  if (await go(next)) return
-  await nextTick()
-  main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  const focusHeading = () => {
+    if (route.path === viewPath(next)) main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  }
+  if (await go(next) === "back") {
+    watch(() => route.path, focusHeading, { once: true, flush: "post" })
+  } else {
+    await nextTick()
+    focusHeading()
+  }
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
@@ -258,56 +253,56 @@ const userItems = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <button type="button" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click="go('home')">
+        <a :href="href('home')" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
           <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
-        </button>
-        <button
-          type="button"
+        </a>
+        <a
+          :href="href('computers')"
           class="everyplace-nav"
           :aria-current="view === 'computers' ? 'page' : undefined"
-          @click="go('computers')"
+          @click.exact.prevent="go('computers')"
         >
           <UiIcon name="i-mingcute-computer-line" /> <span>Computers</span>
           <span v-if="machineCount" class="everyplace-count">{{ machineCount }}</span>
-        </button>
+        </a>
 
-        <button type="button" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click="go('usage')">
+        <a :href="href('usage')" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
           <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
-        </button>
+        </a>
 
         <p class="everyplace-section">Library</p>
-        <button
+        <a
           v-for="link in library"
           :key="link.view"
-          type="button"
+          :href="href(link.view)"
           class="everyplace-nav"
           :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
-          @click="go(link.view)"
+          @click.exact.prevent="go(link.view)"
         >
           <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
           <span v-if="link.count" class="everyplace-count">{{ link.count }}</span>
-        </button>
+        </a>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
           <a href="/docs" class="everyplace-nav">
             <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
           </a>
-          <button
-            type="button"
+          <a
+            :href="href('doctor')"
             class="everyplace-nav"
             :aria-current="view === 'doctor' ? 'page' : undefined"
-            @click="go('doctor')"
+            @click.exact.prevent="go('doctor')"
           >
             <UiIcon name="i-mingcute-stethoscope-line" /> <span>Doctor</span>
-          </button>
-          <button
-            type="button"
+          </a>
+          <a
+            :href="href('feedback')"
             class="everyplace-nav"
             :aria-current="view === 'feedback' ? 'page' : undefined"
-            @click="go('feedback')"
+            @click.exact.prevent="go('feedback')"
           >
             <UiIcon name="i-mingcute-comment-line" /> <span>Feedback</span>
-          </button>
+          </a>
         </div>
       </nav>
 
@@ -404,6 +399,7 @@ const userItems = computed(() => [
             :item-id="itemId"
             :adding="view === 'add-skill'"
             @go="go"
+            @created="skillCreated"
             @refresh="refresh"
           />
           <ConnectionsView

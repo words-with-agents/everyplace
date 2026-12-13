@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -92,14 +93,16 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
 }
 
 /** The files and links a workspace's items become, relative to the store. Unsafe names are skipped. */
-export function plan(items) {
+export function plan(items, enabled = () => true) {
   const files = new Map()
   const skills = []
+  const published = new Map()
   const skipped = []
   const connections = []
   for (const item of items) {
     if (item.kind === "skill" && SKILL_NAME.test(item.name)) {
       files.set(`skills/${item.name}/SKILL.md`, item.body)
+      if (item.files && enabled(item.name)) published.set(item.name, releaseFiles(item).map(([file, text]) => [`skills/${item.name}/${file}`, text, 0o600]))
       skills.push(item.name)
     } else if ((item.kind === "script" || item.kind === "instruction") && FILE_NAME.test(item.name) && !item.name.includes("..")) {
       files.set(`${item.kind}s/${item.name}`, item.body)
@@ -110,7 +113,7 @@ export function plan(items) {
     }
   }
   files.set("connections.json", JSON.stringify(connections, null, 2) + "\n")
-  return { files, skills, skipped }
+  return { files, skills, skipped, published }
 }
 
 /**
@@ -120,12 +123,13 @@ export function plan(items) {
 export function apply({ items, store, home, project, sidecars }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
-  const { files, skills, skipped } = plan(items)
+  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  const destinations = Object.entries(skillDestinations(home))
+  const enabled = name => destinations.some(([agent]) => !disabled.get(name)?.includes(agent))
+  const { files, skills, skipped, published } = plan(items, enabled)
   const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
-  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
-  const destinations = Object.entries(skillDestinations(home))
   const managedSkills = new Set()
   const linkable = new Set()
   const keepLinks = new Set()
@@ -146,7 +150,7 @@ export function apply({ items, store, home, project, sidecars }) {
     const prefix = `skills/${name}/`
     const skillPath = `${prefix}SKILL.md`
     const previous = oldFiles.filter(rel => rel.startsWith(prefix))
-    if (destinations.every(([agent]) => disabled.get(name)?.includes(agent))) {
+    if (!enabled(name)) {
       managedSkills.add(name)
       files.delete(skillPath)
       preserveSkill(name, previous)
@@ -155,8 +159,10 @@ export function apply({ items, store, home, project, sidecars }) {
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
     const attachments = previous.filter(rel => rel !== skillPath)
-    const { files: extra, conflict: importConflict } = sidecarFiles(sidecars, name, body, requirement)
-    if (!importConflict && !extra.length && !requirement && !attachments.length) {
+    const { files: extra, conflict: importConflict } = published.has(name)
+      ? { files: published.get(name) }
+      : sidecarFiles(sidecars, name, body, requirement)
+    if (!published.has(name) && !importConflict && !extra.length && !requirement && !attachments.length) {
       linkable.add(name)
       continue
     }
