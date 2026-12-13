@@ -160,11 +160,27 @@ In ViteHub CLI or MCP, read `everyplace.show` and pass its `primaryMachineId` as
 
 ## Teleproxy
 
-Set `LOADOUT_TELEPROXY_USERS` on the Everyplace server to a comma-separated list of Everyplace user IDs. The default is empty. Allowed users see **Library → Teleproxy**. Pair the computer that runs the proxy and choose it as the primary server. This uses the same primary as **Computers** and `everyplace.primary` in ViteHub CLI and MCP. Switching it leaves installed services, client routes and account files in place.
+Set `EVERYPLACE_TELEPROXY_USERS` on the Everyplace server to a comma-separated list of Everyplace user IDs. The default is empty. Allowed users see **Library → Teleproxy**. Pair the computer that runs the proxy and choose it as the primary server. This uses the same primary as **Computers** and `everyplace.primary` in ViteHub CLI and MCP. Switching it leaves installed services, client routes and account files in place.
 
 Copy the sign-in command from **Library → Teleproxy** and run it in a private terminal on the primary. Everyplace checks the paired device and current primary before directing you to the local OAuth panel at `http://127.0.0.1:8317/management.html#/oauth`. The proxy must have a management key configured, but Everyplace does not need a key file for the panel handoff. Repeat for each account. For a remote machine, forward the proxy's loopback port 8317 over SSH to reach the panel. This does not forward the provider callback port. If the browser's loopback redirect fails to load, submit the full callback URL only in the same proxy panel. Keep management keys, callback URLs and account files out of the synced library.
 
 For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or later), set `EVERYPLACE_TELEPROXY_KEY_FILE` to a private management key file on the primary. Open the provider link in a browser on the same machine. The existing `pool login` command with `EVERYPLACE_POOL_KEY_FILE` remains local and does not check pairing or primary selection.
+
+### Account reporting
+
+On the paired primary, set `EVERYPLACE_TELEPROXY_KEY_FILE` as above and run the reporting command from **Teleproxy settings**. The Everyplace CLI talks directly to CLIProxyAPI on loopback. `everyplace teleproxy share` sends one report. Add `--watch` for five-minute updates. Claude readings are reused for 15 minutes. A proxy note like `alias: Studio` opts into sharing that name. Otherwise Everyplace generates an alias. Provider account IDs, emails, request bodies and credentials stay local.
+
+Reports and the read-only API include accounts listed by the proxy's `auth-files` endpoint. Anthropic API keys configured in the proxy's YAML file are not included.
+
+Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
+
+### Read-only Teleproxy API
+
+Create a key in **Teleproxy settings → Read-only API**. One key per workspace follows the selected primary. Store it privately and use HTTPS. Revoking the key stops access immediately. Send `GET /api/teleproxy/v1/summary` with `Authorization: Bearer <read key>`. Invalid or revoked keys return 401. The key cannot request resets or report data.
+
+The response is `{ updatedAt, accounts }`. Before the first report or without a primary it is `{ "updatedAt": null, "accounts": [] }`. Timestamps are Unix milliseconds. Check `updatedAt` and each account’s `checkedAt` for stale data.
+
+Each account has an opaque `id`, display `name`, `provider` (codex, claude or anthropic), `state` (ready, paused, signin, unavailable, untracked or metered), optional plan information in `plan`, `checkedAt`, `session` (5 hours), `week`, scoped `models`, saved reset count in `credits` and `activity`. Limits contain `left` (0–100 percent) and `renews`. Model limits also have a `name`. Null means unknown. Activity contains up to 20 ten-minute buckets with `time` (proxy-local HH:mm-HH:mm), `success` and `failed` request counts.
 
 ## Review agent usage
 

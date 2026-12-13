@@ -8,6 +8,7 @@ import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
+import SkillGitHub from "./SkillGitHub.vue"
 import SkillSharing from "./SkillSharing.vue"
 import SkillComputers from "./SkillComputers.vue"
 
@@ -222,10 +223,9 @@ async function checkSource() {
     upstreamState.value = "failed"
   }
 }
-function takeUpstream() {
-  if (!upstream.value) return
+function takeUpstream(body: string) {
   reviewing.value = true
-  draft.value = upstream.value.body
+  draft.value = body
   tab.value = "edit"
   mode.value = "markdown"
 }
@@ -261,6 +261,11 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         {{ publishing ? "Saving…" : failed || outdated || nameError ? "Unsaved" : dirty ? "Waiting to save" : "Saved" }}
       </span>
       <UiBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
+      <SkillGitHub
+        v-if="automatic && base.source.startsWith('github:')" :key="base.id + base.version"
+        :item="base" :workspace-id="workspace.id" :disabled="dirty || !!publishing || outdated"
+        @pull="takeUpstream"
+      />
       <SkillSharing
         v-if="isSkill && !isNew" :item="item" :workspace-id="workspace.id" :disabled="dirty || !!publishing"
         @refresh="emit('refresh')" @left="emit('deleted')"
@@ -355,7 +360,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               size="sm"
               label="Review in editor"
               :disabled="dirty || !!publishing"
-              @click="takeUpstream"
+              @click="upstream && takeUpstream(upstream.body)"
             />
             <UiButton
               class="rounded-full"

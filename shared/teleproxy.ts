@@ -1,0 +1,51 @@
+import * as v from "valibot"
+
+const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
+const id = v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/))
+const label = v.pipe(v.string(), v.regex(/^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u))
+const limit = v.strictObject({
+  left: v.pipe(v.number(), v.minValue(0), v.maxValue(100)),
+  renews: v.nullable(count),
+})
+const bucket = v.strictObject({
+  time: v.pipe(v.string(), v.regex(/^\d\d:\d\d-\d\d:\d\d$/)),
+  success: count,
+  failed: count,
+})
+const account = v.strictObject({
+  id, name: label,
+  provider: v.picklist(["codex", "claude", "anthropic"]),
+  state: v.picklist(["ready", "paused", "signin", "unavailable", "untracked", "metered"]),
+  checkedAt: count,
+  session: v.nullable(limit),
+  week: v.nullable(limit),
+  models: v.pipe(v.array(v.strictObject({ name: label, ...limit.entries })), v.maxLength(16)),
+  plan: v.nullable(v.picklist(["pro", "plus", "promax", "max5", "max20", "team"])),
+  credits: v.nullable(count),
+  eligible: v.boolean(),
+  activity: v.pipe(v.array(bucket), v.maxLength(20)),
+})
+export const TeleproxyReport = v.strictObject({
+  snapshot: v.pipe(v.string(), v.uuid()),
+  accounts: v.pipe(v.array(account), v.maxLength(100), v.check(rows => new Set(rows.map(a => a.id)).size === rows.length)),
+})
+export const ResetBody = v.strictObject({ snapshot: TeleproxyReport.entries.snapshot, account: id })
+export type ProxyAccount = v.InferOutput<typeof account>
+export type ProxyReport = v.InferOutput<typeof TeleproxyReport>
+
+export function limitingQuota(a: ProxyAccount) {
+  if (!a.session) return a.week
+  if (!a.week) return a.session
+  if (a.session.left === 0 && a.week.left === 0)
+    return (a.session.renews ?? Infinity) > (a.week.renews ?? Infinity) ? a.session : a.week
+  return a.session.left <= a.week.left ? a.session : a.week
+}
+
+export function remainingTime(renews: number | null, now: number) {
+  if (renews === null) return "—"
+  const minutes = Math.ceil((renews - now) / 60000)
+  if (minutes <= 0) return "Due"
+  const hours = Math.floor(minutes / 60)
+  if (hours >= 24) return [Math.floor(hours / 24) + "d", hours % 24 ? hours % 24 + "h" : ""].join(" ").trim()
+  return [hours ? hours + "h" : "", minutes % 60 ? minutes % 60 + "m" : ""].join(" ").trim()
+}

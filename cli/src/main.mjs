@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -32,6 +33,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
+Use everyplace mcp --teleproxy-usage to read local Teleproxy request totals.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired workspace. Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
@@ -141,9 +143,25 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
 function activityClient(where, config) {
   const file = join(where.data, "activity.json")
   const pairing = hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
+  const epochFile = attempt => join(where.data, `activity-epoch-${hash(attempt)}.json`)
+  const setAttempt = attempt => {
+    const previous = readConfig(file)?.attempt
+    writeFile(file, JSON.stringify({ pairing, attempt }))
+    if (previous) rmSync(epochFile(previous), { force: true })
+  }
   const consent = () => {
     const saved = readConfig(file)
-    return saved?.pairing === pairing && Number.isSafeInteger(saved.epoch) ? saved.epoch : null
+    if (saved?.pairing !== pairing) return null
+    let epoch = saved.epoch
+    if (saved.attempt) {
+      try {
+        epoch = JSON.parse(readFileSync(epochFile(saved.attempt), "utf8"))
+      } catch (error) {
+        if (error.code === "ENOENT") return null
+        throw error
+      }
+    }
+    return Number.isSafeInteger(epoch) ? epoch : null
   }
   const request = (path, body, timeout = 10000) => {
     if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
@@ -152,12 +170,15 @@ function activityClient(where, config) {
   return {
     enabled: () => consent() !== null,
     async enable() {
+      const attempt = randomUUID()
+      setAttempt(attempt)
       const { epoch } = await request("activity", { epoch: true })
       if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error("Everyplace did not return an activity epoch.")
-      writeFile(file, JSON.stringify({ pairing, epoch }))
+      writeFile(epochFile(attempt), JSON.stringify(epoch))
+      if (readConfig(file)?.attempt !== attempt) rmSync(epochFile(attempt), { force: true })
     },
     async disable() {
-      writeFile(file, JSON.stringify({ pairing: null }))
+      setAttempt(null)
       writeFile(join(where.data, "activity-shared.json"), "{}")
       if ((await request("activity", { clear: true })).ok !== true) throw new Error("Everyplace did not clear activity.")
     },
@@ -227,6 +248,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "no-share-activity": { type: "boolean" },
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
+      "allow-resets": { type: "boolean" },
+      "teleproxy-usage": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
       skill: { type: "string", multiple: true },
@@ -249,6 +272,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
+    if (keyFile) log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
     if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     return 0
   }
@@ -266,7 +290,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "teleproxy" || (command === "pool" && poolKey)) {
-    if (arg !== "login" || positionals.length !== 3) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
+    const sharing = command === "teleproxy" && arg === "share" && positionals.length === 2
+    if (!sharing && (arg !== "login" || positionals.length !== 3)) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
     if (command === "teleproxy") {
       const config = readConfig(where.config)
       if (!config) throw new Error("Pair this server in Computers first.")
@@ -275,6 +300,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       })
       if (!response.ok || (await response.json()).machineId !== (values.machine ?? config.machineId))
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
+      if (sharing) {
+        const { shareQuotas } = await import("./teleproxy.mjs")
+        return shareQuotas({ keyFile, data: where.data, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
+      }
     }
     const { login } = await import("./pool.mjs")
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
@@ -333,7 +362,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const { serveUsage } = await import("./usage/mcp.mjs")
     const config = values["share-usage"] ? readConfig(where.config) : null
     if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    await serveUsage(input, output, where, config ? () => uploadReports(where, config, true) : undefined)
+    await serveUsage(input, output, where, config ? () => uploadReports(where, config, true) : undefined, values["teleproxy-usage"])
     return 0
   }
 

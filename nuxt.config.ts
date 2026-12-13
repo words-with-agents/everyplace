@@ -29,7 +29,7 @@ export default defineNuxtConfig({
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],
   app: {
     head: {
-      title: "Everyplace",
+      title: "Everyplace · Words With Agents",
       link: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
       htmlAttrs: { lang: "en" },
       meta: [{ name: "robots", content: "noindex,nofollow" }],
@@ -92,6 +92,7 @@ export default defineNuxtConfig({
     "/oauth": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } },
     "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
+    "/landing": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } },
     ...Object.fromEntries(workspacePaths.map(path => [path, { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } }])),
   },
 })

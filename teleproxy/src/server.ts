@@ -13,6 +13,15 @@ export { loadConfig } from "./config.ts"
 export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
+type RequestInfo = { path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
+
+export interface RequestMetrics {
+  endpoint: Endpoint
+  route: Route
+  bytes: number
+  durationMs: number
+  failed: boolean
+}
 type Format = "messages" | "responses"
 
 const endpoints = {
@@ -41,20 +50,33 @@ class HttpError extends Error {
  * Creates the pilot server. Call `listen` on the result yourself.
  * `log` receives one JSON line per request with method, path, route, status and duration only.
  */
-export function createTeleproxy(config: TeleproxyConfig, log: (line: string) => void = (line) => process.stderr.write(`${line}\n`)): Server {
+export function createTeleproxy(
+  config: TeleproxyConfig,
+  log: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
+  onRequest?: (event: RequestMetrics) => void,
+  analyze?: (body: Buffer) => Promise<void>,
+): Server {
   const tokenDigest = digest(config.clientToken)
   const server = createServer((req, res) => {
     const id = randomUUID()
     const started = performance.now()
-    const entry = { event: "request", id, method: req.method, path: "-" as Endpoint | "-", route: "native" as Route, status: 0, ms: 0, complete: false }
+    const entry: RequestInfo = { path: "-", route: "native" }
     res.setHeader("x-teleproxy-request-id", id)
     res.on("close", () => {
-      entry.status = res.statusCode
-      entry.ms = Math.round(performance.now() - started)
-      entry.complete = res.writableFinished
-      log(JSON.stringify(entry))
+      const { path, route, bytes } = entry
+      const status = res.statusCode
+      const ms = Math.round(performance.now() - started)
+      const complete = res.writableFinished
+      log(JSON.stringify({ event: "request", id, method: req.method, path, route, status, ms, complete }))
+      if (onRequest && bytes !== undefined && path !== "-") {
+        try {
+          onRequest({ endpoint: path, route, bytes, durationMs: ms, failed: !complete || status >= 400 || entry.streamFailed === true })
+        } catch {
+          log(JSON.stringify({ event: "usage_error" }))
+        }
+      }
     })
-    handle(config, tokenDigest, req, res, entry).catch((error: unknown) => {
+    handle(config, tokenDigest, req, res, entry, analyze).catch((error: unknown) => {
       if (res.headersSent) return void res.destroy()
       const known = error instanceof HttpError ? error : new HttpError(502, "api_error", "upstream request failed")
       fail(res, entry.path, known)
@@ -101,7 +123,8 @@ async function handle(
   tokenDigest: Buffer,
   req: IncomingMessage,
   res: ServerResponse,
-  entry: { path: Endpoint | "-", route: Route },
+  entry: RequestInfo,
+  analyze?: (body: Buffer) => Promise<void>,
 ): Promise<void> {
   validateClient(req, tokenDigest)
   const url = new URL(req.url ?? "/", "http://pilot")
@@ -129,12 +152,25 @@ async function handle(
       throw new HttpError(415, "invalid_request_error", "send application/json")
     }
     body = await readBody(req)
+    if (endpoint !== "/v1/messages/count_tokens") {
+      entry.bytes = body.length
+      if (analyze && body.length <= 1024 * 1024) {
+        const input = body
+        res.once("finish", async () => {
+          try {
+            await analyze(input)
+          } catch {
+            process.stderr.write('{"event":"prompt_analysis_error"}\n')
+          }
+        })
+      }
+    }
   }
 
   const route = translation(config.route, endpoint)
   if (!route || !body) return passthrough(config, res, endpoint, search, headers, body)
   entry.route = config.route
-  return translated(config, res, route.from, route.to, body)
+  return translated(config, res, route.from, route.to, body, entry)
 }
 
 function translation(route: Route, endpoint: Endpoint): { from: Format, to: Format } | undefined {
@@ -157,7 +193,7 @@ async function passthrough(
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
 }
 
-async function translated(config: TeleproxyConfig, res: ServerResponse, from: Format, to: Format, raw: Buffer): Promise<void> {
+async function translated(config: TeleproxyConfig, res: ServerResponse, from: Format, to: Format, raw: Buffer, entry: RequestInfo): Promise<void> {
   let payload: unknown
   try {
     payload = JSON.parse(raw.toString("utf8"))
@@ -192,8 +228,8 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
   if (stream) {
     if (!upstream.body) throw new HttpError(502, "api_error", "upstream sent no stream")
     const events = from === "messages"
-      ? writeMessagesStream(translateStream("responses", "messages", endOnUpstreamStreamFailure(readResponsesStream(upstream.body))))
-      : writeResponsesStream(translateStream("messages", "responses", endOnUpstreamStreamFailure(readMessagesStream(upstream.body))))
+      ? writeMessagesStream(trackStreamFailure(translateStream("responses", "messages", endOnUpstreamStreamFailure(readResponsesStream(upstream.body))), entry))
+      : writeResponsesStream(trackStreamFailure(translateStream("messages", "responses", endOnUpstreamStreamFailure(readMessagesStream(upstream.body))), entry))
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
     await pipeline(Readable.fromWeb(events as NodeReadableStream), res)
     return
@@ -206,6 +242,13 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
     throw new HttpError(502, "api_error", "upstream reply could not be translated")
   }
   json(res, 200, reply)
+}
+
+async function* trackStreamFailure<Event extends { type: string }>(events: AsyncIterable<Event>, entry: RequestInfo): AsyncGenerator<Event> {
+  for await (const event of events) {
+    if (event.type === "error" || event.type === "response.failed") entry.streamFailed = true
+    yield event
+  }
 }
 
 /** Treats upstream read and decode failures as EOF so the translator can detect a missing terminator. */

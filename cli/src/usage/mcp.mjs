@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { serveTools } from "../mcp-stdio.mjs"
 import { localUsage } from "./index.mjs"
 
@@ -14,6 +17,34 @@ const getUsage = {
     },
   },
 }
+const teleproxy = {
+  name: "get_teleproxy_usage",
+  description: "Local HTTP inference totals for the last 30 UTC days by endpoint and route. Bytes measure whole request bodies. These are not tool calls.",
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: { promptSignals: { type: "boolean", description: "Return daily prompt cue counts instead of HTTP totals. Requires local prompt plugins." } },
+  },
+}
+
+function requestTotals(data, promptSignals = false) {
+  if (typeof promptSignals !== "boolean") throw new Error("Use a boolean for promptSignals.")
+  const file = join(data, "usage", "teleproxy.db")
+  if (!existsSync(file)) return []
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    if (promptSignals) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_signals'").get()) return []
+      return db.prepare(`SELECT day, signal, hits FROM prompt_signals
+        WHERE day BETWEEN date('now', '-29 days') AND date('now') ORDER BY day DESC, signal`).all()
+    }
+    return db.prepare(`SELECT day, endpoint, route, requests, errors, bytes, durationMs FROM requests
+      WHERE day BETWEEN date('now', '-29 days') AND date('now') ORDER BY day DESC, endpoint, route`).all()
+  } finally {
+    db.close()
+  }
+}
+
 const share = {
   name: "share_usage",
   description: "With approval, send changed daily totals and names from all projects for the last 30 UTC days to the paired workspace.",
@@ -22,12 +53,15 @@ const share = {
 }
 
 // A local client can neither select a filesystem path nor choose the upload destination.
-export async function serveUsage(input, output, where, upload) {
+export async function serveUsage(input, output, where, upload, includeTeleproxy) {
   const tools = upload ? [getUsage, share] : [getUsage]
+  if (includeTeleproxy) tools.push(teleproxy)
   return serveTools(input, output, "everyplace-usage", tools, async (tool, args) => {
     try {
       let value
-      if (tool === share) {
+      if (tool === teleproxy) {
+        value = requestTotals(where.data, args.promptSignals)
+      } else if (tool === share) {
         await upload()
         value = { synced: true }
       } else {

@@ -11,5 +11,8 @@
   "20261213111941_skill_targets": "0009_skill_targets.sql",
   "20261213115151_skill_releases": "0010_skill_releases.sql",
   "20261213121005_organization_skills": "0011_organization_skills.sql",
-  "20261213154845_computer_activity": "0012_computer_activity.sql"
+  "20261213132641_workspace_logo": "0012_workspace_logo.sql",
+  "20261213163314_teleproxy_reports": "0013_teleproxy_reports.sql",
+  "20261213164043_teleproxy_readers": "0014_teleproxy_readers.sql",
+  "20261213181300_computer_activity": "0015_computer_activity.sql"
 }

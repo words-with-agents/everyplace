@@ -6,5 +6,5 @@ import { listWorkspaces } from "../../utils/everyplace"
 /** The signed-in user's workspaces. Personal and Work are made on the first visit. */
 export default defineHandler(async (event) => {
   const user = await requireUser(event)
-  return { workspaces: await listWorkspaces(db, user.id) }
+  return { workspaces: await listWorkspaces(db, user.id, true) }
 })

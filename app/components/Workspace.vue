@@ -12,6 +12,7 @@ export type { Item, Machine }
 export interface WorkspaceDetail {
   id: string
   name: string
+  importProfile: string
   revision: number
   agentAccess: "off" | "read" | "publish"
   agentUsageAccess: boolean
@@ -31,6 +32,7 @@ import { viewPath, workspaceView, type View } from "../../shared/workspace-route
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
+import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
@@ -75,7 +77,7 @@ watch(changelogOpen, markRead)
 const versionButton = ref<HTMLButtonElement>()
 
 const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
-  requestFetch<{ workspaces: { id: string; name: string }[] }>("/api/workspaces"),
+  requestFetch<{ workspaces: { id: string; name: string; logo: string | null }[] }>("/api/workspaces"),
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("everyplace-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
@@ -192,11 +194,18 @@ async function createWorkspace() {
   }
 }
 
-const userItems = computed(() => [
+const editingWorkspace = ref(false)
+async function workspaceSaved() {
+  editingWorkspace.value = false
+  await Promise.all([refreshList(), refresh()])
+}
+
+const workspaceItems = computed(() => [
   [
     { label: "Workspaces", type: "label" as const },
     ...workspaces.value.map((w) => ({
       label: w.name,
+      image: w.logo,
       icon: w.name === "Personal" ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
       checked: w.id === workspaceId.value,
       type: "checkbox" as const,
@@ -204,6 +213,8 @@ const userItems = computed(() => [
     })),
     { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
   ],
+])
+const userItems = computed(() => [
   [
     { label: props.user.email, type: "label" as const },
     { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") },
@@ -213,7 +224,7 @@ const userItems = computed(() => [
 </script>
 
 <template>
-  <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
+  <div class="everyplace flex h-dvh overflow-hidden bg-default text-default" :class="{ 'everyplace-proxy': view === 'teleproxy' }">
     <!-- Sidebar: a drawer below lg, a fixed column above it. -->
     <div
       v-if="sidebarOpen"
@@ -235,7 +246,7 @@ const userItems = computed(() => [
       </button>
       <div v-else class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="everyplace-mark size-5" />
-        <span class="font-semibold tracking-tight">Everyplace</span>
+        <span class="text-[17px] font-semibold tracking-[-0.05em]">Everyplace</span>
         <UiTooltip text="What's new">
           <button
             ref="versionButton"
@@ -262,12 +273,11 @@ const userItems = computed(() => [
         <button v-if="rail" type="button" class="everyplace-nav" title="Find a computer" aria-label="Find a computer" @click="computersView?.search()">
           <UiIcon name="i-lucide-search" />
         </button>
-        <a title="Home" :href="href('home')" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
+        <a :href="href('home')" title="Home" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
           <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
         </a>
         <a
-          title="Computers"
-          :href="href('computers')"
+          :href="href('computers')" title="Computers"
           class="everyplace-nav"
           :aria-current="view === 'computers' ? 'page' : undefined"
           @click.exact.prevent="go('computers')"
@@ -276,7 +286,7 @@ const userItems = computed(() => [
           <span v-if="machineCount" class="everyplace-count">{{ machineCount }}</span>
         </a>
 
-        <a title="Usage" :href="href('usage')" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
+        <a :href="href('usage')" title="Workspace usage" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
           <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
         </a>
 
@@ -284,8 +294,7 @@ const userItems = computed(() => [
         <a
           v-for="link in library"
           :key="link.view"
-          :title="link.label"
-          :href="href(link.view)"
+          :href="href(link.view)" :title="link.label"
           class="everyplace-nav"
           :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
           @click.exact.prevent="go(link.view)"
@@ -295,12 +304,21 @@ const userItems = computed(() => [
         </a>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
+          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2" :class="{ 'flex-col': rail }">
+            <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
+              <button type="button" class="everyplace-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
+                <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
+                <span class="font-medium text-default">{{ current.name }}</span>
+                <UiIcon v-if="!rail" name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+              </button>
+            </UiDropdownMenu>
+            <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
+          </div>
           <a href="/docs" title="Documentation" class="everyplace-nav">
             <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
           </a>
           <a
-            title="Doctor"
-            :href="href('doctor')"
+            :href="href('doctor')" title="Doctor"
             class="everyplace-nav"
             :aria-current="view === 'doctor' ? 'page' : undefined"
             @click.exact.prevent="go('doctor')"
@@ -308,8 +326,7 @@ const userItems = computed(() => [
             <UiIcon name="i-mingcute-stethoscope-line" /> <span>Doctor</span>
           </a>
           <a
-            title="Feedback"
-            :href="href('feedback')"
+            :href="href('feedback')" title="Feedback"
             class="everyplace-nav"
             :aria-current="view === 'feedback' ? 'page' : undefined"
             @click.exact.prevent="go('feedback')"
@@ -347,7 +364,7 @@ const userItems = computed(() => [
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-medium">{{ user.name }}</span>
                 <span class="block truncate text-xs text-muted">
-                  <span class="sr-only">Workspace </span>{{ current?.name ?? "No workspace" }}
+                  {{ user.email }}
                 </span>
               </span>
               <UiIcon name="i-mingcute-selector-vertical-line" class="text-dimmed" />
@@ -381,8 +398,8 @@ const userItems = computed(() => [
           aria-label="Open sidebar" aria-controls="everyplace-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
         />
       </ComputersView>
-      <div v-else class="mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12">
-        <div class="mb-2 flex items-center gap-1.5" :class="view === 'home' && 'lg:hidden'">
+      <div v-else :class="view === 'teleproxy' ? 'flex h-full flex-col' : 'mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12'">
+        <div class="mb-2 flex items-center gap-1.5" :class="{ 'lg:hidden': view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
             ref="openMenu"
             class="-ml-3 min-h-11 min-w-11 lg:hidden"
@@ -456,6 +473,7 @@ const userItems = computed(() => [
       </div>
     </main>
 
+    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" @close="editingWorkspace = false" @saved="workspaceSaved" />
     <Changelog v-model:open="changelogOpen" />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>

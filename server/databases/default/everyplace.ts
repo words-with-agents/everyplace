@@ -1,4 +1,5 @@
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
+import type { ProxyAccount } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
@@ -13,12 +14,17 @@ export const everyplaceWorkspaces = sqliteTable(
     userId: text("user_id").notNull(),
     primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => everyplaceMachines.id, { onDelete: "set null" }),
     name: text("name").notNull(),
+    logo: text("logo"),
+    importProfile: text("import_profile").notNull().default(""),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
     agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],
+  (table) => [
+    uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name),
+    uniqueIndex("loadout_workspaces_user_profile_idx").on(table.userId, table.importProfile),
+  ],
 )
 
 export const connectionInventory = sqliteTable("connection_inventory", {
@@ -200,4 +206,22 @@ export const organizationTokens = sqliteTable("organization_tokens", {
   name: text("name").notNull(),
   itemIds: text("item_ids", { mode: "json" }).$type<string[]>(),
   createdAt: integer("created_at").notNull(),
+})
+
+export const teleproxyReports = sqliteTable("teleproxy_reports", {
+  machineId: text("machine_id").primaryKey().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+  snapshot: text("snapshot").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  accounts: text("accounts", { mode: "json" }).notNull().$type<ProxyAccount[]>(),
+  reset: text("reset", { mode: "json" }).$type<{
+    id: string
+    account: string
+    requestedAt: number
+    state: "queued" | "running" | "applied" | "not_applied" | "unconfirmed"
+  }>(),
+})
+
+export const teleproxyReaders = sqliteTable("teleproxy_readers", {
+  workspaceId: text("workspace_id").primaryKey().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
 })

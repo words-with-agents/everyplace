@@ -1,17 +1,13 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "86a7c552-05a5-4b4e-b03e-f7803151da4c",
+  "id": "ee3d508f-af8e-41b1-b549-d89dfdb90cfb",
   "prevIds": [
     "f72bf24a-e1ed-4bbb-93cf-5e99448d72cb"
   ],
   "ddl": [
     {
       "name": "account",
-      "entityType": "tables"
-    },
-    {
-      "name": "computer_sessions",
       "entityType": "tables"
     },
     {
@@ -271,66 +267,6 @@
       "name": "updated_at",
       "type": "integer",
       "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "machine_id",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "id",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "updated_at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "epoch",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "details",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "answer",
-      "type": "text",
-      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -748,26 +684,6 @@
     },
     {
       "table": "loadout_machines",
-      "name": "icon",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "loadout_machines",
-      "name": "activity_epoch",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "0",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "loadout_machines",
       "name": "token_hash",
       "type": "text",
       "notNull": true,
@@ -1013,6 +929,26 @@
       "notNull": true,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
+      "name": "logo",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_workspaces",
+      "name": "import_profile",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "''",
       "generated": null,
       "entityType": "columns"
     },
@@ -3331,20 +3267,6 @@
       "entityType": "indexes"
     },
     {
-      "table": "computer_sessions",
-      "name": "computer_sessions_updated_idx",
-      "columns": [
-        {
-          "value": "updated_at",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "origin": "manual",
-      "entityType": "indexes"
-    },
-    {
       "table": "invitation",
       "name": "invitation_organizationId_idx",
       "columns": [
@@ -3432,6 +3354,24 @@
         }
       ],
       "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "loadout_workspaces",
+      "name": "loadout_workspaces_user_profile_idx",
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false
+        },
+        {
+          "value": "import_profile",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
       "where": null,
       "origin": "manual",
       "entityType": "indexes"
@@ -3913,21 +3853,6 @@
         "user_id"
       ],
       "tableTo": "user",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "nameExplicit": false,
-      "entityType": "fks"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "fk_computer_sessions_machine_id_loadout_machines_id_fk",
-      "columns": [
-        "machine_id"
-      ],
-      "tableTo": "loadout_machines",
       "columnsTo": [
         "id"
       ],
@@ -4490,16 +4415,6 @@
       "onDelete": "CASCADE",
       "nameExplicit": false,
       "entityType": "fks"
-    },
-    {
-      "table": "computer_sessions",
-      "name": "computer_sessions_pk",
-      "columns": [
-        "machine_id",
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
     },
     {
       "table": "loadout_usage",

@@ -1,9 +1,10 @@
 // npm and GitHub imports for GET /api/import. The Worker only ever talks to registry.npmjs.org and
 // codeload.github.com, builds each URL from validated parts, refuses redirects, and runs no code it downloads.
+import { forgeArchive, forgeErrorStatus, repoRef } from "vite-hub/forge"
+import { skillGithubProvider } from "./github.ts"
 import { formatSource, ImportError, LIMITS, readLimited, skillsInArchive, type ImportedSkill, type Source } from "../../shared/skill-import.ts"
 
 const REGISTRY = "https://registry.npmjs.org/"
-const CODELOAD = "https://codeload.github.com/"
 
 async function get(url: string, what: string, accept: string) {
   let response: Response
@@ -32,9 +33,13 @@ export async function importNpm(source: Extract<Source, { kind: "npm" }>): Promi
 }
 
 export async function importGithub(source: Extract<Source, { kind: "github" }>): Promise<ImportedSkill[]> {
-  const what = `GitHub repository ${source.owner}/${source.repo}`
-  const ref = (source.ref ?? "HEAD").split("/").map(encodeURIComponent).join("/")
-  const response = await get(`${CODELOAD}${source.owner}/${source.repo}/tar.gz/${ref}`, what, "application/x-gzip")
-  const archive = await readLimited(response.body, LIMITS.download, what)
+  const slug = `${source.owner}/${source.repo}`
+  const what = `GitHub repository ${slug}`
+  const github = await skillGithubProvider()
+  const stream = await forgeArchive(github, repoRef(github, slug), { ref: source.ref ?? "HEAD" }).catch(error => {
+    if (forgeErrorStatus(error) === 404) throw new ImportError(`${what} doesn't exist or isn't public.`, 404)
+    throw new ImportError(`Couldn't reach ${what}. Try again in a minute.`, 502)
+  })
+  const archive = await readLimited(stream, LIMITS.download, what)
   return skillsInArchive(archive, { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })
 }

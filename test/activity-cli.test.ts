@@ -38,6 +38,7 @@ function setup(t: TestContext) {
   ]
   let fail = false
   let epoch = 0
+  let epochResponse: Promise<void> | undefined
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     if (url.pathname === "/api/device/sync") {
       const body = JSON.parse(String(init.body))
@@ -56,13 +57,17 @@ function setup(t: TestContext) {
       return Response.json({ answer: answers.shift() ?? null })
     }
     assert.equal(url.pathname, "/api/device/activity")
-    if (body.epoch === true) return Response.json({ epoch })
+    if (body.epoch === true) {
+      const response = Response.json({ epoch })
+      await epochResponse
+      return response
+    }
     activity.push(body)
     if (body.clear) epoch++
     else assert.equal(body.epoch, epoch)
     return Response.json({ ok: !fail }, { status: fail ? 503 : 200 })
   })
-  return { home, run, pair, lines, activity, answers, polls, usage, syncs, offline: (value: boolean) => { fail = value } }
+  return { home, run, pair, lines, activity, answers, polls, usage, syncs, offline: (value: boolean) => { fail = value }, delayEpoch: (response: Promise<void>) => { epochResponse = response } }
 }
 
 test("standalone activity consent preserves managed project instructions and MCP settings", async t => {
@@ -81,6 +86,24 @@ test("standalone activity consent preserves managed project instructions and MCP
   assert.deepEqual(readLinks(), contents)
   assert.deepEqual(activity, [{ clear: true }])
   assert.deepEqual(syncs, [])
+})
+
+test("an opt-in response received after opt-out cannot restore local sharing", async t => {
+  const { run, lines, delayEpoch } = setup(t)
+  const response = Promise.withResolvers<void>()
+  delayEpoch(response.promise)
+  const enabling = run("sync", "--share-activity")
+  try {
+    assert.equal(await run("sync", "--no-share-activity"), 0)
+  } finally {
+    response.resolve()
+    await enabling
+  }
+  await run("status")
+  assert.ok(lines.includes("Activity sharing: off"))
+  assert.equal(await run("sync", "--share-activity"), 0)
+  await run("status")
+  assert.ok(lines.includes("Activity sharing: on"))
 })
 
 test("ask sends only an explicit question to the opted-in pairing and prints its chosen answer", async t => {

@@ -7,38 +7,35 @@ function supportsPoolStatus(version) {
   return match && (Number(match[1]) > 1 || (match[1] === "1" && Number(match[2]) >= 23))
 }
 
-export async function login(provider, keyFile, output, command) {
-  const service = command === "pool" ? "Pool" : "Teleproxy"
-  if (provider !== "claude" && provider !== "codex") throw new Error(`Run everyplace ${command} login <claude|codex>.`)
-  if (!output.isTTY) throw new Error(`Run ${service} sign-in in a private terminal on this computer.`)
-  const panel = "http://127.0.0.1:8317/management.html#/oauth"
-  if (!keyFile) {
-    output.write(`Open ${panel} on this server. Sign in to the local panel and choose ${provider === "claude" ? "Claude Code" : "Codex"} under OAuth.\n`)
-    return 0
-  }
+const panel = "http://127.0.0.1:8317/management.html#/oauth"
+
+export function localProxy(keyFile, service = "Teleproxy") {
+  if (!keyFile) throw new Error("Set EVERYPLACE_TELEPROXY_KEY_FILE on the primary server.")
   const key = readFileSync(keyFile, "utf8").trim()
   if (!key) throw new Error(`The ${service} management key file is empty.`)
 
-  // The local service handles the callback and owns the account store.
-  async function request(path) {
+  return async function request(path, payload) {
     const response = await new Promise((resolve, reject) => {
-      http.get({
+      const options = {
         hostname: "127.0.0.1",
         port: 8317,
         path: `/v0/management/${path}`,
         agent: false,
         headers: { authorization: `Bearer ${key}` },
         signal: AbortSignal.timeout(10_000),
-      }, resolve).once("error", reject)
+      }
+      if (!payload) return http.get(options, resolve).once("error", reject)
+      http.request({ ...options, method: "POST", headers: { ...options.headers, "content-type": "application/json" } }, resolve)
+        .once("error", reject).end(JSON.stringify(payload))
     })
     try {
       if (response.statusCode < 200 || response.statusCode >= 300)
-        throw new Error(`${service} sign-in failed (HTTP ${response.statusCode}). Check the local service and management key.`)
+        throw Object.assign(new Error(`${service} request failed (HTTP ${response.statusCode}). Check the local service and management key.`), { status: response.statusCode })
       if (!supportsPoolStatus(response.headers["x-cpa-version"]))
         throw new Error(`${service} requires a stable CLIProxyAPI 8.x release (8.1.23 or later). Use the local OAuth panel at ${panel} instead.`)
+      let body = ""
+      for await (const chunk of response.setEncoding("utf8")) body += chunk
       try {
-        let body = ""
-        for await (const chunk of response.setEncoding("utf8")) body += chunk
         return JSON.parse(body)
       } catch {
         throw new Error(`Invalid response from the local ${service} service.`)
@@ -47,7 +44,17 @@ export async function login(provider, keyFile, output, command) {
       response.destroy()
     }
   }
+}
 
+export async function login(provider, keyFile, output, command) {
+  const service = command === "pool" ? "Pool" : "Teleproxy"
+  if (provider !== "claude" && provider !== "codex") throw new Error(`Run everyplace ${command} login <claude|codex>.`)
+  if (!output.isTTY) throw new Error(`Run ${service} sign-in in a private terminal on this computer.`)
+  if (!keyFile) {
+    output.write(`Open ${panel} on this server. Sign in to the local panel and choose ${provider === "claude" ? "Claude Code" : "Codex"} under OAuth.\n`)
+    return 0
+  }
+  const request = localProxy(keyFile, service)
   const claude = provider === "claude"
   const { url, state } = await request(`${claude ? "anthropic" : "codex"}-auth-url?is_webui=true`)
   const origin = claude ? "https://claude.ai" : "https://auth.openai.com"
