@@ -34,4 +34,6 @@ To take a new version, update the trusted directory, publish the matching text a
 loadout sync --sidecars-from ~/trusted-skills --refresh-sidecars
 ```
 
+If the new version removes a `package.json` next to an installed `node_modules` directory, sync leaves the previous version intact. Move the local `node_modules` out of the installed skill folder before syncing the new version.
+
 To stop using a skill, remove it from the workspace. Sync removes unchanged files it placed. `loadout unpair` detaches its links and moves the workspace and local files into separate backup folders.

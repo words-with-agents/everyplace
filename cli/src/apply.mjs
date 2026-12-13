@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { isDependencyDirectory, sidecarFiles } from "./sidecars.mjs"
@@ -43,7 +43,8 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
     if (stat.isDirectory()) {
       if (isDependencyDirectory(path)) {
         // Never replace a local installation or write through one of its links.
-        if (replacingDirectory || wanted || [...desired.keys()].some(file => file.startsWith(rel + "/"))) return path
+        const manifest = `${posix.dirname(rel)}/package.json`
+        if (replacingDirectory || !desired.has(manifest) || wanted || [...desired.keys()].some(file => file.startsWith(rel + "/"))) return path
         return
       }
       for (const entry of readdirSync(path)) {
