@@ -45,7 +45,7 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 ## Pair a computer
 
-Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the command on that computer and enter the one-time code at the prompt. Codes expire in ten minutes.
+Open **Computers → Pair computer** and copy both commands before the dialog closes. On the computer with Node.js 22.20 or newer, run the first command and enter the one-time code at the prompt. Codes expire in ten minutes. After pairing finishes, run the second command and leave it running for automatic updates.
 
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace pair
