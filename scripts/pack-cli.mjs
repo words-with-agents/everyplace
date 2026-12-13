@@ -28,17 +28,21 @@ function bundle(name, modules, parent) {
 }
 
 try {
-  for (const path of ["bin", "src", "package.json"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
-  for (const name of manifest("cli").bundledDependencies) bundle(name, "node_modules", stage)
+  for (const path of ["bin", "src"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
+  const cli = manifest("cli")
+  const globalUpgradeName = "loadout"
+  writeFileSync(join(stage, "package.json"), JSON.stringify({ ...cli, name: globalUpgradeName }, null, 2) + "\n")
+  for (const name of cli.bundledDependencies) bundle(name, "node_modules", stage)
   const archive = execFileSync("npm", ["pack", "--silent"], { cwd: stage, encoding: "utf8" }).trim()
   const packed = join(stage, archive)
   const bytes = readFileSync(packed)
   const digest = createHash("sha256").update(bytes).digest("hex")
-  const directory = "public/loadout-cli"
+  const directory = "public/everyplace-cli"
   rmSync(directory, { recursive: true, force: true })
   mkdirSync(directory, { recursive: true })
   writeFileSync(join(directory, `${digest}.tgz`), bytes)
-  renameSync(packed, "public/loadout.tgz")
+  writeFileSync("public/loadout.tgz", bytes)
+  renameSync(packed, "public/everyplace.tgz")
 } finally {
   rmSync(stage, { recursive: true, force: true })
 }

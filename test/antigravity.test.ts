@@ -14,7 +14,7 @@ function fixture(t: TestContext) {
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const file = join(home, ".gemini/config/mcp_config.json")
   const data = join(home, "data")
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
   const lines: string[] = []
   const run = (...args: string[]) => main(["antigravity", ...args], { env, log: (s: string) => lines.push(s) })
   const seed = (text: string) => {

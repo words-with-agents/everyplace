@@ -1,23 +1,14 @@
 <script lang="ts">
 import type { Inventory } from "../../shared/connection-inventory"
-import type { Machine } from "../../server/utils/loadout"
+import type { Item, Machine } from "../../server/utils/loadout"
 
-export type Kind = "skill" | "connection" | "script" | "instruction"
-export interface Item {
-  id: string
-  kind: Kind
-  name: string
-  body: string
-  source: string
-  version: number
-  updatedAt: number
-}
+export type Kind = Item["kind"]
 export interface TailscalePeer {
   id: string
   name: string
   online: boolean
 }
-export type { Machine }
+export type { Item, Machine }
 export interface WorkspaceDetail {
   id: string
   name: string

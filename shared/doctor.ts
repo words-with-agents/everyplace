@@ -17,11 +17,11 @@ export function diagnose(workspace: Report, t = Date.now()) {
     const away = t - m.lastSeen
     const online = away < 120_000
     if (m.conflict)
-      list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} kept local changes`, detail: "Run loadout sync there to see which files need your attention. Back up or move them to let Loadout update them.", view: "computers", action: "Open computers" })
+      list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} kept local changes`, detail: "Run everyplace sync there to see which files need your attention. Back up or move them to let Loadout update them.", view: "computers", action: "Open computers" })
     else if (m.revision < 0)
-      list.push({ level: "act", icon: "i-lucide-refresh-cw-off", title: `${m.name} hasn't synced yet`, detail: "Run loadout sync --watch on it so it receives the library.", view: "computers", action: "Open computers" })
+      list.push({ level: "act", icon: "i-lucide-refresh-cw-off", title: `${m.name} hasn't synced yet`, detail: "Run everyplace sync --watch on it so it receives the library.", view: "computers", action: "Open computers" })
     else if (online && m.revision < workspace.revision)
-      list.push({ level: "act", icon: "i-lucide-refresh-cw", title: `${m.name} is online but behind`, detail: `It runs r${m.revision}; the workspace is at r${workspace.revision}. Restart loadout sync --watch on it.`, view: "computers", action: "Open computers" })
+      list.push({ level: "act", icon: "i-lucide-refresh-cw", title: `${m.name} is online but behind`, detail: `It runs r${m.revision}; the workspace is at r${workspace.revision}. Restart everyplace sync --watch on it.`, view: "computers", action: "Open computers" })
     else if (!online && away > 7 * 86_400_000)
       list.push({ level: "watch", icon: "i-lucide-moon", title: `${m.name} has been away for ${hours(away)}`, detail: "It catches up when it reconnects. Remove it if you no longer use it.", view: "computers", action: "Open computers" })
     const result = m.doctor?.result

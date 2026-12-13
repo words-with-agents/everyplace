@@ -1,24 +1,24 @@
 const tasks = {
   home: ["home", "show", "Summarize which computers are up to date and what remains to set up."],
-  "create-workspace": ["home", "create-workspace", "Ask me for a workspace name. Check loadout.workspaces for duplicates before creating it."],
+  "create-workspace": ["home", "create-workspace", "Ask me for a workspace name. Check everyplace.workspaces for duplicates before creating it."],
   pair: ["computers", "pair", "Pair this computer. Confirm the target and check its existing pairing first."],
-  primary: ["computers", "primary", "Read loadout.show. Confirm the current and proposed primary, then pass primaryMachineId as previous and the selected machineId."],
-  "clear-primary": ["computers", "primary", "Read loadout.show. Stop if the selected computer is no longer primary. Pass its ID as previous and null as machineId."],
+  primary: ["computers", "primary", "Read everyplace.show. Confirm the current and proposed primary, then pass primaryMachineId as previous and the selected machineId."],
+  "clear-primary": ["computers", "primary", "Read everyplace.show. Stop if the selected computer is no longer primary. Pass its ID as previous and null as machineId."],
   unpair: ["computers", "unpair", "Revoke this computer’s access. Leave its local files alone."],
   tailscale: ["computers", "tailscale", "Link Tailscale on this computer with enabled=true. Explain which peer details will be shared."],
   disconnect: ["computers", "tailscale", "Stop sharing Tailscale peers with enabled=false. Leave the computer paired."],
   skill: ["add-skill", "save", "Help me write or import a skill. Ask what it should do and prepare a SKILL.md with a name and description."],
-  import: ["add-skill", "preview", "Ask for the skill source. Preview npm or GitHub with loadout.preview. For a file or website index, read it locally. Show the selected skill before publishing with loadout.save."],
-  refresh: ["skills", "item", "Compare the published skill with its origin using loadout.preview or a local index. Show the diff before publishing with loadout.save."],
+  import: ["add-skill", "preview", "Ask for the skill source. Preview npm or GitHub with everyplace.preview. For a file or website index, read it locally. Show the selected skill before publishing with everyplace.save."],
+  refresh: ["skills", "item", "Compare the published skill with its origin using everyplace.preview or a local index. Show the diff before publishing with everyplace.save."],
   script: ["scripts", "save", "Prepare a script as a plain file. Do not run it."],
   instruction: ["instructions", "save", "Help me write instructions for all the computers in this workspace."],
-  connection: ["connections", "save", "Configure an MCP connection. Use the custom HTTPS server address I provide. If I only give you an app name, check loadout.catalog for a direct endpoint or help me set up a scoped Executor MCP URL. Keep credentials out of the URL."],
+  connection: ["connections", "save", "Configure an MCP connection. Use the custom HTTPS server address I provide. If I only give you an app name, check everyplace.catalog for a direct endpoint or help me set up a scoped Executor MCP URL. Keep credentials out of the URL."],
   config: ["connections", "config", "Prepare the MCP configuration for my agent. Ask which client I use and show the proposed change before writing any file. Keep private URLs out of chat."],
   edit: ["home", "save", "Ask what to change in the published item. Do not assume you can see an unsaved draft."],
   remove: ["home", "remove", "Review the selected entry and remove it from this workspace and its paired computers."],
   usage: ["usage", "usage", "Review shared daily totals. Follow nextPage, report frequent skills, slow MCP calls and errors by computer. Leave sharing settings unchanged."],
-  doctor: ["doctor", "run-doctor", "Request a read-only check of every paired computer. Read loadout.doctor for this request, identify pending computers and suggest fixes. Do not edit any files."],
-  feedback: ["feedback", "feedback", "Ask what happened and draft a short message to the Loadout team. Leave out personal data and secrets."],
+  doctor: ["doctor", "run-doctor", "Request a read-only check of every paired computer. Read everyplace.doctor for this request, identify pending computers and suggest fixes. Do not edit any files."],
+  feedback: ["feedback", "feedback", "Ask what happened and draft a short message to the Everyplace team. Leave out personal data and secrets."],
 } as const
 
 export interface PromptContext {
@@ -50,7 +50,7 @@ export function supportsTailscalePairing(origin: string) {
   return origin === "https://loadout.wordswithagents.com"
 }
 
-export const cliPrefix = (origin: string, archive = "loadout.tgz") => `npx --yes --package=${origin}/${archive} loadout`
+export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`
 
 export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
@@ -74,12 +74,12 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   const target = { id: workspace?.id, itemId: item?.id || undefined, machineId, appId }
   const lines = [
     task,
-    `Loadout target ${JSON.stringify(target)}. Verify the workspace before proceeding.`,
-    `Find loadout.${command} with list_operations in ViteHub MCP for ${origin}. Use read_operation for reads. For all MCP writes, call run_destructive_operation with confirm: true after I approve the proposed change.`,
-    `Or run pnpm vitehub loadout ${command} --help in the Loadout checkout and pass --url ${origin} when calling it.`,
+    `Everyplace target ${JSON.stringify(target)}. Verify the workspace before proceeding.`,
+    `Find everyplace.${command} with list_operations in ViteHub MCP for ${origin}. Use read_operation for reads. For all MCP writes, call run_destructive_operation with confirm: true after I approve the proposed change.`,
+    `Or run pnpm vitehub everyplace ${command} --help in the Everyplace checkout and pass --url ${origin} when calling it.`,
     `Without Console access, open ${link.href} in my signed-in browser.`,
   ]
-  if (item?.id) lines.push(`Read loadout.item first. Stop if version ${item.version} has changed. Preserve the source and version when editing.`)
+  if (item?.id) lines.push(`Read everyplace.item first. Stop if version ${item.version} has changed. Preserve the source and version when editing.`)
   if (command === "save") lines.push(`Use kind "${item?.kind ?? action}". Show the proposed changes before publishing to every paired computer.`)
   const cli = cliPrefix(origin)
   if (action === "pair") {
@@ -89,6 +89,6 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
       `On the paired computer verify with ${cli} status and offer to start sync --watch.`,
     )
   }
-  if (action === "tailscale") lines.push(`On the chosen computer run ${cli} sync --tailscale --watch and verify sharing with loadout.show.`)
+  if (action === "tailscale") lines.push(`On the chosen computer run ${cli} sync --tailscale --watch and verify sharing with everyplace.show.`)
   return lines.join("\n")
 }
