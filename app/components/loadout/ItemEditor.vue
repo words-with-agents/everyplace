@@ -8,9 +8,10 @@ import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
+import SkillSharing from "./SkillSharing.vue"
 import SkillComputers from "./SkillComputers.vue"
 
-const props = defineProps<{ item: Item; workspace: WorkspaceDetail }>()
+const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number }>()
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const toast = useToast()
@@ -24,7 +25,7 @@ const outdated = computed(() => base.value.version < props.item.version)
 watch(
   () => props.item,
   item => {
-    if (dirty.value || item.version <= base.value.version) return
+    if (dirty.value || (!item.shared && item.version <= base.value.version)) return
     draft.value = item.body
     name.value = item.name
     base.value = item
@@ -32,10 +33,10 @@ watch(
 )
 
 // Skill frontmatter: the visual view edits `description` as a field and the rest as blocks.
-const FRONT = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/
+const FRONT = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/
 const nameLine = (body: string) => body.match(FRONT)?.[1]?.match(/^name:[^\r\n]*/m)?.[0]
 function field(body: string, key: string) {
-  const value = body.match(FRONT)?.[1]?.match(new RegExp(`^${key}:\\s*(.*)$`, "m"))?.[1]?.trim() ?? ""
+  const value = body.match(FRONT)?.[1]?.match(new RegExp(`^${key}:[ \\t]*(.*)$`, "m"))?.[1]?.trim() ?? ""
   return /^["'].*["']$/.test(value) ? value.slice(1, -1) : value
 }
 function withField(body: string, key: string, value: string) {
@@ -46,9 +47,10 @@ function withField(body: string, key: string, value: string) {
   const at = lines.findIndex((l) => l.startsWith(`${key}:`))
   if (at >= 0) lines[at] = line
   else lines.push(line)
-  return `---\n${lines.join("\n")}\n---\n${body.slice(front[0].length)}`
+  return `${body.startsWith("\uFEFF") ? "\uFEFF" : ""}---\n${lines.join("\n")}\n---\n${body.slice(front[0].length)}`
 }
 const isSkill = computed(() => props.item.kind === "skill")
+const missingFields = computed(() => isSkill.value && !props.item.shared && (!field(draft.value, "name") || !field(draft.value, "description")))
 const description = computed({
   get: () => field(draft.value, "description"),
   set: (value) => (draft.value = withField(draft.value, "description", value)),
@@ -74,13 +76,13 @@ const nameError = computed(() => {
 const tab = ref<"edit" | "source" | "computers">("edit")
 const mode = ref<"visual" | "markdown">("visual")
 const tabs = computed(() => [
-  { value: "edit" as const, label: "Edit" },
-  ...(isSkill.value ? [{ value: "source" as const, label: "Source" }] : []),
+  { value: "edit" as const, label: props.item.shared ? "Read" : "Edit" },
+  ...(isSkill.value && !props.item.shared ? [{ value: "source" as const, label: "Source" }] : []),
   { value: "computers" as const, label: "Computers" },
 ])
 
 const reviewing = ref(false)
-const automatic = computed(() => isSkill.value && !isNew.value && !reviewing.value)
+const automatic = computed(() => isSkill.value && !isNew.value && !props.item.managed && !props.item.shared && !reviewing.value)
 const failed = ref(false)
 const publishing = shallowRef<Promise<boolean>>()
 let timer: ReturnType<typeof setTimeout>
@@ -95,8 +97,22 @@ async function save() {
   failed.value = false
   const submitted = draft.value
   const rename = name.value !== base.value.name
-  const body = isSkill.value && (rename || !automatic.value) ? withField(submitted, "name", name.value) : submitted
+  const body = isSkill.value && !props.item.managed && (rename || !automatic.value) ? withField(submitted, "name", name.value) : submitted
   try {
+    if (props.item.managed) {
+      const current = base.value
+      const nextName = current.name
+      await $fetch(`/api/workspaces/${props.workspace.id}/skills`, {
+        method: "POST",
+        body: { action: "publish", itemId: current.id, version: current.version, name: nextName, body, files: current.files ?? {} },
+      })
+      base.value = { ...current, name: nextName, body, version: current.version + 1 }
+      if (draft.value === submitted) draft.value = body
+      reviewing.value = false
+      toast.add({ title: `Published ${nextName} v${base.value.version}`, description: "People following this skill receive the new version." })
+      emit("refresh")
+      return true
+    }
     const saved = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
       method: "POST",
       body: {
@@ -118,11 +134,11 @@ async function save() {
     return true
   } catch (error: unknown) {
     failed.value = true
-    const status = (error as { statusCode?: number }).statusCode
+    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string } }
     toast.add(
       status === 409
         ? { title: "Someone published a newer version", description: "Copy your edits before loading the new version.", color: "warning" }
-        : { title: "Couldn't publish", description: "Your edits are still here. Try again in a moment.", color: "error" },
+        : { title: "Couldn't publish", description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
     )
     if (status === 409) emit("refresh")
     return false
@@ -228,6 +244,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <div class="min-w-0 flex-1">
         <input
           v-model="name"
+          :readonly="item.managed"
           class="w-full truncate rounded-sm bg-transparent text-[15px] font-semibold placeholder:text-dimmed"
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
@@ -243,6 +260,10 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         {{ publishing ? "Saving…" : failed || outdated || nameError ? "Unsaved" : dirty ? "Waiting to save" : "Saved" }}
       </span>
       <UiBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
+      <SkillSharing
+        v-if="isSkill && !isNew" :item="item" :workspace-id="workspace.id" :disabled="dirty || !!publishing"
+        @refresh="emit('refresh')" @left="emit('deleted')"
+      />
     </header>
     <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
       <span>A newer version is available. Copy your edits before reloading.</span>
@@ -255,14 +276,19 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           {{ t.label }}
         </button>
       </div>
-      <div v-if="tab === 'edit' && item.kind !== 'script'" class="loadout-segment ml-auto" role="group" aria-label="Editor">
+      <div v-if="tab === 'edit' && item.kind !== 'script' && !item.shared" class="loadout-segment ml-auto" role="group" aria-label="Editor">
         <button type="button" :aria-pressed="mode === 'visual'" @click="mode = 'visual'">Visual</button>
         <button type="button" :aria-pressed="mode === 'markdown'" @click="mode = 'markdown'">Markdown</button>
       </div>
     </div>
 
     <div class="min-h-80 flex-1 py-5">
-      <template v-if="tab === 'edit'">
+      <div v-if="tab === 'edit' && item.shared" class="space-y-4">
+        <p class="text-sm text-muted">Shared with you. Choose Computers to install this skill.</p>
+        <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
+        <pre class="rounded-lg bg-muted p-4 text-[13px] whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
+      </div>
+      <template v-else-if="tab === 'edit'">
         <textarea
           v-if="item.kind === 'script'"
           v-model="draft"
@@ -293,6 +319,10 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           </div>
           <BlockEditor v-model="content" />
         </div>
+        <p v-if="missingFields" class="mt-3 text-xs text-warning">
+          To share this skill, start SKILL.md with YAML frontmatter. In Markdown, put <code>name: {{ name }}</code>
+          and a <code>description</code> on separate lines between two <code>---</code> lines.
+        </p>
         <p v-if="item.kind === 'script'" class="mt-3 text-xs text-muted">
           Scripts sync automatically. Run them manually on each computer.
         </p>
@@ -380,8 +410,8 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         <UiButton size="sm" class="rounded-full" variant="outline" label="Use in ChatGPT" @click="setup?.open('ChatGPT')" />
         <ChatSetup ref="setup" :workspace="workspace" :item="item" @refresh="emit('refresh')" />
       </template>
-      <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
-        <CopyPrompt :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
+      <div v-if="!item.shared" class="ml-auto flex flex-wrap items-center justify-end gap-2">
+        <CopyPrompt v-if="!item.managed" :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
         <UiButton v-if="dirty && (!automatic || failed || nameError || outdated)" :disabled="!!publishing" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
         <UiButton
           v-if="!automatic || failed"
@@ -398,7 +428,11 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
     <UiModal
       v-model:open="confirmDelete"
       :title="`Remove ${item.name}?`"
-      :description="`Every computer in ${workspace.name} removes it on its next sync.`"
+      :description="item.shared
+        ? 'This removes the skill from your computers on the next sync. You can accept it again in Invitations and CLI.'
+        : item.managed
+          ? 'People who use this skill will lose access. The public listing and release history will be removed.'
+          : `Every computer in ${workspace.name} removes it on its next sync.`"
     >
       <template #footer>
         <div class="flex w-full flex-wrap justify-end gap-2">

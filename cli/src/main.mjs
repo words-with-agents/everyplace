@@ -22,6 +22,7 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
+  loadout skills --help                                     publish, share and install skills with Everyplace
   loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   loadout connections check [--json]                        compare synced connections with the current Codex profile
 
@@ -95,7 +96,7 @@ async function machineState(home, jobs) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = { ...await machineState(home, jobs), skillTargets: true }
+  const state = { ...await machineState(home, jobs), skillTargets: true, skillFiles: true }
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state }, config.token)
   if (tailscale && res.discoveryId) {
     try {
@@ -131,6 +132,10 @@ async function uploadUsage(where, config) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
+  if (argv[0] === "skills") {
+    const { skills } = await import("./skills.mjs")
+    return skills(argv.slice(1), { env, log, post })
+  }
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")
     return antigravity(argv.slice(1), paths(env), log)

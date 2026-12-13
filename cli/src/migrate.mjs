@@ -7,12 +7,11 @@ import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
 import { antigravityFile } from "./antigravity.mjs"
-import { containsSecret } from "./redaction.mjs"
+import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
 const MAX_ENTRIES = 200
 const MANIFEST = /^\.(.+)-manifest\.json$/
 const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|AUTH/i
-const SENSITIVE_FILE = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.+\.(pem|key|p12|pfx|jks|keystore|kdbx))$|secret|token|password/i
 
 function readProfiles(file, profile) {
   const text = withoutBom(readText(file) ?? "")
