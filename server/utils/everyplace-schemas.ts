@@ -153,7 +153,9 @@ const Session = v.pipe(
 )
 export const ActivityBody = v.union([
   v.strictObject({ clear: v.literal(true) }),
+  v.strictObject({ epoch: v.literal(true) }),
   v.strictObject({
+    epoch: Timestamp,
     sessions: v.pipe(v.array(Session), v.minLength(1), v.maxLength(100), v.check(rows => new Set(rows.map(r => r.id)).size === rows.length)),
   }),
 ])

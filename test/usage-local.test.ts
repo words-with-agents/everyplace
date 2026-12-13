@@ -57,7 +57,7 @@ const proxyCalls = [
 
 const row = (rows: any[], kind: string, name: string, server = "") => rows.find((r) => r.kind === kind && r.name === name && r.server === server)
 
-test("replays v1 cursors once to backfill activity without changing event IDs or losing missing logs", async t => {
+test("replays skill-sampling v2 cursors once without changing events or losing missing logs", async t => {
   const { DatabaseSync } = await import("node:sqlite")
   const { home, data, write } = setup(t)
   const cwd = join(home, "demo")
@@ -73,7 +73,7 @@ test("replays v1 cursors once to backfill activity without changing event IDs or
   const database = join(data, "usage", "usage.db")
   const db = new DatabaseSync(database)
   const events = db.prepare("SELECT * FROM events ORDER BY id").all()
-  db.exec("DROP TABLE session_state; PRAGMA user_version = 1")
+  db.exec("DROP TABLE session_state; PRAGMA user_version = 2")
   db.close()
   rmSync(missing)
 
@@ -210,7 +210,7 @@ test("upgrading a 30-day cursor replays a mixed-age file just once", async (t) =
   ]))
   await collect({ home, data })
   const db = new DatabaseSync(join(data, "usage", "usage.db"))
-  db.exec("PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
+  db.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
   db.close()
   assert.equal((await collect({ home, data })).lines, 2)
   assert.equal((await collect({ home, data })).lines, 0)

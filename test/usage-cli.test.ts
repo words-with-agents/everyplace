@@ -154,3 +154,70 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   assert.match(bodies[0]!, /today/)
   assert.doesNotMatch(bodies[0]!, /old_|2020|secret/)
 })
+
+test("sample one call per three for each skill, keeping adjacent tools in the same local session", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-review-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const folder = join(env.EVERYPLACE_HOME, "usage", "inbox")
+  mkdirSync(folder, { recursive: true })
+  const day = "2026-01-03"
+  const events = [
+    { name: "Read", kind: "tool" },
+    { name: "review", error: true },
+    { name: "unrelated", kind: "tool", session: "elsewhere" },
+    { name: "Edit", kind: "tool" },
+    { name: "review" }, { name: "review" }, { name: "review" },
+    { name: "notes", session: undefined },
+  ].map((event, i) => ({ v: 1, id: String(i), session: "private-id", ts: Date.parse(day) + i, kind: "skill", ...event }))
+  writeFileSync(join(folder, "calls.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
+  const logs: string[] = []
+  await main(["usage", "--sample-skills", "--json", "--from", day], { env, log: (s: string) => logs.push(s) })
+  const report = JSON.parse(logs[0]!)
+  assert.deepEqual(report.samples.map((r: { at: string }) => r.at), [7, 6, 1].map(i => new Date(Date.parse(day) + i).toISOString()))
+  assert.equal(report.samples[2].error, true)
+  assert.equal(report.samples[2].previous, "Read")
+  assert.equal(report.samples[2].next, "Edit")
+  assert.equal(report.samples[0].previous, null)
+  assert.doesNotMatch(logs[0]!, /private-id|elsewhere|unrelated/)
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+    params: { name: "get_local_usage", arguments: { sampleSkills: true, from: day } } }) + "\n"])
+  const output = new PassThrough()
+  await main(["mcp"], { env, input, output })
+  assert.deepEqual(JSON.parse(JSON.parse(output.read().toString()).result.content[0].text), report)
+})
+
+test("Codex skill samples skip their own tool call, not separate calls at the same time", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-codex-review-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const folder = join(home, ".codex", "sessions")
+  mkdirSync(folder, { recursive: true })
+  const timestamp = "2026-01-03T12:00:00.000Z"
+  const call = (call_id: string, name: string, args = "{}") => ({
+    timestamp, type: "response_item", payload: { type: "function_call", call_id, name, arguments: args },
+  })
+  const events = [
+    { timestamp, type: "session_meta", payload: { id: "local-session" } },
+    call("a", "list_files"),
+    call("b", "exec_command", '{"cmd":"cat skills/review/SKILL.md"}'),
+    call("c", "exec_command", '{"cmd":"cat skills/notes/SKILL.md"}'),
+    call("d", "run_checks"),
+  ]
+  writeFileSync(join(folder, "rollout-review.jsonl"), events.map(event => JSON.stringify(event)).join("\n") + "\n")
+  const samples = async () => {
+    const logs: string[] = []
+    await main(["usage", "--sample-skills", "--json"], { env, log: (line: string) => logs.push(line) })
+    return JSON.parse(logs[0]!).samples.map(({ name, previous, next }: { name: string, previous: string | null, next: string | null }) => [name, previous, next])
+  }
+  const expected = [
+    ["notes", "review", "run_checks"],
+    ["review", "list_files", "notes"],
+  ]
+  assert.deepEqual(await samples(), expected)
+  const { DatabaseSync } = await import("node:sqlite")
+  const db = new DatabaseSync(join(env.EVERYPLACE_HOME, "usage", "usage.db"))
+  db.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
+  db.close()
+  assert.deepEqual(await samples(), expected)
+})

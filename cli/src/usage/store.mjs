@@ -27,13 +27,20 @@ export function open(data, { create = true } = {}) {
     CREATE INDEX IF NOT EXISTS session_end ON events (end_ts) WHERE kind = 'session';
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
   `)
-  // Replay available logs once to recover full history (v0) and session state (v1).
-  // Event IDs are stable, including across upgrades.
   const version = db.prepare("PRAGMA user_version")
-  if (version.get().user_version < 2) {
-    db.exec("BEGIN IMMEDIATE")
-    if (version.get().user_version < 2) db.exec("DELETE FROM files; PRAGMA user_version = 2")
-    db.exec("COMMIT")
+  if (version.get().user_version < 3) {
+    try {
+      db.exec("BEGIN IMMEDIATE")
+      if (version.get().user_version < 3) {
+        if (!db.prepare("PRAGMA table_info(events)").all().some(column => column.name === "invocation_id"))
+          db.exec("ALTER TABLE events ADD COLUMN invocation_id TEXT")
+        db.exec("DELETE FROM files; PRAGMA user_version = 3")
+      }
+      db.exec("COMMIT")
+    } catch (error) {
+      db.close()
+      throw error
+    }
   }
   return db
 }
@@ -48,10 +55,11 @@ export function hasher(db) {
 }
 
 const UPSERT = `
-  INSERT INTO events (id, source, session, kind, name, server, ts, end_ts, duration_ms, error)
-  VALUES (:id, :source, :session, :kind, :name, :server, :ts, :endTs, :durationMs, :error)
+  INSERT INTO events (id, source, session, kind, name, server, ts, end_ts, duration_ms, error, invocation_id)
+  VALUES (:id, :source, :session, :kind, :name, :server, :ts, :endTs, :durationMs, :error, :invocationId)
   ON CONFLICT (id) DO UPDATE SET
     session = coalesce(events.session, excluded.session),
+    invocation_id = coalesce(events.invocation_id, excluded.invocation_id),
     kind = coalesce(CASE WHEN :measured THEN excluded.kind END, events.kind, excluded.kind),
     name = coalesce(CASE WHEN :measured THEN excluded.name END, events.name, excluded.name),
     server = coalesce(CASE WHEN :measured THEN excluded.server END, events.server, excluded.server),
@@ -72,21 +80,38 @@ export const writer = (db) => {
     stmt.run({
       measured: r.measured ? 1 : 0, id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
       ts: r.ts ?? null, endTs: r.endTs ?? null, durationMs: r.durationMs ?? null, error: r.error ? 1 : 0,
+      invocationId: r.invocationId ?? null,
     })
     if (r.project || r.status) state.run(r.id, r.project ?? null, r.status ?? null, r.stateAt ?? null)
   }
 }
 
 // A tool row's duration is the explicit one, or the gap between its call and its result.
-const ROWS = `
-  SELECT rowid, coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
+const rows = (includeInvocation = false) => `
+  SELECT rowid, ${includeInvocation ? "id, invocation_id, " : ""}coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
     CASE WHEN duration_ms IS NOT NULL THEN duration_ms WHEN end_ts > ts THEN end_ts - ts END AS dur
   FROM events WHERE kind IS NOT NULL AND name IS NOT NULL`
 
 export const summaryQuery = `
   SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
     count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS durationMs
-  FROM (${ROWS}) WHERE at >= ? AND at < ?
+  FROM (${rows()}) WHERE at >= ? AND at < ?
   GROUP BY day, kind, name, server ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
 
-export const recentQuery = `SELECT * FROM (${ROWS}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
+export const recentQuery = `SELECT * FROM (${rows()}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
+
+export const skillSamplesQuery = `
+  WITH activity AS (
+    SELECT *, CASE WHEN server != '' THEN server || '/' || name ELSE name END AS label
+    FROM (${rows(true)}) WHERE at >= ? AND at < ? AND kind != 'session'
+  ), context AS (
+    SELECT *, CASE WHEN session IS NOT NULL THEN lag(label) OVER history END AS previous,
+              CASE WHEN session IS NOT NULL THEN lead(label) OVER history END AS next
+    FROM activity
+    WHERE id NOT IN (SELECT invocation_id FROM activity WHERE invocation_id IS NOT NULL)
+    WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
+  ), skills AS (
+    SELECT *, row_number() OVER (PARTITION BY name ORDER BY at, rowid) AS occurrence
+    FROM context WHERE kind = 'skill'
+  )
+  SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`

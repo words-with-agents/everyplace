@@ -95,7 +95,7 @@ export function codexLine(o, ctx, emit) {
   const base = { source: "codex", session }
   let status
   if (o.type === "event_msg") {
-    if (p.type === "task_complete") status = "done"
+    if (p.type === "task_complete") status = p.error == null ? "done" : "failed"
     else if (p.type === "turn_aborted" || p.type === "task_failed") status = "failed"
     else if (p.type === "task_started" || p.type === "mcp_tool_call_begin") status = "running"
   } else if (o.type === "response_item" && ["function_call", "custom_tool_call", "local_shell_call"].includes(p.type)) status = "running"
@@ -118,7 +118,7 @@ export function codexLine(o, ctx, emit) {
       emit({ ...base, key: id, ...classify(p.type === "local_shell_call" ? "local_shell" : p.name), ts })
       const args = typeof p.arguments === "string" ? p.arguments : typeof p.input === "string" ? p.input : JSON.stringify(p.action ?? "")
       const skill = SKILL_FILE.exec(args.slice(0, 8192))
-      if (skill) emit({ ...base, key: `skill:${id}`, kind: "skill", name: label(skill[1]), server: "", ts })
+      if (skill) emit({ ...base, key: `skill:${id}`, invocationKey: id, kind: "skill", name: label(skill[1]), server: "", ts })
     } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
       const out = codexOutput(typeof p.output === "string" ? p.output : p.output?.content)
       emit({ ...base, key: id, endTs: ts, error: out.error === true, durationMs: out.durationMs ?? null })

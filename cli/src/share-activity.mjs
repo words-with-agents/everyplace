@@ -51,7 +51,7 @@ export async function ask(text, options, send, log) {
   }
 }
 
-export async function shareActivity(data, rows, { pairing, send }) {
+export async function shareActivity(data, rows, { pairing, epoch, send }) {
   const file = join(data, "activity-shared.json")
   const previous = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}
   const sent = {}
@@ -60,7 +60,7 @@ export async function shareActivity(data, rows, { pairing, send }) {
     const { agent, startedAt, updatedAt, project, status } = row
     const id = hash(pairing + row.id)
     const session = { id, agent, startedAt, updatedAt, project: project || undefined, status }
-    const fingerprint = hash(JSON.stringify(session))
+    const fingerprint = hash(JSON.stringify([epoch, session]))
     if (previous[id] === fingerprint) sent[id] = fingerprint
     else changed.push(session)
   }
@@ -69,7 +69,7 @@ export async function shareActivity(data, rows, { pairing, send }) {
     for (let i = 0; i < changed.length; i += 100) {
       const sessions = changed.slice(i, i + 100)
       await send("activity", { sessions })
-      for (const session of sessions) sent[session.id] = hash(JSON.stringify(session))
+      for (const session of sessions) sent[session.id] = hash(JSON.stringify([epoch, session]))
     }
   } finally {
     writeFile(file, JSON.stringify(sent))

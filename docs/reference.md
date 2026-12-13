@@ -180,6 +180,8 @@ With the npm package, use `npx --yes everyplace usage` to review locally or `npx
 
 Use `everyplace usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
 
+Use `everyplace usage --sample-skills` or pass `sampleSkills: true` to the local `get_local_usage` tool to review calls 1, 4, 7 and so on for each skill in the selected range. You get up to 50 samples per page, newest first. Each sample includes the preceding and following call names when they share a session in that range. They show what happened nearby. They cannot tell you whether the skill caused a particular action. A missing error flag does not confirm success.
+
 To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
 
 If a saved watcher command still points to a versioned `/loadout-cli/` archive, copy a fresh command from **Usage** on the hostname your computer is paired with. You do not need to pair again.
@@ -252,6 +254,10 @@ Write a title that names one task. In the first item of `changes`, tell the read
 Show one example only when trying a control explains the change. The Usage entry uses `example: "usage"` to show the period switch with sample counts. For a different task, add its own example in `Changelog.vue`. Use local sample data, never read the workspace or save settings, and support keyboard input and reduced motion. Check the narrow modal and run `node --test test/releases.test.ts`.
 
 ## Deploy
+
+Automatic production deployment is off by default. Before enabling it, reconcile the live release with `main`: verify the public landing page and the saved-server and pending-account views are present on `main`, and check both production hostnames. Then set the repository Actions variable `EVERYPLACE_AUTO_DEPLOY` to `true`. The next push to `main` deploys the Worker artifact only after both CI jobs pass; pull requests and manual workflow runs never deploy. Unset the variable to disable automatic deployment for future runs.
+
+If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
 
 Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `wwa-loadout` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so each custom domain keeps its own auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
 

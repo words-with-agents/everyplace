@@ -19,7 +19,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
-  everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
+  everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
@@ -141,20 +141,37 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
 function activityClient(where, config) {
   const file = join(where.data, "activity.json")
   const pairing = hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
-  const enabled = () => readConfig(file)?.pairing === pairing
+  const consent = () => {
+    const saved = readConfig(file)
+    return saved?.pairing === pairing && Number.isSafeInteger(saved.epoch) ? saved.epoch : null
+  }
+  const request = (path, body, timeout = 10000) => {
+    if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+    return post(config.server, "/api/device/" + path, body, config.token, "error", AbortSignal.timeout(Math.min(timeout, 10000)))
+  }
   return {
-    pairing,
-    enabled,
-    setEnabled(value) {
-      writeFile(file, JSON.stringify({ pairing: value ? pairing : null }))
-      if (!value) writeFile(join(where.data, "activity-shared.json"), "{}")
+    enabled: () => consent() !== null,
+    async enable() {
+      const { epoch } = await request("activity", { epoch: true })
+      if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error("Everyplace did not return an activity epoch.")
+      writeFile(file, JSON.stringify({ pairing, epoch }))
     },
-    async send(path, body, timeout = 10000) {
-      if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-      if (!body.clear && !enabled()) throw new Error("Enable activity for this pairing with everyplace sync --share-activity.")
-      const result = await post(config.server, "/api/device/" + path, body, config.token, "error", AbortSignal.timeout(Math.min(timeout, 10000)))
-      if (path === "activity" && result.ok !== true) throw new Error("Everyplace did not save activity.")
-      return result
+    async disable() {
+      writeFile(file, JSON.stringify({ pairing: null }))
+      writeFile(join(where.data, "activity-shared.json"), "{}")
+      if ((await request("activity", { clear: true })).ok !== true) throw new Error("Everyplace did not clear activity.")
+    },
+    reporter() {
+      const epoch = consent()
+      return {
+        pairing, epoch,
+        async send(path, body, timeout) {
+          if (epoch === null || consent() !== epoch) throw new Error("Enable activity for this pairing with everyplace sync --share-activity.")
+          const result = await request(path, path === "activity" ? { ...body, epoch } : body, timeout)
+          if (path === "activity" && result.ok !== true) throw new Error("Everyplace did not save activity.")
+          return result
+        },
+      }
     },
   }
 }
@@ -208,6 +225,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       timeout: { type: "string" },
       "share-activity": { type: "boolean" },
       "no-share-activity": { type: "boolean" },
+      "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
@@ -321,9 +339,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "usage") {
     const { localUsage } = await import("./usage/index.mjs")
-    const report = await localUsage(where, { from: values.from, to: values.to, page: values.page === undefined ? undefined : Number(values.page) })
+    const report = await localUsage(where, { from: values.from, to: values.to, sampleSkills: values["sample-skills"], page: values.page === undefined ? undefined : Number(values.page) })
     if (values.json) log(JSON.stringify(report))
-    else {
+    else if (report.samples) {
+      log("Skill samples · UTC · first of every three calls per skill")
+      if (!report.samples.length) log("No skill calls on this page.")
+      for (const row of report.samples) {
+        log(`${row.at}  ${row.source}  ${row.previous ?? "–"} → ${row.name}${row.error ? " (failed)" : ""} → ${row.next ?? "–"}`)
+      }
+      if (report.nextPage) log(`Continue with --page ${report.nextPage}`)
+    } else {
       const { days } = report
       log("Local activity · UTC · all projects")
       if (!days.length) log("No Claude Code, Codex or proxy activity found.")
@@ -417,7 +442,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = readConfig(where.config)
     if (!config) throw new Error("Pair this computer before asking a question.")
     const { ask } = await import("./share-activity.mjs")
-    return ask(arg, values, activityClient(where, config).send, log)
+    return ask(arg, values, activityClient(where, config).reporter().send, log)
   }
 
   if (command === "sync") {
@@ -447,8 +472,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const activity = activityClient(where, config)
     const consentOnly = (enable || disable) && Object.keys(values).every(key =>
       ["share-activity", "no-share-activity", "workspace", "server"].includes(key))
-    if (enable || disable) activity.setEnabled(!!enable)
-    if (disable) await activity.send("activity", { clear: true })
+    if (enable) await activity.enable()
+    if (disable) await activity.disable()
     let since = -1
     let applied = -1
     let failures = 0
@@ -459,7 +484,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures = 0
         try {
           const sharing = activity.enabled()
-          if (values["share-usage"] || sharing) await uploadReports(where, config, values["share-usage"], sharing && activity)
+          if (values["share-usage"] || sharing) await uploadReports(where, config, values["share-usage"], sharing && activity.reporter())
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
           log("Couldn't share usage or activity. Run the same command again to retry.")

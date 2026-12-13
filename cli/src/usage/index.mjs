@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { initLogger, log } from "evlog"
 import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { readNew, walk } from "./read.mjs"
-import { DAY, hasher, open, recentQuery, summaryQuery, writer } from "./store.mjs"
+import { DAY, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, writer } from "./store.mjs"
 
 const SOURCES = [
   { parse: claudeLine, root: (home) => join(home, ".claude", "projects"), match: /\.jsonl$/ },
@@ -45,7 +45,7 @@ export async function collect({ home, data, now = Date.now() }) {
   }
 
   const sessions = new Map()
-  function emit({ key, session, ...record }) {
+  function emit({ key, invocationKey, session, ...record }) {
     const at = record.ts ?? record.endTs
     if (at < 0 || at > now + 300_000) return
     if (record.kind === "session") {
@@ -66,7 +66,10 @@ export async function collect({ home, data, now = Date.now() }) {
       return
     }
     const sid = session ? hash(record.source, "session", session) : null
-    batch.push({ ...record, id: hash(record.source, sid, "call", key), session: sid })
+    batch.push({
+      ...record, id: hash(record.source, sid, "call", key), session: sid,
+      invocationId: invocationKey ? hash(record.source, sid, "call", invocationKey) : null,
+    })
     if (batch.length >= 128) flush()
   }
 
@@ -160,15 +163,26 @@ function dayStart(value) {
   return ms
 }
 
-export async function localUsage(where, { from, to, page } = {}) {
+export async function localUsage(where, { from, to, page, sampleSkills = false } = {}) {
   const start = from === undefined ? 0 : dayStart(from)
   const end = to === undefined ? Math.floor(Date.now() / DAY) * DAY + DAY : dayStart(to) + DAY
   if (start >= end) throw new Error("Choose an end date on or after the start date.")
   if (page !== undefined && (!Number.isInteger(page) || page < 1 || page > 1_000_000))
     throw new Error("Choose a page between 1 and 1000000.")
+  if (typeof sampleSkills !== "boolean") throw new Error("Use a boolean for sampleSkills.")
   await collect(where)
   const size = 50
   const range = { start, end, offset: ((page ?? 1) - 1) * size }
+  if (sampleSkills) {
+    const samples = read(where.data, db => db.prepare(skillSamplesQuery).all(start, end, size + 1, range.offset))
+    return {
+      samples: samples.slice(0, size).map(r => ({
+        at: new Date(r.at).toISOString(), source: r.source, name: r.name, session: r.session,
+        error: r.error === 1, durationMs: r.dur, previous: r.previous, next: r.next,
+      })),
+      nextPage: samples.length > size ? (page ?? 1) + 1 : null,
+    }
+  }
   const days = summary(where.data, { ...range, limit: page ? size + 1 : -1 })
   const events = recent(where.data, page ? size + 1 : size, range)
   if (!page) return { days, recent: events }

@@ -30,7 +30,7 @@ const steps = computed(() => [
   {
     done: count("connection") > 0,
     title: "Connect an app",
-    text: "Choose an app or enter an MCP server URL.",
+    text: "Choose an app or paste a connection address.",
     view: "connections" as const,
   },
 ])
@@ -50,7 +50,7 @@ const stats = computed(() => [
     view: "computers" as const,
   },
   { label: "Skills", value: count("skill"), hint: "On every computer", view: "skills" as const },
-  { label: "Connections", value: count("connection"), hint: "MCP servers", view: "connections" as const },
+  { label: "Connections", value: count("connection"), hint: "Saved apps", view: "connections" as const },
 ])
 </script>
 

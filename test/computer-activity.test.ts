@@ -41,24 +41,25 @@ const question = { text: "Which threads?", choices: ["All", "Open"], expiresAt: 
 const waiting = { ...session, status: "waiting", question } as const
 
 test("device reports accept bounded metadata and only explicit questions", () => {
-  for (const body of [{ clear: true }, { sessions: [session] }, { sessions: [waiting] }])
+  for (const body of [{ clear: true }, { epoch: true }, { epoch: 0, sessions: [session] }, { epoch: 0, sessions: [waiting] }])
     assert.ok(safeParse(ActivityBody, body).success)
   for (const extra of [
     { machineId: "mc_spoof" }, { prompt: "private" }, { id: "../bad" }, { agent: " " }, { startedAt: now + 1 },
     { question }, { status: "waiting" }, { ...waiting, question: { ...question, choices: ["a", "a"] } },
     { ...waiting, question: { ...question, text: "a".repeat(501) } }, { ...waiting, question: { ...question, choices: ["only"] } },
-  ]) assert.equal(safeParse(ActivityBody, { sessions: [{ ...session, ...extra }] }).success, false)
-  for (const body of [{ clear: false }, { clear: true, sessions: [session] }, { sessions: [] }, { sessions: [session, session] },
-    { sessions: Array.from({ length: 101 }, (_, i) => ({ ...session, id: String(i) })) }])
+  ]) assert.equal(safeParse(ActivityBody, { epoch: 0, sessions: [{ ...session, ...extra }] }).success, false)
+  for (const body of [{ clear: false }, { clear: true, sessions: [session] }, { sessions: [session] }, { epoch: -1, sessions: [session] },
+    { epoch: 0, sessions: [] }, { epoch: 0, sessions: [session, session] },
+    { epoch: 0, sessions: Array.from({ length: 101 }, (_, i) => ({ ...session, id: String(i) })) }])
     assert.equal(safeParse(ActivityBody, body).success, false)
 })
 
 test("retries and stale reports cannot overwrite newer activity or keep a silent agent running", async () => {
   const { db, machine, workspaceId } = await setup()
   const sessions = Array.from({ length: 100 }, (_, i) => ({ ...session, id: String(i) }))
-  await saveActivity(db, machine.id, { sessions }, now)
-  await saveActivity(db, machine.id, { sessions: [{ ...sessions[0]!, status: "done", updatedAt: now + 1 }] }, now + 1)
-  await saveActivity(db, machine.id, { sessions }, now + 2)
+  await saveActivity(db, machine.id, { epoch: 0, sessions }, now)
+  await saveActivity(db, machine.id, { epoch: 0, sessions: [{ ...sessions[0]!, status: "done", updatedAt: now + 1 }] }, now + 1)
+  await saveActivity(db, machine.id, { epoch: 0, sessions }, now + 2)
   const latest = (await workspaceActivity(db, "owner", workspaceId, now + 2)).sessions
   assert.equal(latest.length, 100)
   assert.equal(latest[0]!.status, "done")
@@ -72,8 +73,8 @@ test("questions are scoped to one workspace and computer, with exactly one winni
   const { db, workspaceId, machine, otherWorkspaceId, pair } = await setup()
   const other = await pair("Mini")
   const request = { machineId: machine.id, id: waiting.id, answer: "Open" }
-  await saveActivity(db, machine.id, { sessions: [waiting] }, now)
-  await saveActivity(db, other.id, { sessions: [waiting] }, now)
+  await saveActivity(db, machine.id, { epoch: 0, sessions: [waiting] }, now)
+  await saveActivity(db, other.id, { epoch: 0, sessions: [waiting] }, now)
   await assert.rejects(workspaceActivity(db, "another", workspaceId, now), { status: 404 })
   assert.deepEqual((await workspaceActivity(db, "owner", otherWorkspaceId, now)).sessions, [])
   await assert.rejects(answerQuestion(db, "another", workspaceId, request, now), { status: 404 })
@@ -82,13 +83,13 @@ test("questions are scoped to one workspace and computer, with exactly one winni
   const results = await Promise.allSettled(question.choices.map(answer =>
     answerQuestion(db, "owner", workspaceId, { ...request, answer }, now)))
   assert.equal(results.filter(r => r.status === "fulfilled").length, 1)
-  await saveActivity(db, machine.id, { sessions: [{ ...waiting, updatedAt: now + 1 }] }, now + 1)
+  await saveActivity(db, machine.id, { epoch: 0, sessions: [{ ...waiting, updatedAt: now + 1 }] }, now + 1)
   const winner = question.choices[results.findIndex(r => r.status === "fulfilled")]
   assert.deepEqual(await deviceAnswer(db, machine.id, waiting.id, now + 2), { answer: winner })
   assert.deepEqual(await deviceAnswer(db, other.id, waiting.id, now + 2), { answer: null })
   const rows = (await workspaceActivity(db, "owner", workspaceId, now + 2)).sessions
   assert.deepEqual(rows.filter(r => r.question).map(r => r.machineId), [other.id])
-  await saveActivity(db, machine.id, { sessions: [{ ...session, status: "done", updatedAt: now + 3 }] }, now + 3)
+  await saveActivity(db, machine.id, { epoch: 0, sessions: [{ ...session, status: "done", updatedAt: now + 3 }] }, now + 3)
   assert.deepEqual(await deviceAnswer(db, machine.id, waiting.id, now + 4), { answer: null })
   await assert.rejects(answerQuestion(db, "owner", workspaceId, { ...request, machineId: other.id }, question.expiresAt), { status: 409 })
   assert.ok((await workspaceActivity(db, "owner", workspaceId, question.expiresAt)).sessions.every(r => !r.question && r.status !== "waiting"))
@@ -97,7 +98,7 @@ test("questions are scoped to one workspace and computer, with exactly one winni
 test("delivery grace allows only answers accepted before expiry", async () => {
   const { db, machine, workspaceId } = await setup()
   const request = { machineId: machine.id, id: waiting.id, answer: "Open" }
-  await saveActivity(db, machine.id, { sessions: [waiting, { ...waiting, id: "late" }] }, now)
+  await saveActivity(db, machine.id, { epoch: 0, sessions: [waiting, { ...waiting, id: "late" }] }, now)
   await answerQuestion(db, "owner", workspaceId, request, question.expiresAt - 1)
   await assert.rejects(answerQuestion(db, "owner", workspaceId, { ...request, id: "late" }, question.expiresAt), { status: 409 })
   assert.deepEqual(await deviceAnswer(db, machine.id, waiting.id, question.expiresAt + 500), { answer: "Open" })
@@ -111,15 +112,20 @@ test("expiry, opt-out and removal erase activity without touching other machines
     { ...session, startedAt: 0, updatedAt: now - 30 * day - 1 },
     { ...session, updatedAt: now + day },
     { ...waiting, question: { ...question, expiresAt: now + day } },
-  ]) await assert.rejects(saveActivity(db, machine.id, { sessions: [session, { ...record, id: "old" }] }, now), { status: 422 })
+  ]) await assert.rejects(saveActivity(db, machine.id, { epoch: 0, sessions: [session, { ...record, id: "old" }] }, now), { status: 422 })
   assert.equal((await db.select().from(computerSessions)).length, 0)
-  await saveActivity(db, machine.id, { sessions: [session] }, now)
+  await saveActivity(db, machine.id, { epoch: 0, sessions: [session] }, now)
   const later = now + 30 * day + 1
   assert.deepEqual((await workspaceActivity(db, "owner", workspaceId, later)).sessions, [])
   const recent = { ...session, id: "new", updatedAt: later }
-  for (const m of [machine, other]) await saveActivity(db, m.id, { sessions: [recent] }, later)
+  const pending = { epoch: 0, sessions: [recent] }
+  for (const m of [machine, other]) await saveActivity(db, m.id, pending, later)
   await saveActivity(db, machine.id, { clear: true }, later)
+  await assert.rejects(saveActivity(db, machine.id, pending, later), { status: 409 })
   assert.deepEqual((await db.select().from(computerSessions)).map(r => [r.machineId, r.id]), [[other.id, "new"]])
+  assert.deepEqual(await saveActivity(db, machine.id, { epoch: true }, later), { epoch: 1 })
+  await saveActivity(db, machine.id, { ...pending, epoch: 1 }, later)
   await removeMachine(db, "owner", workspaceId, other.id)
+  await removeMachine(db, "owner", workspaceId, machine.id)
   assert.equal((await db.select().from(computerSessions)).length, 0)
 })

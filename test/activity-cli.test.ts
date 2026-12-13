@@ -37,6 +37,7 @@ function setup(t: TestContext) {
     { id: "docs", kind: "connection", name: "docs", body: "https://example.org/mcp", source: "", version: 1, updatedAt: 0 },
   ]
   let fail = false
+  let epoch = 0
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     if (url.pathname === "/api/device/sync") {
       const body = JSON.parse(String(init.body))
@@ -55,7 +56,10 @@ function setup(t: TestContext) {
       return Response.json({ answer: answers.shift() ?? null })
     }
     assert.equal(url.pathname, "/api/device/activity")
+    if (body.epoch === true) return Response.json({ epoch })
     activity.push(body)
+    if (body.clear) epoch++
+    else assert.equal(body.epoch, epoch)
     return Response.json({ ok: !fail }, { status: fail ? 503 : 200 })
   })
   return { home, run, pair, lines, activity, answers, polls, usage, syncs, offline: (value: boolean) => { fail = value } }
@@ -151,7 +155,7 @@ test("activity uses real session state, safe project labels and a 30-day window 
   mkdirSync(join(cwd, ".git"), { recursive: true })
   const now = Date.now()
   const file = join(dir, "rollout-private-file.jsonl")
-  const event = (type: string, timestamp: number) => JSON.stringify({ type: "event_msg", timestamp, payload: { type, prompt: "private-text" } }) + "\n"
+  const event = (type: string, timestamp: number, error?: object | null) => JSON.stringify({ type: "event_msg", timestamp, payload: { type, error, prompt: "private-text" } }) + "\n"
   writeFileSync(file, JSON.stringify({ type: "session_meta", timestamp: now - 1000, payload: { id: "private-session", cwd } }) + "\n" + event("task_started", now - 500))
   const folder = join(home, ".claude", "projects")
   mkdirSync(folder, { recursive: true })
@@ -179,9 +183,9 @@ test("activity uses real session state, safe project labels and a 30-day window 
   assert.equal(usage.length, 0)
   await run("sync")
   assert.equal(activity.length, 2)
-  appendFileSync(file, event("task_complete", now))
+  appendFileSync(file, event("task_complete", now, { message: "private-message" }))
   await run("sync")
-  assert.deepEqual(activity.at(-1).sessions, [{ ...codex, updatedAt: now, status: "done" }])
+  assert.deepEqual(activity.at(-1).sessions, [{ ...codex, updatedAt: now, status: "failed" }])
   await run("sync", "--no-share-activity")
   assert.deepEqual(activity.at(-1), { clear: true })
   await run("sync")
