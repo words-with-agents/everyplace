@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -461,6 +461,55 @@ describe("teleproxy pilot smoke", () => {
     }])
     const stored = Buffer.concat([readFileSync(file), readFileSync(`${file}-wal`)]).toString("latin1")
     for (const secret of [clientToken, upstreamKey, prompt, output, "fail-500"]) assert.ok(!stored.includes(secret))
+  })
+
+  test("trusted analyzers count only the latest user text and cannot add arbitrary labels", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-prompts-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const plugin = join(dir, "review.mjs")
+    writeFileSync(plugin, `export async function analyzeTurns(turns) {
+      if (turns.some(t => t.text.includes("excluded"))) throw Error("excluded")
+      if (turns.at(-1).text === "fail") throw Error("${prompt}")
+      if (turns.at(-1).text === "drain") {
+        await new Promise(resolve => process.once("SIGTERM", resolve))
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      return { signals: [
+        { turn: 1, kind: "idea" },
+        { turn: turns.length, kind: "request" },
+        { turn: turns.length, kind: turns.at(-1).text },
+      ], diagnostics: [{ turn: turns.length, code: "turn.revision" }] }
+    }`)
+    const pilot = await startPilot({ TELEPROXY_USAGE_DIR: dir, TELEPROXY_PROMPT_PLUGINS: plugin })
+    const messages = [
+      { role: "user", content: "prior" }, { role: "assistant", content: "excluded" },
+      { role: "user", content: [{ type: "tool_result", content: "excluded" }, { type: "text", text: prompt }] },
+    ]
+    await call(pilot.url, "/v1/messages", { body: { messages, system: "excluded" } })
+    await call(pilot.url, "/v1/responses", { body: { input: prompt } })
+    await call(pilot.url, "/v1/responses", { body: { input: [{ role: "user", content: [{ type: "input_text", text: prompt }] }] } })
+    const system = { role: "system", content: "excluded" }
+    const developer = { role: "developer", content: "excluded" }
+    await call(pilot.url, "/v1/messages", { body: { messages: [...messages, system] } })
+    await call(pilot.url, "/v1/responses", { body: { input: [{ role: "user", content: prompt }, developer] } })
+    await call(pilot.url, "/v1/responses", { body: { input: [{ role: "user", content: prompt }, { type: "function_call_output", output: "excluded" }, developer] } })
+    await call(pilot.url, "/v1/messages", { body: { messages: [...messages, { role: "user", content: [{ type: "tool_result", content: "excluded" }] }, system] } })
+    const reply = await call(pilot.url, "/v1/responses", { body: { input: "fail" } })
+    assert.equal(reply.status, 200)
+    await call(pilot.url, "/v1/responses", { body: { input: "drain" } })
+    const stopped = new Promise(resolve => pilot.child.once("exit", resolve))
+    pilot.child.kill("SIGTERM")
+    await stopped
+    const file = join(dir, "teleproxy.db")
+    const db = new DatabaseSync(file, { readOnly: true })
+    const table = db.prepare("SELECT name FROM sqlite_master WHERE name='prompt_signals'").get()
+    assert.ok(table)
+    const rows = db.prepare("SELECT signal, sum(hits) AS hits FROM prompt_signals GROUP BY signal ORDER BY signal").all()
+    db.close()
+    assert.deepEqual(rows.map(row => [row.signal, row.hits]), [["idea", 4], ["request", 6], ["turn.revision", 6]])
+    assert.ok(!readFileSync(file).toString("latin1").includes(prompt))
+    assert.ok(!pilot.logs().includes(prompt))
+    assert.match(pilot.logs(), /prompt_analysis_error/)
   })
 
   test("usage counts translated SSE errors despite HTTP 200", async t => {

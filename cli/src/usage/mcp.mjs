@@ -21,14 +21,23 @@ const teleproxy = {
   name: "get_teleproxy_usage",
   description: "Local HTTP inference totals for the last 30 UTC days by endpoint and route. Bytes measure whole request bodies. These are not tool calls.",
   annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: { promptSignals: { type: "boolean", description: "Return daily prompt cue counts instead of HTTP totals. Requires local prompt plugins." } },
+  },
 }
 
-function requestTotals(data) {
+function requestTotals(data, promptSignals = false) {
+  if (typeof promptSignals !== "boolean") throw new Error("Use a boolean for promptSignals.")
   const file = join(data, "usage", "teleproxy.db")
   if (!existsSync(file)) return []
   const db = new DatabaseSync(file, { readOnly: true })
   try {
+    if (promptSignals) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_signals'").get()) return []
+      return db.prepare(`SELECT day, signal, hits FROM prompt_signals
+        WHERE day BETWEEN date('now', '-29 days') AND date('now') ORDER BY day DESC, signal`).all()
+    }
     return db.prepare(`SELECT day, endpoint, route, requests, errors, bytes, durationMs FROM requests
       WHERE day BETWEEN date('now', '-29 days') AND date('now') ORDER BY day DESC, endpoint, route`).all()
   } finally {
@@ -51,7 +60,7 @@ export async function serveUsage(input, output, where, upload, includeTeleproxy)
     try {
       let value
       if (tool === teleproxy) {
-        value = requestTotals(where.data)
+        value = requestTotals(where.data, args.promptSignals)
       } else if (tool === share) {
         await upload()
         value = { synced: true }

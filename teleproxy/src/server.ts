@@ -54,6 +54,7 @@ export function createTeleproxy(
   config: TeleproxyConfig,
   log: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
   onRequest?: (event: RequestMetrics) => void,
+  analyze?: (body: Buffer) => Promise<void>,
 ): Server {
   const tokenDigest = digest(config.clientToken)
   const server = createServer((req, res) => {
@@ -75,7 +76,7 @@ export function createTeleproxy(
         }
       }
     })
-    handle(config, tokenDigest, req, res, entry).catch((error: unknown) => {
+    handle(config, tokenDigest, req, res, entry, analyze).catch((error: unknown) => {
       if (res.headersSent) return void res.destroy()
       const known = error instanceof HttpError ? error : new HttpError(502, "api_error", "upstream request failed")
       fail(res, entry.path, known)
@@ -123,6 +124,7 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   entry: RequestInfo,
+  analyze?: (body: Buffer) => Promise<void>,
 ): Promise<void> {
   validateClient(req, tokenDigest)
   const url = new URL(req.url ?? "/", "http://pilot")
@@ -150,7 +152,19 @@ async function handle(
       throw new HttpError(415, "invalid_request_error", "send application/json")
     }
     body = await readBody(req)
-    if (endpoint !== "/v1/messages/count_tokens") entry.bytes = body.length
+    if (endpoint !== "/v1/messages/count_tokens") {
+      entry.bytes = body.length
+      if (analyze && body.length <= 1024 * 1024) {
+        const input = body
+        res.once("finish", async () => {
+          try {
+            await analyze(input)
+          } catch {
+            process.stderr.write('{"event":"prompt_analysis_error"}\n')
+          }
+        })
+      }
+    }
   }
 
   const route = translation(config.route, endpoint)
