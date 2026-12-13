@@ -11,16 +11,21 @@ export async function checkMcpDiscovery(origin, send) {
     failures.push(`${path}: expected a JSON object`)
   }
 
-  const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } })
-  const mcp = await send("/mcp", { method: "POST", body: initialize })
-  check(mcp.status === 401, `POST /mcp without auth: expected 401, got ${mcp.status}${html(mcp) ? " (HTML)" : ""}`)
   const resourcePath = "/.well-known/oauth-protected-resource/mcp"
-  check(mcp.headers["www-authenticate"] === `Bearer resource_metadata="${origin}${resourcePath}"`,
-    `POST /mcp: WWW-Authenticate is ${mcp.headers["www-authenticate"]}`)
+  for (const method of ["initialize", "tools/list"]) {
+    const params = method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } : {}
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
+    const mcp = await send("/mcp", { method: "POST", body })
+    check(mcp.status === 401, `${method} without auth: expected 401, got ${mcp.status}${html(mcp) ? " (HTML)" : ""}`)
+    check(mcp.headers["www-authenticate"] === `Bearer resource_metadata="${origin}${resourcePath}"`,
+      `${method}: WWW-Authenticate is ${mcp.headers["www-authenticate"]}`)
+  }
 
   const resource = json(resourcePath, await send(resourcePath))
   if (!resource) return failures
   check(resource.resource === `${origin}/mcp`, `protected-resource: resource is ${resource.resource}`)
+  check(resource.resource_name === "Everyplace", `protected-resource: resource_name is ${resource.resource_name}`)
+  check(resource.resource_documentation === `${origin}/docs#connect-an-agent`, `protected-resource: resource_documentation is ${resource.resource_documentation}`)
   const issuers = resource.authorization_servers
   if (!Array.isArray(issuers) || issuers.length === 0) {
     failures.push(`protected-resource: authorization_servers is ${JSON.stringify(issuers)}`)
