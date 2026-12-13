@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { agentSkillDirs, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
-import { attachmentDigest, sidecarFiles } from "./sidecars.mjs"
+import { attachmentDigest, isDependencyDirectory, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
@@ -41,6 +41,12 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
     const stat = lstatSync(path)
     const wanted = desired.get(rel)
     if (stat.isDirectory()) {
+      if (isDependencyDirectory(path)) {
+        // Never replace a local installation or write through one of its links.
+        const manifest = `${posix.dirname(rel)}/package.json`
+        if (replacingDirectory || !desired.has(manifest) || wanted || [...desired.keys()].some(file => file.startsWith(rel + "/"))) return path
+        return
+      }
       for (const entry of readdirSync(path)) {
         const conflict = inspect(`${rel}/${entry}`, replacingDirectory || !!wanted)
         if (conflict) return conflict
@@ -170,7 +176,7 @@ export function apply({ items, store, home, project, sidecars }) {
     const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
     const servers = items.filter(item => item.kind === "connection").map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: `everyplace_${id}`, url: new URL(body.trim()).href,
+      name: `loadout_${id}`, url: new URL(body.trim()).href,
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)

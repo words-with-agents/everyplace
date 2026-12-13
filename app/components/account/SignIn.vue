@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN } from "../../../shared/origin"
+
 const { providers } = defineProps<{ providers?: AuthProviders | null }>()
 const emit = defineEmits<{ signedIn: [] }>()
 
@@ -93,6 +95,9 @@ const signUp = () =>
         />
         <p v-if="mounted && !webauthn" class="mt-2 text-center text-xs text-muted">
           This browser can't use passkeys. Open Everyplace in Chrome, Safari, Firefox or Edge.
+        </p>
+        <p v-if="url.origin === HOSTED_ORIGIN" class="mt-2 text-center text-xs text-muted">
+          Created a passkey on Loadout? <a :href="LEGACY_HOSTED_ORIGIN" class="underline">Sign in on the original domain.</a>
         </p>
       </div>
 

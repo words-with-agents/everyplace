@@ -33,7 +33,7 @@ Sign in to [Everyplace](https://everyplace.dev) and choose **Work**. Each worksp
 
 ### 3. Review in Claude Code
 
-[Pair your computer](#pair-a-computer) and run sync with `--project .` in your trusted checkout. Open Claude Code there and sign in to Linear. Replace `SHOP-42` with your issue ID and try this prompt.
+[Pair your computer](#pair-a-computer) and run sync with `--project .` in your trusted checkout. Open Claude Code there, approve the project MCP server and sign in to Linear. In Codex, run `codex mcp list` from the checkout to find the generated server name, then run `codex mcp login <server-name>`. Replace `SHOP-42` with your issue ID and try this prompt.
 
 > Read SHOP-42 in Linear. Use the Checkout review skill to review the current diff against the issue, then run the project tests. Tell me which cases still need coverage.
 
@@ -93,6 +93,8 @@ To see other computers in Everyplace, choose **Link Tailscale** on a paired comp
 <summary>Connect an agent to your library</summary>
 
 For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
+
+Existing Loadout connectors can keep using `https://loadout.wordswithagents.com/mcp`. To switch endpoints, add and authorize a connector at `https://everyplace.dev/mcp`. If you registered a Loadout passkey, sign in at the original domain; passkeys do not carry over to the new domain.
 
 The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/everyplace`. The plugin targets the hosted Everyplace server. Web clients may require administrator approval or restrict plugin installation.
 
@@ -189,7 +191,7 @@ EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
-The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
+The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Leave `VITEHUB_PUBLIC_URL` unset on the hosted Worker so both custom domains retain their own auth origin. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
 
 <details>
 <summary>Inspect activity</summary>
@@ -225,7 +227,7 @@ curl -s localhost:3000/_vitehub/health
 
 In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://everyplace.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `EVERYPLACE_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `EVERYPLACE_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
 
-Compose builds `.output` into `everyplace:local`, binds port 3000 to localhost (`EVERYPLACE_PORT` changes it) and keeps the database in the `everyplace-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
+Compose builds `.output` into `everyplace:local` and binds port 3000 to localhost (`EVERYPLACE_PORT` changes it; `LOADOUT_PORT` still works). The `loadout` service, `loadout-data` and `loadout-vitehub` volumes, and `.data/loadout.db` filename retain their original names. Update from the same checkout with the same Compose project name to reuse them. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
 
 ```caddy
 everyplace.example.com {

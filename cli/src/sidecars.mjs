@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 
@@ -19,14 +19,19 @@ function indexFile(dir, name) {
   }
 }
 
+export function isDependencyDirectory(path) {
+  return basename(path) === "node_modules" && lstatSync(join(dirname(path), "package.json"), { throwIfNoEntry: false })?.isFile()
+}
+
 export function inspectSidecars(source, visit) {
   const budget = skillBudget()
   const walk = (rel) => {
     if (rel) budget.depth(rel)
     for (const entry of readdirSync(join(source, rel), { withFileTypes: true })) {
       const file = rel ? `${rel}/${entry.name}` : entry.name
-      const stat = lstatSync(join(source, file))
-      if (stat.isDirectory() && entry.name === "__pycache__") continue
+      const path = join(source, file)
+      const stat = lstatSync(path)
+      if (stat.isDirectory() && (entry.name === "__pycache__" || isDependencyDirectory(path))) continue
       if (stat.isFile()) budget.file(stat.size)
       visit(file, stat)
       if (stat.isDirectory()) walk(file)
@@ -51,25 +56,24 @@ export function importSidecars({ from, dir, home, store, refresh = false }) {
     const name = entry.name
     if (name.startsWith(".")) continue
     const refuse = (reason) => report.refused.push({ name, reason })
-    if (!entry.isDirectory()) refuse("is not a folder; links are not followed")
-    else if (!SKILL_NAME.test(name)) refuse("its name is not a safe skill name")
-    else if (lexists(join(dir, name)) && !refresh) {
-      if (!indexFile(dir, name)) refuse("incomplete import, use --refresh-sidecars to keep a backup and retry")
-      continue
-    }
-    else if (!lstatSync(join(root, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) refuse("has no SKILL.md file")
-    else {
-      const taken = agentSkillDirs(home).map((agents) => join(agents, name)).find((link) =>
-        lexists(link) && !(lstatSync(link).isSymbolicLink() && readlinkSync(link) === join(store, "skills", name)))
-      if (taken) refuse(`${taken} exists and is not Everyplace's`)
+    try {
+      if (!entry.isDirectory()) refuse("is not a folder; links are not followed")
+      else if (!SKILL_NAME.test(name)) refuse("its name is not a safe skill name")
+      else if (!refresh && lexists(join(dir, name))) {
+        if (!indexFile(dir, name)) refuse("incomplete import, use --refresh-sidecars to keep a backup and retry")
+      }
+      else if (!lstatSync(join(root, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) refuse("has no SKILL.md file")
       else {
-        try {
+        const taken = agentSkillDirs(home).map((agents) => join(agents, name)).find((link) =>
+          lexists(link) && !(lstatSync(link).isSymbolicLink() && readlinkSync(link) === join(store, "skills", name)))
+        if (taken) refuse(`${taken} exists and is not Everyplace's`)
+        else {
           copySkill(join(root, name), dir, name, report.links)
           report.imported.push(name)
-        } catch (error) {
-          refuse(error.message)
         }
       }
+    } catch (error) {
+      refuse(error.message)
     }
   }
   return report
@@ -140,6 +144,10 @@ function matchingFiles(dir, name, body, kept, requirement) {
     return { files: [], conflict: `${name} pending: the imported folder does not match the required file list; check it and use --refresh-sidecars` }
   const files = []
   for (const [rel, { hash: expected, mode }] of Object.entries(kept.files)) {
+    // Older imports may have copied dependencies before the directory was excluded.
+    const folders = rel.split("/").slice(0, -1)
+    if (folders.some((part, i) => part === "node_modules" && Object.hasOwn(kept.files, [...folders.slice(0, i), "package.json"].join("/"))))
+      return { files: [], conflict: `${name} pending: re-export without installed dependencies and reimport with --refresh-sidecars` }
     const path = join(dir, name, rel)
     // The index is ours, but a path in it still has to stay inside the skill's folder.
     const data = safeAttachment(rel) && !linkOnPath(join(dir, name), rel) && lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path) : null

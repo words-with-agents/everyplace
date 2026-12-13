@@ -12,6 +12,7 @@ import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
 import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/everyplace.ts"
 import { deviceServer, testDb } from "./helpers.ts"
+import "./github-cases.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
 const temp = (t: TestContext) => {
@@ -184,8 +185,8 @@ test("project sync links only requested settings, preserves local files and deta
   const report = apply({ items, store, home, project })
   assert.deepEqual(report.local, [join(project, "CLAUDE.md")])
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Brief")
-  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."everyplace_docs"]\nurl = "https://example.org/mcp"\n')
-  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.everyplace_docs.url, "https://example.org/mcp")
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."loadout_docs"]\nurl = "https://example.org/mcp"\n')
+  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.loadout_docs.url, "https://example.org/mcp")
   apply({ items: [item("instruction", "style.md", "Updated")], store, home, project })
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Updated")
   assert.ok(!existsSync(join(project, ".mcp.json")))
@@ -203,7 +204,7 @@ test("project sync leaves a redirected Codex configuration directory alone", t =
   const report = apply({ items, store, home, project })
   assert.deepEqual(report.local, [join(project, ".codex")])
   assert.equal(existsSync(join(home, "config.toml")), false)
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["everyplace_it_drive"])
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["loadout_it_drive"])
 })
 
 test("project servers have distinct stable keys and valid URLs even when display names collide", t => {
@@ -212,7 +213,7 @@ test("project servers have distinct stable keys and valid URLs even when display
   const items = ["github", "Google Drive", "Google-Drive-it_two"].map((name, i) => ({
     ...item("connection", name, "https://example.org/a\u007fb"), id: ["it_one", "it_two", "it_three"][i],
   }))
-  const keys = ["everyplace_it_one", "everyplace_it_two", "everyplace_it_three"]
+  const keys = ["loadout_it_one", "loadout_it_two", "loadout_it_three"]
   for (const name of ["github", "renamed"]) {
     items[0]!.name = name
     apply({ items, store, home, project })
@@ -226,7 +227,7 @@ test("project servers have distinct stable keys and valid URLs even when display
 test("sync imports local files and unpair backs them up outside the next workspace", async t => {
   const db = testDb()
   const [ws] = await listWorkspaces(db, "user")
-  const [row] = executorImport([{ kind: "skill", name: "notes", body: "read", localFiles: attachmentDigest(["notes.txt"]) }])
+  const [row] = executorImport([{ kind: "skill", name: "notes", body: "read", localFiles: attachmentDigest(["notes.txt", "package.json"]) }])
   assert.ok(row?.kind === "skill")
   await saveItem(db, "user", ws!.id, { ...row, kind: "skill", source: importSource(row) })
   const { home } = temp(t)
@@ -235,6 +236,7 @@ test("sync imports local files and unpair backs them up outside the next workspa
   mkdirSync(join(from, "notes"), { recursive: true })
   writeFileSync(join(from, "notes", "SKILL.md"), "read")
   writeFileSync(join(from, "notes", "notes.txt"), "local only")
+  writeFileSync(join(from, "notes", "package.json"), "{}")
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
   const run = (...args: string[]) => main(args, { env, log: () => {} })
   const server = await deviceServer(db)
@@ -243,8 +245,15 @@ test("sync imports local files and unpair backs them up outside the next workspa
     await run("pair", code, "--name", "test-box", "--server", server.url)
     assert.ok(!existsSync(join(home, ".agents/skills/notes")))
     assert.equal(await run("sync", "--sidecars-from", from), 0)
-    assert.equal(readFileSync(join(home, ".agents/skills/notes/notes.txt"), "utf8"), "local only")
+    const installed = join(home, ".agents/skills/notes")
+    assert.equal(readFileSync(join(installed, "notes.txt"), "utf8"), "local only")
+    mkdirSync(join(installed, "node_modules"))
+    writeFileSync(join(installed, "node_modules/local.js"), "user file")
+    assert.equal(await run("sync"), 0)
     assert.equal(await run("unpair"), 0)
+    assert.ok(!existsSync(installed))
+    const workspace = readdirSync(data).find(name => name.startsWith("backup-") && !name.startsWith("backup-sidecars-"))
+    assert.equal(readFileSync(join(data, workspace!, "skills/notes/node_modules/local.js"), "utf8"), "user file")
     assert.ok(!existsSync(join(data, "sidecars")))
     const backup = readdirSync(data).find(name => name.startsWith("backup-sidecars-"))
     assert.equal(readFileSync(join(data, backup!, "notes/notes.txt"), "utf8"), "local only")

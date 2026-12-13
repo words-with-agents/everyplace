@@ -1,0 +1,269 @@
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { createInterface } from "node:readline"
+
+const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
+const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/
+const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+const NO_ARGUMENTS = { type: "object", properties: {}, additionalProperties: false }
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+
+const CHECK_CONCLUSIONS = new Set(["success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure"])
+const PULL_FIELDS = "{number, title, state, draft, merged, base: {repo: {full_name: .base.repo.full_name}}, head: {sha: .head.sha}}"
+const POSITIVE_INTEGER = { type: "integer", minimum: 1 }
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0
+const MAX_FILE_BYTES = 64 * 1024
+
+const TOOLS = [
+  { name: "github_identity", description: "Show which github.com account the GitHub CLI is signed in as, and whether it is the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "GitHub account", ...READ_ONLY } },
+  { name: "github_repo", description: "Read metadata of the one pinned repository, after the signed-in account matches the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "Repository details", ...READ_ONLY } },
+  { name: "github_last_commit", description: "Read the latest commit of the one pinned repository, after the signed-in account matches the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "Latest commit", ...READ_ONLY } },
+  {
+    name: "github_open_pulls",
+    description: "List open pull requests in the pinned repository, newest first. Pages start at 1 and contain up to 20 results.",
+    inputSchema: { type: "object", properties: { page: POSITIVE_INTEGER }, additionalProperties: false },
+    annotations: { title: "Open pull requests", ...READ_ONLY },
+  },
+  {
+    name: "github_pull",
+    description: "Read a pull request in the pinned repository and count its latest head check runs. Counts cover up to 100 runs. Check truncated before relying on them.",
+    inputSchema: { type: "object", properties: { number: POSITIVE_INTEGER }, required: ["number"], additionalProperties: false },
+    annotations: { title: "Pull request and checks", ...READ_ONLY },
+  },
+  {
+    name: "github_search_pulls",
+    description: "Search open and closed PR titles in the pinned repository for a phrase. Use letters, numbers, spaces and punctuation from ._()-:!,?'. Up to 50 pages of 20 summaries.",
+    inputSchema: { type: "object", properties: { title: { type: "string", minLength: 1, maxLength: 100 }, page: { ...POSITIVE_INTEGER, maximum: 50 } }, required: ["title"], additionalProperties: false },
+    annotations: { title: "Search pull request titles", ...READ_ONLY },
+  },
+]
+
+class Refusal extends Error {}
+
+function parseFiles(files) {
+  const paths = [...new Set(files)]
+  if (paths.some((path) => typeof path !== "string" || path.length > 300 || !path.split("/").every((segment) => SEGMENT.test(segment)))) {
+    throw new Error("Run everyplace github --login <github login> --repo <owner/name> [--file <relative/path>].")
+  }
+  return paths
+}
+
+function parseGithubTarget({ login, repo }) {
+  const [owner, name, extra] = typeof repo === "string" ? repo.split("/") : []
+  if (typeof login !== "string" || !LOGIN.test(login) || extra !== undefined || !LOGIN.test(owner ?? "") || !SEGMENT.test(name ?? "")) {
+    throw new Error("Run everyplace github --login <github login> --repo <owner/name>.")
+  }
+  return { login, repo: `${owner}/${name}` }
+}
+
+const runFile = promisify(execFile)
+async function runGh(args) {
+  const env = { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" }
+  for (const name of ["GH_HOST", "GH_REPO", "GH_DEBUG", "DEBUG", "GH_PAGER", "PAGER", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) delete env[name]
+  const { stdout } = await runFile("gh", args, { env, timeout: 15_000 })
+  return stdout
+}
+
+const api = (path, filter) => ["api", "--hostname", "github.com", "--method", "GET", ...(filter ? ["--jq", filter] : []), path]
+const text = (value, max = 500) => (typeof value === "string" ? value.slice(0, max) : null)
+const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
+
+export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
+  const target = parseGithubTarget({ login, repo })
+  const paths = parseFiles(files)
+  const read = async (args) => {
+    try {
+      return JSON.parse(await run(args))
+    } catch {
+      throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
+    }
+  }
+  const identity = async () => {
+    const authenticated = (await read(api("user"))).login
+    if (typeof authenticated !== "string") throw new Refusal("GitHub CLI is unavailable, not signed in to github.com, or could not read this.")
+    return { expected: target.login, authenticated, matches: authenticated.toLowerCase() === target.login.toLowerCase() }
+  }
+  const verified = async () => {
+    if (!(await identity()).matches) throw new Refusal("The signed-in GitHub account is not the expected one.")
+  }
+  function checkRepository(name) {
+    if (name?.toLowerCase() !== target.repo.toLowerCase()) throw new Refusal("The repository has moved. Check the configured owner and name.")
+  }
+  function checkRepositoryLink(value, hostname, prefix = "") {
+    const link = typeof value === "string" ? URL.parse(value) : null
+    if (link?.protocol !== "https:" || link.hostname !== hostname || !link.pathname.startsWith(`/${prefix}`)) {
+      throw new Refusal("GitHub returned an unexpected repository link.")
+    }
+    checkRepository(link.pathname.slice(1 + prefix.length).split("/").slice(0, 2).join("/"))
+  }
+  const latestCommit = async () => {
+    const [commit] = await read(api(`repos/${target.repo}/commits?per_page=1`))
+    if (!commit) throw new Refusal("The pinned repository has no commits.")
+    checkRepositoryLink(commit.html_url, "github.com")
+    return commit
+  }
+  const gitObject = async (kind, sha) => {
+    if (!gitSha(sha)) throw new Refusal("GitHub returned an unexpected Git object.")
+    const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
+    if (data?.sha !== sha) throw new Refusal("GitHub returned an unexpected Git object.")
+    checkRepositoryLink(data.url, "api.github.com", "repos/")
+    return data
+  }
+  function pullSummary(pull) {
+    checkRepository(pull.base?.repo?.full_name)
+    return summaryFields(pull)
+  }
+  function summaryFields(pull) {
+    const { number, title, state, draft } = pull
+    if (!positiveInteger(number) || !["open", "closed"].includes(state)) throw new Refusal("GitHub returned an unexpected pull request.")
+    return { number, title: text(title), state: pull.merged ? "merged" : state, draft: draft === true, url: `https://github.com/${target.repo}/pull/${number}` }
+  }
+  const handlers = {
+    async github_open_pulls({ page = 1 } = {}) {
+      await verified()
+      const pulls = await read(api(`repos/${target.repo}/pulls?state=open&per_page=20&page=${page}`, `map(${PULL_FIELDS})`))
+      return pulls.map(pullSummary)
+    },
+    async github_search_pulls({ title, page = 1 }) {
+      await verified()
+      const q = `repo:${target.repo} is:pr in:title "${title.trim()}"`
+      const query = new URLSearchParams({ q, per_page: "20", page: String(page) })
+      const data = await read(api(`search/issues?${query}`,
+        "{total_count, incomplete_results, items: [.items[] | {repository_url, number, title, state, draft, pull_request}]}",
+      ))
+      const pulls = data.items.map(item => {
+        checkRepositoryLink(item.repository_url, "api.github.com", "repos/")
+        if (!item.pull_request) throw new Refusal("GitHub returned an issue instead of a pull request.")
+        return summaryFields({ ...item, merged: !!item.pull_request.merged_at })
+      })
+      return { total: data.total_count, incomplete: data.incomplete_results || data.total_count > 1000, pulls }
+    },
+    async github_pull({ number }) {
+      await verified()
+      const pull = await read(api(`repos/${target.repo}/pulls/${number}`, PULL_FIELDS))
+      const summary = pullSummary(pull)
+      const headSha = pull.head?.sha
+      if (summary.number !== number || !gitSha(headSha)) throw new Refusal("GitHub returned an unexpected pull request.")
+      const { total_count: total, check_runs: runs } = await read(api(
+        `repos/${target.repo}/commits/${headSha}/check-runs?filter=latest&per_page=100`,
+        "{total_count, check_runs: [.check_runs[] | {url, head_sha, status, conclusion}]}",
+      ))
+      if (!Number.isSafeInteger(total) || !Array.isArray(runs) || total < runs.length) throw new Refusal("GitHub returned an unexpected check count.")
+      const checks = { total, truncated: total > runs.length, pending: 0, conclusions: {} }
+      for (const run of runs) {
+        checkRepositoryLink(run.url, "api.github.com", "repos/")
+        if (run.head_sha !== headSha) throw new Refusal("GitHub returned checks for a different commit.")
+        if (run.status !== "completed") checks.pending++
+        else {
+          const key = CHECK_CONCLUSIONS.has(run.conclusion) ? run.conclusion : "other"
+          checks.conclusions[key] = (checks.conclusions[key] ?? 0) + 1
+        }
+      }
+      return { ...summary, headSha, checks }
+    },
+    async github_read_file({ path }) {
+      await verified()
+      const commit = await latestCommit()
+      let sha = commit.commit?.tree?.sha
+      const segments = path.split("/")
+      for (const [index, segment] of segments.entries()) {
+        const { tree, truncated } = await gitObject("trees", sha)
+        if (truncated || !Array.isArray(tree)) throw new Refusal("GitHub did not return a complete directory tree.")
+        const entry = tree.find((item) => item.path === segment)
+        const leaf = index === segments.length - 1
+        const matches = leaf
+          ? entry?.type === "blob" && (entry.mode === "100644" || entry.mode === "100755")
+          : entry?.type === "tree" && entry.mode === "040000"
+        if (!matches) throw new Refusal("This path is not a plain file.")
+        if (leaf && entry.size > MAX_FILE_BYTES) throw new Refusal("This file is larger than 64 KiB.")
+        sha = entry.sha
+      }
+      const data = await gitObject("blobs", sha)
+      if (data.encoding !== "base64" || typeof data.content !== "string") throw new Refusal("This file is not small UTF-8 text.")
+      if (data.size > MAX_FILE_BYTES) throw new Refusal("This file is larger than 64 KiB.")
+      const bytes = Buffer.from(data.content, "base64")
+      if (bytes.length > MAX_FILE_BYTES || bytes.length !== data.size || bytes.includes(0)) throw new Refusal("This file is not small UTF-8 text.")
+      try {
+        return { path, size: bytes.length, content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) }
+      } catch {
+        throw new Refusal("This file is not small UTF-8 text.")
+      }
+    },
+    github_identity: identity,
+    async github_repo() {
+      await verified()
+      const data = await read(api(`repos/${target.repo}`))
+      checkRepository(data.full_name)
+      return {
+        fullName: text(data.full_name), visibility: text(data.visibility), defaultBranch: text(data.default_branch), description: text(data.description),
+        archived: data.archived === true, pushedAt: text(data.pushed_at), language: text(data.language), url: text(data.html_url),
+      }
+    },
+    async github_last_commit() {
+      await verified()
+      const commit = await latestCommit()
+      return { sha: text(commit.sha, 64), subject: text(commit.commit?.message?.split("\n")[0]), date: text(commit.commit?.author?.date), url: text(commit.html_url) }
+    },
+  }
+
+  const tools = paths.length === 0 ? TOOLS : [...TOOLS, {
+    name: "github_read_file",
+    description: "Read one selected small UTF-8 text file of the one pinned repository, after the signed-in account matches the expected one.",
+    inputSchema: { type: "object", properties: { path: { type: "string", enum: paths } }, required: ["path"], additionalProperties: false },
+    annotations: { title: "Repository file", ...READ_ONLY },
+  }]
+  const failure = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } })
+  async function handle(message) {
+    if (!message || typeof message !== "object" || Array.isArray(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+      return failure(null, -32600, "Invalid request.")
+    }
+    const { id, method, params } = message
+    if (id === undefined) return null
+    const ok = (result) => ({ jsonrpc: "2.0", id, result })
+    if (method === "initialize") {
+      const asked = params?.protocolVersion
+      return ok({ protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "everyplace-github", version: "0.0.0" } })
+    }
+    if (method === "ping") return ok({})
+    if (method === "tools/list") return ok({ tools })
+    if (method !== "tools/call") return failure(id, -32601, "Method not found.")
+    const args = params?.arguments
+    if (typeof params?.name !== "string" || !tools.some((tool) => tool.name === params.name)) return failure(id, -32602, "Unknown tool.")
+    const keys = args && typeof args === "object" && !Array.isArray(args) ? Object.keys(args) : null
+    if (params.name === "github_read_file") {
+      if (keys?.length !== 1 || keys[0] !== "path" || !paths.includes(args.path)) return failure(id, -32602, "Choose one of the allowed paths.")
+    } else if (params.name === "github_pull") {
+      if (keys?.length !== 1 || keys[0] !== "number" || !positiveInteger(args.number)) return failure(id, -32602, "Choose a positive pull request number.")
+    } else if (params.name === "github_search_pulls") {
+      if (!keys || keys.some(key => key !== "title" && key !== "page") || typeof args.title !== "string" ||
+          !args.title.trim() || !/^[\p{L}\p{N} ._():!,?'-]{1,100}$/u.test(args.title) ||
+          (args.page !== undefined && (!positiveInteger(args.page) || args.page > 50))) {
+        return failure(id, -32602, "Use a title phrase of 1–100 characters and a page from 1 to 50.")
+      }
+    } else if (params.name === "github_open_pulls") {
+      if (args !== undefined && (!keys || keys.some(key => key !== "page" || !positiveInteger(args.page)))) return failure(id, -32602, "Choose a positive page number.")
+    } else if (args !== undefined && (!keys || keys.length > 0)) {
+      return failure(id, -32602, "This tool takes no arguments.")
+    }
+    try {
+      return ok({ content: [{ type: "text", text: JSON.stringify(await handlers[params.name](args)) }] })
+    } catch (error) {
+      const message = error instanceof Refusal ? error.message : "The GitHub read failed."
+      return ok({ isError: true, content: [{ type: "text", text: message }] })
+    }
+  }
+
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    if (!line.trim()) continue
+    let message
+    try {
+      message = JSON.parse(line)
+    } catch {
+      output.write(JSON.stringify(failure(null, -32700, "Parse error.")) + "\n")
+      continue
+    }
+    const reply = await handle(message)
+    if (reply) output.write(JSON.stringify(reply) + "\n")
+  }
+  return 0
+}
