@@ -99,11 +99,11 @@ People switching agents should recognize their own work at a glance. Lead with t
 
 Use **jade** (`#007D6C`) for Rutas, the main button, focus rings and the selected route. Keep the button and center tile solid jade with white text or artwork in both themes. On dark surfaces, use **light jade** (`#5FD6BD`) for the standalone mark, focus rings and active lines.
 
-Keep headings, labels and supporting text neutral. Give selected items a 2 px outline and a subtle jade tint. Pair the route with a text summary so the color is never the only cue. Preserve each provider’s official artwork.
+Keep headings, labels and supporting text neutral. Give selected items a 2 px outline and a subtle jade tint. Add a check beside the selected labels so the route is clear without color. Keep the diagram free of status captions. Preserve each provider’s official artwork.
 
 ## Typography
 
-Set the headline in two lines, breaking after “One setup.” Use h2 for the walkthrough, h3 for each step, lede for the opening paragraph and body for the rest. Use the label style for buttons and row names. Reserve Geist Mono for literal input such as `pnpm test`. Keep commands selectable.
+Set the headline in two lines, breaking after “One setup.” Use h2 for each section, h3 for each problem and walkthrough step, lede for the opening paragraph and body for the rest. Use the label style for buttons and row names. Reserve Geist Mono for literal input such as `pnpm test`. Keep commands selectable.
 
 ## Layout
 
@@ -124,7 +124,8 @@ Use one solid main action per section. Secondary actions are text links. Give ke
 ### Landing page sections
 
 - **Navigation.** Show the Rutas lockup alone, aligned with the headline.
-- **Hero.** Set “One setup. Any agent.” beside the routing diagram. Keep “See how it works” directly below the lede. Connect the checklist, test command and Linear to Claude Code, Codex, ChatGPT and MCP clients through Rutas. Highlight the checklist and Codex by default.
+- **Hero.** Set “One setup. Any agent.” beside the routing diagram. Keep “See how it works” directly below the lede. Group sources under Skills, project commands under Instructions and app icons under Connections. Connect these to Claude Code, Codex, ChatGPT, Microsoft Copilot and MCP clients through Rutas. Label each route by access method. Copilot uses copy and paste. Select Skills and Codex by default.
+- **Problems.** Show one illustration per situation. Compare two file versions, show MCP settings scattered across clients, then show separate permissions for teammates. Keep the three cards in that order on phones.
 - **From ChatGPT to Claude Code.** Use three equal columns with one legible crop per step. Repeat “Checkout review” to connect the conversation, library and terminal. Stack in that order on phones.
 - **Closing action.** Use a single rule and “Read the setup guide”. Both actions lead to the docs.
 

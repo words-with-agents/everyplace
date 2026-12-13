@@ -24,7 +24,7 @@
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--background); color: var(--ink); font: var(--copy); }
     header, main { width: min(1120px, 100% - var(--xl)); margin: auto; }
-    header, .word, .action, .row, figcaption { display: flex; align-items: center; gap: var(--sm); }
+    header, .word, .action, .row { display: flex; align-items: center; gap: var(--sm); }
     header { height: 80px; border-bottom: 1px solid var(--line); }
     .word { font-size: 18px; font-weight: 600; letter-spacing: -.04em; }
     .mark { width: 24px; fill: var(--active); }
@@ -37,46 +37,52 @@
     .icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
     figure { container-type: inline-size; margin: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
     .graph {
-      display: grid; align-items: center; grid-template-columns: 34% 1fr 52px 1fr 27%; padding: 48px 5%;
+      display: grid; align-items: center; grid-template-columns: 38% 1fr 50px 1fr 30%; padding: 36px 4%;
       background: radial-gradient(color-mix(in srgb, var(--active) 14%, var(--line)) .85px, transparent 1px) center / 16px 16px var(--surface);
     }
     .stack { display: grid; gap: 12px; }
-    .row { height: 52px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--background); padding: 0 12px; font: 500 13px/1.3 var(--sans); }
-    .inputs .row { height: 70px; }
+    .row { height: 55px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--background); padding: 0 12px; font: 500 13px/1.3 var(--sans); }
+    .inputs .row { height: 102px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; }
     .selected { border-color: var(--active); box-shadow: 0 0 0 1px var(--active); background: color-mix(in srgb, var(--active) 6%, var(--background)); }
     .row img { width: 21px; height: 21px; }
-    .inputs img { width: 18px; height: 18px; }
-    .inputs .icon { color: var(--active); }
+    .selected b::after { content: " ✓"; color: var(--active); }
+    .apps { display: flex; flex-wrap: wrap; gap: 7px; }
+    .apps span {
+      width: 1em; height: 1em; font-size: 19px;
+      background: url("../../../public/executor-logos-0.webp") var(--x) var(--y) / 12em;
+    }
     small { display: block; color: var(--muted); font: 400 12px/1.5 var(--sans); }
     code { font: 500 13px/1.5 var(--mono); }
-    .routes { width: 100%; height: 168px; fill: none; stroke: color-mix(in srgb, var(--active) 23%, var(--line)); }
-    .outgoing { height: 196px; }
+    .routes { width: 100%; height: 232px; fill: none; stroke: color-mix(in srgb, var(--active) 23%, var(--line)); }
+    .outgoing { height: 272px; }
     .routes path { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
     .routes .active { stroke: var(--active); stroke-width: 2; }
     .hub { width: 100%; padding: 20%; fill: white; background: var(--primary); border-radius: var(--radius-lg); }
-    figcaption { padding: 16px 5%; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
-    figcaption b { color: var(--ink); }
-    figcaption b::after { content: "·"; color: var(--active); margin-left: var(--sm); }
     @media (prefers-color-scheme: dark) {
       :root { --active: var(--jade-on-dark); --background: #0a0a0a; --surface: #141414; --ink: #fff; --muted: #bcbcbc; --line: #303030; }
-      .mcp { filter: invert(1); }
+      .mcp, .apps [title="GitHub"], .apps [title="Notion"] { filter: invert(1); }
     }
     @media (max-width: 899px) {
       header, main { width: min(600px, 100% - 40px); }
       main { grid-template-columns: 1fr; padding-block: var(--xl); }
       p { max-width: 46ch; }
     }
-    @container (max-width: 550px) {
-      .graph { grid-template-columns: 36% 1fr 38px 1fr 30%; padding: 28px 3%; }
-      .inputs :is(img, svg) { display: none; }
+    @container (max-width: 580px) {
+      .graph { grid-template-columns: 39% 1fr 38px 1fr 31%; padding: 28px 3%; }
       .row { padding: 0 6px; gap: 5px; font-size: 12px; }
-      small { font-size: 11px; }
+      small, code { font-size: 11px; }
+      .apps span { font-size: 16px; }
+      .vendor { display: none; }
     }
-    @container (max-width: 365px) {
-      .row { justify-content: center; flex-direction: column; font-size: 11px; gap: 3px; padding: 0 3px; text-align: center; }
+    @container (max-width: 430px) {
+      .graph { grid-template-columns: 41% 1fr 30px 1fr 32%; }
+      .stack:not(.inputs) .row { height: 61px; justify-content: center; flex-direction: column; font-size: 11px; gap: 2px; padding: 0 2px; text-align: center; }
+      .outgoing { height: 296px; }
       .row img { width: 17px; height: 17px; }
-      small, code { font-size: 10px; }
+      .apps { display: grid; grid-template-columns: repeat(3, 1em); }
+      .row small { font-size: 10px; }
     }
+    @container (max-width: 290px) { .stack:not(.inputs) .row:last-child small { display: none; } }
   </style>
 </head>
 <body>
@@ -98,16 +104,23 @@
       <div class="graph">
         <div class="stack inputs">
           <div class="row selected">
-            <img src="logos/chatgpt.svg" alt="">
-            <div><small>Skill from ChatGPT</small>Checkout review</div>
+            <b>Skills</b>
+            <small>GitHub · npm<br>SKILL.md · Web</small>
           </div>
           <div class="row">
-            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM9 12h6m-6 4h4M14 3v5h5"/></svg>
-            <div><small>Instructions</small><code>pnpm test</code></div>
+            <b>Instructions</b>
+            <code>pnpm test<br>pnpm lint</code>
           </div>
           <div class="row">
-            <img src="logos/linear.svg" alt="">
-            <div><small>Connection</small>Linear</div>
+            <b>Connections</b>
+            <div class="apps">
+              <span role="img" aria-label="GitHub" title="GitHub" style="--x: -7em; --y: -1em"></span>
+              <span role="img" aria-label="Linear" title="Linear" style="--x: -6em; --y: -1em"></span>
+              <span role="img" aria-label="Notion" title="Notion" style="--x: -7em; --y: 0"></span>
+              <span role="img" aria-label="Slack" title="Slack" style="--x: -8em; --y: 0"></span>
+              <span role="img" aria-label="Figma" title="Figma" style="--x: -1em; --y: -3em"></span>
+              <span role="img" aria-label="Google Drive" title="Google Drive" style="--x: -2em; --y: 0"></span>
+            </div>
           </div>
         </div>
         <svg class="routes" aria-hidden="true" viewBox="0 0 100 204" preserveAspectRatio="none">
@@ -115,18 +128,18 @@
           <path class="active" d="M0 2C55 2 30 102 91 102H100"/>
         </svg>
         <svg class="hub" aria-hidden="true" viewBox="0 0 32 32"><use href="#rutas"/></svg>
-        <svg class="routes outgoing" aria-hidden="true" viewBox="0 0 100 304" preserveAspectRatio="none">
-          <path d="M0 152C54 152 39 2 100 2M0 152C54 152 39 202 100 202M0 152C54 152 39 302 100 302"/>
-          <path class="active" d="M0 152C54 152 39 102 100 102"/>
+        <svg class="routes outgoing" aria-hidden="true" viewBox="0 0 100 404" preserveAspectRatio="none">
+          <path d="M0 202C54 202 39 2 100 2M0 202H100M0 202C54 202 39 302 100 302M0 202C54 202 39 402 100 402"/>
+          <path class="active" d="M0 202C54 202 39 102 100 102"/>
         </svg>
         <div class="stack">
-          <div class="row"><img src="logos/claude.svg" alt="">Claude Code</div>
-          <div class="row selected"><img src="logos/codex.png" alt="">Codex</div>
-          <div class="row"><img src="logos/chatgpt.svg" alt="">ChatGPT</div>
-          <div class="row"><img class="mcp" src="logos/mcp.svg" alt="">MCP clients</div>
+          <div class="row"><img src="logos/claude.svg" alt=""><div>Claude Code<small>Auto-sync</small></div></div>
+          <div class="row selected"><img src="logos/codex.png" alt=""><div><b>Codex</b><small>Auto-sync</small></div></div>
+          <div class="row"><img src="logos/chatgpt.svg" alt=""><div>ChatGPT<small>MCP or paste</small></div></div>
+          <div class="row"><img src="logos/copilot.png" alt=""><div><span class="vendor">Microsoft </span>Copilot<small>Copy &amp; paste</small></div></div>
+          <div class="row"><img class="mcp" src="logos/mcp.svg" alt=""><div>MCP clients<small>Everyplace MCP</small></div></div>
         </div>
       </div>
-      <figcaption><b>Codex</b> Applied Checkout review</figcaption>
     </figure>
   </main>
 </body>

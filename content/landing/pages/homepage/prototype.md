@@ -1,7 +1,8 @@
 # Everyplace homepage
 
-**Status: confirmed**
+**Status: draft**
 **Lead:** product-led
+**Added:** Problems, after Hero.
 **Left out:** Trust line, promise strip, features, showcase, numbers, comparison, testimonials, pricing, FAQ and footer.
 
 ## 01. Nav
@@ -19,7 +20,43 @@ Keep your skills, instructions and app connections in one place. Take them with 
 
 **CTA:** [See how it works](https://everyplace.dev/docs)
 
-> **Visual:** A checkout review checklist from ChatGPT saved in Everyplace alongside the test command and Linear connection, then used in Claude Code.
+> **Visual:** Everyplace routing skills, instructions and connections to five clients.
+
+<!-- Hero diagram detail: centered jade Rutas hub, with no bottom caption or status bar.
+Left (3 inputs):
+- Skills: GitHub, npm, SKILL.md, Web
+- Instructions: pnpm test, pnpm lint
+- Connections: GitHub, Linear, Notion, Slack, Figma, Google Drive
+Right (5 clients):
+- Claude Code: Auto-sync
+- Codex: Auto-sync
+- ChatGPT: MCP or paste
+- Microsoft Copilot: Copy & paste
+- MCP clients: Everyplace MCP
+Notes: Microsoft Copilot is copy & paste only (no native connection implied); each agent still requires its own sign-in for connected apps. -->
+
+## 17. Problems
+<!-- Layout: problem · cards -->
+
+## What breaks when every agent has its own setup
+
+### Skills fall out of sync
+
+Edit a skill on your laptop and your desktop still runs the old version. To update the other machine, you copy the file by hand.
+
+> **Visual:** Different versions of one skill on laptop and desktop.
+
+### Buried configs and too many MCPs
+
+When you set up a second AI client, you dig through scattered config files to see your settings, then register individual MCP servers all over again.
+
+> **Visual:** Scattered config files and multiple MCPs across clients.
+
+### Every teammate starts from scratch
+
+You paste a review skill into Slack so the team can copy it. When a teammate needs a new MCP, you configure permissions again.
+
+> **Visual:** Manual skill sharing between teammates and separate app sign-ins.
 
 ## 06. How it works
 <!-- Layout: cards -->
