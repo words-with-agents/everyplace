@@ -23,6 +23,8 @@ export function open(data, { create = true } = {}) {
       id TEXT PRIMARY KEY, source TEXT NOT NULL, session TEXT, kind TEXT, name TEXT, server TEXT,
       ts INTEGER, end_ts INTEGER, duration_ms INTEGER, error INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS session_state (id TEXT PRIMARY KEY, project TEXT, status TEXT, state_at INTEGER);
+    CREATE INDEX IF NOT EXISTS session_end ON events (end_ts) WHERE kind = 'session';
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
   `)
   // The original collector advanced cursors past events older than 30 days.
@@ -57,10 +59,19 @@ const UPSERT = `
 
 export const writer = (db) => {
   const stmt = db.prepare(UPSERT)
-  return (r) => stmt.run({
-    measured: r.measured ? 1 : 0, id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
-    ts: r.ts ?? null, endTs: r.endTs ?? null, durationMs: r.durationMs ?? null, error: r.error ? 1 : 0,
-  })
+  const state = db.prepare(`
+    INSERT INTO session_state VALUES (?, ?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET
+      project = coalesce(session_state.project, excluded.project),
+      status = CASE WHEN excluded.state_at >= coalesce(session_state.state_at, 0) THEN excluded.status ELSE session_state.status END,
+      state_at = max(coalesce(session_state.state_at, 0), coalesce(excluded.state_at, 0))`)
+  return (r) => {
+    stmt.run({
+      measured: r.measured ? 1 : 0, id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
+      ts: r.ts ?? null, endTs: r.endTs ?? null, durationMs: r.durationMs ?? null, error: r.error ? 1 : 0,
+    })
+    if (r.project || r.status) state.run(r.id, r.project ?? null, r.status ?? null, r.stateAt ?? null)
+  }
 }
 
 // A tool row's duration is the explicit one, or the gap between its call and its result.

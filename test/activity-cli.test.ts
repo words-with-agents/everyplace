@@ -1,0 +1,130 @@
+import assert from "node:assert/strict"
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+
+function setup(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-activity-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  mkdirSync(data)
+  const pair = (token: string) => writeFileSync(join(data, "config.json"), JSON.stringify({
+    server: "https://example.test", token, machineId: "private-host", workspaceId: "w1",
+  }))
+  pair("private-token")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const lines: string[] = []
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => lines.push(line) })
+  const activity: any[] = []
+  const answers: string[] = []
+  const polls: string[] = []
+  const usage: object[] = []
+  let fail = false
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
+    assert.equal(init.redirect, "error")
+    assert.doesNotMatch(String(init.body), /private-|password|sessionId|prompt|output|arguments|ghp_|[/\\]/)
+    const body = JSON.parse(String(init.body))
+    if (url.pathname === "/api/device/usage") {
+      usage.push(body)
+      return Response.json({ stored: true })
+    }
+    if (url.pathname === "/api/device/answer") {
+      polls.push(body.id)
+      return Response.json({ answer: answers.shift() ?? null })
+    }
+    assert.equal(url.pathname, "/api/device/activity")
+    activity.push(body)
+    return Response.json({ ok: !fail }, { status: fail ? 503 : 200 })
+  })
+  return { home, run, pair, lines, activity, answers, polls, usage, offline: (value: boolean) => { fail = value } }
+}
+
+test("ask sends only an explicit question to the opted-in pairing and prints its chosen answer", async t => {
+  const { run, pair, lines, activity, polls, answers } = setup(t)
+  const ask = () => run("ask", "Continue?", "--choice", "Yes", "--choice", "No", "--timeout", "60")
+  await assert.rejects(ask(), /share-activity/)
+  await assert.rejects(run("sync", "--share-activity", "--workspace", "other", "--server", "https://example.test"), /does not match/)
+  await assert.rejects(ask(), /share-activity/)
+  assert.equal(await run("sync", "--share-activity"), 0)
+  await assert.rejects(run("ask", "Continue?", "--choice", "Yes", "--choice", " Yes "), /choices/)
+  await assert.rejects(run("ask", "Continue?", "--choice", "A", "--choice", "B", "--timeout", "1801"), /timeout/)
+  assert.equal(activity.length, 0)
+  answers.push("No")
+  lines.length = 0
+  assert.equal(await ask(), 0)
+  assert.deepEqual(lines, ["No"])
+  const waiting = activity[0].sessions[0]
+  assert.deepEqual(waiting.question, { text: "Continue?", choices: ["Yes", "No"], expiresAt: waiting.startedAt + 60_000 })
+  assert.equal(waiting.status, "waiting")
+  assert.deepEqual(polls, [waiting.id])
+  assert.equal(activity[1].sessions[0].id, waiting.id)
+  assert.equal(activity[1].sessions[0].status, "done")
+  assert.ok(!activity[1].sessions[0].question)
+  pair("new-pairing")
+  await assert.rejects(ask(), /share-activity/)
+})
+
+test("ask expires without accepting any implicit answer and reports failure", async t => {
+  const { run, activity, lines } = setup(t)
+  await run("sync", "--share-activity")
+  lines.length = 0
+  await assert.rejects(run("ask", "Continue?", "--choice", "A", "--choice", "B", "--timeout", "1"), /timed out/)
+  assert.deepEqual(lines, [])
+  assert.equal(activity.at(-1).sessions[0].status, "failed")
+})
+
+test("activity uses real session state, safe project labels and a 30-day window independently from usage", async t => {
+  const { home, run, activity, usage, offline, pair } = setup(t)
+  const dir = join(home, ".codex", "sessions")
+  mkdirSync(dir, { recursive: true })
+  const cwd = join(home, "private-user", "demo")
+  mkdirSync(join(cwd, ".git"), { recursive: true })
+  const now = Date.now()
+  const file = join(dir, "rollout-private-file.jsonl")
+  const event = (type: string, timestamp: number) => JSON.stringify({ type: "event_msg", timestamp, payload: { type, prompt: "private-text" } }) + "\n"
+  writeFileSync(file, JSON.stringify({ type: "session_meta", timestamp: now - 1000, payload: { id: "private-session", cwd } }) + "\n" + event("task_started", now - 500))
+  const folder = join(home, ".claude", "projects")
+  mkdirSync(folder, { recursive: true })
+  const claude = (age: number) => JSON.stringify({
+    timestamp: now - age, sessionId: "private-" + age, type: "assistant", cwd: join(home, "ghp_example"),
+    message: { content: [{ type: "tool_use", id: "private-call", name: "Read", input: { password: "private-value" } }] },
+  }) + "\n"
+  writeFileSync(join(folder, "private-log.jsonl"), claude(31 * 86400000) + claude(600000))
+  assert.equal(await run("sync"), 0)
+  assert.equal(await run("sync", "--share-usage"), 0)
+  assert.ok(usage.length)
+  usage.length = 0
+  assert.equal(activity.length, 0)
+  offline(true)
+  assert.equal(await run("sync", "--share-activity"), 1)
+  offline(false)
+  assert.equal(await run("sync"), 0)
+  assert.equal(activity.length, 2)
+  const [codex, stale] = activity[1].sessions
+  assert.equal(activity[1].sessions.length, 2)
+  assert.equal(codex.project, "demo")
+  assert.equal(codex.status, "running")
+  assert.equal(stale.status, "idle")
+  assert.equal(stale.project, undefined)
+  assert.equal(usage.length, 0)
+  await run("sync")
+  assert.equal(activity.length, 2)
+  appendFileSync(file, event("task_complete", now))
+  await run("sync")
+  assert.deepEqual(activity.at(-1).sessions, [{ ...codex, updatedAt: now, status: "done" }])
+  await run("sync", "--no-share-activity")
+  assert.deepEqual(activity.at(-1), { clear: true })
+  await run("sync")
+  assert.equal(activity.length, 4)
+  await run("sync", "--share-activity")
+  assert.equal(activity.at(-1).sessions.length, 2)
+  pair("new-pairing")
+  await run("sync")
+  assert.equal(activity.length, 5)
+  await run("sync", "--share-activity")
+  assert.notEqual(activity.at(-1).sessions[0].id, codex.id)
+})

@@ -50,8 +50,14 @@ export async function collect({ home, data, now = Date.now() }) {
     if (at < 0 || at > now + 300_000) return
     if (record.kind === "session") {
       const sid = hash(record.source, "session", session)
+      if (record.status) record.stateAt = at
       const current = sessions.get(sid)
       if (current) {
+        current.project ??= record.project
+        if (record.status && at >= (current.stateAt ?? 0)) {
+          current.status = record.status
+          current.stateAt = at
+        }
         current.ts = Math.min(current.ts, record.ts)
         current.endTs = Math.max(current.endTs, record.endTs)
         return
@@ -122,6 +128,15 @@ const read = (data, fn) => {
 
 export function summary(data, { now = Date.now(), start = 0, end = Math.floor(now / DAY) * DAY + DAY, limit = -1, offset = 0 } = {}) {
   return read(data, (db) => db.prepare(summaryQuery).all(start, end, limit, offset).map((r) => ({ ...r })))
+}
+
+export function activitySessions(data, now = Date.now()) {
+  return read(data, db => db.prepare(`
+    SELECT id, source AS agent, ts AS startedAt, end_ts AS updatedAt, project,
+      CASE WHEN status = 'running' AND state_at <= ? THEN 'idle' ELSE coalesce(status, 'idle') END AS status
+    FROM events LEFT JOIN session_state USING (id)
+    WHERE kind = 'session' AND end_ts BETWEEN ? AND ? ORDER BY end_ts DESC
+  `).all(now - 120_000, now - 30 * DAY, now))
 }
 
 export function sharedSummary(data, now = Date.now()) {
