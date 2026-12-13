@@ -38,7 +38,7 @@ Run `loadout connections check` in the trusted project where you use Codex. Set 
 
 The command compares the synced `connections.json` with `codex mcp list --json` and an ephemeral Codex app-server thread. It matches the full URL, including its path and query, and lists extra registrations as `local`. Codex starts configured MCP servers and can contact them. Loadout reports names, sign-in state and tool counts. It never opens the credential store, starts a model turn, approves requests or calls tools.
 
-`discovered` means Codex reports a connected server and a nonempty catalog, which can be cached. Before removing Executor, verify an authorized read from the intended account in Codex. The check flags the hosted Executor endpoint, URLs shaped like `/mcp?connection=…` and the `executor` executable. A custom wrapper can hide that dependency.
+`discovered` means Codex reports a connected server and a nonempty catalog, which can be cached. The check briefly retries servers that are still starting. If Codex does not report a full runtime URL, the configured URL alone cannot confirm discovery of the workspace connection. Before removing Executor, verify an authorized read from the intended account in Codex. The check flags the hosted Executor endpoint, URLs shaped like `/mcp?connection=…` and the `executor` executable. A custom wrapper can hide that dependency.
 
 Exit code 2 means a possible Executor dependency or a server that needs attention, including `missing`, `disabled`, `login-required`, `failed`, `unavailable` and `no-tools`. Code 1 means the check could not run. Otherwise it exits 0.
 

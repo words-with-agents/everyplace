@@ -3,18 +3,22 @@ import { once } from "node:events"
 import { readFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
+import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { containsSecret } from "./redaction.mjs"
 
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
 async function inventory(env) {
+  const timeout = 45_000
+  const deadline = performance.now() + timeout
   const child = spawn("codex", ["app-server", "--stdio"], {
-    env, stdio: ["pipe", "pipe", "ignore"], timeout: 45_000, killSignal: "SIGKILL",
+    env, stdio: ["pipe", "pipe", "ignore"], timeout, killSignal: "SIGKILL",
   })
   await once(child, "spawn")
   const exited = once(child, "exit")
   child.stdin.on("error", () => child.kill())
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const reader = createInterface({ input: child.stdout })
+  const lines = reader[Symbol.asyncIterator]()
   let id = 0
   const send = message => child.stdin.write(JSON.stringify(message) + "\n")
   async function request(method, params) {
@@ -35,15 +39,39 @@ async function inventory(env) {
     const { thread } = await request("thread/start", {
       ephemeral: true, cwd: process.cwd(), approvalPolicy: "never", sandbox: "read-only",
     })
-    const servers = []
-    let cursor
-    do {
-      const page = await request("mcpServerStatus/list", { threadId: thread.id, detail: "toolsAndAuthOnly", cursor })
-      servers.push(...page.data)
-      cursor = page.nextCursor
-    } while (cursor)
+    async function snapshot() {
+      const servers = []
+      let cursor
+      do {
+        const page = await request("mcpServerStatus/list", { threadId: thread.id, detail: "toolsAndAuthOnly", cursor })
+        servers.push(...page.data)
+        cursor = page.nextCursor
+      } while (cursor)
+      return servers
+    }
+    let servers = await snapshot()
+    const pending = () => servers.some(server => server.runtimeStatus === "starting")
+    if (!pending()) return servers
+    const startupDeadline = Math.min(deadline, performance.now() + 5_000)
+    let expired = false
+    const startupTimer = setTimeout(() => {
+      expired = true
+      reader.close()
+    }, startupDeadline - performance.now())
+    try {
+      while (pending()) {
+        await delay(200)
+        if (expired || performance.now() >= startupDeadline) break
+        servers = await snapshot()
+      }
+    } catch (error) {
+      if (!expired && performance.now() < deadline) throw error
+    } finally {
+      clearTimeout(startupTimer)
+    }
     return servers
   } finally {
+    reader.close()
     child.stdin.end()
     const timeout = setTimeout(() => child.kill("SIGKILL"), 1500)
     await exited
@@ -90,9 +118,13 @@ function compare(workspace, configured, runtime) {
   const servers = runtime.map(live => {
     const server = configured.find(entry => entry.name === live.name)
     if (server) seen.add(server)
-    const endpoint = live.httpUrl === undefined ? server?.transport.url : live.httpUrl
-    const url = endpoint ? new URL(endpoint) : null
-    return { server: server ?? live, live, url: live.httpOrigin && url?.origin !== live.httpOrigin ? null : url }
+    const url = live.httpUrl ? new URL(live.httpUrl) : null
+    const hint = live.httpUrl === undefined && server?.transport.url ? new URL(server.transport.url) : null
+    return {
+      server: server ?? live, live,
+      url: live.httpOrigin && url?.origin !== live.httpOrigin ? null : url,
+      hint: live.httpOrigin && hint?.origin !== live.httpOrigin ? null : hint,
+    }
   })
   for (const server of configured) {
     if (!seen.has(server)) servers.push({ server, url: server.transport.url ? new URL(server.transport.url) : null })
@@ -102,14 +134,17 @@ function compare(workspace, configured, runtime) {
   for (const { name, url } of workspace) {
     const target = new URL(url)
     const registrations = servers.filter(entry => entry.url?.href === target.href)
-    if (!registrations.length) connections.push(describe(name, null, null, target))
+    if (!registrations.length) {
+      const hinted = servers.find(entry => entry.hint?.href === target.href)
+      connections.push(describe(name, hinted?.server, null, target))
+    }
     for (const entry of registrations) {
       matches.add(entry)
       connections.push(describe(name, entry.server, entry.live, target))
     }
   }
   for (const entry of servers) {
-    if (!matches.has(entry)) connections.push(describe(null, entry.server, entry.live, entry.url))
+    if (!matches.has(entry)) connections.push(describe(null, entry.server, entry.live, entry.url ?? entry.hint))
   }
   return { toolsCalled: false, executor: connections.some(row => row.executor), connections }
 }
