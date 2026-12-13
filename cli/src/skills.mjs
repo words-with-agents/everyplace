@@ -53,8 +53,10 @@ function folderInput(folder) {
   })
   const body = files["SKILL.md"]
   delete files["SKILL.md"]
-  const doc = parseDocument(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)?.[1] ?? "")
-  if (doc.errors.length || doc.get("name") !== name) throw new Error("SKILL.md needs valid frontmatter with the folder name.")
+  const doc = parseDocument(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)?.[1] ?? "", { schema: "core", resolveKnownTags: false })
+  if (doc.errors.length || doc.warnings.some(warning => warning.code === "TAG_RESOLVE_FAILED") || doc.get("name") !== name) {
+    throw new Error("SKILL.md needs valid frontmatter with the folder name.")
+  }
   const { description, compatibility, metadata, license, "allowed-tools": allowedTools } = doc.toJSON()
   if (typeof description !== "string" || !description.trim() || description.length > 1024) {
     throw new Error("The SKILL.md description must be a non-empty string of at most 1024 characters.")

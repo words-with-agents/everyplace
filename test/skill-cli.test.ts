@@ -255,7 +255,12 @@ test("offline preview and publication agree on frontmatter and archive path limi
   assert.throws(() => folderSkill({ name: "review", body: overlong, files: {} }), /1024/)
   await assert.rejects(preview(), /1024/)
 
-  const markdown = "\uFEFF" + body.replace("Review a change", "a".repeat(1024))
+  const tagged = body.replace("\n---\nCheck", "\nmetadata: !!set { owner }\n---\nCheck")
+  writeFileSync(join(dir, "SKILL.md"), tagged)
+  assert.throws(() => folderSkill({ name: "review", body: tagged, files: {} }), /YAML does not parse/)
+  await assert.rejects(preview(), /valid frontmatter/)
+
+  const markdown = "\uFEFF" + body.replace("Review a change", "a".repeat(1024) + "\nmetadata: !!map { owner: team }")
   writeFileSync(join(dir, "SKILL.md"), markdown)
   const overlongPath = "é".repeat(51)
   writeFileSync(join(dir, overlongPath), "text")
