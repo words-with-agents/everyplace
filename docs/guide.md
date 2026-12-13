@@ -91,6 +91,12 @@ If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.
 
 In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
 
+Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
+
+For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use the local entry, not the synced `loadout_<connection-id>` entry, so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
+
+Copy the configuration into your agent, sign in and check the account and permissions on each computer. Try a read-only task, such as listing the projects you can see. Keep your existing connection until the direct server covers the tasks you use.
+
 ### Check an MCP server
 
 If you build an MCP server, open **Developer tools** in Connections and choose a saved `tools/list` response as JSON. [is-mcp-ok](https://ismcpok.dev/docs) lists what each MCP client drops, cuts or rewrites, worst first, with the fix. With more than one connection, pick the one the file belongs to, since some clients count the server name in a tool’s name. Loadout reads only that file and never contacts the server, so the check can’t show whether sign-in or a live call works.
