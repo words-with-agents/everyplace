@@ -196,7 +196,7 @@ export const teleproxyReports = sqliteTable("teleproxy_reports", {
     id: string
     account: string
     requestedAt: number
-    state: "queued" | "running" | "applied" | "unconfirmed"
+    state: "queued" | "running" | "applied" | "not_applied" | "unconfirmed"
   }>(),
 })
 

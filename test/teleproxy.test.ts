@@ -3,7 +3,7 @@ import { Readable } from "node:stream"
 import { EventEmitter } from "node:events"
 import { user } from "../server/databases/default/auth.ts"
 import { manageReader, teleproxySummary } from "../server/utils/teleproxy-reader.ts"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 // @ts-expect-error plain JavaScript package
@@ -26,9 +26,10 @@ const files = [
   { id: "private-2.json", auth_index: "private-2", provider: "claude", label: "private@example.org" },
   { id: "private-api", provider: "claude", account_type: "api_key" },
 ]
-function service(remaining = 0, onConsume = () => {}) {
+function service(remaining = 0, onConsume: () => unknown = () => ({ outcome: "reset" }), onCooldown = () => {}) {
   return async (path: string, input: { url: string; method: string }) => {
     if (path === "auth-files") return { files }
+    if (path === "reset-quota") return onCooldown()
     assert.equal(path, "api-call")
     const reply = (data: unknown) => ({ status_code: 200, body: JSON.stringify(data) })
     switch (input.url) {
@@ -44,8 +45,7 @@ function service(remaining = 0, onConsume = () => {}) {
         return reply({ credits: [{ id: "private", reset_type: "codex_rate_limits", status: "available", is_supported_by_plan: true, expires_at: now + 9000 }] })
       case "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
         assert.equal(input.method, "POST")
-        onConsume()
-        return reply({})
+        return reply(onConsume() ?? { outcome: "reset" })
       case "https://api.anthropic.com/api/oauth/usage":
         return reply({
           seven_day: { utilization: 71, resets_at: now + 194400 }, five_hour: { utilization: 56, resets_at: now + 300 },
@@ -95,6 +95,33 @@ test("resets require an unchanged preview and an uncertain result blocks another
   await assert.rejects(apply(service(0, () => { spent++; throw new Error("timeout") })), /timeout/)
   await assert.rejects(apply(service(0, () => { spent++ })), { code: "EEXIST" })
   assert.equal(spent, 2)
+})
+
+test("only confirmed redemption clears the local cooldown, and unknown outcomes retain the pending marker", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-reset-outcome-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const pending = join(home, "pending")
+  const { report, resets } = await quotaReport(service(), "machine", true)
+  const preview = resets.get(report.accounts[0].id)
+  let cleared = 0
+  const apply = (outcome: unknown) => {
+    const proxy = service(0, () => outcome, () => { cleared++ })
+    return applyReset((path: string, input: { url: string; method: string }) => path === "auth-files"
+      ? { files: [{ ...files[0], unavailable: true }] }
+      : proxy(path, input), preview, crypto.randomUUID(), pending)
+  }
+  for (const outcome of ["no_credit", "nothing_to_reset"]) {
+    const result = await apply({ outcome })
+    assert.equal(cleared, 0)
+    assert.equal(result, "not_applied")
+    assert.equal(existsSync(pending), false)
+  }
+  assert.equal(await apply({ outcome: "reset" }), "applied")
+  assert.equal(cleared, 1)
+  assert.equal(existsSync(pending), false)
+  await assert.rejects(apply({ outcome: "unexpected" }), /outcome/i)
+  assert.equal(cleared, 1)
+  assert.equal(existsSync(pending), true)
 })
 
 test("the sidebar pairs the lowest quota with its renewal, independent of model-specific limits", async () => {
@@ -147,6 +174,17 @@ test("only the owner's current report can queue a reset, and the primary can cla
   await assert.rejects(queue(), { status: 409 })
   await deviceQuota(db, machineId, { action: "report", ...await makeReport() })
   await assert.rejects(queue(), { status: 409 })
+  const next = await read()
+  assert.ok(next)
+  const skipped = await queueReset(db, "owner", id, "owner", { snapshot: next.snapshot, account: next.accounts[0]!.id })
+  await deviceQuota(db, machineId, { action: "claim", snapshot: next.snapshot })
+  const completion = safeParse(DeviceQuotaBody, { action: "finish", request: skipped.id, report: null, outcome: "not_applied" })
+  assert.ok(completion.success)
+  await deviceQuota(db, machineId, completion.output)
+  assert.equal((await read())?.reset?.state, "not_applied")
+  assert.equal((await read())?.snapshot, next.snapshot)
+  await deviceQuota(db, machineId, { action: "report", ...await makeReport() })
+  assert.equal((await read())?.reset, null)
   await removeMachine(db, "owner", id, machineId)
   assert.deepEqual(await db.select().from(teleproxyReports), [])
 })
@@ -160,7 +198,7 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
     assert.equal(options.hostname, "127.0.0.1")
     assert.equal(options.path, "/v0/management/auth-files")
     assert.deepEqual(options.headers, { authorization: "Bearer private" })
-    const response = Object.assign(Readable.from([JSON.stringify({ files: [files[2]] })]), {
+    const response = Object.assign(Readable.from([JSON.stringify({ files: [{ ...files[0], disabled: true }] })]), {
       statusCode: 200, headers: { "x-cpa-version": "v8.1.23" },
     })
     queueMicrotask(() => respond(response))
@@ -169,8 +207,9 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
   writeFileSync(join(home, "config.json"), JSON.stringify({ machineId: "mc_a", server: "https://example.test", token: "lo_test" }))
   const env = { EVERYPLACE_HOME: home, EVERYPLACE_TELEPROXY_KEY_FILE: file }
   const lines: string[] = []
-  const run = (id: string) => main(["teleproxy", "share", "--machine", id], { env, log: (msg: string) => lines.push(msg) })
+  const run = (id: string, ...args: string[]) => main(["teleproxy", "share", "--machine", id, ...args], { env, log: (msg: string) => lines.push(msg) })
   let uploads = 0
+  const responses: number[] = []
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     assert.equal(url.href, "https://example.test/api/device/teleproxy")
     assert.equal(init.redirect, "error")
@@ -180,6 +219,8 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
     assert.equal(body.accounts[0].eligible, false)
     assert.doesNotMatch(String(init.body), /private/)
     uploads++
+    const status = responses.shift()
+    if (status) return Response.json({ message: `Upload failed (${status})` }, { status })
     return Response.json({ stored: true })
   })
   await assert.rejects(run("mc_old"), /primary server/)
@@ -188,6 +229,15 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
   assert.equal(await run("mc_a"), 0)
   assert.equal(uploads, 1)
   assert.doesNotMatch(lines.join(""), /private|lo_test/)
+
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  responses.push(503, 401)
+  const watching = assert.rejects(run("mc_a", "--watch"), /Upload failed \(401\)/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(uploads, 2)
+  t.mock.timers.tick(10_000)
+  await watching
+  assert.equal(uploads, 3)
 })
 
 test("a read key follows the workspace primary and cannot act as a device or expose reset state", async () => {

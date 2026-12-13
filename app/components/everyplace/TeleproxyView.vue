@@ -149,7 +149,7 @@ async function applyReset() {
         </div>
         <template v-else>
           <p v-if="reset" role="status" class="text-muted">
-            {{ reset.state === 'applied' ? 'Reset applied.' : reset.state === 'unconfirmed' || now - reset.requestedAt > 180000 ? 'Reset unconfirmed. Check the account on the primary server before trying again.' : 'Waiting for the primary server to confirm the reset…' }}
+            {{ reset.state === 'applied' ? 'Reset applied.' : reset.state === 'not_applied' ? 'Codex did not apply the reset.' : reset.state === 'unconfirmed' || now - reset.requestedAt > 180000 ? 'Reset unconfirmed. Check the account on the primary server before trying again.' : 'Waiting for the primary server to confirm the reset…' }}
           </p>
           <template v-if="detail">
             <p class="font-medium">{{ providers[detail.provider].label }} · {{ state(detail) }}</p>

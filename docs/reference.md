@@ -148,7 +148,9 @@ For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or lat
 
 On the paired primary, set `EVERYPLACE_TELEPROXY_KEY_FILE` as above and run the reporting command from **Teleproxy settings**. The Everyplace CLI talks directly to CLIProxyAPI on loopback. `everyplace teleproxy share` sends one report. Add `--watch` for five-minute updates. Claude readings are reused for 15 minutes. A proxy note like `alias: Studio` opts into sharing that name. Otherwise Everyplace generates an alias. Provider account IDs, emails, request bodies and credentials stay local.
 
-Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). If redemption is interrupted, verify the result with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
+Reports and the read-only API include accounts listed by the proxy's `auth-files` endpoint. Anthropic API keys configured in the proxy's YAML file are not included.
+
+Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
 ### Read-only Teleproxy API
 

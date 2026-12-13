@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto"
 import { existsSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { setTimeout as sleep } from "node:timers/promises"
+import timers from "node:timers/promises"
 import { localProxy } from "./pool.mjs"
 
 const label = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u
@@ -24,7 +24,7 @@ async function providerQuota(proxy, file, operation, requestId) {
   })
   if (!(result.status_code >= 200 && result.status_code < 300))
     throw new Error(result.status_code === 401 ? "signin" : "unavailable")
-  if (!requestId) return typeof result.body === "string" ? JSON.parse(result.body) : result.body
+  return typeof result.body === "string" ? JSON.parse(result.body) : result.body
 }
 
 async function codexQuota(proxy, file, row, allowResets) {
@@ -118,11 +118,17 @@ export async function applyReset(proxy, preview, requestId, pending) {
     throw new Error("Account or limits changed. Review a new report.")
   // An interrupted response may already have spent the credit. Never retry it.
   writeFileSync(pending, requestId, { flag: "wx", mode: 0o600 })
-  await providerQuota(proxy, file, "rate-limit-reset-credits/consume", requestId)
+  const { outcome } = await providerQuota(proxy, file, "rate-limit-reset-credits/consume", requestId) ?? {}
+  if (outcome !== "reset" && outcome !== "nothing_to_reset" && outcome !== "no_credit")
+    throw new Error("Unrecognized reset outcome.")
   unlinkSync(pending)
+  if (outcome !== "reset") return "not_applied"
   // Only release a local cooldown after the provider confirms redemption.
   if (file.unavailable) await proxy("reset-quota", { auth_index: file.auth_index }).catch(() => null)
+  return "applied"
 }
+
+const transient = error => error instanceof TypeError || error.status === 408 || error.status === 429 || error.status >= 500
 
 export async function shareQuotas({ keyFile, data, config, watch, allowResets, post, log }) {
   if (allowResets && !watch) throw new Error("Use --watch with --allow-resets.")
@@ -130,29 +136,48 @@ export async function shareQuotas({ keyFile, data, config, watch, allowResets, p
   const pending = join(data, "teleproxy-reset.pending")
   const cache = new Map()
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")
+  let delay = 10_000
   do {
     const { report, resets } = await quotaReport(proxy, config.token, allowResets && !existsSync(pending), cache)
-    await send({ action: "report", ...report })
+    try {
+      await send({ action: "report", ...report })
+      delay = 10_000
+    } catch (error) {
+      if (!watch || (!transient(error) && error.status !== 409)) throw error
+      log("Couldn't share the Teleproxy report. Retrying.")
+      await timers.setTimeout(delay)
+      delay = Math.min(delay * 2, 60_000)
+      continue
+    }
     log(`Shared ${report.accounts.length} Teleproxy accounts.`)
     if (!watch) return 0
     const refreshAt = Date.now() + 300_000
     while (resets.size && Date.now() < refreshAt) {
-      await sleep(10_000)
-      const { reset } = await send({ action: "claim", snapshot: report.snapshot })
+      await timers.setTimeout(10_000)
+      const { reset } = await send({ action: "claim", snapshot: report.snapshot }).catch(error => {
+        if (!transient(error)) throw error
+        return { reset: null }
+      })
       if (!reset) continue
       const preview = resets.get(reset.account)
       if (!preview) throw new Error("Reset unavailable. Review a new report.")
+      let outcome
       try {
-        await applyReset(proxy, preview, reset.id, pending)
+        outcome = await applyReset(proxy, preview, reset.id, pending)
       } catch {
         await send({ action: "finish", request: reset.id, report: null })
         throw new Error("Reset unconfirmed. Check the account on the primary before continuing.")
+      }
+      if (outcome === "not_applied") {
+        await send({ action: "finish", request: reset.id, report: null, outcome })
+        log("Codex did not apply the reset.")
+        break
       }
       const updated = await quotaReport(proxy, config.token, false, cache)
       await send({ action: "finish", request: reset.id, report: updated.report })
       log("One reset applied.")
       break
     }
-    await sleep(Math.max(0, refreshAt - Date.now()))
+    await timers.setTimeout(Math.max(0, refreshAt - Date.now()))
   } while (watch)
 }

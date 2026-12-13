@@ -12,6 +12,7 @@ export const DeviceQuotaBody = v.variant("action", [
   v.strictObject({
     action: v.literal("finish"), request: v.pipe(v.string(), v.uuid()),
     report: v.nullable(TeleproxyReport),
+    outcome: v.optional(v.literal("not_applied")),
   }),
 ])
 
@@ -48,7 +49,7 @@ async function saveReport(db: Db, machineId: string, { snapshot, accounts }: Pro
     .onConflictDoUpdate({
       target: reports.machineId,
       set: { snapshot, updatedAt, accounts, reset: null },
-      setWhere: or(isNull(reports.reset), sql`json_extract(${reports.reset}, '$.state') in ('applied', 'unconfirmed')`,
+      setWhere: or(isNull(reports.reset), sql`json_extract(${reports.reset}, '$.state') in ('applied', 'not_applied', 'unconfirmed')`,
         sql`json_extract(${reports.reset}, '$.requestedAt') < ${updatedAt - 180_000}`),
     }).returning({ snapshot: reports.snapshot })
   if (!saved) throw conflict()
@@ -58,9 +59,10 @@ async function saveReport(db: Db, machineId: string, { snapshot, accounts }: Pro
 export async function deviceQuota(db: Db, machineId: string, body: v.InferOutput<typeof DeviceQuotaBody>) {
   if (body.action === "report") return saveReport(db, machineId, body)
   const claiming = body.action === "claim"
+  const refreshed = !claiming && !body.outcome ? body.report : null
   const [updated] = await db.update(reports).set({
-    ...(!claiming && body.report ? { ...body.report, updatedAt: Date.now() } : {}),
-    reset: sql`json_set(${reports.reset}, '$.state', ${claiming ? "running" : body.report ? "applied" : "unconfirmed"})`,
+    ...(refreshed ? { ...refreshed, updatedAt: Date.now() } : {}),
+    reset: sql`json_set(${reports.reset}, '$.state', ${claiming ? "running" : body.outcome ?? (refreshed ? "applied" : "unconfirmed")})`,
   }).where(and(
     eq(reports.machineId, machineId), primary(db, machineId),
     sql`json_extract(${reports.reset}, '$.state') = ${claiming ? "queued" : "running"}`,

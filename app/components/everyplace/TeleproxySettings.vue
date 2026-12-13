@@ -67,6 +67,7 @@ async function changeReader(action: "create" | "revoke") {
       <p class="text-muted">
         On {{ primary.name }}, set <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> to the path of the local proxy management key file.
         Run this command to share limits, saved reset counts and recent request counts every five minutes.
+        Anthropic API keys configured in the proxy's YAML file are not reported.
         Set a proxy account note like <code>alias: Studio</code> to replace its generated name.
       </p>
       <label class="flex items-center gap-2">
