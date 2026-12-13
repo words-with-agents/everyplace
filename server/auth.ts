@@ -52,7 +52,7 @@ export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
   const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   return {
-    ...serverOnlyOAuthOptions,
+    disabledPaths: serverOnlyOAuthOptions.disabledPaths,
     appName: "Everyplace",
     baseURL: origin,
     database: drizzleAdapter(db, { provider: "sqlite", schema }),

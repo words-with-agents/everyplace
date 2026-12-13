@@ -16,7 +16,12 @@ Suppose you turn meeting transcripts into action lists. Open [Skills → Add ski
 
 Open a skill imported from GitHub and wait for **Saved**. Everyplace saves edits to the workspace automatically. Choose **Sync with GitHub** to compare the saved version with the original `SKILL.md`. Connect GitHub if prompted.
 
-**Open GitHub draft** brings the remote text into the editor for review. Publish or discard it there. **Push to GitHub** commits the saved text directly to the branch shown, including the default branch when the source has no ref. Check the visibility and both versions first. Grant repository write access only if you intend to push. Branch rules still apply. If the file changed during review, compare again. Tags and commit IDs remain read-only through **Source → Check origin**.
+**Open GitHub draft** brings the remote text into the editor for review. Publish or discard it there. To send your saved version to GitHub, check the repository visibility and the target branch. A source without a branch uses the repository’s default branch.
+
+- **Open pull request** commits the file on a new branch in the same repository and opens a PR against the branch shown. If only the branch is confirmed, follow **Continue on GitHub** to finish there.
+- **Push directly** updates the file on the branch shown immediately.
+
+Both options require write access. GitHub branch rules still apply. If the branch changes during review, compare again. Tags and commit IDs remain read-only through **Source → Check origin**.
 
 ## Web chats
 

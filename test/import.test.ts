@@ -94,6 +94,9 @@ test("GitHub imports read one codeload tarball and narrow to the path", async ()
     const skills = await importGithub(parseSource("github:o/repo/skills#release/v1") as never)
     assert.deepEqual(skills.map((s) => [s.name, s.source]), [["a", "github:o/repo/skills/a#release/v1"]])
     assert.deepEqual(calls.map((c) => c.url), ["https://codeload.github.com/o/repo/tar.gz/release/v1"])
+    assert.equal(calls[0]?.init?.redirect, "error")
+    assert.equal(new Headers(calls[0]?.init?.headers).has("authorization"), false)
+    await assert.rejects(importGithub(parseSource("github:o/missing") as never), { status: 404 })
   } finally {
     globalThis.fetch = real
   }
