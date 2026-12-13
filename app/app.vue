@@ -1,7 +1,8 @@
 <script setup lang="ts">
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 
-const path = useRequestURL().pathname
+const { pathname: path, searchParams } = useRequestURL()
+const showLanding = path === "/" && !["auth_error", "account", "changelog", "pair"].some(key => searchParams.has(key))
 const $auth = useAuthClient()
 const { data: session, refresh } = await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
@@ -36,6 +37,7 @@ async function logout() {
       <Workspace :user="user" @account="accountOpen = true" @logout="logout" />
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
+    <LazyLandingHome v-else-if="showLanding" />
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" />
   </UiApp>
 </template>
