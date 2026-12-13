@@ -3,7 +3,7 @@ import { test } from "node:test"
 import type { OrganizationAction, OrganizationList, OrganizationMembers, OrganizationRole } from "../shared/organizations.ts"
 import type { SkillAction } from "../shared/skill-releases.ts"
 import { user } from "../server/databases/default/auth.ts"
-import { getWorkspace, listWorkspaces, deleteItem } from "../server/utils/everyplace.ts"
+import { getWorkspace, initializeWorkspaces, deleteItem } from "../server/utils/everyplace.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { publicReleases } from "../server/utils/skill-catalog.ts"
@@ -19,7 +19,7 @@ async function setup() {
   async function account(id: string, emailVerified = true) {
     const email = id + "@example.org"
     await db.insert(user).values({ id, name: id, email, emailVerified })
-    const [first, second] = await listWorkspaces(db, id)
+    const [first, second] = await initializeWorkspaces(db, id)
     const run = (input: OrganizationAction, workspaceId = first!.id) => organizationRequest(db, id, workspaceId, input)
     return { id, email, run, workspace: first!.id, other: second!.id, personal: await skillLibrary(db, id, first!.id),
       list: () => run({ action: "list" }) as Promise<OrganizationList>,

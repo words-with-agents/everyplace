@@ -1,3 +1,4 @@
+import type { AuthAccessPolicy } from "vite-hub/auth"
 import type { useServerEnv } from "vite-hub/env"
 
 /** Which ways in this deployment offers. A provider is on once its client id and secret are both set. */
@@ -29,4 +30,9 @@ export function isMember(person: { email: string; emailVerified?: boolean | null
   const list = members(env)
   if (!list.length) return true
   return Boolean(person.emailVerified) && list.includes(person.email.toLowerCase())
+}
+
+export function memberPolicy(env: ReturnType<typeof useServerEnv>): AuthAccessPolicy | undefined {
+  if (!members(env).length) return
+  return { allow: ({ user }) => isMember(user, env), recheck: "0s" }
 }

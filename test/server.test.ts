@@ -8,6 +8,7 @@ import {
   deleteItem,
   deviceSync,
   getWorkspace,
+  initializeWorkspaces,
   listWorkspaces,
   machineFromToken,
   removeMachine,
@@ -23,20 +24,27 @@ import { testDb } from "./helpers.ts"
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
 const rejects = (promise: Promise<unknown>, status: number) => assert.rejects(promise, (error: any) => error.status === status)
 
+test("listing workspaces before setup leaves a new account empty", async () => {
+  const db = testDb()
+  assert.deepEqual(await listWorkspaces(db, "u1"), [])
+  await createWorkspace(db, "u1", "Personal")
+  assert.deepEqual((await listWorkspaces(db, "u1")).map(w => w.name), ["Personal"])
+})
+
 test("each account starts with Personal and Work, once", async () => {
   const db = testDb()
-  const first = await listWorkspaces(db, "u1")
+  const first = await initializeWorkspaces(db, "u1")
   assert.deepEqual(first.map((w) => w.name), ["Personal", "Work"])
-  assert.deepEqual(await listWorkspaces(db, "u1"), first)
+  assert.deepEqual(await initializeWorkspaces(db, "u1"), first)
   await createWorkspace(db, "u1", "Side")
-  assert.equal((await listWorkspaces(db, "u1")).length, 3)
+  assert.equal((await initializeWorkspaces(db, "u1")).length, 3)
   await rejects(createWorkspace(db, "u1", "Side"), 409)
-  assert.deepEqual((await listWorkspaces(db, "u2")).map((w) => w.name), ["Personal", "Work"])
+  assert.deepEqual((await initializeWorkspaces(db, "u2")).map((w) => w.name), ["Personal", "Work"])
 })
 
 test("workspace names and logos belong to the owner and stay out of agent listings", async () => {
   const db = testDb()
-  const [mine] = await listWorkspaces(db, "u1")
+  const [mine] = await initializeWorkspaces(db, "u1")
   const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
   const settings = v.parse(WorkspaceSettings, { name: "  Studio  ", logo })
   assert.equal(v.is(WorkspaceSettings, { name: " ", logo }), false)
@@ -45,30 +53,30 @@ test("workspace names and logos belong to the owner and stay out of agent listin
   await rejects(updateWorkspace(db, "u2", mine!.id, settings), 404)
   await rejects(updateWorkspace(db, "u1", mine!.id, { name: "Work", logo }), 409)
   await updateWorkspace(db, "u1", mine!.id, settings)
-  assert.deepEqual((await listWorkspaces(db, "u1", true))[0], { id: mine!.id, name: "Studio", logo })
+  assert.deepEqual((await initializeWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio", logo })
   assert.deepEqual((await listWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio" })
   const detail = await getWorkspace(db, "u1", mine!.id)
   assert.equal(detail.name, "Studio")
   assert.equal(detail.revision, 0)
   await updateWorkspace(db, "u1", mine!.id, { name: "Studio", logo: null })
-  assert.deepEqual((await listWorkspaces(db, "u1", true))[0], { id: mine!.id, name: "Studio", logo: null })
+  assert.deepEqual((await initializeWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio", logo: null })
 })
 
 test("another user's workspace is a 404 for every operation", async () => {
   const db = testDb()
-  const [mine] = await listWorkspaces(db, "u1")
+  const [mine] = await initializeWorkspaces(db, "u1")
   const item = await saveItem(db, "u1", mine!.id, skill)
   await rejects(getWorkspace(db, "u2", mine!.id), 404)
   await rejects(saveItem(db, "u2", mine!.id, skill), 404)
   await rejects(deleteItem(db, "u2", mine!.id, item.id), 404)
   await rejects(createPairing(db, "u2", mine!.id), 404)
-  const [theirs] = await listWorkspaces(db, "u2")
+  const [theirs] = await initializeWorkspaces(db, "u2")
   await rejects(deleteItem(db, "u2", theirs!.id, item.id), 404)
 })
 
 test("edits need the current version, and each change moves the revision", async () => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "u1")
+  const [ws] = await initializeWorkspaces(db, "u1")
   const created = await saveItem(db, "u1", ws!.id, skill)
   assert.equal(created.version, 1)
   const updated = await saveItem(db, "u1", ws!.id, { ...skill, id: created.id, version: 1, body: "v2" })
@@ -88,7 +96,7 @@ test("edits need the current version, and each change moves the revision", async
 
 test("a pairing code works once, before it expires, and removal revokes the token", async () => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "u1")
+  const [ws] = await initializeWorkspaces(db, "u1")
   await saveItem(db, "u1", ws!.id, skill)
   const { code, expiresAt } = await createPairing(db, "u1", ws!.id)
   assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/)
@@ -113,7 +121,7 @@ test("a pairing code works once, before it expires, and removal revokes the toke
 
 test("expired codes are refused", async () => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "u1")
+  const [ws] = await initializeWorkspaces(db, "u1")
   const realNow = Date.now
   const { code } = await createPairing(db, "u1", ws!.id)
   Date.now = () => realNow() + 11 * 60 * 1000
@@ -158,7 +166,7 @@ test("Teleproxy only authorizes the current primary of an enabled account", asyn
 
 test("the owner selects one paired primary and a stale choice cannot replace it", async () => {
   const db = testDb()
-  const [personal, work] = await listWorkspaces(db, "u1")
+  const [personal, work] = await initializeWorkspaces(db, "u1")
   const id = personal!.id
   const pair = async (workspace: string) => (await claimPairing(db, (await createPairing(db, "u1", workspace)).code, "Laptop")).machineId
   const first = await pair(id)
@@ -185,7 +193,7 @@ test("the owner selects one paired primary and a stale choice cannot replace it"
 
 test("Doctor requests stay in the owner's workspace and accept each device's current result once", async () => {
   const db = testDb()
-  const [work, other] = await listWorkspaces(db, "u1")
+  const [work, other] = await initializeWorkspaces(db, "u1")
   const id = work!.id
   const pair = async (ws: string, name: string) => {
     const { code } = await createPairing(db, "u1", ws)

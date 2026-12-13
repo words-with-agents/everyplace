@@ -190,10 +190,8 @@ export default [
     input: v.object({ source: v.pipe(v.string(), v.maxLength(500)) }), cli: { positional: ["source"] },
     async run({ source }, context) {
       const { user, event } = await session(context)
-      const { requireRateLimit } = await import("vite-hub/rate-limit")
       const { previewSkills } = await import("../utils/preview.ts")
-      await requireRateLimit(event, "import-skills", { limit: 20, window: "1m", key: user.id })
-      return previewSkills(source)
+      return previewSkills(event, user.id, source)
     },
   }),
   defineOperation({
@@ -202,10 +200,8 @@ export default [
     input: FeedbackBody,
     async run({ message }, context) {
       const { user, event } = await session(context)
-      const { requireRateLimit } = await import("vite-hub/rate-limit")
       const { sendFeedback } = await import("../utils/feedback.ts")
-      await requireRateLimit(event, "send-feedback", { limit: 6, window: "1m", key: user.id })
-      return sendFeedback(user, message)
+      return sendFeedback(event, user, message)
     },
   }),
 ]

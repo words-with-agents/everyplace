@@ -1,12 +1,13 @@
 import { sendToOTLP } from "evlog/otlp"
 import { definePlugin } from "nitro"
+import { useServerEnv } from "vite-hub/env"
 import { pageviewUrl, scrubEvent } from "../utils/telemetry"
 
 export default definePlugin((app) => {
   app.hooks!.hook("evlog:enrich", ({ event }) => scrubEvent(event))
   app.hooks!.hook("evlog:drain", async ({ event }) => {
-    const token = process.env.POSTHOG_PROJECT_TOKEN
-    const host = process.env.POSTHOG_HOST
+    const { host, projectToken } = useServerEnv().posthog
+    const token = projectToken.unseal()
     if (!token || !host) return
 
     const logs = sendToOTLP(event, {

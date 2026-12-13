@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
-import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
@@ -15,7 +15,7 @@ async function setup() {
   const db = testDb()
   async function account(id: string, emailVerified = true) {
     await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified })
-    const [space] = await listWorkspaces(db, id)
+    const [space] = await initializeWorkspaces(db, id)
     return { id: space!.id, library: await skillLibrary(db, id, space!.id) }
   }
   const owner = await account("ana")
@@ -169,7 +169,7 @@ test("publishers can edit the original, but cannot rename it or change access", 
   await guest.library.run(edit)
   assert.equal((await owner.library.show(itemId)).history[0]?.publisher, "luis@example.org")
   assert.equal((await guest.library.show(local)).history[0]?.publisher, undefined)
-  const otherSpace = (await listWorkspaces(db, "luis")).find(space => space.id !== guest.id)!
+  const otherSpace = (await initializeWorkspaces(db, "luis")).find(space => space.id !== guest.id)!
   const other = await skillLibrary(db, "luis", otherSpace.id)
   await assert.rejects(other.request({ action: "decline", invitationId }), { status: 404 })
   await guest.library.request({ action: "decline", invitationId })
