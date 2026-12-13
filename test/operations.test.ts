@@ -3,7 +3,7 @@ import test from "node:test"
 import type { OperationContext } from "vite-hub/operations"
 import { actionPrompt, cliPrefix, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
-import operations from "../server/operations/loadout.ts"
+import operations, { searchConnectionCatalog } from "../server/operations/loadout.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { testDb } from "./helpers.ts"
 
@@ -12,6 +12,18 @@ const context: OperationContext = {
   surface: "mcp",
   access: { mode: "token", via: "console", sections: "all" },
 }
+
+test("agent catalog searches include hosted servers and return their endpoints", async () => {
+  const { total, apps } = await searchConnectionCatalog({ category: "Direct MCP" })
+  assert.equal(total, apps.length)
+  assert.ok(apps.every(app => app.endpoint))
+  assert.equal(apps.find(app => app.id === "github")?.endpoint, "https://api.githubcopilot.com/mcp/")
+  assert.equal(apps.find(app => app.id === "drop")?.endpoint, "https://drop.vitehub.dev/mcp")
+  assert.equal(apps.find(app => app.id === "superx")?.endpoint, "https://api.superx.so/v1/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "Drop" })).apps.find(app => app.id === "drop")?.endpoint, "https://drop.vitehub.dev/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "SuperX" })).apps[0]?.endpoint, "https://api.superx.so/v1/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "Gmail" })).apps.find(app => app.id === "gmail")?.endpoint, undefined)
+})
 
 test("both surfaces require the same verified email on both accounts, never a caller-supplied ID", async () => {
   const db = testDb()

@@ -108,23 +108,26 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
       <UiButton size="sm" variant="outline" label="Try again" :loading="loading" @click="load" />
     </div>
 
+    <details v-if="rows" :open="!hasRows" class="mx-auto w-full max-w-xl text-sm">
+      <summary class="cursor-pointer font-medium">Usage setup commands</summary>
+      <section class="mt-3 space-y-4">
+        <div v-for="step in commands" :key="step.title" class="space-y-1">
+          <h2 class="font-medium">{{ step.title }}</h2>
+          <div class="flex items-center gap-2 rounded-md bg-elevated p-2">
+            <code class="min-w-0 flex-1 text-xs wrap-anywhere">{{ step.command }}</code>
+            <UiButton size="sm" variant="ghost" :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy command to ${step.title.toLowerCase()}`" @click="copy(step.command)" />
+          </div>
+        </div>
+        <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to this workspace, including activity before pairing. Loadout connectors need separate usage access to see those totals.</p>
+      </section>
+    </details>
+
     <div v-if="!rows && !failed" class="space-y-3" aria-busy="true" aria-label="Loading usage">
       <UiSkeleton class="h-16 w-full" />
       <UiSkeleton class="h-32 w-full" />
     </div>
 
-    <section v-else-if="rows && !hasRows" class="mx-auto w-full max-w-xl space-y-4 text-sm">
-      <div v-for="step in commands" :key="step.title" class="space-y-1">
-        <h2 class="font-medium">{{ step.title }}</h2>
-        <div class="flex items-center gap-2 rounded-md bg-elevated p-2">
-          <code class="min-w-0 flex-1 text-xs wrap-anywhere">{{ step.command }}</code>
-          <UiButton size="sm" variant="ghost" :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy command to ${step.title.toLowerCase()}`" @click="copy(step.command)" />
-        </div>
-      </div>
-      <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to this workspace, including activity before pairing. Loadout connectors need separate usage access to see those totals.</p>
-    </section>
-
-    <template v-else-if="rows">
+    <template v-else-if="hasRows">
       <div class="flex flex-wrap items-center gap-2">
         <div class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Period">
           <button

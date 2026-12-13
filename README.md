@@ -16,7 +16,9 @@ Review a skill before publishing it. The editor offers visual and Markdown views
 
 Choose **Import from Executor** during setup or in **Connections**. Copy the prompt into an agent that already has Executor access. The [migration skill](skills/migrate-from-executor/SKILL.md) asks before checking the last 30 days of activity or reviewing skills and instructions. It writes a local `loadout-executor.json` file.
 
-Open that file in the import dialog. Check the permissions and text for each item before you select it. Loadout builds the addresses from its direct server list and hosted Executor connection IDs. You can keep a shared scope intact. Add self-hosted servers manually. The browser sends only selected items to the workspace. Reopen the file to pick up where you left off. Existing items stay untouched.
+Open that file in the import dialog. Check the permissions and text for each item before you select it. Loadout builds the addresses from its direct server list and Executor connection IDs. For scopes marked `"selfHosted": true`, enter the installation’s HTTPS origin in the dialog. Use a separate file for each installation. If you use Executor’s default Docker address (`http://localhost:4400`), configure a reachable HTTPS origin for Executor and regenerate the import file. Loadout cannot import or manually save HTTP connection addresses.
+
+Invalid rows are skipped by position. Duplicate names or addresses block the batch. The browser sends only selected items to the workspace. Reopen the file to pick up where you left off. Existing items stay untouched.
 
 For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
 
@@ -160,3 +162,37 @@ Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the r
 ## Deploy
 
 Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+
+## Self-host
+
+Run one Loadout per company. Each person still signs in to their own account and workspaces. Team members have separate libraries. The image is the one ViteHub writes to `.output/Dockerfile`, with SQLite in a Docker volume. Build on Linux for the architecture you plan to deploy: the Node build bundles a native SQLite library for the build platform. You need Docker Compose, `zip`, Node.js 24.15 and pnpm on the build machine, and a domain with HTTPS.
+
+```sh
+git clone https://github.com/words-with-agents/loadout && cd loadout
+cp .env.example .env
+${EDITOR:-nano} .env
+pnpm install --frozen-lockfile
+pnpm build
+docker compose up -d --build
+curl -s localhost:3000/_vitehub/health
+```
+
+In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://loadout.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `LOADOUT_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `LOADOUT_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
+
+Compose builds `.output` into `loadout:local`, binds port 3000 to localhost (`LOADOUT_PORT` changes it) and keeps the database in the `loadout-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Loadout uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
+
+```caddy
+loadout.example.com {
+  reverse_proxy 127.0.0.1:3000
+}
+```
+
+`GET /_vitehub/health` answers `{ ok, checks }` without a sign-in and checks the database. The container's health check uses it. Run one instance because SQLite has one writer and rate limits count in memory.
+
+To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Loadout copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
+
+Computers pair with the command that Computers shows, which names your server. The Tailscale pairing shortcut works only with the hosted app.
+
+## License
+
+Loadout is under the [Business Source License 1.1](LICENSE). Up to two people may use it in production across all installations combined. Each version becomes Apache 2.0 four years after it is published. For more people or other terms, write to hello@onmax.me.

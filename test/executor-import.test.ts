@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { executorImport, importStatus } from "../app/utils/executor-import.ts"
+import * as v from "valibot"
+import { ItemBody } from "../server/utils/loadout-schemas.ts"
+import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport } from "../app/utils/executor-import.ts"
 import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
 import { testDb } from "./helpers.ts"
 
@@ -13,6 +15,18 @@ test("only known direct servers and scoped Executor IDs produce addresses, recen
   assert.deepEqual(rows.map(row => row.body), ["https://mcp.executor.sh/mcp?connection=inbox-1", "https://api.githubcopilot.com/mcp/", ""])
   assert.match(rows[0]!.detail, /gmail.*readOnly/)
   assert.equal(importStatus(rows[2]!, []), "Needs setup")
+})
+
+test("official hosted apps stay separate from custom apps and self-hosted connections", () => {
+  const [airtable, custom, drop] = executorImport([
+    { kind: "app", name: "Airtable", slug: "airtable" },
+    { kind: "app", name: "Private", slug: "private-airtable" },
+    { kind: "app", name: "Drop", slug: "drop" },
+  ])
+  assert.equal(airtable!.body, "https://mcp.airtable.com/mcp")
+  assert.equal(importStatus(airtable!, [{ ...airtable!, body: "https://team.example/mcp" }]), "Name in use")
+  assert.equal(importStatus(custom!, []), "Needs setup")
+  assert.equal(importStatus(drop!, []), "Needs setup")
 })
 
 test("rejects extra credentials, arbitrary endpoints, conflicting names and invalid files", () => {
@@ -47,4 +61,97 @@ test("resume recognizes equivalent server URLs but keeps different scopes and ed
   assert.equal(importStatus(inbox!, [{ ...inbox!, name: "Other", body: "https://mcp.executor.sh/mcp?connection=other" }]), "Available")
   const skill = { kind: "skill", name: "notes", body: "Original" }
   assert.equal(importStatus(skill, [{ ...skill, body: "Edited" }]), "Name in use")
+})
+
+test("the same skill text with a different local file requirement is a name conflict", () => {
+  const skill = { kind: "skill", name: "notes", body: "Original" }
+  const [row] = executorImport([{ ...skill, localFiles: "a".repeat(64) }])
+  assert.ok(row?.kind === "skill")
+  assert.equal(importStatus(row, [skill]), "Name in use")
+  assert.equal(importStatus(row, [{ ...skill, source: "file:skillrc-local" }]), "Name in use")
+  assert.equal(importStatus(row, [{ ...skill, source: `file:skillrc-local:${"b".repeat(64)}` }]), "Name in use")
+  assert.equal(importStatus(row, [{ ...skill, source: importSource(row) }]), "Saved")
+})
+
+test("self-hosted scopes require a separately chosen HTTPS origin, independent of hosted scopes", () => {
+  const team = { ...scope, name: "Team", selfHosted: true }
+  for (const origin of ["", "http://intranet", "https://a:b@team.example", "https://team.example/mcp", "https://team.example?key=value", "https://team.example/#x"]) {
+    const [row] = executorImport([team], origin)
+    assert.equal(importStatus(row!, []), "Needs setup")
+    assert.equal(row!.body, "")
+  }
+  assert.throws(() => executorImport([{ ...team, origin: "https://file.example" }]))
+  const [work, hosted] = executorImport([team, scope], "https://TEAM.example:8443/")
+  assert.equal(work!.body, "https://team.example:8443/mcp?connection=inbox-1")
+  assert.equal(hosted!.body, "https://mcp.executor.sh/mcp?connection=inbox-1")
+  assert.equal(importStatus(work!, [hosted!]), "Available")
+  assert.equal(importStatus(work!, [work!]), "Saved")
+})
+
+test("review isolates malformed rows by number and never exposes their contents", () => {
+  const report = reviewImport([app, { kind: "skill", name: "Bad name", body: "private" }, { ...scope, token: "secret" }, scope])
+  assert.deepEqual(report.skipped, [2, 3])
+  assert.deepEqual(report.rows, executorImport([app, scope]))
+  assert.doesNotMatch(JSON.stringify(report), /private|secret/)
+  assert.throws(() => reviewImport(Array(201).fill(app)))
+  assert.throws(() => reviewImport([app, null, app]))
+})
+
+test("the entire file must target the current workspace before selecting any rows", () => {
+  const skill = { kind: "skill", name: "notes", body: "Read.", profile: "Work" }
+  const second = { ...skill, name: "review", localFiles: "a".repeat(64) }
+  assert.throws(() => executorImport([skill], "", "Personal"), /Work/)
+  assert.throws(() => executorImport([skill], "", "work"), /Work/)
+  assert.throws(() => executorImport([skill]), /Work/)
+  for (const other of [{ ...second, profile: "Personal" }, { ...second, profile: undefined }, app]) {
+    assert.throws(() => executorImport([skill, other], "", "Work"), /mix/)
+    assert.throws(() => executorImport([other, skill], "", "Work"), /mix/)
+  }
+  assert.throws(() => reviewImport([skill, { profile: "Personal" }], "", "Work"), /mix/)
+  const { rows, profile } = reviewImport([skill, second], "", "Work")
+  assert.equal(profile, "Work")
+  assert.equal(rows.length, 2)
+  assert.ok(rows[1]?.kind === "skill")
+  assert.equal(importSource(rows[1]), "file:skillrc-local:" + second.localFiles)
+})
+
+test("every selected skill checks its profile against the owned workspace before saving", async () => {
+  const db = testDb()
+  const [personal, work] = await listWorkspaces(db, "user")
+  assert.ok(personal && work)
+  const rows = executorImport(["notes", "review"].map(name => ({ kind: "skill", name, body: "Read.", profile: "Work" })), "", work.name)
+  const item = v.parse(ItemBody, { ...rows[1], profile: work.name })
+  await assert.rejects(saveItem(db, "user", personal.id, item), { status: 409 })
+  await assert.rejects(saveItem(db, "other", personal.id, item), { status: 404 })
+  assert.deepEqual((await getWorkspace(db, "user", personal.id)).items, [])
+  const saved = await saveItem(db, "user", work.id, item)
+  assert.equal(saved.name, "review")
+  assert.equal(Object.hasOwn(saved, "profile"), false)
+})
+
+test("a profile export can upgrade an unchanged legacy file marker exactly once", async () => {
+  const db = testDb()
+  const [workspace] = await listWorkspaces(db, "user")
+  assert.ok(workspace)
+  const skill = { kind: "skill" as const, name: "notes", body: "Read.\n" }
+  const old = await saveItem(db, "user", workspace.id, { ...skill, source: "file:skillrc-local" })
+  const bundle = [{ ...skill, profile: workspace.name, localFiles: "a".repeat(64) }]
+  const { rows, profile } = reviewImport(bundle, "", workspace.name)
+  const [row] = rows
+  assert.ok(row?.kind === "skill")
+  const update = legacySkillUpdate(row, [old], profile)
+  assert.deepEqual(update, { id: old.id, version: old.version })
+  assert.equal(legacySkillUpdate(row, [old], undefined), undefined)
+  assert.equal(legacySkillUpdate({ ...row, localFiles: true }, [old], profile), undefined)
+  for (const mismatch of [{ name: "other" }, { body: "Read." }, { source: "" }, { source: "file:skillrc-local:" + "b".repeat(64) }]) {
+    assert.equal(legacySkillUpdate(row, [{ ...old, ...mismatch }], profile), undefined)
+  }
+  const input = v.parse(ItemBody, { ...skill, ...update, source: importSource(row), profile })
+  const saved = await saveItem(db, "user", workspace.id, input)
+  assert.equal(saved.body, old.body)
+  assert.equal(saved.id, old.id)
+  assert.equal(importStatus(row, [saved]), "Saved")
+  assert.equal(legacySkillUpdate(row, [saved], profile), undefined)
+  await assert.rejects(saveItem(db, "user", workspace.id, input), { status: 409 })
+  assert.equal((await getWorkspace(db, "user", workspace.id)).items.length, 1)
 })

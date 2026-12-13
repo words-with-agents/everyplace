@@ -38,6 +38,7 @@ export interface ItemInput {
   name: string
   body: string
   source?: string
+  profile?: string
   version?: number
 }
 export type DeviceReport = InferOutput<typeof SyncBody>
@@ -163,7 +164,10 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
 
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
-  await ownWorkspace(db, userId, workspaceId)
+  const workspace = await ownWorkspace(db, userId, workspaceId)
+  if (input.profile !== undefined && input.profile !== workspace.name) {
+    throw new HTTPError({ status: 409, message: "This import targets a different workspace." })
+  }
   const now = Date.now()
   const source = input.source ?? ""
   let saved: Item | undefined

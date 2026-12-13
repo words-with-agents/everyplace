@@ -53,10 +53,9 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-On [Computers](/?view=computers), choose **Pair computer**. Install Node.js 22.20 or newer. Run the first command on the intended machine, enter the one-time code there, then leave the second command running. Never paste the code into a chat. It expires in ten minutes.
+On [Computers](/?view=computers), choose **Pair computer** and copy the pairing command shown there. It names the Loadout server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout pair
 npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch
 ```
 
@@ -80,9 +79,27 @@ Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTT
 
 **Settings → Account** manages the ways you sign in to Loadout and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
 
+For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `loadout github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
+
+Use `github_open_pulls` to list up to 20 open pull requests, newest first. Pass `page` starting at 1 for more. Use `github_pull` with a pull request `number` to see its state, head SHA and check counts. Both verify the login and read only the configured repository, including for pull requests from forks. They omit descriptions and logs. The breakdown by conclusion covers up to 100 latest check runs. If `checks.truncated` is true, only the total covers all runs. Check counts exclude legacy commit statuses and do not determine merge readiness.
+
+Add `--file <relative/path>` (repeatable) to also expose `github_read_file`. It reads regular files only at those exact paths in the latest commit on the default branch, as UTF-8 text up to 64 KiB. It refuses symlinks, submodules, directories, binaries and larger files, and stops returning data if the repository moves.
+
+The agent uses the local `gh` login. Its permissions outside these tools stay the same. Use separate operating system accounts if the agent also has shell access and you need to isolate profiles.
+
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `LOADOUT_POOL_KEY_FILE` set, run `loadout pool login claude` or `loadout pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
-In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share.
+In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
+
+Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
+
+For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use the local entry, not the synced `loadout_<connection-id>` entry, so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
+
+Copy the configuration into your agent, sign in and check the account and permissions on each computer. Try a read-only task, such as listing the projects you can see. Keep your existing connection until the direct server covers the tasks you use.
+
+### Check an MCP server
+
+If you build an MCP server, open **Developer tools** in Connections and choose a saved `tools/list` response as JSON. [is-mcp-ok](https://ismcpok.dev/docs) lists what each MCP client drops, cuts or rewrites, worst first, with the fix. With more than one connection, pick the one the file belongs to, since some clients count the server name in a tool’s name. Loadout reads only that file and never contacts the server, so the check can’t show whether sign-in or a live call works.
 
 A connector to Loadout can list app names. Each app still needs its own connection and permissions. Keep credentials, private keys and API tokens out of URLs, skills, prompts and instructions.
 

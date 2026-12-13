@@ -1,5 +1,6 @@
 import type { WideEvent } from "evlog"
 import { is } from "valibot"
+import { HOSTED_ORIGIN } from "../../shared/origin.ts"
 import { browserEvent } from "../../shared/telemetry.ts"
 
 const paths = [
@@ -37,4 +38,9 @@ export function scrubEvent(event: WideEvent) {
   }
   for (const key of Object.keys(event)) delete event[key]
   Object.assign(event, safe)
+}
+
+/** The address PostHog records for a page view, on this deployment's public origin. */
+export function pageviewUrl(view: string, origin = process.env.VITEHUB_PUBLIC_URL || HOSTED_ORIGIN) {
+  return new URL(origin).origin + "/?view=" + view
 }
