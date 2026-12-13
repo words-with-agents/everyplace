@@ -226,12 +226,16 @@ test("Codex skill samples skip their own tool call, not separate calls at the sa
   const call = (call_id: string, name: string, args = "{}") => ({
     timestamp, type: "response_item", payload: { type: "function_call", call_id, name, arguments: args },
   })
+  const result = (call_id: string, output: string) => ({
+    timestamp, type: "response_item", payload: { type: "function_call_output", call_id, output },
+  })
   const events = [
     { timestamp, type: "session_meta", payload: { id: "local-session" } },
     call("a", "list_files"),
     call("b", "exec_command", '{"cmd":"cat skills/review/SKILL.md"}'),
-    { timestamp, type: "response_item", payload: { type: "function_call_output", call_id: "b", output: "Exit code: 1" } },
+    result("b", "Chunk ID: abc\nWall time: 0.1 seconds\nProcess exited with code 1\nOriginal token count: 2\nOutput:\nnot found"),
     call("c", "exec_command", '{"cmd":"cat skills/notes/SKILL.md"}'),
+    result("c", "Chunk ID: def\nWall time: 0.1 seconds\nOutput:\nExit code: 1\nProcess exited with code 1"),
     call("d", "run_checks"),
   ]
   writeFileSync(join(folder, "rollout-review.jsonl"), events.map(event => JSON.stringify(event)).join("\n") + "\n")
@@ -239,7 +243,9 @@ test("Codex skill samples skip their own tool call, not separate calls at the sa
     const logs: string[] = []
     await main(["usage", "--sample-skills", "--json"], { env, log: (line: string) => logs.push(line) })
     assert.equal(JSON.parse(logs[0]!).samples[1].assessment, "read-failed")
-    return JSON.parse(logs[0]!).samples.map(({ name, previous, next }: { name: string, previous: string | null, next: string | null }) => [name, previous, next])
+    const report = JSON.parse(logs[0]!)
+    assert.equal(report.samples[0].assessment, "inferred")
+    return report.samples.map(({ name, previous, next }: { name: string, previous: string | null, next: string | null }) => [name, previous, next])
   }
   const expected = [
     ["notes", "review", "run_checks"],
@@ -247,8 +253,18 @@ test("Codex skill samples skip their own tool call, not separate calls at the sa
   ]
   assert.deepEqual(await samples(), expected)
   const { DatabaseSync } = await import("node:sqlite")
-  const db = new DatabaseSync(join(env.EVERYPLACE_HOME, "usage", "usage.db"))
-  db.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
+  const database = join(env.EVERYPLACE_HOME, "usage", "usage.db")
+  const db = new DatabaseSync(database)
+  db.exec("UPDATE events SET error = 0; UPDATE files SET cursor = json_remove(cursor, '$.parserVersion')")
   db.close()
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+    params: { name: "get_local_usage", arguments: { sampleSkills: true } } }) + "\n"])
+  const output = new PassThrough()
+  await main(["mcp"], { env, input, output })
+  const report = JSON.parse(JSON.parse(output.read().toString()).result.content[0].text)
+  assert.deepEqual(report.samples.map((row: { assessment: string }) => row.assessment), ["inferred", "read-failed"])
+  const legacyDb = new DatabaseSync(database)
+  legacyDb.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
+  legacyDb.close()
   assert.deepEqual(await samples(), expected)
 })

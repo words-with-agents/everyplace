@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -295,4 +296,82 @@ test("publishing refuses hidden files, links, likely credentials and non-text co
   rmSync(bad)
   writeFileSync(join(dir, ".env"), "")
   await assert.rejects(preview(), /private file/)
+})
+
+function githubPublishing(t: TestContext, collision?: "directory" | "ancestor") {
+  const { home } = setup(t)
+  const dir = folder(home)
+  const calls = join(home, "requests")
+  writeFileSync(join(home, "gh"), `#!/usr/bin/env node
+const fs = require("node:fs")
+const path = process.argv.at(-1)
+const body = process.argv.includes("--input") ? JSON.parse(fs.readFileSync(0, "utf8")) : null
+fs.appendFileSync("requests", JSON.stringify({path, body}) + "\\n")
+const gitTree = (sha, tree) => ({ sha, tree, truncated: false, url: "https://api.github.com/repos/acme/tools/git/trees/" + sha })
+const treeEntry = (path, digit) => ({ path, type: "tree", mode: "040000", sha: digit.repeat(40) })
+const blobEntry = path => ({ path, type: "blob", mode: "100644", sha: "1".repeat(40) })
+const commits = [{ sha: "a".repeat(40), html_url: "https://github.com/acme/tools/commit/abc", commit: { tree: { sha: "b".repeat(40) } } }]
+const collision = ${JSON.stringify(collision ?? null)}
+const response = {
+  user: { login: "octo" },
+  "repos/acme/tools": { full_name: "acme/tools", default_branch: "stable" },
+  "repos/acme/tools/commits?per_page=1": commits,
+  "repos/acme/tools/commits?per_page=1&sha=stable": commits,
+  ["repos/acme/tools/git/trees/" + "b".repeat(40)]: gitTree("b".repeat(40), [treeEntry("skills", "2")]),
+  ["repos/acme/tools/git/trees/" + "2".repeat(40)]: gitTree("2".repeat(40), [treeEntry("review", "3")]),
+  ["repos/acme/tools/git/trees/" + "3".repeat(40)]: gitTree("3".repeat(40), [blobEntry("SKILL.md"),
+    collision === "ancestor" ? blobEntry("references") : treeEntry("references", "4")]),
+  ["repos/acme/tools/git/trees/" + "4".repeat(40)]: gitTree("4".repeat(40), [blobEntry("keep.md"),
+    collision === "directory" ? treeEntry("list.md", "5") : blobEntry("list.md")]),
+  "repos/acme/tools/git/trees": { sha: "c".repeat(40) },
+  "repos/acme/tools/git/commits": { sha: "d".repeat(40) },
+  "repos/acme/tools/git/refs": { ref: body?.ref, object: { sha: body?.sha } },
+}
+console.log(JSON.stringify(response[path]))
+`, { mode: 0o755 })
+  const run = (login: string, ...flags: string[]) => {
+    const result = spawnSync(process.execPath, [
+      new URL("../cli/bin/everyplace.mjs", import.meta.url).pathname, "skills", "publish", dir,
+      "--github", "acme/tools", "--login", login, "--json", ...flags,
+    ], { cwd: home, env: { HOME: home, PATH: home + ":" + process.env.PATH }, encoding: "utf8" })
+    if (result.error) throw result.error
+    return result
+  }
+  const requests = () => readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line))
+  return { run, calls, requests }
+}
+
+test("GitHub publishing previews offline and commits the folder on a new branch as the expected user", t => {
+  const { run, calls, requests } = githubPublishing(t)
+  const preview = run("octo")
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.deepEqual(JSON.parse(preview.stdout).paths, ["skills/review/SKILL.md", "skills/review/references/list.md"])
+  assert.equal(existsSync(calls), false)
+  assert.match(run("wrong", "--yes").stderr, /expected one/)
+  const published = run("octo", "--yes")
+  assert.equal(published.status, 0, published.stderr)
+  const callsMade = requests()
+  assert.ok(callsMade.some(call => call.path === "repos/acme/tools/commits?per_page=1&sha=stable"))
+  const writes = callsMade.filter(call => call.body)
+  assert.deepEqual(writes.map(r => r.path), ["trees", "commits", "refs"].map(kind => "repos/acme/tools/git/" + kind))
+  assert.equal(writes[0].body.base_tree, "b".repeat(40))
+  assert.deepEqual(writes[0].body.tree, [
+    { path: "skills/review/SKILL.md", type: "blob", mode: "100644", content: body },
+    { path: "skills/review/references/list.md", type: "blob", mode: "100644", content: "revision one" },
+  ])
+  assert.deepEqual(writes[1].body.parents, ["a".repeat(40)])
+  assert.equal(writes[1].body.tree, "c".repeat(40))
+  assert.match(writes[2].body.ref, /^refs\/heads\/everyplace\/review-/)
+  assert.equal(writes[2].body.sha, "d".repeat(40))
+  assert.equal(JSON.parse(published.stdout).url, `https://github.com/acme/tools/compare/stable...everyplace/review-${"d".repeat(12)}`)
+})
+
+test("GitHub publishing refuses file and directory collisions before writing", t => {
+  for (const [collision, path] of [["directory", "skills/review/references/list.md"], ["ancestor", "skills/review/references"]] as const) {
+    const { run, requests } = githubPublishing(t, collision)
+    const published = run("octo", "--yes")
+    assert.notEqual(published.status, 0)
+    assert.ok(published.stderr.includes(`GitHub path collision at ${path}.`), published.stderr)
+    assert.equal(requests().some(call => call.body), false)
+  }
 })

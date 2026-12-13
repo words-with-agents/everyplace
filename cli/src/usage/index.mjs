@@ -14,6 +14,7 @@ const SOURCES = [
   { parse: proxyLine, root: (_home, data) => join(data, "usage", "inbox"), match: /\.jsonl$/, depth: 0 },
 ]
 const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
+const CODEX_CURSOR_VERSION = 1
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 
 export async function collect({ home, data, now = Date.now() }) {
@@ -80,8 +81,10 @@ export async function collect({ home, data, now = Date.now() }) {
         const id = hash("file", path)
         const row = getCursor.get(id)
         const cursor = row && JSON.parse(row.cursor)
-        const rollout = source.parse === codexLine && ROLLOUT_ID.exec(path)?.[1]
-        const next = readNew(path, stat, cursor, (line, ctx) => {
+        const codex = source.parse === codexLine
+        const rollout = codex && ROLLOUT_ID.exec(path)?.[1]
+        const resume = !codex || cursor?.parserVersion === CODEX_CURSOR_VERSION ? cursor : undefined
+        const next = readNew(path, stat, resume, (line, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
           let o
@@ -98,6 +101,7 @@ export async function collect({ home, data, now = Date.now() }) {
           if (batch.length >= 128) flush()
         }
         sessions.clear()
+        if (codex) next.parserVersion = CODEX_CURSOR_VERSION
         putCursor.run(id, JSON.stringify(next), stat.mtimeMs)
         stats.files++
         if (stats.files % 100 === 0) {
