@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Everyplace · One setup. Any agent.</title>
+  <style>
+    @font-face { font-family: Geist; font-weight: 100 900; src: url("../../../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2"); }
+    @font-face { font-family: "Geist Mono"; font-weight: 100 900; src: url("../../../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2"); }
+    :root {
+      --primary: #007d6c; --jade-on-dark: #5fd6bd;
+      --active: var(--primary); --main-action: var(--primary); --on-main-action: #fff;
+      --ink: #0a0a0a; --body: #262626; --muted: #525252;
+      --background: #fff; --surface: #fafafa; --line: #e6e6e6;
+      --sans: Geist, "Geist Variable", system-ui, sans-serif;
+      --mono: "Geist Mono", "Geist Mono Variable", monospace;
+      --display: 600 clamp(44px, 6vw, 72px)/1.02 var(--sans);
+      --h2: 600 40px/1.1 var(--sans); --h3: 600 20px/1.3 var(--sans);
+      --lede: 400 18px/1.5 var(--sans); --copy: 400 16px/1.5 var(--sans);
+      --label: 500 14px/1.4 var(--sans);
+      --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px;
+      --xs: 4px; --sm: 8px; --md: 16px; --lg: 24px; --xl: 48px; --section: 96px;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--ink); font: var(--copy); }
+    header, main { width: min(1120px, 100% - var(--xl)); margin: auto; }
+    header, .word, .action, .row { display: flex; align-items: center; gap: var(--sm); }
+    header { height: 80px; border-bottom: 1px solid var(--line); }
+    nav { margin-left: auto; display: flex; align-items: center; gap: 20px; font: var(--label); }
+    nav a { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: var(--ink); text-decoration: none; }
+    nav a:hover { color: var(--active); }
+    nav a:last-child { padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+    .word { font-size: 18px; font-weight: 600; letter-spacing: -.04em; }
+    .mark { width: 24px; fill: var(--active); }
+    main { display: grid; grid-template-columns: 5fr 7fr; gap: var(--xl); align-items: center; padding-block: var(--section); }
+    h1 { font: var(--display); letter-spacing: -.06em; margin: 0; }
+    p { font: var(--lede); color: var(--muted); margin: var(--lg) 0; max-width: 40ch; }
+    .action { display: inline-flex; background: var(--main-action); color: var(--on-main-action); font: var(--label); border-radius: var(--radius-sm); padding: 0 var(--md); min-height: 44px; text-decoration: none; }
+    .action:hover { background: color-mix(in srgb, var(--primary), black 10%); }
+    a:focus-visible { outline: 2px solid var(--active); outline-offset: 3px; }
+    .icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    .access-note { margin: var(--md) 0 0; font: var(--label); }
+    figcaption { padding: 12px 4%; border-top: 1px solid var(--line); color: var(--muted); font: 400 13px/1.5 var(--sans); }
+    figure { container-type: inline-size; margin: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
+    .graph {
+      display: grid; align-items: center; grid-template-columns: 38% 1fr 50px 1fr 30%; padding: 36px 4%;
+      background: radial-gradient(color-mix(in srgb, var(--active) 14%, var(--line)) .85px, transparent 1px) center / 16px 16px var(--surface);
+    }
+    .stack { display: grid; gap: 12px; }
+    .row { height: 55px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--background); padding: 0 12px; font: 500 13px/1.3 var(--sans); }
+    .inputs .row { height: 102px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; }
+    .selected { font-weight: 650; border-color: var(--active); box-shadow: 0 0 0 1px var(--active); background: color-mix(in srgb, var(--active) 6%, var(--background)); }
+    .row img { width: 21px; height: 21px; }
+    .catalog { display: flex; align-items: center; gap: 7px; }
+    .catalog span { font: 500 11px/1.5 var(--mono); color: var(--muted); }
+    .apps { display: grid; width: 100%; gap: 6px 0; grid-template-columns: repeat(9, 1fr); margin-top: 3px; filter: grayscale(1); opacity: .76; }
+    .apps span { width: 1em; height: 1em; font-size: 15px; background: url("../../../public/executor-logos-0.webp") 0 0 / 12em; }
+    .inputs .row:is(:hover, :focus-visible) .apps { filter: none; opacity: 1; }
+    .inputs .row:focus-visible { outline: 2px solid var(--active); outline-offset: 3px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .apps { transition: filter .18s, opacity .18s; }
+    }
+    @container (max-width: 505px) {
+      .apps { grid-template-columns: repeat(6, 1fr); gap: 4px 0; }
+      .apps span { font-size: 13px; }
+      .catalog { gap: 4px; }
+      .catalog span { font-size: 10px; }
+    }
+    @container (max-width: 335px) {
+      .catalog, .catalog span { font-size: 10px; }
+      .catalog { gap: 3px; }
+      .apps span { font-size: 12px; }
+    }
+    small { display: block; color: var(--muted); font: 400 12px/1.5 var(--sans); }
+    .routes { width: 100%; height: 232px; fill: none; stroke: var(--muted); }
+    .outgoing { height: 272px; }
+    .routes path { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+    .routes .active { stroke: var(--active); stroke-width: 2; }
+    .hub { width: 100%; padding: 20%; fill: white; background: var(--primary); border-radius: var(--radius-lg); }
+    @media (prefers-color-scheme: dark) {
+      :root { --active: var(--jade-on-dark); --background: #0a0a0a; --surface: #141414; --ink: #fff; --muted: #bcbcbc; --line: #303030; }
+      .mcp, .apps [title="GitHub"], .apps [title="Notion"] { filter: invert(1); }
+    }
+    @media (max-width: 899px) {
+      header, main { width: min(600px, 100% - 40px); }
+      main { grid-template-columns: 1fr; padding-block: var(--xl); }
+      p { max-width: 46ch; }
+    }
+    @media (max-width: 440px) {
+      nav { gap: 12px; font-size: 13px; }
+      nav a:last-child { padding: 0 8px; }
+      nav .icon { display: none; }
+      .word { font-size: 16px; }
+    }
+    @container (max-width: 580px) {
+      .graph { grid-template-columns: 39% 1fr 38px 1fr 31%; padding: 28px 3%; }
+      .row { padding: 0 6px; gap: 5px; font-size: 12px; }
+      small { font-size: 11px; }
+      .vendor { display: none; }
+    }
+    @container (max-width: 430px) {
+      .graph { grid-template-columns: 41% 1fr 30px 1fr 32%; }
+      .stack:not(.inputs) .row { height: 61px; justify-content: center; flex-direction: column; font-size: 11px; gap: 2px; padding: 0 2px; text-align: center; }
+      .outgoing { height: 296px; }
+      .row img { width: 17px; height: 17px; }
+      .inputs small { font-size: 10px; }
+    }
+    .spaces { display: flex; align-items: center; gap: 4px; padding: 8px 4%; border-bottom: 1px solid var(--line); background: var(--background); font: 500 13px/1.35 Geist, sans-serif; }
+    .spaces b { margin-right: auto; font-weight: 550; }
+    .spaces label { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 12px; color: var(--muted); position: relative; border-radius: 7px; cursor: pointer; }
+    .spaces input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+    .spaces label:has(:checked) { color: var(--active); background: color-mix(in srgb, var(--active) 9%, var(--background)); font-weight: 600; }
+    .spaces label:has(:focus-visible) { outline: 2px solid var(--active); outline-offset: 1px; }
+    .computers span { display: flex; align-items: center; gap: 6px; min-height: 21px; }
+    figure:not(:has([value="personal"]:checked)) .private, figure:has([value="personal"]:checked) .office { display: none; }
+    figure:has([value="personal"]:checked) .apps span:nth-child(odd) { display: none; }
+    @container (max-width: 410px) {
+      .spaces { font-size: 12px; gap: 2px; padding: 5px 3%; }
+      .spaces label { padding: 0 7px; gap: 4px; }
+      .computers span { gap: 4px; font-size: 11px; }
+      .computers svg { width: 14px; }
+    }
+    @container (max-width: 320px) {
+      .spaces label { padding: 0 5px; }
+      .computers span { font-size: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="word">
+      <svg class="mark" aria-hidden="true" viewBox="0 0 32 32"><path id="rutas" d="M0 13H4C10 13 10 2 20 2H31V8H21C17 8 16 10 14 13H28V19H14C16 22 17 24 21 24H31V30H20C10 30 10 19 4 19H0Z"/></svg>
+      Everyplace
+    </div>
+    <nav>
+      <a href="https://everyplace.dev/docs">Docs</a>
+      <a href="https://everyplace.dev/dashboard">Dashboard
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg>
+      </a>
+    </nav>
+  </header>
+  <main>
+    <div>
+      <h1>One setup. <br>Any agent.</h1>
+      <p>Keep your skills, instructions and app connections in one place. Take them with you when you switch agents, AI providers or computers.</p>
+      <a class="action" href="https://everyplace.dev/docs">See how it works
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+      </a>
+      <p class="access-note">In ChatGPT or Copilot, connect to apps separately. The Everyplace connector lists app names; it does not sign you in to those apps.</p>
+    </div>
+    <figure>
+      <div class="spaces" role="radiogroup" aria-label="Workspaces">
+        <b>Workspaces</b>
+        <label><input type="radio" name="space" value="work" checked><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h18v13H3zM8 7V4h8v3M3 12q9 4 18 0M12 12v4"/></svg>Work</label>
+        <label><input type="radio" name="space" value="personal"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11l10-9 10 9M5 9v12h14V9M10 21h4V13h-4z"/></svg>Personal</label>
+      </div>
+      <div class="graph">
+        <div class="stack inputs">
+          <div class="row selected">
+            <b>Skills</b>
+            <small>GitHub · npm<br>SKILL.md · Web</small>
+          </div>
+          <div class="row">
+            <b>Computers</b>
+            <small class="computers office"><span><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16V5h18v11M1 19h22l-2-3H3z"/></svg>MacBook Pro</span><span><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20v14H2zM12 17v4M8 21h8"/></svg>Mac Studio</span></small>
+            <small class="computers private"><span><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16V5h18v11M1 19h22l-2-3H3z"/></svg>MacBook Air</span><span><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20v14H2zM12 17v4M8 21h8"/></svg>iMac</span></small>
+          </div>
+          <div class="row" tabindex="0">
+            <b class="catalog">Connections <span title="Executor">300+</span></b>
+            <span class="apps">
+              <span role="img" aria-label="GitHub" title="GitHub" style="background-position: -7em -1em"></span>
+              <span role="img" aria-label="Linear" title="Linear" style="background-position: -6em -1em"></span>
+              <span role="img" aria-label="Slack" title="Slack" style="background-position: -8em 0"></span>
+              <span role="img" aria-label="Notion" title="Notion" style="background-position: -7em 0"></span>
+              <span role="img" aria-label="Figma" title="Figma" style="background-position: -1em -3em"></span>
+              <span role="img" aria-label="Google Drive" title="Google Drive" style="background-position: -2em 0"></span>
+              <span role="img" aria-label="Microsoft Teams" title="Microsoft Teams" style="background-position: -8em -1em"></span>
+              <span role="img" aria-label="Jira" title="Jira" style="background-position: -1em -2em"></span>
+              <span role="img" aria-label="Gmail" title="Gmail" style="background-position: 0 0"></span>
+              <span role="img" aria-label="Stripe" title="Stripe" style="background-position: -4em -3em"></span>
+              <span role="img" aria-label="Supabase" title="Supabase" style="background-position: -6em 0"></span>
+              <span role="img" aria-label="Airtable" title="Airtable" style="background-position: -9em 0"></span>
+              <span role="img" aria-label="Asana" title="Asana" style="background-position: -2em -1em"></span>
+              <span role="img" aria-label="HubSpot" title="HubSpot" style="background-position: 0 -1em"></span>
+              <span role="img" aria-label="Salesforce" title="Salesforce" style="background-position: -11em -1em"></span>
+              <span role="img" aria-label="Google Calendar" title="Google Calendar" style="background-position: -1em 0"></span>
+              <span role="img" aria-label="PostHog" title="PostHog" style="background-position: -7em -3em"></span>
+              <span role="img" aria-label="ClickUp" title="ClickUp" style="background-position: -7em -2em"></span>
+            </span>
+          </div>
+        </div>
+        <svg class="routes" aria-hidden="true" viewBox="0 0 100 204" preserveAspectRatio="none">
+          <path d="M0 102H100M0 202C55 202 30 102 91 102H100"/>
+          <path class="active" d="M0 2C55 2 30 102 91 102H100"/>
+        </svg>
+        <svg class="hub" aria-hidden="true" viewBox="0 0 32 32"><use href="#rutas"/></svg>
+        <svg class="routes outgoing" aria-hidden="true" viewBox="0 0 100 404" preserveAspectRatio="none">
+          <path d="M0 202C54 202 39 2 100 2M0 202H100M0 202C54 202 39 302 100 302M0 202C54 202 39 402 100 402"/>
+          <path class="active" d="M0 202C54 202 39 102 100 102"/>
+        </svg>
+        <div class="stack">
+          <div class="row"><img src="logos/claude.svg" alt="">Claude Code</div>
+          <div class="row selected"><img src="logos/codex.png" alt=""><b>Codex</b></div>
+          <div class="row"><img src="logos/chatgpt.svg" alt="">ChatGPT</div>
+          <div class="row"><img src="logos/copilot.png" alt=""><div><span class="vendor">Microsoft </span>Copilot</div></div>
+          <div class="row"><img class="mcp" src="logos/mcp.svg" alt="">MCP clients</div>
+        </div>
+      </div>
+      <figcaption>
+        Pair a computer to sync skills, instructions and app settings to Codex or Claude Code. Share skills and instructions by pasting them into ChatGPT or Copilot, or by authorizing Everyplace in a compatible MCP client. The connector lists app names; connect to each app separately.
+      </figcaption>
+    </figure>
+  </main>
+</body>
+</html>

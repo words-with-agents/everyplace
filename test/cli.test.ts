@@ -12,13 +12,13 @@ import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
-import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/loadout.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 import "./github-cases.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
 const temp = (t: TestContext) => {
-  const home = mkdtempSync(join(tmpdir(), "loadout-"))
+  const home = mkdtempSync(join(tmpdir(), "everyplace-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   return { home, store: join(home, "store") }
 }
@@ -48,9 +48,9 @@ test("existing pairings keep their data directory and managed files after the re
   const legacy = join(home, "loadout")
   const store = join(legacy, "workspace")
   mkdirSync(store, { recursive: true })
-  mkdirSync(join(legacy, "usage"))
+  mkdirSync(join(legacy, "usage", "inbox"), { recursive: true })
   assert.equal(paths(env).data, legacy)
-  mkdirSync(join(home, "everyplace", "usage"), { recursive: true })
+  mkdirSync(join(home, "everyplace", "usage", "inbox"), { recursive: true })
   writeFileSync(join(legacy, "config.json"), "{}")
   writeFileSync(join(store, ".loadout-manifest.json"), '{"files":{},"links":{}}')
   assert.equal(paths(env).store, store)
@@ -115,10 +115,10 @@ test("writes skills and links them into each agent folder, never over an existin
   const { home, store } = temp(t)
   mkdirSync(join(home, ".claude", "skills", "mine"), { recursive: true })
   writeFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "my own")
-  const report = apply({ items: [item("skill", "mine", "from loadout"), item("skill", "pdf-tools", "pdf")], store, home })
+  const report = apply({ items: [item("skill", "mine", "from everyplace"), item("skill", "pdf-tools", "pdf")], store, home })
   assert.equal(readFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "utf8"), "my own")
   assert.ok(report.kept.includes(join(home, ".claude", "skills", "mine")))
-  assert.equal(readFileSync(join(home, ".agents", "skills", "mine", "SKILL.md"), "utf8"), "from loadout")
+  assert.equal(readFileSync(join(home, ".agents", "skills", "mine", "SKILL.md"), "utf8"), "from everyplace")
   assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
   assert.ok(lstatSync(join(home, ".claude", "skills", "pdf-tools")).isSymbolicLink())
 })
@@ -207,7 +207,7 @@ test("sync acknowledges a disabled skill without its required local files", asyn
   const [ws] = await listWorkspaces(db, "u1")
   const id = ws!.id
   const { home } = temp(t)
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: join(home, "data") }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
   const run = (...args: string[]) => main(args, { env, log() {} })
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
@@ -217,7 +217,7 @@ test("sync acknowledges a disabled skill without its required local files", asyn
     return Response.json(await deviceSync(db, machine, body))
   })
   const { code } = await createPairing(db, "u1", id)
-  assert.equal(await run("pair", code, "--server", "https://loadout.test"), 0)
+  assert.equal(await run("pair", code, "--server", "https://everyplace.test"), 0)
   const pdf = await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Requires a helper", source: `file:skillrc-local:${attachmentDigest(["helper.txt"])}` })
   const workspace = () => getWorkspace(db, "u1", id)
   const machineId = (await workspace()).machines[0]!.id
@@ -244,7 +244,7 @@ test("sync acknowledges a disabled skill without its required local files", asyn
 
 test("a local file named like a temporary download survives sync", (t) => {
   const { home, store } = temp(t)
-  const sibling = join(store, "scripts", "release.sh.loadout-tmp")
+  const sibling = join(store, "scripts", "release.sh.everyplace-tmp")
   mkdirSync(join(store, "scripts"), { recursive: true })
   writeFileSync(sibling, "my local file")
   apply({ items: [item("script", "release.sh", "echo hello")], store, home })

@@ -7,7 +7,7 @@ import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 import { user } from "../server/databases/default/auth.ts"
-import { listWorkspaces } from "../server/utils/loadout.ts"
+import { listWorkspaces } from "../server/utils/everyplace.ts"
 import { OrganizationActionBody } from "../server/utils/organization-actions.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { organizationCliUser } from "../server/utils/skill-access.ts"

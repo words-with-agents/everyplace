@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
-import { listWorkspaces, getWorkspace, saveItem } from "../server/utils/loadout.ts"
+import { listWorkspaces, getWorkspace, saveItem } from "../server/utils/everyplace.ts"
 import { saveInventory, readInventory } from "../server/utils/connection-inventory.ts"
 import { InventoryBody } from "../shared/connection-inventory.ts"
 import { testDb } from "./helpers.ts"

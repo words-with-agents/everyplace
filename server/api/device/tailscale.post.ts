@@ -1,7 +1,7 @@
 import { defineValidatedHandler } from "h3"
 import { db } from "vite-hub/database"
-import { machineFromToken, reportTailscale } from "../../utils/loadout"
-import { TailscaleBody } from "../../utils/loadout-schemas"
+import { machineFromToken, reportTailscale } from "../../utils/everyplace"
+import { TailscaleBody } from "../../utils/everyplace-schemas"
 
 export default defineValidatedHandler({
   validate: { body: TailscaleBody },

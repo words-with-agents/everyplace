@@ -75,7 +75,7 @@ test("lists online Tailscale peers and pairs only the selected one over trusted 
   assert.ok(args.includes("-x"))
   assert.deepEqual(args.slice(args.indexOf("-S"), args.indexOf("-S") + 2), ["-S", "none"])
   assert.equal(args.at(-2), "100.64.0.2")
-  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/loadout\.wordswithagents\.com\/everyplace\.tgz everyplace pair /)
+  assert.match(args.at(-1)!, /^npx --yes --package=https:\/\/everyplace\.dev\/everyplace\.tgz everyplace pair /)
   assert.doesNotMatch(args.join(" "), /ABCD-EFGH|peer-token/)
   assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
   assert.ok(!existsSync(join(cwd, "local")))

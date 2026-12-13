@@ -1,4 +1,4 @@
-import { SUPERX_MCP } from "../../shared/connection-url.ts"
+import { isLandingfolioMcp, LANDINGFOLIO_MCP, SUPERX_MCP } from "../../shared/connection-url.ts"
 
 export type CatalogApp = { id: string; name: string; category: string; icon?: number; url?: string }
 
@@ -36,7 +36,7 @@ export const directServers = new Map([
 // Custom Executor apps can use these same names for private installations. Keep them manual.
 export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
   return [
-    { id: "landingfolio", name: "Landingfolio", category: "Design", url: "https://mcp.landingfolio.com/mcp" },
+    { id: "landingfolio", name: "Landingfolio", category: "Design", url: LANDINGFOLIO_MCP },
     { id: "drop", name: "Drop", category: "Productivity", url: "https://drop.vitehub.dev/mcp" },
     { id: "superx", name: "SuperX", category: "Social media", url: SUPERX_MCP },
     { id: "openseo", name: "OpenSEO", category: "Marketing", url: "https://app.openseo.so/mcp" },
@@ -46,6 +46,16 @@ export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
       url: app.id === "wispr-flow" ? "https://api.wisprflow.ai/connect/mcp" : directServers.get(app.id),
     })),
   ]
+}
+
+export function connectionConfig(items: { name: string; body: string }[]) {
+  return JSON.stringify({
+    mcpServers: Object.fromEntries(items.map(({ name, body }) => [name, {
+      type: "http",
+      url: body,
+      ...(isLandingfolioMcp(body) ? { headers: { Authorization: "Bearer YOUR_LANDINGFOLIO_TOKEN" } } : {}),
+    }])),
+  }, null, 2)
 }
 
 export function searchCatalog(apps: CatalogApp[], query: string, category: string) {

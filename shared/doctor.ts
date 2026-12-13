@@ -1,5 +1,5 @@
 import { estimateTokens } from "@loadsheet/core"
-import type { Item, Machine } from "../server/utils/loadout.ts"
+import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 type Report = { revision: number; items: Item[]; machines: Machine[] }
 
@@ -17,7 +17,7 @@ export function diagnose(workspace: Report, t = Date.now()) {
     const away = t - m.lastSeen
     const online = away < 120_000
     if (m.conflict)
-      list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} kept local changes`, detail: "Run everyplace sync there to see which files need your attention. Back up or move them to let Loadout update them.", view: "computers", action: "Open computers" })
+      list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} kept local changes`, detail: "Run everyplace sync there to see which files need your attention. Back up or move them to let Everyplace update them.", view: "computers", action: "Open computers" })
     else if (m.revision < 0)
       list.push({ level: "act", icon: "i-lucide-refresh-cw-off", title: `${m.name} hasn't synced yet`, detail: "Run everyplace sync --watch on it so it receives the library.", view: "computers", action: "Open computers" })
     else if (online && m.revision < workspace.revision)
@@ -26,7 +26,7 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "watch", icon: "i-lucide-moon", title: `${m.name} has been away for ${hours(away)}`, detail: "It catches up when it reconnects. Remove it if you no longer use it.", view: "computers", action: "Open computers" })
     const result = m.doctor?.result
     if (result?.changed === null)
-      list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Loadout can read its workspace folder, then run Doctor again.", view: "computers", action: "Open computers" })
+      list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Everyplace can read its workspace folder, then run Doctor again.", view: "computers", action: "Open computers" })
     else if (result?.changed && !m.conflict)
       list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} has changes on disk`, detail: `${result.changed} ${result.changed === 1 ? "file or link differs" : "files or links differ"} from the last sync. Back up your edits before syncing again.`, view: "computers", action: "Open computers" })
     if (m.diskFree != null && m.diskFree < 10 * GB)

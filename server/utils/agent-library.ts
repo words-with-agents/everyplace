@@ -1,11 +1,11 @@
 import { and, eq, inArray, ne } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
-import { loadoutItems as items, loadoutWorkspaces as spaces } from "../databases/default/loadout.ts"
-import { type Db, ownWorkspace, saveItem } from "./loadout.ts"
+import { everyplaceItems as items, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
+import { type Db, ownWorkspace, saveItem } from "./everyplace.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
-import { ItemBody } from "./loadout-schemas.ts"
+import { ItemBody } from "./everyplace-schemas.ts"
 
 type Access = typeof spaces.$inferSelect.agentAccess
 

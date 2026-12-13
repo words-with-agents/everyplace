@@ -15,14 +15,14 @@ export function canUseTeleproxy(userId: string, users: string) {
 }
 
 const members = (env: ReturnType<typeof useServerEnv>) =>
-  env.loadout.members
+  env.everyplace.members
     .unseal()
     .split(",")
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean)
 
 /**
- * Whether this person may have an account. `LOADOUT_MEMBERS` lists the emails allowed in; empty lets anyone in, each
+ * Whether this person may have an account. `EVERYPLACE_MEMBERS` lists the emails allowed in; empty lets anyone in, each
  * with their own workspace. Only an email a sign-in method verified counts, so nobody gets in by typing an address.
  */
 export function isMember(person: { email: string; emailVerified?: boolean | null }, env: ReturnType<typeof useServerEnv>) {

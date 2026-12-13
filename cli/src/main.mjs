@@ -8,7 +8,7 @@ import { parseArgs } from "node:util"
 import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
-const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
+const DEFAULT_SERVER = "https://everyplace.dev"
 const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -45,7 +45,7 @@ export function paths(env = process.env) {
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
   // Keep the original data directory so existing skill links still point at the synced files.
-  const hasLocalData = dir => ["usage", "antigravity"].some(path => existsSync(join(dir, path)))
+  const hasLocalData = dir => ["usage/usage.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
   const useLegacy = !existsSync(join(current, "config.json")) &&
     (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)

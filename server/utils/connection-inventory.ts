@@ -2,8 +2,8 @@ import { and, eq } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import type { InventoryBody, Inventory } from "../../shared/connection-inventory.ts"
-import { connectionInventory as table, loadoutItems } from "../databases/default/loadout.ts"
-import { ownWorkspace, type Db } from "./loadout.ts"
+import { connectionInventory as table, everyplaceItems } from "../databases/default/everyplace.ts"
+import { ownWorkspace, type Db } from "./everyplace.ts"
 
 export async function readInventory(db: Db, userId: string, workspaceId: string): Promise<Inventory> {
   await ownWorkspace(db, userId, workspaceId)
@@ -17,8 +17,8 @@ export async function saveInventory(db: Db, userId: string, workspaceId: string,
   if (input.profile !== workspace.name) throw conflict()
   const { apps, version } = input
   if (apps.some(app => app.connection)) {
-    const connections = await db.select({ id: loadoutItems.id, version: loadoutItems.version, body: loadoutItems.body }).from(loadoutItems)
-      .where(and(eq(loadoutItems.workspaceId, workspaceId), eq(loadoutItems.kind, "connection")))
+    const connections = await db.select({ id: everyplaceItems.id, version: everyplaceItems.version, body: everyplaceItems.body }).from(everyplaceItems)
+      .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "connection")))
     const items = new Map(connections.map(item => [item.id, item]))
     for (const { connection } of apps) {
       if (!connection) continue
