@@ -49,11 +49,19 @@ The pilot accepts:
 - `POST /v1/messages/count_tokens`, forwarding `beta` to an upstream that supports token counting.
 - `POST /v1/chat/completions`, including native SSE and its `[DONE]` marker.
 
-The last two routes always use the native upstream format. Responses over WebSocket requires a separate transport and is unavailable here. Keep clients on their existing provider until they pass a live test.
+The last two routes always use the native upstream format. Keep clients on their existing provider until they pass a live test.
 
 Any other path returns 404 and never reaches the upstream. Other query parameters are dropped.
 
-### What the pilot forwards
+### Responses over WebSocket
+
+Connect a local agent to `ws://127.0.0.1:8318/v1/responses` with the same client token as HTTP. The pilot opens one [Responses WebSocket](https://developers.openai.com/api/docs/guides/websocket-mode) per client, using TLS for an HTTPS upstream. Both `native` and `messages-via-responses` support this. With `responses-via-messages`, the upgrade returns 501. Use HTTP for that translation.
+
+The pilot forwards frames unchanged, so `response.create`, `previous_response_id`, error events and close frames stay on the same connection. Closing the client disconnects its upstream. The pilot never reconnects, replays a turn or retries over HTTP. It negotiates no extensions or subprotocols.
+
+`TELEPROXY_TIMEOUT_MS` applies to the handshake only. An upstream refusal returns the HTTP error status with an empty body. Redirects and invalid handshakes return 502. An `upgrade` log entry records the handshake result. A 101 means the socket opened, and says nothing about whether a turn completed or a tool ran.
+
+### What the pilot forwards over HTTP
 
 - Only the configured upstream credential. The client's `Authorization`, `x-api-key`, cookies and any other headers stay local. It forwards `accept`, `content-type`, `anthropic-version` and `anthropic-beta` on native routes.
 - Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. Only `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id` come back.
@@ -75,7 +83,7 @@ pnpm lint
 pnpm test
 ```
 
-The smoke test is synthetic. It starts a mock upstream and several pilot processes on loopback with random throwaway tokens. It covers both formats as JSON and streams, both routing directions, rejected requests, header and credential isolation, upstream errors, redirects, timeouts, an unreachable upstream, log contents and a rollback with an open stream.
+The smoke test is synthetic. It starts a mock upstream and several pilot processes on loopback with random throwaway tokens. It covers native Responses WebSocket turns, cancellation, early disconnects, both formats as JSON and streams, both routing directions, rejected requests, header and credential isolation, upstream errors, redirects, timeouts, an unreachable upstream, log contents and a rollback with an open stream.
 
 ### Offline archive
 
