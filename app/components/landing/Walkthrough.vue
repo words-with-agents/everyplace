@@ -1,74 +1,88 @@
 <script setup lang="ts">
-import { ref } from "vue"
+import { computed, ref } from "vue"
 
-const steps = [
-  ["ChatGPT", "Start in ChatGPT", "Ask for a checklist covering double clicks and retries. Leave out customer details."],
-  ["Everyplace", "Save it in Everyplace", "Save the checklist as a skill. Add pnpm test to Instructions and Linear to Connections."],
-  ["Claude Code", "Review in Claude Code", "Pair your computer, link the project and sign in to Linear. Ask Claude Code to review the issue against your checklist and run the tests."],
-]
-const step = ref(0)
+const doubleClick = ref(false)
+const example = computed(() => doubleClick.value
+  ? { prompt: "What if a customer clicks twice?", rule: "Two clicks should create one order.", finding: "A double click can create two orders." }
+  : { prompt: "What if checkout times out?", rule: "A retry should never charge twice.", finding: "A retry can charge the customer twice." })
 </script>
 
 <template>
   <section id="how-it-works" class="walk">
     <h2>From ChatGPT to Claude Code</h2>
-    <p>Two clicks could place two orders. Turn that bug into a check for every code review.</p>
-    <div class="steps">
-      <button v-for="([name], i) in steps" :key="name" :aria-pressed="step === i" @click="step = i">{{ name }}</button>
-    </div>
-    <div class="scene" :class="{ night: step === 2 }" aria-live="polite">
-      <article :key="step">
-        <div>
-          <small>0{{ step + 1 }} / 03</small>
-          <h3>{{ steps[step]![1] }}</h3>
-          <p>{{ steps[step]![2] }}</p>
-        </div>
-        <div v-if="step === 0" class="sample">
-          <img width="26" src="/horizon/chatgpt.svg" alt="">
-          <p class="prompt">Turn this checkout review into a checklist I can reuse.</p>
-          <b>Checkout review</b>
-          <p>✓ Two clicks create one order.<br>✓ A retry never charges twice.</p>
-        </div>
-        <div v-else-if="step === 1" class="sample">
-          <b>Everyplace / Work</b>
-          <p class="entry">Skills <strong>Checkout review</strong></p>
-          <p class="entry">Instructions <code>pnpm test</code></p>
-          <p class="entry">Connections <strong>Linear</strong></p>
-        </div>
-        <div v-else class="sample terminal">
-          <img width="26" src="/horizon/claude.svg" alt="">
-          <code>› Review SHOP-42 using my checkout checklist.</code>
-          <p>✓ Read SHOP-42 in Linear<br>✓ Applied Checkout review<br>✓ Ran pnpm test</p>
-          <b>Missing test for a second click.</b>
-        </div>
-      </article>
+    <p>You wrote a checklist in ChatGPT. Why paste it into Claude Code every time you review a pull request?</p>
+    <div class="scene">
+      <ol aria-live="polite">
+        <li>
+          <b><img width="23" height="23" src="/horizon/chatgpt.svg" alt="">ChatGPT</b>
+          <h3>Draft the checklist</h3>
+          <div class="sample">
+            <p class="prompt">{{ example.prompt }}</p>
+            <p>{{ example.rule }}</p>
+          </div>
+        </li>
+        <li>
+          <b><i class="everyplace-mark" />Everyplace</b>
+          <h3>Publish it as a skill</h3>
+          <div class="sample skill">
+            <code>checkout-review / SKILL.md</code>
+            <p>{{ example.rule }}</p>
+          </div>
+          <p>Your paired computer gets the skill on its next sync.</p>
+        </li>
+        <li>
+          <b><img width="23" height="23" src="/horizon/claude.svg" alt="">Claude Code</b>
+          <h3>Use it on the next PR</h3>
+          <div class="sample terminal">
+            <code>› Use checkout-review on this diff.</code>
+            <p>{{ example.finding }}</p>
+          </div>
+        </li>
+      </ol>
+      <button type="button" class="pill" @click="doubleClick = !doubleClick">
+        <span aria-hidden="true">↻</span> Try another check
+      </button>
     </div>
   </section>
 </template>
 
 <style scoped>
 .walk { scroll-margin-top: 40px; }
-.walk > p,article,small,.sample,.prompt { transition: background-color var(--fade),color var(--text-fade); }
-.sample:not(.terminal) img { filter: var(--mono); }
-.walk > p { max-width: 46ch; margin: 22px auto 28px; color: var(--muted); text-wrap: balance; }
-.steps { display: inline-flex; color: #1d1b19; background: var(--honey); padding: 4px; border-radius: 30px; }
-.steps button { padding: 9px 18px; border-radius: 24px; font-size: 15px; font-weight: 550; }
-.steps button[aria-pressed=true] { background: white; }
-.scene { padding: clamp(24px,5vw,80px); border-radius: 20px; margin-top: 40px; background: var(--scene) center / cover; }
-.scene.night { background-image: url('/horizon/lake.webp'); }
-article { background: var(--surface); border-radius: 14px; display: grid; align-items: center; grid-template-columns: 39% 55%; gap: 6%; padding: 5%; text-align: left; }
-small { font: 13px monospace; color: var(--accent); }
-h3 { font-size: clamp(24px,2.4vw,36px); letter-spacing: -.05em; font-weight: 550; line-height: 1.1; margin: 18px 0; }
-.sample { background: var(--paper); padding: 28px; border-radius: 13px; font-size: 15px; min-height: 272px; display: grid; align-content: center; gap: 13px; }
-.prompt { background: var(--soft); margin-left: 12%; padding: 12px 18px; border-radius: 18px; }
-.entry { display: flex; justify-content: space-between; border-top: 1px solid var(--edge); padding-top: 12px; }
-.terminal { background: #202127; color: white; font: 14px/1.65 monospace; }
-@media (max-width: 820px) {
-  article { grid-template-columns: 1fr; gap: 18px; padding: 22px; }
-  .sample { padding: 18px; min-height: 230px; }
-  .steps button { padding: 8px 11px; font-size: clamp(11px,3.2vw,14px); }
-  .scene { padding: 24px 12px; margin-top: 24px; }
-  .entry { flex-direction: column; }
-  .sample { font-size: 14px; }
+.walk > p,li,.sample,.prompt { transition: background-color var(--fade),color var(--text-fade); }
+.walk > p { max-width: 48ch; margin: 22px auto 34px; color: var(--muted); text-wrap: balance; }
+.scene { padding: clamp(20px,3vw,44px); border-radius: 20px; background: var(--scene) center 27% / cover; }
+ol { list-style: none; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; text-align: left; }
+li { position: relative; border-radius: 14px; background: var(--surface); padding: clamp(16px,1.8vw,26px); }
+li + li::before {
+  content: '→'; position: absolute; top: 50%; left: -10px; translate: -50% -50%;
+  display: grid; place-items: center; width: 36px; aspect-ratio: 1; background: var(--honey);
+  color: #1d1b19; border-radius: 50%; font-size: 20px;
+}
+b { display: flex; align-items: center; gap: 9px; font-size: 15px; }
+.everyplace-mark { width: 23px; height: 23px; background: currentColor; }
+li:first-child img { filter: var(--mono); transition: filter var(--text-fade); }
+h3 { font-size: clamp(19px,1.6vw,23px); font-weight: 600; letter-spacing: -.05em; line-height: 1.15; margin: 22px 0 16px; }
+.sample { display: grid; align-content: center; gap: 14px; min-height: 167px; padding: 16px; border-radius: 10px; background: var(--paper); font-size: 15px; }
+.prompt { background: var(--soft); margin-left: 8%; padding: 9px 13px; border-radius: 15px 15px 2px 15px; }
+code { font: 13px/1.5 monospace; overflow-wrap: anywhere; }
+.skill code { border-bottom: 1px solid var(--edge); padding-bottom: 12px; color: var(--accent); }
+li > p { color: var(--muted); font-size: 14px; margin-top: 14px; }
+.terminal { background: #192332; color: #fff; }
+.terminal p { color: var(--honey); }
+button { margin-top: 24px; padding: 10px 18px; border-radius: 32px; background: white; color: #1d1b19; font-weight: 600; font-size: 14px; box-shadow: 0 2px 14px #151c2440; }
+button span { font-size: 18px; margin-right: 6px; vertical-align: middle; }
+button:hover { background: var(--honey); }
+@media (max-width: 950px) {
+  ol { grid-template-columns: minmax(0,1fr); gap: 24px; }
+  li + li::before { top: -12px; left: 50%; rotate: 90deg; }
+  .sample { min-height: 0; gap: 10px; }
+  h3 { margin: 12px 0; }
+  li { padding: 22px 16px; }
+  .scene { padding: 16px; }
+  .prompt { justify-self: end; }
+}
+@media (max-width: 470px) {
+  .sample p { min-height: 2lh; align-content: center; }
+  .sample .prompt { min-height: calc(2lh + 18px); }
 }
 </style>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useElementVisibility } from "@vueuse/core"
 import { computed, ref, useTemplateRef } from "vue"
+import ProblemArt from "./ProblemArt.vue"
 import Sky from "./Sky.vue"
 import Walkthrough from "./Walkthrough.vue"
 
@@ -27,9 +28,10 @@ const pulses = computed(() => routesVisible.value && !paused.value
   ? { incoming: sources.map(pulseTiming), outgoing: agents.map(pulseTiming) }
   : null)
 const problems = [
-  ["Same rules, different tools", "You symlink skills into Claude Code and Codex, then paste the same rules into chat."],
+  ["Same rules, different tools", "You write instructions for Claude Code, copy them into Codex, then paste them into chat."],
   ["Skills fall out of sync", "You update a skill on your laptop. Your desktop still runs the old copy."],
   ["Setting up MCP again", "You dig through config files to find each server address and add it to another agent."],
+  ["Your team has the old copy", "You update the checkout checklist. Your teammate still reviews code with last week’s file from Slack."],
 ]
 const features = [
   ["Bring your own skills", "Write in Markdown or import a SKILL.md from a public GitHub repository, npm, a file or a website."],
@@ -58,14 +60,12 @@ useHead({
       <Sky :night="personal" />
       <header>
         <b class="brand"><span class="everyplace-mark" />Everyplace</b>
-        <nav><a href="/docs">Docs</a><a href="/dashboard" class="pill">Dashboard ↗</a></nav>
+        <nav><a href="#how-it-works">How it works</a><a href="/docs">Docs</a></nav>
       </header>
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
-        <div class="actions">
-          <a class="pill" href="#how-it-works">See how it works <span aria-hidden="true">↓</span></a>
-          <button type="button" class="pill motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
-        </div>
+        <p>Keep your skills and instructions in one place. Use them across agents and computers.</p>
+        <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
       </div>
     </div>
 
@@ -102,15 +102,18 @@ useHead({
         </svg>
         <button type="button" class="switch" :class="{ flipped: flips > 0 }"
           :aria-label="personal ? 'Switch to Work workspace' : 'Switch to Personal workspace'" @click="flips++">
-          <span :key="flips" class="switch-tab" aria-hidden="true">
-            <span><span class="verb">Switch to </span>{{ personal ? "Work" : "Personal" }}</span>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path v-if="personal" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
-              <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
-            </svg>
+          <span :key="flips" class="tab-slot" aria-hidden="true">
+            <span class="switch-tab">
+              <span><span class="verb">Switch to </span>{{ personal ? "Work" : "Personal" }}</span>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path v-if="personal" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
+                <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+              </svg>
+            </span>
           </span>
           <span :key="`coin-${flips}`" class="toss" aria-hidden="true">
             <span class="coin">
+              <i v-for="i in 48" :key="i" class="reed" :style="{ rotate: i * 7.5 + 'deg' }" />
               <span class="face"><i class="everyplace-mark" /></span>
               <span class="face reverse"><i class="everyplace-mark" /></span>
             </span>
@@ -120,19 +123,14 @@ useHead({
       <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
         <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
       </ul>
+      <button type="button" class="motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
       <section class="problems">
         <h2>What breaks when you switch agents</h2>
         <div class="cards">
           <article v-for="([title, text], i) in problems" :key="title">
-            <code>0{{ i + 1 }}</code><h3>{{ title }}</h3><p>{{ text }}</p>
+            <ProblemArt :index="i" />
+            <h3>{{ title }}</h3><p>{{ text }}</p>
           </article>
-        </div>
-      </section>
-      <section class="sharing">
-        <img src="/horizon/hikers.webp" alt="" loading="lazy" width="800" height="1000">
-        <div>
-          <h2>Use the same skill as your teammates</h2>
-          <p>Share the checkout review <code>SKILL.md</code> outside Everyplace. You and your teammate each import a copy into your own workspace. Use it in Claude Code while they use it in Codex.</p>
         </div>
       </section>
       <Walkthrough />
@@ -177,7 +175,7 @@ useHead({
   --soft: #ebe6da;
   --fade: 0s;
   --text-fade: 0s;
-  --scene: url('/horizon/park.webp');
+  --scene: url('/horizon/hikers.webp');
   --mono: invert(0);
   --ink: #1d1b19;
   --honey: #ffd08d;
@@ -193,7 +191,7 @@ useHead({
 .landing.personal {
   color-scheme: dark;
   --sand: #0c1529;
-  --scene: url('/horizon/night.webp');
+  --scene: url('/horizon/lake.webp');
   --mono: invert(1);
   --surface: #16223a;
   --ink: #f4f4f8;
@@ -206,11 +204,11 @@ useHead({
 @media (prefers-reduced-motion: no-preference) {
   .landing { --fade: 2.2s cubic-bezier(.53,0,.33,1) .65s; --text-fade: .16s ease 1.56s; }
 }
-.landing,.cards article,.sharing,details,.wrap p,.cards code,footer {
+.landing,.cards article,details,.wrap p,footer {
   transition: background-color var(--fade),color var(--text-fade),border-color var(--fade);
 }
 .landing :deep(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
-.hero { position: relative; isolation: isolate; text-align: center; min-height: clamp(690px,60vw,1050px); padding-bottom: 280px; }
+.hero { position: relative; isolation: isolate; text-align: center; min-height: clamp(690px,60vw,1050px); padding-bottom: clamp(304px,27vw,400px); }
 header,nav,.brand,.pill,.agents li { display: flex; align-items: center; }
 header { width: min(91%,1420px); margin: auto; padding: 24px 0; justify-content: space-between; }
 .brand { font-weight: 670; font-size: 23px; letter-spacing: -.06em; gap: 8px; }
@@ -221,11 +219,11 @@ nav { font-size: 15px; font-weight: 550; gap: 28px; }
 nav a:not(.pill):hover { text-decoration: underline; text-underline-offset: 4px; }
 .pill { display: inline-flex; gap: 14px; padding: 13px 22px; background: white; color: #1d1b19; text-shadow: none; border-radius: 40px; font-weight: 600; font-size: 15px; transition: transform .22s; }
 .pill:hover { transform: translateY(-2px); }
-nav .pill { font-size: 14px; padding: 10px 18px; }
 .intro { margin: clamp(28px,3.8vw,64px) auto 0; }
-.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: clamp(24px,2.4vw,36px); }
+.intro p { width: min(85%,440px); margin: 18px auto 20px; font-size: clamp(16px,1.3vw,19px); font-weight: 500; line-height: 1.4; text-wrap: balance; text-shadow: 0 1px 5px #00325c99; }
+.intro .pill { min-height: 44px; padding: 10px 18px; font-size: 14px; gap: 9px; }
 h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight: 400; line-height: .99; letter-spacing: -.068em; text-wrap: balance; }
-h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
+h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
 .agents,.cards { display: grid; grid-template-columns: repeat(5,1fr); }
 .routes { --overlap: clamp(64px,7vw,120px); position: relative; margin: calc(-1 * var(--overlap)) 0 12px; }
@@ -256,48 +254,59 @@ h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
   width: var(--diameter); height: var(--diameter); border-radius: 50%;
   perspective: 480px; background: transparent; padding: 0;
 }
-.switch-tab {
-  --start: -75%;
+.tab-slot {
+  --hide: -100%;
   position: absolute; top: 50%; left: 50%; translate: 0 -50%;
-  display: flex; align-items: center; gap: 9px; width: max-content; min-height: 44px;
+  width: max-content; overflow: hidden; pointer-events: none;
+}
+.switch-tab {
+  display: flex; align-items: center; gap: 9px; min-height: 44px;
   padding: 0 16px 0 calc(var(--diameter) / 2 + 11px);
-  border-radius: 40px; background: #19273c; color: white; box-shadow: 0 3px 14px #061b3433;
+  border-radius: 40px; background: #19273c; color: white;
   font-size: 14px; font-weight: 600; white-space: nowrap;
+  visibility: hidden; transform: translateX(var(--hide));
+  transition: transform .24s ease-in, visibility 0s .24s;
 }
 .switch-tab svg { color: var(--honey); }
+.personal .tab-slot { --hide: 100%; left: auto; right: 50%; }
 .personal .switch-tab {
-  --start: 75%;
-  left: auto; right: 50%; flex-direction: row-reverse;
+  flex-direction: row-reverse;
   padding: 0 calc(var(--diameter) / 2 + 11px) 0 16px; background: var(--honey); color: #1d1b19;
 }
 .personal .switch-tab svg { color: inherit; }
-@media (hover: hover) and (min-width: 701px) {
-  .verb { display: inline-block; vertical-align: bottom; overflow: hidden; max-width: 0; white-space: pre; transition: max-width .36s ease; }
-  .landing:has(.hero:hover,.routes:hover,.agents:hover) .verb,.switch:focus-visible .verb { max-width: 6em; }
+.switch:focus-visible .switch-tab { pointer-events: auto; visibility: visible; transform: none; transition: transform .36s ease-out; }
+@media (hover: hover) {
+  .switch:hover .switch-tab { pointer-events: auto; visibility: visible; transform: none; transition: transform .36s cubic-bezier(.2,.8,.24,1); }
 }
 .toss,.coin,.face { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
 .toss,.coin { transform-style: preserve-3d; }
 .switch::before { content: ''; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 5px 12px #23170555; }
-.coin { background: #be8d47; }
-.coin::before {
-  content: ''; position: absolute; inset: 0 calc(50% - 2px); transform: rotateY(90deg);
-  background: linear-gradient(#92612d,#ffde9e 34%,#c4863e 74%,#f4cd8a);
+/* 48 tangent facets close the 7px gap between the two faces. */
+.reed {
+  position: absolute; inset: 0; margin: auto; width: calc(6.56% + .35px); height: 7px;
+  transform: translateY(calc(var(--diameter) / -2)) rotateX(90deg);
+  backface-visibility: hidden;
+  background: linear-gradient(90deg,#885320,#f5c377 22%,#fff0c3 40%,#ae7435 75%);
 }
 .personal .coin { transform: rotateY(540deg); }
 .face {
   display: grid; place-items: center; background: linear-gradient(140deg,#3b3631,#151412 75%); color: var(--honey);
-  backface-visibility: hidden; transform: translateZ(2px); border: 1.5px solid var(--honey);
+  backface-visibility: hidden; transform: translateZ(3.5px); border: 1.5px solid var(--honey);
   box-shadow: inset 0 0 0 2px #1d1b19, inset 0 0 0 3px #ffd08d44;
 }
-.reverse { transform: rotateY(180deg) translateZ(2px); background: linear-gradient(145deg,#fff1ce,#f3b564); color: #17233a; box-shadow: inset 0 0 0 2px #ffda9d, inset 0 0 0 3px #80552770; }
-.face .everyplace-mark { width: 54%; aspect-ratio: 1; background: currentColor; }
+.reverse { transform: rotateY(180deg) translateZ(3.5px); background: linear-gradient(145deg,#fff1ce,#f3b564); color: #17233a; box-shadow: inset 0 0 0 2px #ffda9d, inset 0 0 0 3px #80552770; }
+.face .everyplace-mark { width: 54%; aspect-ratio: 1; background: linear-gradient(145deg,#fff1bc,#df9e4f); }
+.reverse .everyplace-mark { background: #17233a; }
+.face::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(110deg,transparent 30%,#fff5,transparent 70%) 120% 0 / 300% 100%; }
 @media (prefers-reduced-motion: no-preference) {
-  .flipped .toss { animation: toss 2s both; }
-  .flipped .coin { animation: flip 1.6s .1s cubic-bezier(.36,0,.54,1) both; }
+  .flipped .toss { animation: toss 1.45s both; }
+  .flipped .coin { animation: flip 1.16s .07s cubic-bezier(.36,0,.54,1) both; }
   .landing:not(.personal) .flipped .coin { animation-direction: reverse; }
-  .flipped .switch-tab { animation: reveal .44s 1.62s cubic-bezier(.2,.8,.24,1) both; }
+  .flipped .switch-tab { animation: reveal .36s 1.16s cubic-bezier(.2,.8,.24,1) backwards; }
+  .flipped .face::after { animation: glint .42s .02s 3; }
 }
-@keyframes reveal { from { opacity: 0; transform: translateX(var(--start)); visibility: hidden; } }
+@keyframes reveal { from { transform: translateX(var(--hide)); } }
+@keyframes glint { to { background-position: -20% 0; } }
 @keyframes flip { from { transform: rotateY(0); } to { transform: rotateY(540deg); } }
 @keyframes toss {
   0%,100% { transform: none; }
@@ -306,25 +315,26 @@ h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
   84% { transform: translateY(5%) rotateX(6deg); }
   92% { transform: translateY(-6%); }
 }
-@media (prefers-reduced-motion: reduce) { .motion { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .motion { display: none; }
+  .switch .switch-tab { transition: none; }
+}
 .agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
 .agents li { flex-direction: column; gap: 9px; font-size: 16px; font-weight: 600; letter-spacing: -.04em; }
 .agents img { height: 26px; object-fit: contain; }
+.motion { position: absolute; left: 50%; translate: -50% 0; padding: 12px; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+  .wrap:not(:has(.agents:hover,.routes:hover,.motion:hover,.motion:focus-visible)) .motion { opacity: 0; }
+}
 .wrap > section { margin-top: var(--gutter); }
 h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
 .problems h2 { max-width: 17ch; margin: auto; }
-.cards { gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); margin-top: 46px; }
-.cards article,.sharing { border-radius: 16px; background: var(--surface); }
-.cards article { text-align: left; padding: clamp(20px,2.1vw,36px); }
-.cards code { font-size: 13px; color: var(--accent); display: block; margin-bottom: 38px; }
+.cards { gap: 14px; grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: 46px; }
+.cards article { border-radius: 16px; background: var(--surface); text-align: left; padding: clamp(20px,2.1vw,36px); }
+.problems article { display: grid; align-content: center; grid-template-columns: 31% 1fr; column-gap: 6%; }
+.problems svg { width: 100%; align-self: center; grid-row: span 2; }
 h3 { font-weight: 600; font-size: 21px; line-height: 1.18; letter-spacing: -.044em; text-wrap: balance; }
 .wrap p { color: var(--muted); text-wrap: pretty; margin-top: 12px; line-height: 1.55; }
-.sharing { display: grid; grid-template-columns: 39% 61%; align-items: center; padding: 18px; }
-.sharing img { border-radius: 9px; width: 100%; transition: filter var(--fade); }
-.personal .sharing img { filter: brightness(.75) saturate(.8); }
-.sharing > div { padding: 32px 9%; }
-.sharing h2 { margin-bottom: 22px; }
-.sharing p { max-width: 38ch; margin: auto; text-wrap: balance; }
 .folder { width: 260px; position: relative; height: 220px; margin: 64px auto 0; }
 .folder span { position: absolute; top: 12%; left: 26%; width: 48%; height: 63%; padding: 16px; font: 12px monospace; color: #1d1b19; background: white; border-radius: 6px; box-shadow: 0 4px 26px #6b481624; }
 .folder span::after { content: ''; display: block; height: 42px; margin-top: 14px; background: repeating-linear-gradient(#ede9e0 0 4px,transparent 4px 10px); }
@@ -332,7 +342,6 @@ h3 { font-weight: 600; font-size: 21px; line-height: 1.18; letter-spacing: -.044
 .folder span:last-of-type { transform: translate(78%,10%) rotate(12deg); }
 .folder b { position: absolute; inset: 46% 0 0; background: #1d1b19; color: var(--honey); justify-content: center; border-radius: 6px 16px 16px 16px; }
 .folder b::before { content: ''; position: absolute; background: inherit; top: -12px; left: 0; width: 40%; height: 16px; border-radius: 14px 28px 0 0; }
-.features .cards { grid-template-columns: repeat(2,1fr); }
 .faq { text-align: left; display: grid; grid-template-columns: 36% 56%; gap: 8%; margin-bottom: var(--gutter); }
 details { border-top: 1px solid var(--edge); }
 details:last-child { border-bottom: 1px solid var(--edge); }
@@ -350,22 +359,21 @@ footer nav { width: 88%; margin: auto; padding: 38px 0; }
 footer b { margin-right: auto; }
 @media(max-width: 900px) {
   .wrap { width: 90%; }
+  .problems article { display: block; }
+  .problems svg { width: 132px; margin: 0 auto 15px; }
   .agents li { font-size: 14px; gap: 6px; }
-  .sharing > div { padding: 24px 5%; }
-  .sharing img { object-fit: cover; height: 100%; }
   .faq { grid-template-columns: 1fr; gap: 38px; }
 }
 @media(max-width: 700px) {
   .hero { min-height: 0; padding-bottom: clamp(292px,58vw,338px); }
   .switch-tab { font-size: 12px; line-height: 1.1; gap: 6px; }
   .verb { display: block; font-size: 11px; font-weight: 450; margin-bottom: 2px; }
-  .actions .pill { min-height: 44px; padding: 11px 12px; gap: 6px; font-size: clamp(12px,3.4vw,14px); }
+  .intro p { margin: 14px auto 16px; font-size: 15px; }
   header { padding: 16px 0; }
   .brand { font-size: 18px; gap: 5px; }
   nav { gap: 12px; font-size: 13px; }
-  nav .pill { font-size: 12px; padding: 9px 12px; }
-  h1 { font-size: clamp(46px,14vw,76px); }
-  .intro { margin-top: 36px; }
+  h1 { font-size: clamp(44px,13vw,68px); }
+  .intro { margin-top: 44px; }
   .sources { width: 100%; height: 150px; }
   .sources li { font-size: 12px; gap: 5px; padding: 7px 9px; border-radius: 9px; }
   .sources li:nth-child(3) { left: max(13%,54px); }
@@ -374,13 +382,8 @@ footer b { margin-right: auto; }
   .agents li { font-size: clamp(10px,2.6vw,13px); line-height: 1.12; }
   .agents img { height: 22px; }
   .pulse { stroke-width: 6; }
-  .cards,.features .cards,.sharing { grid-template-columns: 1fr; }
+  .cards { grid-template-columns: 1fr; }
   .cards { margin-top: 30px; }
-  .cards code { margin-bottom: 16px; }
-  .sharing { padding: 12px; }
-  .sharing img { height: 280px; object-position: center 70%; }
-  .sharing > div { padding: 27px 12px; }
-  .sharing h2 { margin-bottom: 18px; }
   .folder { scale: .8; margin-top: 20px; }
   .features .cards { margin-top: 10px; }
   h2,.landing :deep(.walk h2) { font-size: clamp(36px,9vw,48px); }
