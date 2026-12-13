@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { eq } from "drizzle-orm"
 import type { OperationContext } from "vite-hub/operations"
 import { actionPrompt, cliPrefix, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
@@ -25,7 +26,7 @@ test("agent catalog searches include hosted servers and return their endpoints",
   assert.equal((await searchConnectionCatalog({ query: "Gmail" })).apps.find(app => app.id === "gmail")?.endpoint, undefined)
 })
 
-test("both surfaces require the same verified email on both accounts, never a caller-supplied ID", async () => {
+test("unlinked accounts require the same verified email on both surfaces, never a caller-supplied ID", async () => {
   const db = testDb()
   await db.insert(user).values([
     { id: "alice", name: "Alice", email: "alice@example.org", emailVerified: true },
@@ -110,4 +111,77 @@ test("publishing, removing, sharing and issuing credentials require confirmation
   const publish = operations.find(o => o.name === "loadout.save")!
   const invalid = await publish.input["~standard"].validate({ id: "ws_abc", item: { name: "../out", kind: "script", body: "bad" } })
   assert.ok(invalid.issues)
+})
+
+test("linking different emails requires approval from both verified accounts", async () => {
+  const operation = operations.find(o => o.name === "loadout.link-console")
+  assert.equal(operation?.kind, "destructive")
+  assert.equal(operation?.cli, false)
+  assert.notEqual(operation?.mcp, false)
+  const { requestConsoleLink, acceptConsoleLink, revokeConsoleLink } = await import("../server/utils/console-link.ts")
+  const db = testDb()
+  const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
+  await db.insert(user).values(owner)
+  const denied = { status: 403 }
+  await assert.rejects(operationUser(db, context), denied)
+  await db.update(user).set({ emailVerified: false })
+  await assert.rejects(requestConsoleLink(db, owner.id, "alice@example.org"), denied)
+  await db.update(user).set({ emailVerified: true })
+  const invite = await requestConsoleLink(db, owner.id, "alice@example.org")
+  await assert.rejects(operationUser(db, context), denied)
+  const cliCaller: OperationContext = {
+    ...context, surface: "cli", user: { id: "console-user", email: "Alice@example.org" },
+  }
+  await assert.rejects(acceptConsoleLink(db, cliCaller, owner.email), denied)
+  await assert.rejects(acceptConsoleLink(db, { ...context, user: { ...context.user!, emailVerified: false } }, owner.email), denied)
+  await assert.rejects(acceptConsoleLink(db, { ...context, user: { ...context.user!, email: "other@example.org" } }, owner.email), denied)
+  await db.update(user).set({ emailVerified: false })
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), denied)
+  await db.update(user).set({ emailVerified: true })
+  await acceptConsoleLink(db, context, owner.email)
+  await assert.rejects(requestConsoleLink(db, owner.id, "other@example.org"), { status: 409 })
+  await revokeConsoleLink(db, "another-owner", invite.id)
+  assert.equal((await operationUser(db, context)).id, owner.id)
+  await assert.rejects(operationUser(db, cliCaller), denied)
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), denied)
+  await assert.rejects(operationUser(db, { ...context, user: { ...context.user!, id: "another" } }), denied)
+  await assert.rejects(operationUser(db, { ...context, user: { ...context.user!, email: "changed@example.org" } }), denied)
+  await db.update(user).set({ email: "changed@example.org" }).where(eq(user.id, owner.id))
+  await assert.rejects(operationUser(db, context), denied)
+  await db.update(user).set({ email: owner.email }).where(eq(user.id, owner.id))
+  await revokeConsoleLink(db, owner.id, invite.id)
+  await assert.rejects(operationUser(db, context), denied)
+})
+
+test("a verified direct match takes precedence over an existing Console link", async () => {
+  const { requestConsoleLink, acceptConsoleLink } = await import("../server/utils/console-link.ts")
+  const db = testDb()
+  const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
+  await db.insert(user).values(owner)
+  await requestConsoleLink(db, owner.id, "alice@example.org")
+  await acceptConsoleLink(db, context, owner.email)
+  await db.insert(user).values({ id: "alice", name: "Alice", email: "alice@example.org", emailVerified: false })
+  assert.equal((await operationUser(db, context)).id, owner.id)
+  await db.update(user).set({ emailVerified: true }).where(eq(user.id, "alice"))
+  assert.equal((await operationUser(db, context)).id, "alice")
+})
+
+test("an expired request cannot be approved or replace a matching verified account", async () => {
+  const operation = operations.find(o => o.name === "loadout.link-console")
+  assert.equal(operation?.kind, "destructive")
+  const { consoleLink, requestConsoleLink, acceptConsoleLink, revokeConsoleLink } = await import("../server/utils/console-link.ts")
+  const { consoleLinks } = await import("../server/databases/default/loadout.ts")
+  const db = testDb()
+  const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
+  await db.insert(user).values(owner)
+  const expired = await requestConsoleLink(db, owner.id, "alice@example.org")
+  await db.update(consoleLinks).set({ expiresAt: Date.now() - 1 })
+  assert.equal(await consoleLink(db, owner.id), null)
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), { status: 403 })
+  const fresh = await requestConsoleLink(db, owner.id, "alice@example.org")
+  await revokeConsoleLink(db, owner.id, expired.id)
+  assert.equal((await consoleLink(db, owner.id))?.id, fresh.id)
+  await db.insert(user).values({ ...owner, id: "alice", email: "alice@example.org" })
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), { status: 403 })
+  assert.equal((await operationUser(db, context)).id, "alice")
 })

@@ -1,5 +1,6 @@
 import type { UsageBody } from "../../utils/loadout-schemas.ts"
 import type { InferOutput } from "valibot"
+import { user } from "./auth.ts"
 import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
@@ -93,3 +94,12 @@ export const loadoutUsage = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
 )
+
+export const consoleLinks = sqliteTable("console_links", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().unique().references(() => user.id, { onDelete: "cascade" }),
+  userEmail: text("user_email").notNull(),
+  consoleEmail: text("console_email").notNull(),
+  consoleId: text("console_id").unique(),
+  expiresAt: integer("expires_at").notNull(),
+})

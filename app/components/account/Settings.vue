@@ -186,6 +186,7 @@ const added = (date?: string | Date | null) =>
             </li>
           </ul>
         </section>
+        <AccountConsoleLink v-if="open" :user="user" />
         <UiButton class="mt-8" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
         <section v-if="data?.agents.length" class="mt-6">
           <h3 class="text-sm font-medium">Authorized agents</h3>

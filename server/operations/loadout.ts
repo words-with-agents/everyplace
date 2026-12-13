@@ -7,6 +7,7 @@ import { connectionCatalog, searchCatalog } from "../../app/utils/connection-cat
 import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/loadout.ts"
 import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, UsageQuery, WorkspaceBody, WorkspaceParams } from "../utils/loadout-schemas.ts"
 import { usagePage } from "../utils/usage.ts"
+import { acceptConsoleLink } from "../utils/console-link.ts"
 import { operationUser } from "../utils/operation-user.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
@@ -32,6 +33,15 @@ export async function searchConnectionCatalog({ query = "", category = "All cate
 }
 
 export default [
+  defineOperation({
+    name: "loadout.link-console", section, kind: "destructive",
+    description: "Accept a pending Console link requested in Account. Confirm the verified Loadout email with the owner first.",
+    input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: false,
+    async run({ email }, context) {
+      const { db } = await import("vite-hub/database")
+      return acceptConsoleLink(db, context, email)
+    },
+  }),
   defineOperation({
     name: "loadout.workspaces", section, kind: "read",
     description: "List your Loadout workspaces and their IDs.",
