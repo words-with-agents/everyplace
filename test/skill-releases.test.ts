@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
-import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
+import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
@@ -179,7 +179,7 @@ test("publishers can edit the original, but cannot rename it or change access", 
 
 test("sharing requires the original attachment list and checks every file on the server", async () => {
   const { db, owner } = await setup()
-  const { sha256 } = await import("../server/utils/loadout.ts")
+  const { sha256 } = await import("../server/utils/everyplace.ts")
   const input = folder("one")
   const source = "file:skillrc-local:" + await sha256(JSON.stringify(Object.keys(input.files)))
   const { id: itemId } = await saveItem(db, "ana", owner.id, { kind: "skill", name: input.name, body: input.body, source })
@@ -193,7 +193,7 @@ test("sharing requires the original attachment list and checks every file on the
 
 test("an accepted folder requires explicit destinations on existing and future computers with a current CLI", async () => {
   const { db, owner, guest } = await setup()
-  const { claimPairing, createPairing, machineFromToken, deviceSync } = await import("../server/utils/loadout.ts")
+  const { claimPairing, createPairing, machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
   async function pair(name: string) {
     const { code } = await createPairing(db, "luis", guest.id)
     const { token } = await claimPairing(db, code, name)

@@ -2,6 +2,8 @@
 
 Use the CLI to publish a folder, invite a colleague and choose which version a computer receives. A publication keeps `SKILL.md` together with its text files. GitHub and npm are optional import sources. To leave all attachments on each machine, use [local skill files](skill-sidecars.md).
 
+For a library owned by your team, [create an organization](organization-skills.md). Members can propose edits, and each workspace can pin its own versions.
+
 ## Choose a workspace
 
 Open **Skills → Invitations and CLI** in the workspace. Select **Manage all skills**, create a token and store it in your password manager. Inject it into the shell as `EVERYPLACE_SKILLS_TOKEN`. Anyone with this token can publish and share your skills. Keep it out of command arguments, configuration files and chat. Revoke it under **Active tokens** when you finish. Pairing a computer only grants sync access.

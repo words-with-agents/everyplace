@@ -1,6 +1,6 @@
 import { defineValidatedHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
-import { UsageAccessBody, WorkspaceParams } from "../../../utils/loadout-schemas"
+import { UsageAccessBody, WorkspaceParams } from "../../../utils/everyplace-schemas"
 import { requireUser } from "../../../utils/user"
 import { setAgentUsageAccess } from "../../../utils/usage"
 

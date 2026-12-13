@@ -5,6 +5,8 @@ import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 export const MAX_BODY = 256 * 1024
 export const MAX_FOLDER = 512 * 1024
 
+export const isAttachmentKey = key => !["__proto__", "prototype", "constructor"].includes(key)
+
 export function checkPublishedName(name) {
   if (name.startsWith(".") || SENSITIVE_FILE.test(name) || containsSecret(name)) {
     throw new Error("Invalid skill file: remove private files and folders before publishing.")
@@ -27,6 +29,7 @@ export function releaseFiles({ name, body, files }) {
   const paths = new Set(Object.keys(files).map(nameKey))
   if (paths.size !== entries.length) throw new Error("Invalid skill file: two paths have the same name.")
   for (const [path, text] of entries) {
+    if (!isAttachmentKey(path)) throw new Error(`Invalid skill file: unsupported root attachment name ${path}.`)
     const parts = path.split("/")
     if (Buffer.byteLength(path) > 100 && !parts.some((_, index) => index > 0 &&
       Buffer.byteLength(parts.slice(0, index).join("/")) <= 155 && Buffer.byteLength(parts.slice(index).join("/")) <= 100,

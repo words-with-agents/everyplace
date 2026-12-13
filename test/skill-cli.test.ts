@@ -9,7 +9,7 @@ import { apply } from "../cli/src/apply.mjs"
 import { main } from "../cli/src/main.mjs"
 import { releaseFiles } from "../cli/src/skill-files.mjs"
 import { user } from "../server/databases/default/auth.ts"
-import { createPairing, listWorkspaces } from "../server/utils/loadout.ts"
+import { createPairing, listWorkspaces } from "../server/utils/everyplace.ts"
 import { parse } from "valibot"
 import { skillToken } from "../server/utils/skill-access.ts"
 import { folderSkill } from "../server/utils/skill-catalog.ts"
@@ -258,7 +258,7 @@ test("offline preview and publication agree on frontmatter and archive path limi
   const tagged = body.replace("\n---\nCheck", "\nmetadata: !!set { owner }\n---\nCheck")
   writeFileSync(join(dir, "SKILL.md"), tagged)
   assert.throws(() => folderSkill({ name: "review", body: tagged, files: {} }), /YAML does not parse/)
-  await assert.rejects(preview(), /valid frontmatter/)
+  await assert.rejects(preview(), /YAML does not parse/)
 
   const markdown = "\uFEFF" + body.replace("Review a change", "a".repeat(1024) + "\nmetadata: !!map { owner: team }")
   writeFileSync(join(dir, "SKILL.md"), markdown)

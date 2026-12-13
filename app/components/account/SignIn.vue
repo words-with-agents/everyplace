@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN } from "../../../shared/origin"
 import { signInTarget } from "../../../shared/workspace-routes"
 
 const { providers } = defineProps<{ providers?: AuthProviders | null }>()
@@ -61,7 +62,7 @@ const signUp = () =>
 <template>
   <main class="grid min-h-dvh place-items-center bg-default px-4 py-12">
     <div class="w-full max-w-sm">
-      <span aria-hidden="true" class="loadout-mark mx-auto block size-8" />
+      <span aria-hidden="true" class="everyplace-mark mx-auto block size-8" />
       <h1 class="mt-4 mb-8 text-center text-2xl font-semibold tracking-tight text-highlighted">
         {{ mode === "signin" ? "Sign in to Everyplace" : "Create your account" }}
       </h1>
@@ -95,6 +96,9 @@ const signUp = () =>
         />
         <p v-if="mounted && !webauthn" class="mt-2 text-center text-xs text-muted">
           This browser can't use passkeys. Open Everyplace in Chrome, Safari, Firefox or Edge.
+        </p>
+        <p v-if="url.origin === HOSTED_ORIGIN" class="mt-2 text-center text-xs text-muted">
+          Created a passkey on Loadout? <a :href="LEGACY_HOSTED_ORIGIN" class="underline">Sign in on the original domain.</a>
         </p>
       </div>
 

@@ -3,11 +3,20 @@ import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
-import { isDependencyDirectory, sidecarFiles } from "./sidecars.mjs"
+import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
 const SIDECAR_SOURCE = "file:skillrc-local"
+
+function installedAttachments(paths, previousRequirement, requirement) {
+  const expected = previousRequirement || requirement
+  if (!expected || attachmentDigest(paths) === expected) return paths
+  if (previousRequirement) return
+  const tracked = new Set(paths)
+  const portable = paths.filter(rel => !isTrackedDependency(rel, tracked))
+  if (portable.length > 0 && attachmentDigest(portable) === expected) return portable
+}
 
 function sidecarRequirement(source) {
   if (source === SIDECAR_SOURCE) return ""
@@ -149,10 +158,11 @@ export function apply({ items, store, home, project, sidecars }) {
     }
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
+    const attachments = previous.filter(rel => rel !== skillPath)
     const { files: extra, conflict: importConflict } = published.has(name)
       ? { files: published.get(name) }
       : sidecarFiles(sidecars, name, body, requirement)
-    if (!published.has(name) && !importConflict && !extra.length && !requirement && !previous.some(rel => rel !== skillPath)) {
+    if (!published.has(name) && !importConflict && !extra.length && !requirement && !attachments.length) {
       linkable.add(name)
       continue
     }
@@ -165,7 +175,11 @@ export function apply({ items, store, home, project, sidecars }) {
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
       preserveSkill(name, previous)
-      if (requirement === undefined || (oldRequirements[name] && previous.every(rel => regularFile(store, rel)))) keepLinks.add(name)
+      // Loadout tracked the installed files before manifests recorded sidecar requirements.
+      const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
+      const installed = requiredFiles?.length && previous.includes(skillPath) && regularFile(store, skillPath)
+        && requiredFiles.every(rel => regularFile(store, prefix + rel))
+      if (requirement === undefined || installed) keepLinks.add(name)
     } else {
       linkable.add(name)
       if (requirement) nextRequirements[name] = requirement

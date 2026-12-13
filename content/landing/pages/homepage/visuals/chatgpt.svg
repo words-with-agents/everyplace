@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 270" role="img" aria-label="Example conversation in ChatGPT turning a checkout review into a checklist" font-family="Arial, sans-serif" fill="#171717">
+  <rect width="360" height="270" rx="12" fill="#f3f3f3"/>
+  <rect x="17" y="16" width="326" height="238" rx="12" fill="#fff" stroke="#dedede"/>
+  <text x="35" y="45" font-size="16" font-weight="bold">ChatGPT</text>
+  <path d="M111 38l4 4 4-4" fill="none" stroke="#666" stroke-width="1.5"/>
+  <rect x="81" y="63" width="245" height="60" rx="17" fill="#efefef"/>
+  <g font-size="14">
+    <text x="97" y="88">Turn this checkout review into</text>
+    <text x="97" y="107">a checklist I can reuse.</text>
+    <text x="35" y="156" font-weight="bold">Checkout review</text>
+    <g fill="none" stroke="#333" stroke-width="1.4">
+      <rect x="35" y="175" width="13" height="13" rx="3"/>
+      <rect x="35" y="204" width="13" height="13" rx="3"/>
+    </g>
+    <text x="59" y="187">Two clicks create one order.</text>
+    <text x="59" y="216">A retry never charges twice.</text>
+  </g>
+</svg>

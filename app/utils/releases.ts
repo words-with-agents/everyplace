@@ -1,11 +1,26 @@
 export const releases = [
   {
+    version: "0.1.7",
+    date: "2026-12-13",
+    title: "Explore Everyplace before signing in",
+    changes: ["Switch between day and night on the homepage. Open Dashboard to sign in to your own workspace."],
+  },
+  {
     version: "0.1.6",
     date: "2026-12-13",
     title: "Run the Everyplace CLI",
     changes: [
       "Use everyplace skills --help to share a skill or everyplace sync to update this computer.",
       "Existing pairings and loadout scripts keep working. Use pnpm vitehub everyplace for workspace operations.",
+    ],
+  },
+  {
+    version: "0.1.5",
+    date: "2026-12-13",
+    title: "Welcome to Everyplace",
+    changes: [
+      "Your workspaces and paired computers are now at everyplace.dev. Existing sync commands keep working.",
+      "Open Computers to copy the new everyplace command. You can keep using your existing pairing.",
     ],
   },
   {

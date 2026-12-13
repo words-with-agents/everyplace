@@ -2,8 +2,8 @@ import { and, eq, gt, isNull, notExists, exists, lte } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OperationContext } from "vite-hub/operations"
 import { user } from "../databases/default/auth.ts"
-import { consoleLinks } from "../databases/default/loadout.ts"
-import { type Db, newId } from "./loadout.ts"
+import { consoleLinks } from "../databases/default/everyplace.ts"
+import { type Db, newId } from "./everyplace.ts"
 
 export function verifiedCaller({ access, user: caller }: OperationContext) {
   if (access.via !== "console" || !caller?.id || caller.emailVerified !== true || !caller.email)

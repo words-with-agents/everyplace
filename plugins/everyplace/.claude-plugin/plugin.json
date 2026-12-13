@@ -1,0 +1,9 @@
+{
+  "name": "everyplace",
+  "version": "0.1.0",
+  "description": "Find and use your Everyplace skills and instructions. Publish a skill to your paired computers with permission.",
+  "author": {
+    "name": "Words With Agents"
+  },
+  "homepage": "https://everyplace.dev"
+}

@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "everyplace": { "type": "http", "url": "https://everyplace.dev/mcp" }
+  }
+}

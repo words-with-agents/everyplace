@@ -1,5 +1,5 @@
 {
-  "name": "loadout",
+  "name": "everyplace",
   "type": "module",
   "private": true,
   "license": "BUSL-1.1",
@@ -74,6 +74,7 @@
   "devDependencies": {
     "@types/node": "^26.6.10",
     "drizzle-kit": "1.0.0-rc.6",
+    "esbuild": "0.28.2",
     "nitro": "3.0.261103-rc",
     "oxlint": "^1.60.0",
     "sharp": "0.35.5",

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
-import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, reportTailscale, setDiscovery } from "../server/utils/loadout.ts"
-import { TailscaleBody } from "../server/utils/loadout-schemas.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, reportTailscale, setDiscovery } from "../server/utils/everyplace.ts"
+import { TailscaleBody } from "../server/utils/everyplace-schemas.ts"
 import { testDb } from "./helpers.ts"
 
 const peer = { id: "a".repeat(32), name: "desktop", online: true }
@@ -39,8 +39,10 @@ test("only the chosen computer can publish peers, and a disconnect invalidates i
 test("discovery rejects network addresses, extra fields, duplicate IDs and oversized lists", () => {
   const valid = (peers: unknown) => v.is(TailscaleBody, { discoveryId: "ts_abc", peers })
   assert.ok(valid([peer]))
+  assert.ok(valid([{ ...peer, name: "MacBook Air" }]))
   assert.ok(valid(null))
-  assert.ok(!valid([{ ...peer, name: "100.64.0.2" }]))
+  for (const name of ["100.64.0.2", "fd7a:115c::1", "MacBook 100.64.0.2", "MacBook\nAir", " Air", "Air ", "a".repeat(64)])
+    assert.ok(!valid([{ ...peer, name }]))
   assert.ok(!valid([{ ...peer, ip: "100.64.0.2" }]))
   assert.ok(!valid([peer, peer]))
   assert.ok(!valid(Array.from({ length: 101 }, (_, index) => ({ ...peer, id: String(index).padStart(32, "0") }))))

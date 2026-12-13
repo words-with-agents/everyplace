@@ -6,12 +6,29 @@ import { test } from "node:test"
 import { PassThrough, Readable } from "node:stream"
 import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
-import { main } from "../cli/src/main.mjs"
-import { claimPairing, createPairing, listWorkspaces, machineFromToken } from "../server/utils/loadout.ts"
-import { UsageBody } from "../server/utils/loadout-schemas.ts"
+import { main, paths } from "../cli/src/main.mjs"
+import { claimPairing, createPairing, listWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
+import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
 import { testDb } from "./helpers.ts"
 import { usageShareCommand } from "../app/utils/action-prompt.ts"
+
+test("an unpaired Loadout installation retains its local usage after upgrading", t => {
+  const home = mkdtempSync(join(tmpdir(), "loadout-usage-upgrade-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
+  assert.equal(paths(env).data, join(home, "everyplace"))
+  mkdirSync(join(home, "loadout", "usage"), { recursive: true })
+  writeFileSync(join(home, "loadout", "usage", "usage.db"), "")
+  assert.equal(paths(env).data, join(home, "loadout"))
+  mkdirSync(join(home, "everyplace", "usage"), { recursive: true })
+  assert.equal(paths(env).data, join(home, "loadout"))
+  writeFileSync(join(home, "everyplace", "usage", "usage.db"), "")
+  assert.equal(paths(env).data, join(home, "everyplace"))
+  rmSync(join(home, "everyplace", "usage", "usage.db"))
+  writeFileSync(join(home, "everyplace", "config.json"), "{}")
+  assert.equal(paths(env).data, join(home, "everyplace"))
+})
 
 test("usage stays local until a paired sync explicitly shares it", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "loadout-cli-"))

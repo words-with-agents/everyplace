@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { sql } from "drizzle-orm"
 import { chatPrompt, chats, claudeConnector } from "../shared/chat.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
-import { listWorkspaces, saveItem } from "../server/utils/loadout.ts"
+import { listWorkspaces, saveItem } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 test("chat prompts include only selected text and connection names, never launch data", () => {

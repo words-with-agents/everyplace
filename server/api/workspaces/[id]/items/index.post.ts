@@ -2,8 +2,8 @@ import { useLogger } from "evlog/nitro/v3"
 import { defineValidatedHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { requireUser } from "../../../../utils/user"
-import { saveItem } from "../../../../utils/loadout"
-import { ItemBody, WorkspaceParams } from "../../../../utils/loadout-schemas"
+import { saveItem } from "../../../../utils/everyplace"
+import { ItemBody, WorkspaceParams } from "../../../../utils/everyplace-schemas"
 
 /** Creates an item without `id`; updates with `id` and the `version` that was edited, 409 if it moved on. */
 export default defineValidatedHandler({

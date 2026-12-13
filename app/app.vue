@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { isPublicLanding } from "./utils/entry-route"
 import type Workspace from "./components/Workspace.vue"
 
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 
-const path = useRequestURL().pathname
+const url = useRequestURL()
+const path = url.pathname
+const showLanding = isPublicLanding(url)
 const router = useRouter()
 const $auth = useAuthClient()
-const { data: session, refresh } = await useLoadoutSession()
+const { data: session, refresh } = await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
 const providers = computed(() => session.value?.providers ?? null)
 
@@ -35,12 +38,13 @@ async function logout() {
 
 <template>
   <UiApp>
-    <LoadoutGuide v-if="path === '/docs'" />
+    <EveryplaceGuide v-if="path === '/docs'" />
     <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
       <Workspace ref="workspace" :user="user" @account="accountOpen = true" @logout="logout" />
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
+    <LazyLandingHome v-else-if="showLanding" />
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" />
   </UiApp>
 </template>

@@ -10,6 +10,6 @@ node_modules
 public/everyplace.tgz
 public/everyplace-cli/
 public/loadout.tgz
-public/loadout-cli/
+public/everyplace-cli/
 *.log
-public/loadout-*.zip
+public/everyplace-*.zip

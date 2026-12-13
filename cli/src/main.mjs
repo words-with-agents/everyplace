@@ -8,7 +8,7 @@ import { parseArgs } from "node:util"
 import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
-const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
+const DEFAULT_SERVER = "https://everyplace.dev"
 const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -23,6 +23,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
+  everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
@@ -44,7 +45,7 @@ export function paths(env = process.env) {
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
   // Keep the original data directory so existing skill links still point at the synced files.
-  const hasLocalData = dir => ["usage", "antigravity"].some(path => existsSync(join(dir, path)))
+  const hasLocalData = dir => ["usage/usage.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
   const useLegacy = !existsSync(join(current, "config.json")) &&
     (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
@@ -142,9 +143,9 @@ async function uploadUsage(where, config) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
-  if (argv[0] === "skills") {
+  if (argv[0] === "skills" || argv[0] === "org") {
     const { skills } = await import("./skills.mjs")
-    return skills(argv.slice(1), { env, log, post })
+    return skills(argv.slice(1), { command: argv[0], env, log, post })
   }
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")

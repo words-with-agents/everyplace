@@ -1,0 +1,449 @@
+<script setup lang="ts">
+import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/connection-url"
+import { claudeConnector } from "~~/shared/chat"
+import { useClipboard } from "@vueuse/core"
+import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import { matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
+import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
+import ExecutorImport from "./ExecutorImport.vue"
+import CopyPrompt from "./CopyPrompt.vue"
+import type { Item, WorkspaceDetail } from "../Workspace.vue"
+
+const props = defineProps<{
+  workspace: WorkspaceDetail
+  itemId?: string
+  inventory: ConnectionInventoryApp[]
+  rows: ConnectionRow<Item>[]
+  catalog?: CatalogApp[]
+  catalogStatus: "idle" | "pending" | "success" | "error"
+}>()
+const emit = defineEmits<{ refresh: []; loadCatalog: [] }>()
+const toast = useToast()
+const { copy } = useClipboard({ legacy: true })
+
+const host = (url: string) => {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
+const searchInput = useTemplateRef("searchInput")
+const query = ref("")
+const term = computed(() => query.value.trim())
+const hasInventory = computed(() => !!props.inventory?.length)
+const accountCount = computed(() => props.inventory?.reduce((count, app) => count + app.accounts.length, 0) ?? 0)
+const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
+
+const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
+const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
+const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
+const selectedId = ref(props.itemId)
+const selected = computed(() => filtered.value.find(row => rowId(row) === selectedId.value || row.items.some(item => item.id === selectedId.value)))
+const groups = computed(() => [
+  { title: "Saved", rows: filtered.value.filter(row => row.items.length) },
+  { title: "No address saved", rows: filtered.value.filter(row => !row.items.length) },
+])
+const panel = useTemplateRef("panel")
+async function select(row?: ConnectionRow<Item>) {
+  selectedId.value = row && rowId(row)
+  await nextTick()
+  panel.value?.focus({ preventScroll: true })
+  panel.value?.scrollIntoView({ block: "start" })
+}
+
+const category = ref("All categories")
+watch(term, value => {
+  selectedId.value = undefined
+  if (!value) category.value = "All categories"
+  else if (props.catalogStatus === "idle") emit("loadCatalog")
+})
+const categories = computed(() => {
+  const values = new Set(props.catalog?.map(app => app.category))
+  return ["All categories", "Direct MCP", ...Array.from(values).sort()]
+})
+const available = computed(() => {
+  const slugs = new Set(props.inventory?.map(app => app.slug))
+  const names = new Set(connections.value.map(c => c.name))
+  const hosts = new Set(connections.value.map(c => host(c.body)))
+  return (props.catalog ?? []).filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
+})
+const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
+const pageSize = 48
+const page = ref(1)
+const pages = computed(() => Math.ceil(matches.value.length / pageSize))
+watch([term, category], () => { page.value = 1 })
+watch(pages, count => { page.value = Math.max(1, Math.min(page.value, count)) })
+const suggestions = computed(() => matches.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const browse = useTemplateRef("browse")
+function changePage(next: number) {
+  page.value = next
+  browse.value?.focus({ preventScroll: true })
+  browse.value?.scrollIntoView({ block: "start" })
+}
+
+function connectedLogo({ items: [item], icon }: { items: Item[]; icon?: number }) {
+  if (icon !== undefined) return logoStyle(icon)
+  if (!item) return
+  const hostname = host(item.body)
+  const app = props.catalog?.find(app => app.url && host(app.url) === hostname)
+    ?? props.catalog?.find(app => app.name === item.name)
+  if (app?.icon !== undefined) return logoStyle(app.icon)
+}
+
+const busy = ref<string | null>(null)
+async function save(entry: { id?: string; version?: number; name: string; url: string; source?: string }) {
+  busy.value = entry.id ?? entry.url
+  try {
+    await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
+      method: "POST",
+      body: { ...(entry.id ? { id: entry.id, version: entry.version } : {}), kind: "connection", name: entry.name, body: entry.url, source: entry.source },
+    })
+    toast.add({ title: `${entry.id ? "Updated" : "Added"} ${entry.name}`, description: "Copy the configuration into your agent to use it." })
+    emit("refresh")
+    return true
+  } catch (error: unknown) {
+    const conflict = (error as { statusCode?: number }).statusCode === 409
+    toast.add({ title: conflict ? "Someone changed this connection" : `Couldn't save ${entry.name}`, description: "Try again in a moment.", color: "error" })
+    if (conflict) emit("refresh")
+    return false
+  } finally {
+    busy.value = null
+  }
+}
+async function remove(item: Item) {
+  busy.value = item.id
+  try {
+    await $fetch(`/api/workspaces/${props.workspace.id}/items/${item.id}`, { method: "DELETE" })
+    form.open = false
+    toast.add({ title: `Removed ${item.name}` })
+    emit("refresh")
+  } catch {
+    toast.add({ title: `Couldn't remove ${item.name}`, color: "error" })
+  } finally {
+    busy.value = null
+  }
+}
+
+async function copyConfig(items: Item[]) {
+  await copy(connectionConfig(items))
+  toast.add({ title: "Configuration copied", description: items.some(item => isLandingfolioMcp(item.body))
+    ? "Replace YOUR_LANDINGFOLIO_TOKEN with your dashboard token in your MCP client's settings."
+    : "Paste it into your MCP client's settings." })
+}
+
+const form = reactive({ open: false, name: "", url: "", removing: false })
+const selectedItem = shallowRef<Item>()
+const selectedApp = shallowRef<CatalogApp>()
+const advanced = ref(false)
+const directApp = computed(() => selectedApp.value?.url)
+const fromInventory = computed(() => props.inventory?.some(app => app.slug === selectedApp.value?.id))
+const executorApp = computed(() => directApp.value ? "" : selectedApp.value?.name)
+const urlError = computed(() => {
+  if (!form.url) return ""
+  try {
+    const url = new URL(form.url)
+    const error = connectionUrlError(url)
+    if (error) return error
+    if (executorApp.value && (url.pathname !== "/mcp" || [...url.searchParams.keys()].some(key => key !== "connection" && key !== "elicitation_mode"))) {
+      return "Choose Copy MCP URL on your connection in Executor."
+    }
+    return ""
+  } catch {
+    return "Enter the full address, starting with https://"
+  }
+})
+function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; removing?: boolean } = {}) {
+  advanced.value = false
+  selectedItem.value = item
+  selectedApp.value = app
+  form.name = item?.name ?? app?.name ?? ""
+  form.url = item?.body ?? app?.url ?? ""
+  if (!item && !app) {
+    if (/^https?:\/\//i.test(term.value)) form.url = term.value
+    else form.name = term.value
+  }
+  form.removing = removing
+  form.open = true
+}
+onMounted(() => {
+  const item = connections.value.find(item => item.id === props.itemId)
+  if (item) edit({ item })
+})
+async function submit() {
+  if (!form.name.trim() || !form.url || urlError.value) return
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
+    form.open = false
+    query.value = ""
+  }
+}
+function addToClaude(item: Item) {
+  const address = item.body.trim()
+  if (window.confirm(`Share this server address with Claude to set up a connector?\n\n${address}`))
+    window.open(claudeConnector(item.name, address), "_blank", "noopener,noreferrer")
+}
+const actions = (item: Item) => [
+  [
+    { label: "Add to Claude", icon: "i-simple-icons-claude", onSelect: () => addToClaude(item) },
+    { label: "Edit", icon: "i-lucide-pencil", onSelect: () => edit({ item }) },
+  ],
+  [{ label: "Remove", icon: "i-lucide-trash-2", color: "error" as const, onSelect: () => edit({ item, removing: true }) }],
+]
+</script>
+
+<template>
+  <div class="grid min-w-0 flex-1 content-start items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
+    <aside class="flex min-w-0 flex-col gap-3 lg:sticky lg:top-5 lg:max-h-[calc(100dvh-3rem)]" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
+      <div class="flex items-center justify-between gap-1">
+        <h1 tabindex="-1" class="text-lg font-semibold tracking-tight">Connections</h1>
+        <UiButton v-if="selected" icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add custom MCP" @click="edit()" />
+      </div>
+      <UiInput ref="searchInput" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search apps and servers" icon="i-lucide-search" />
+      <nav v-if="rows.length" class="hidden min-h-0 overflow-y-auto lg:block" aria-label="Connections">
+        <button type="button" class="everyplace-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
+          <UiIcon name="i-lucide-layout-grid" />All connections<span class="everyplace-count">{{ filtered.length }}</span>
+        </button>
+        <template v-for="group in groups" :key="group.title">
+          <section v-if="group.rows.length">
+            <h2 class="everyplace-section">{{ group.title }}</h2>
+            <button
+              v-for="row in group.rows" :key="rowId(row)" type="button" class="everyplace-nav"
+              :aria-current="row === selected ? 'page' : undefined" @click="select(row)"
+            >
+              <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
+              <UiIcon v-else name="i-lucide-plug" />
+              <span>{{ rowName(row) }}</span>
+            </button>
+          </section>
+        </template>
+      </nav>
+    </aside>
+
+    <div ref="panel" tabindex="-1" class="flex min-w-0 scroll-mt-20 flex-col gap-6 outline-none">
+      <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
+      <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
+        <UiIcon name="i-lucide-plug" class="mb-1 text-2xl text-dimmed" />
+        <h2 class="font-medium">No connections yet</h2>
+        <p class="max-w-sm text-sm text-muted">Search for an app or add your own MCP server. Your saved connections will appear here.</p>
+        <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+      </div>
+
+      <section v-else-if="filtered.length" class="flex flex-col gap-3">
+        <header class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="flex min-w-0 items-center gap-2 text-lg font-semibold tracking-tight wrap-anywhere">
+            <span v-if="selected && connectedLogo(selected)" class="brand" :style="connectedLogo(selected)" aria-hidden="true" />
+            {{ selected ? rowName(selected) : 'All connections' }}
+            <span v-if="!selected" class="text-sm font-normal text-muted">{{ filtered.length }}</span>
+          </h2>
+          <UiButton v-if="!selected && !term" icon="i-lucide-plus" variant="outline" label="Add custom MCP" @click="edit()" />
+        </header>
+        <p v-if="hasInventory && !selected && !term" class="text-sm text-muted">
+          {{ inventory.length }} {{ inventory.length === 1 ? 'app' : 'apps' }} in Executor ·
+          {{ accountCount }} {{ accountCount === 1 ? 'account' : 'accounts' }} at last import
+        </p>
+        <ul v-if="!selected" class="divide-y divide-default border-y border-default">
+          <li v-for="row in filtered" :key="rowId(row)">
+            <button type="button" class="everyplace-row gap-3 py-3" @click="select(row)">
+              <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
+              <UiIcon v-else name="i-lucide-plug" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm font-medium">{{ rowName(row) }}</span>
+                <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
+              </span>
+              <ConnectionAccountStatus v-if="row.app" :app="row.app" :saved="!!row.items.length" compact />
+              <UiIcon name="i-lucide-chevron-right" class="text-dimmed" />
+            </button>
+          </li>
+        </ul>
+        <div v-else class="divide-y divide-default border-y border-default">
+          <div v-if="selected.app" class="flex items-center justify-between gap-2 py-4">
+            <div>
+              <ConnectionAccountStatus :app="selected.app" :saved="!!selected.items.length" />
+              <p class="mt-2 text-xs text-muted">Account states reflect the last import. A direct read covers one test.</p>
+            </div>
+            <UiButton v-if="selected.setup" variant="outline" label="Set up" :aria-label="`Set up ${selected.setup.name} via ${selected.setup.url ? 'direct MCP' : 'Executor'}`" @click="edit({ app: selected.setup })" />
+          </div>
+          <div v-for="item in selected.items" :key="item.id" class="flex flex-wrap items-center gap-2 py-4">
+            <div class="mr-auto min-w-0">
+              <p class="text-sm font-medium wrap-anywhere">{{ item.name }}</p>
+              <p class="font-mono text-xs text-muted wrap-anywhere">{{ host(item.body) }}</p>
+            </div>
+            <UiButton size="sm" variant="outline" icon="i-lucide-copy" label="Copy configuration" @click="copyConfig([item])" />
+            <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
+              <UiButton variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
+            </UiDropdownMenu>
+          </div>
+        </div>
+        <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-[13px] text-dimmed">
+            <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
+            {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
+            Copy the configuration into your agent to use it.
+          </p>
+          <UiButton variant="outline" icon="i-lucide-copy" :label="hasInventory ? 'Copy saved' : 'Copy all'" @click="copyConfig(connections)" />
+        </div>
+      </section>
+
+      <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
+        <details>
+          <summary class="cursor-pointer font-medium">More ways to add and set up</summary>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <ExecutorImport :workspace="workspace" @find="query = $event" @refresh="emit('refresh')" />
+            <CopyPrompt action="connection" :workspace="workspace" />
+            <CopyPrompt v-if="connections.length" action="config" :workspace="workspace" />
+          </div>
+        </details>
+        <details>
+          <summary class="cursor-pointer font-medium">Developer tools</summary>
+          <ConnectionDiagnostics :key="workspace.id + workspace.revision" class="mt-3" :connections="connections" />
+        </details>
+      </section>
+
+      <section v-if="term && !selected" class="flex flex-col gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 ref="browse" tabindex="-1" class="scroll-mt-20 text-sm font-semibold">{{ hasInventory ? "Other apps" : "Apps" }}</h2>
+          <span v-if="catalog" role="status" class="text-xs text-muted tabular-nums">
+            <span v-if="pages > 1">{{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, matches.length) }} of </span>
+            {{ matches.length.toLocaleString("en-US") }}
+          </span>
+          <select v-if="catalog" v-model="category" aria-label="Filter apps" data-slot="select-trigger" class="ml-auto cursor-pointer sm:w-64 pointer-coarse:min-h-11 pointer-coarse:text-base">
+            <option v-for="name in categories" :key="name">{{ name }}</option>
+          </select>
+        </div>
+        <div v-if="catalogStatus === 'error'" class="flex items-center gap-2 text-sm text-muted">
+          Couldn’t load the app catalog.
+          <UiButton label="Try again" variant="link" @click="emit('loadCatalog')" />
+        </div>
+        <p v-else-if="!catalog" class="text-sm text-muted">Loading apps…</p>
+        <div v-else-if="!matches.length" class="flex flex-wrap items-center gap-2 text-sm text-muted">
+          <p role="status">{{ hasInventory && filtered.length ? "No other matching apps." : "No matching apps." }}</p>
+          <UiButton v-if="category !== 'All categories'" label="Clear filter" variant="link" @click="category = 'All categories'" />
+        </div>
+        <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-x-9">
+          <button
+            v-for="app in suggestions"
+            :key="app.id"
+            type="button"
+            class="everyplace-row group min-h-11 min-w-0 gap-2.5 py-1.5"
+            :aria-label="`Add ${app.name} via ${app.url ? 'direct MCP' : 'Executor'}`"
+            @click="edit({ app })"
+          >
+            <span v-if="app.icon !== undefined" class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
+            <UiIcon v-else name="i-lucide-plug" />
+            <span class="min-w-0 flex-1 wrap-anywhere">{{ app.name }}</span>
+            <span class="text-xs font-medium text-dimmed group-hover:text-highlighted">Add</span>
+          </button>
+        </div>
+        <nav v-if="pages > 1" aria-label="App pages" class="flex flex-wrap items-center justify-center gap-2 text-sm tabular-nums">
+          <UiButton variant="ghost" icon="i-lucide-chevron-left" aria-label="Previous page" :disabled="page === 1" @click="changePage(page - 1)" />
+          <select
+            aria-label="Go to page"
+            class="min-h-11 cursor-pointer bg-default px-1 pointer-coarse:text-base"
+            :value="page"
+            @change="changePage(Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="number in pages" :key="number" :value="number">Page {{ number }} of {{ pages }}</option>
+          </select>
+          <UiButton variant="ghost" icon="i-lucide-chevron-right" aria-label="Next page" :disabled="page === pages" @click="changePage(page + 1)" />
+        </nav>
+        <UiButton class="self-start" variant="outline" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+      </section>
+    </div>
+
+    <UiModal
+      v-model:open="form.open"
+      :fallback-focus="() => searchInput?.focus()"
+      :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom MCP'"
+      :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Everyplace syncs the server address.'"
+    >
+      <template v-if="!form.removing" #body>
+        <form id="everyplace-connection" class="flex flex-col gap-4" @submit.prevent="submit">
+          <ol v-if="executorApp" class="list-decimal space-y-2 pl-5 text-sm text-muted">
+            <li>
+              Open <a href="https://app.executor.sh/login" target="_blank" rel="noreferrer" class="text-default underline">Executor</a>
+              and go to Apps → Add app → Browse app catalog. Add {{ executorApp }} and connect your account if needed.
+            </li>
+            <li>
+              Go to Connections → New connection. Select {{ executorApp }}, choose the tools to allow and create the
+              <a href="https://executor.sh/docs/mcp/scoped-connections" target="_blank" rel="noreferrer" class="text-default underline">scoped connection</a>.
+            </li>
+            <li>Choose Copy MCP URL from the connection menu and paste the HTTPS address below.</li>
+          </ol>
+          <p v-if="directApp" class="text-sm text-muted">
+            Add <strong class="text-default">{{ host(form.url) }}</strong> to {{ workspace.name }}.
+            <template v-if="fromInventory">Check that this suggested address belongs to your app. Custom apps can share a catalog name.</template>
+            <template v-if="form.url === SUPERX_MCP">
+              Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the server address.
+            </template>
+            <template v-else-if="!isLandingfolioMcp(form.url)">Sign in when your agent first connects.</template>
+          </p>
+          <p v-if="isLandingfolioMcp(form.url)" class="text-sm text-muted">
+            Get your token from the <a href="https://www.landingfolio.com/mcp" target="_blank" rel="noreferrer" class="text-default underline">Landingfolio dashboard</a>.
+            In your MCP client's settings, send it as <code>Authorization: Bearer &lt;token&gt;</code>.
+            Keep the token out of the server address and the synced workspace.
+          </p>
+          <button v-if="directApp" type="button" class="self-start text-sm underline" :aria-expanded="advanced" :disabled="!!urlError || !form.name.trim() || !form.url" @click="advanced = !advanced">
+            {{ advanced ? "Hide settings" : "Advanced settings" }}
+          </button>
+          <template v-if="!directApp || advanced">
+            <div class="flex flex-col gap-1.5">
+              <label for="connection-name" class="text-sm font-medium">Name</label>
+              <UiInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!executorApp && !directApp" />
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <label for="connection-url" class="text-sm font-medium">Server address</label>
+              <UiInput
+                id="connection-url"
+                v-model="form.url"
+                :autofocus="!!executorApp"
+                type="url"
+                inputmode="url"
+                :placeholder="executorApp ? 'Paste your Executor MCP URL' : 'https://mcp.example.com/mcp'"
+                :aria-invalid="!!urlError"
+                aria-describedby="connection-hint"
+              />
+              <p v-if="urlError" id="connection-hint" role="alert" class="flex items-center gap-1 text-xs text-error">
+                <UiIcon name="i-lucide-alert-circle" />{{ urlError }}
+              </p>
+              <p v-else id="connection-hint" class="text-xs text-muted">Every paired computer gets this URL. Leave out tokens and passwords.</p>
+            </div>
+          </template>
+        </form>
+      </template>
+      <template #footer>
+        <div class="flex w-full flex-wrap items-center justify-end gap-2">
+          <div v-if="!directApp" class="mr-auto">
+            <CopyPrompt :action="form.removing ? 'remove' : 'connection'" :workspace="workspace" :item="selectedItem" :app-id="selectedApp?.id" />
+          </div>
+          <UiButton variant="ghost" label="Cancel" @click="form.open = false" />
+          <UiButton v-if="form.removing && selectedItem" color="error" label="Remove" :loading="!!busy" @click="remove(selectedItem)" />
+          <UiButton
+            v-else
+            type="submit"
+            form="everyplace-connection"
+            :label="selectedItem ? 'Save' : 'Add connection'"
+            :disabled="!form.name.trim() || !form.url || !!urlError"
+            :loading="!!busy"
+          />
+        </div>
+      </template>
+    </UiModal>
+  </div>
+</template>
+
+<style scoped>
+.brand {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  font-size: 1.15em;
+  background-repeat: no-repeat;
+}
+.dark .brand {
+  background-color: white;
+  border-radius: 0.125rem;
+  box-shadow: 0 0 0 2px white;
+}
+</style>

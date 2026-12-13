@@ -1,5 +1,5 @@
 import { estimateTokens } from "@loadsheet/core"
-import type { Item, Machine } from "../server/utils/loadout.ts"
+import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 type Report = { revision: number; items: Item[]; machines: Machine[] }
 

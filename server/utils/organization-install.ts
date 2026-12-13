@@ -1,0 +1,46 @@
+import { and, eq, lt } from "drizzle-orm"
+import { alias } from "drizzle-orm/sqlite-core"
+import { HTTPError } from "h3"
+import type { OrganizationAction } from "../../shared/organizations.ts"
+import { member, organization } from "../databases/default/auth.ts"
+import { everyplaceItems as items, skillGrants as grants } from "../databases/default/everyplace.ts"
+import { type Db, newId } from "./everyplace.ts"
+import { skillRelease } from "./skill-library.ts"
+
+export async function installOrganizationSkill(db: Db, workspaceId: string, self: { id: string; orgId: string },
+  input: Extract<OrganizationAction, { action: "install" }>) {
+  const [original] = await db.select({ id: items.id, version: items.version }).from(items)
+    .where(and(eq(items.workspaceId, self.orgId), eq(items.kind, "skill"), eq(items.name, input.name)))
+  if (!original) throw new HTTPError({ status: 404, message: "Skill unavailable." })
+  const { name, version, body, files, digest } = await skillRelease(db, original.id, input.version ?? original.version)
+  // Personal shares key the recipient by email. A member can install once per workspace.
+  const recipient = and(eq(grants.itemId, original.id), eq(grants.email, workspaceId), eq(grants.memberId, self.id))
+  await db.insert(grants).values({ id: newId("gr_"), memberId: self.id, itemId: original.id, email: workspaceId, role: "propose" })
+    .onConflictDoNothing()
+  const [grant] = await db.select({ id: grants.id }).from(grants).where(recipient)
+  if (!grant) throw new HTTPError({ status: 404, message: "Membership unavailable." })
+  await db.insert(items).values({ id: newId("it_"), workspaceId, kind: "skill", optIn: true, source: "org:" + input.slug,
+    grantId: grant.id, name, version, body, files, digest, updatedAt: Date.now() }).onConflictDoNothing({ target: items.grantId })
+  const [installed] = await db.select({ itemId: items.id, version: items.version }).from(items).where(eq(items.grantId, grant.id))
+  if (installed?.version !== version) throw new HTTPError({ status: 409, message: "Already installed. Use skills update or choose a version in Versions." })
+  return { ok: true, ...installed }
+}
+
+export async function updateOrganizationSkills(db: Db, userId: string, workspaceId: string,
+  input: Extract<OrganizationAction, { action: "update" }>) {
+  const source = alias(items, "source")
+  const rows = await db.select({ itemId: items.id, current: items.version, slug: organization.slug,
+    name: source.name, version: source.version, body: source.body, files: source.files, digest: source.digest }).from(items)
+    .innerJoin(grants, eq(grants.id, items.grantId)).innerJoin(member, eq(member.id, grants.memberId))
+    .innerJoin(organization, eq(organization.id, member.organizationId))
+    .innerJoin(source, and(eq(source.id, grants.itemId), eq(source.workspaceId, organization.id)))
+    .where(and(eq(member.userId, userId), eq(items.workspaceId, workspaceId), eq(items.following, false), lt(items.version, source.version),
+      input.slug ? eq(organization.slug, input.slug) : undefined, input.name ? eq(source.name, input.name) : undefined))
+  const updated = []
+  for (const { itemId, current, slug, name, version, body, files, digest } of rows) {
+    const [changed] = await db.update(items).set({ name, version, body, files, digest, updatedAt: Date.now() })
+      .where(and(eq(items.id, itemId), eq(items.version, current), eq(items.following, false))).returning({ id: items.id })
+    if (changed) updated.push({ itemId, slug, name, version })
+  }
+  return { updated }
+}

@@ -1,6 +1,6 @@
 <script lang="ts">
 import type { Inventory } from "../../shared/connection-inventory"
-import type { Item, Machine } from "../../server/utils/loadout"
+import type { Item, Machine } from "../../server/utils/everyplace"
 
 export type Kind = Item["kind"]
 export interface TailscalePeer {
@@ -32,22 +32,22 @@ import { viewPath, workspaceView, type View } from "../../shared/workspace-route
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
-import "./loadout/workspace.css"
-import WorkspaceSettings from "./loadout/WorkspaceSettings.vue"
-import Changelog from "./loadout/Changelog.vue"
-import CopyPrompt from "./loadout/CopyPrompt.vue"
-import UpdateReady from "./loadout/UpdateReady.vue"
-import HomeView from "./loadout/HomeView.vue"
-import SkillsView from "./loadout/SkillsView.vue"
-import ItemsView from "./loadout/ItemsView.vue"
+import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
-import ConnectionsView from "./loadout/ConnectionsView.vue"
-import TeleproxyView from "./loadout/TeleproxyView.vue"
-import ComputersView from "./loadout/ComputersView.vue"
-import UsageView from "./loadout/UsageView.vue"
-import DoctorView from "./loadout/DoctorView.vue"
-import FeedbackView from "./loadout/FeedbackView.vue"
+import "./everyplace/workspace.css"
+import Changelog from "./everyplace/Changelog.vue"
+import CopyPrompt from "./everyplace/CopyPrompt.vue"
+import UpdateReady from "./everyplace/UpdateReady.vue"
+import HomeView from "./everyplace/HomeView.vue"
+import SkillsView from "./everyplace/SkillsView.vue"
+import ItemsView from "./everyplace/ItemsView.vue"
+import ConnectionsView from "./everyplace/ConnectionsView.vue"
+import TeleproxyView from "./everyplace/TeleproxyView.vue"
+import ComputersView from "./everyplace/ComputersView.vue"
+import UsageView from "./everyplace/UsageView.vue"
+import DoctorView from "./everyplace/DoctorView.vue"
+import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const props = defineProps<{ user: SessionUser }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
@@ -61,7 +61,7 @@ const colorMode = useColorMode()
 const route = useRoute()
 const router = useRouter()
 
-const seenVersion = useCookie("loadout-seen-version", { maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
+const seenVersion = useCookie("everyplace-seen-version", { maxAge: 365 * 24 * 60 * 60, sameSite: "lax" })
 const unread = computed(() => hasNewRelease(seenVersion.value || "0.0.0", latestRelease.version))
 const changelogOpen = computed({
   get: () => route.query.changelog === "1",
@@ -76,11 +76,11 @@ onMounted(markRead)
 watch(changelogOpen, markRead)
 const versionButton = ref<HTMLButtonElement>()
 
-const { data: list, refresh: refreshList } = await useAsyncData(`loadout-workspaces-${props.user.id}`, () =>
+const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
   requestFetch<{ workspaces: { id: string; name: string; logo: string | null }[] }>("/api/workspaces"),
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
-const savedId = useCookie<string | null>("loadout-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
+const savedId = useCookie<string | null>("everyplace-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
 const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
 watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
 const workspaceId = computed(
@@ -93,7 +93,7 @@ const {
   refresh,
   error,
 } = await useAsyncData(
-  `loadout-workspace-${props.user.id}`,
+  `everyplace-workspace-${props.user.id}`,
   () => (workspaceId.value ? requestFetch<WorkspaceDetail>(`/api/workspaces/${workspaceId.value}`) : Promise.resolve(null)),
   { watch: [workspaceId] },
 )
@@ -221,7 +221,7 @@ const userItems = computed(() => [
 </script>
 
 <template>
-  <div class="loadout flex h-dvh overflow-hidden bg-default text-default">
+  <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
     <!-- Sidebar: a drawer below lg, a fixed column above it. -->
     <div
       v-if="sidebarOpen"
@@ -230,8 +230,8 @@ const userItems = computed(() => [
       @click="sidebarOpen = false"
     />
     <aside
-      id="loadout-sidebar"
-      class="loadout-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200 lg:static lg:translate-x-0"
+      id="everyplace-sidebar"
+      class="everyplace-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200 lg:static lg:translate-x-0"
       :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
       ref="sidebar"
       :inert="!desktop && !sidebarOpen"
@@ -239,7 +239,7 @@ const userItems = computed(() => [
       @keydown.esc="sidebarOpen = false"
     >
       <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
-        <span aria-hidden="true" class="loadout-mark size-5" />
+        <span aria-hidden="true" class="everyplace-mark size-5" />
         <span class="text-[17px] font-semibold tracking-[-0.05em]">Everyplace</span>
         <UiTooltip text="What's new">
           <button
@@ -264,40 +264,40 @@ const userItems = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <a :href="href('home')" class="loadout-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
+        <a :href="href('home')" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
           <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
         </a>
         <a
           :href="href('computers')"
-          class="loadout-nav"
+          class="everyplace-nav"
           :aria-current="view === 'computers' ? 'page' : undefined"
           @click.exact.prevent="go('computers')"
         >
           <UiIcon name="i-mingcute-computer-line" /> <span>Computers</span>
-          <span v-if="machineCount" class="loadout-count">{{ machineCount }}</span>
+          <span v-if="machineCount" class="everyplace-count">{{ machineCount }}</span>
         </a>
 
-        <a :href="href('usage')" class="loadout-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
+        <a :href="href('usage')" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
           <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
         </a>
 
-        <p class="loadout-section">Library</p>
+        <p class="everyplace-section">Library</p>
         <a
           v-for="link in library"
           :key="link.view"
           :href="href(link.view)"
-          class="loadout-nav"
+          class="everyplace-nav"
           :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
           @click.exact.prevent="go(link.view)"
         >
           <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
-          <span v-if="link.count" class="loadout-count">{{ link.count }}</span>
+          <span v-if="link.count" class="everyplace-count">{{ link.count }}</span>
         </a>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
           <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
             <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
-              <button type="button" class="loadout-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
+              <button type="button" class="everyplace-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
                 <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
                 <span class="font-medium text-default">{{ current.name }}</span>
                 <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
@@ -305,12 +305,12 @@ const userItems = computed(() => [
             </UiDropdownMenu>
             <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
           </div>
-          <a href="/docs" class="loadout-nav">
+          <a href="/docs" class="everyplace-nav">
             <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
           </a>
           <a
             :href="href('doctor')"
-            class="loadout-nav"
+            class="everyplace-nav"
             :aria-current="view === 'doctor' ? 'page' : undefined"
             @click.exact.prevent="go('doctor')"
           >
@@ -318,7 +318,7 @@ const userItems = computed(() => [
           </a>
           <a
             :href="href('feedback')"
-            class="loadout-nav"
+            class="everyplace-nav"
             :aria-current="view === 'feedback' ? 'page' : undefined"
             @click.exact.prevent="go('feedback')"
           >
@@ -331,7 +331,7 @@ const userItems = computed(() => [
         <button
           v-if="unread"
           type="button"
-          class="loadout-nav mb-1"
+          class="everyplace-nav mb-1"
           aria-haspopup="dialog"
           :title="latestRelease.title"
           @click="versionButton?.focus(); changelogOpen = true"
@@ -384,7 +384,7 @@ const userItems = computed(() => [
             icon="i-mingcute-layout-leftbar-open-line"
             variant="ghost"
             aria-label="Open sidebar"
-            aria-controls="loadout-sidebar"
+            aria-controls="everyplace-sidebar"
             :aria-expanded="sidebarOpen"
             @click="sidebarOpen = true"
           />
@@ -397,14 +397,14 @@ const userItems = computed(() => [
           </nav>
         </div>
 
-        <div v-if="error" class="loadout-empty">
+        <div v-if="error" class="everyplace-empty">
           <UiIcon name="i-mingcute-wifi-off-line" class="text-xl text-muted" />
           <p class="font-medium">This workspace didn't load</p>
           <p class="text-sm text-muted">Check your connection, then try again.</p>
           <UiButton class="rounded-full" variant="outline" label="Try again" @click="refresh()" />
         </div>
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading workspace…</p>
-        <div v-else-if="!workspace" class="loadout-empty">
+        <div v-else-if="!workspace" class="everyplace-empty">
           <UiIcon name="i-mingcute-layers-line" class="text-xl text-muted" />
           <p class="font-medium">Create a workspace to start</p>
           <p class="text-sm text-muted">A workspace keeps its own skills, connections and computers.</p>
@@ -456,9 +456,9 @@ const userItems = computed(() => [
     <Changelog v-model:open="changelogOpen" />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>
-        <form id="loadout-new-workspace" class="flex flex-col gap-2" @submit.prevent="createWorkspace">
-          <label for="loadout-workspace-name" class="text-sm font-medium">Name</label>
-          <UiInput id="loadout-workspace-name" v-model="newName" placeholder="Client project" autofocus maxlength="60" />
+        <form id="everyplace-new-workspace" class="flex flex-col gap-2" @submit.prevent="createWorkspace">
+          <label for="everyplace-workspace-name" class="text-sm font-medium">Name</label>
+          <UiInput id="everyplace-workspace-name" v-model="newName" placeholder="Client project" autofocus maxlength="60" />
         </form>
       </template>
       <template #footer>
@@ -469,7 +469,7 @@ const userItems = computed(() => [
             <UiButton
               class="rounded-full"
               type="submit"
-              form="loadout-new-workspace"
+              form="everyplace-new-workspace"
               label="Create workspace"
               :loading="creating"
               :disabled="!newName.trim()"

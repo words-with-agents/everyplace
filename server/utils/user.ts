@@ -10,7 +10,7 @@ export interface SessionUser {
 
 /** The signed-in person, or null. Read once per request, so middleware and handlers share it. */
 export function optionalUser(event: H3Event): Promise<SessionUser | null> {
-  return (event.context.loadoutUser ??= useAuth(event)
+  return (event.context.everyplaceUser ??= useAuth(event)
     .api.getSession({ headers: event.req.headers })
     .then((session) =>
       session?.user
@@ -33,6 +33,6 @@ export async function requireUser(event: H3Event): Promise<SessionUser> {
 
 declare module "h3" {
   interface H3EventContext {
-    loadoutUser?: Promise<SessionUser | null>
+    everyplaceUser?: Promise<SessionUser | null>
   }
 }

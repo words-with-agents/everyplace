@@ -1,7 +1,7 @@
 import { defineValidatedHandler, getValidatedRouterParams, HTTPError } from "h3"
 import { db } from "vite-hub/database"
 import { requireUser } from "../../../utils/user"
-import { WorkspaceParams } from "../../../utils/loadout-schemas"
+import { WorkspaceParams } from "../../../utils/everyplace-schemas"
 import { SkillActionBody } from "../../../utils/skill-actions"
 import { skillRequest } from "../../../utils/skill-library"
 import { authorizedSkillToken } from "../../../utils/skill-access"

@@ -82,7 +82,7 @@ export class ImportProfileError extends Error {}
 
 const inventory = v.strictObject({
   profile: ImportProfile,
-  apps: v.pipe(v.array(v.strictObject(accountFields)), v.minLength(1), v.maxLength(200)),
+  apps: v.pipe(v.array(v.strictObject(accountFields)), v.maxLength(200)),
 })
 
 export function reviewInventory(input: unknown, workspaceName: string, items: LibraryItem[]) {
