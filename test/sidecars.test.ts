@@ -105,13 +105,47 @@ test("a conflict never recreates missing links or exposes an incomplete Loadout 
   const removed = join(paths.home, ".claude/skills/pdf")
   const remaining = join(paths.home, ".agents/skills/pdf")
   rmSync(removed)
-  const report = sync(required(["other.sh"]))
-  assert.match(report.conflicts[0], /required file list/)
+  renameSync(paths.dir, `${paths.dir}.unavailable`)
+  const report = sync(required())
+  assert.match(report.conflicts[0], /import local files/)
   assert.ok(!existsSync(removed))
   assert.ok(existsSync(remaining))
   rmSync(join(remaining, "scripts/fill.sh"))
   assert.deepEqual(sync("file:skillrc-local").removed, [remaining])
   assert.ok(!existsSync(remaining))
+})
+
+test("a newly required attachment that was never installed removes existing skill links", t => {
+  const paths = setup(t)
+  const { home, from, store, dir } = paths
+  const logo = join(from, "pdf/assets/logo.png")
+  const target = join(home, ".agents/skills/pdf")
+  rmSync(logo)
+  importSidecars(paths)
+  assert.deepEqual(apply({ items: [skill()], store, home, sidecars: dir }).conflicts, [])
+  assert.ok(lstatSync(target).isSymbolicLink())
+
+  const sync = () => apply({ items: [{ ...skill(), source: required() }], store, home, sidecars: dir })
+  const report = sync()
+  assert.match(report.conflicts[0], /required file list/)
+  assert.ok(!lstatSync(target, { throwIfNoEntry: false }))
+  assert.ok(!lstatSync(join(home, ".claude/skills/pdf"), { throwIfNoEntry: false }))
+  assert.deepEqual(report.written, [])
+  assert.ok(existsSync(join(store, "skills/pdf/scripts/fill.sh")))
+
+  writeFileSync(logo, PNG)
+  importSidecars({ ...paths, refresh: true })
+  assert.deepEqual(sync().conflicts, [])
+  assert.deepEqual(readFileSync(join(target, "assets/logo.png")), PNG)
+})
+
+test("a blocked update retains links to the previously validated file list", t => {
+  const { paths, sync } = loadoutInstall(t)
+  assert.deepEqual(sync(required()).conflicts, [])
+  const report = sync(required(["other.sh"]))
+  assert.match(report.conflicts[0], /required file list/)
+  assert.deepEqual(report.removed, [])
+  assert.ok(lstatSync(join(paths.home, ".agents/skills/pdf")).isSymbolicLink())
 })
 
 test("a broken Everyplace index cannot fall back to Loadout or follow an index link", t => {

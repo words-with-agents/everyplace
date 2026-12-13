@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { dirname, join, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { agentSkillDirs, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
-import { sidecarFiles } from "./sidecars.mjs"
+import { attachmentDigest, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
@@ -124,9 +124,9 @@ export function apply({ items, store, home, project, sidecars }) {
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
     const previous = oldFiles.filter(rel => rel.startsWith(prefix))
-    const hadAttachments = previous.some(rel => rel !== skillPath)
+    const attachments = previous.filter(rel => rel !== skillPath)
     const { files: extra, conflict: importConflict } = sidecarFiles(sidecars, name, body, requirement)
-    if (!importConflict && !extra.length && !requirement && !hadAttachments) {
+    if (!importConflict && !extra.length && !requirement && !attachments.length) {
       linkable.add(name)
       continue
     }
@@ -144,7 +144,9 @@ export function apply({ items, store, home, project, sidecars }) {
       }
       if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
       // Loadout tracked the installed files before manifests recorded sidecar requirements.
-      const installed = hadAttachments && previous.includes(skillPath) && previous.every(rel => regularFile(store, rel))
+      const expected = oldRequirements[name] || requirement
+      const installed = attachments.length && previous.includes(skillPath) && previous.every(rel => regularFile(store, rel))
+        && (!expected || attachmentDigest(attachments.map(rel => rel.slice(prefix.length))) === expected)
       if (requirement === undefined || installed) keepLinks.add(name)
     } else {
       linkable.add(name)
