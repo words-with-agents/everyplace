@@ -74,7 +74,7 @@ export const PrimaryBody = v.object({ machineId: PrimaryId, previous: PrimaryId 
 export const DiscoveryBody = v.object({ enabled: v.boolean() })
 const Peer = v.strictObject({
   id: v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/)),
-  name: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,62}$/i)),
+  name: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_ -]{0,62}(?<! )$/i)),
   online: v.boolean(),
 })
 export const TailscaleBody = v.strictObject({
