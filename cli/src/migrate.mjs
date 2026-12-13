@@ -5,7 +5,7 @@ import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, r
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, manifestFile, SKILL_NAME } from "./files.mjs"
-import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
+import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
 
 const MAX_BODY = 256 * 1024
 const MAX_ENTRIES = 200
@@ -132,7 +132,7 @@ function readSkill(path, name, at, state) {
   try {
     inspectSidecars(dir, (file, stat) => {
       if (file === "SKILL.md") return
-      if (file === ".everyplace-sidecars.json" || (!stat.isDirectory() && !isAttachment(file, stat))) {
+      if (isSidecarIndex(file) || (!stat.isDirectory() && !isAttachment(file, stat))) {
         at.problems.push("has links, special files or reserved names that cannot be imported")
       }
       if (stat.isDirectory()) return
