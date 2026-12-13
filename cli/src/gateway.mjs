@@ -1,4 +1,7 @@
-import { isAbsolute } from "node:path"
+import { lstatSync, readFileSync } from "node:fs"
+import { dirname, isAbsolute, join } from "node:path"
+import { isRecord, linkOnPath } from "skillrc/io"
+import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { isExecutorUrl, withCodexMcp } from "./connections.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
@@ -28,15 +31,45 @@ const tools = [
 const invalid = { error: { code: -32602, message: "Invalid gateway arguments." } }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
-const object = value => !!value && typeof value === "object" && !Array.isArray(value)
+
+const skills = tool("skills", "Profile skills", "List synced skill names or read one skill's instructions by name.", {
+  type: "object", properties: { name: { type: "string" } }, additionalProperties: false,
+})
+
+function profileSkills(manifest, name) {
+  if (name !== undefined && (typeof name !== "string" || !SKILL_NAME.test(name))) return invalid
+  const store = dirname(manifest)
+  const unavailable = failure("Could not read the selected profile skills. Check sync status.")
+  try {
+    if (!lstatSync(manifest).isFile() || !lstatSync(store).isDirectory()) return unavailable
+    const { files } = JSON.parse(readFileSync(manifest, "utf8"))
+    if (!isRecord(files)) return unavailable
+    const names = []
+    for (const [key, digest] of Object.entries(files)) {
+      const [dir, skill, file, extra] = key.split("/")
+      if (dir !== "skills" || file !== "SKILL.md" || extra !== undefined || !SKILL_NAME.test(skill)) continue
+      if ((name !== undefined && name !== skill) || containsSecret(skill) || linkOnPath(store, key)) continue
+      const path = join(store, key)
+      const stat = lstatSync(path, { throwIfNoEntry: false })
+      if (!stat?.isFile() || stat.size > MAX_BODY) continue
+      const body = readFileSync(path, "utf8")
+      if (hash(body) !== digest || containsSecret(body)) continue
+      if (name !== undefined) return json({ name, body })
+      names.push(skill)
+    }
+    return name === undefined ? json(names.sort()) : unavailable
+  } catch {
+    return unavailable
+  }
+}
 
 function validCall(call) {
-  return object(call) && typeof call.path === "string" && (call.input === undefined || object(call.input))
+  return isRecord(call) && typeof call.path === "string" && (call.input === undefined || isRecord(call.input))
     && Object.keys(call).every(key => Object.hasOwn(operation.properties, key))
 }
 
 function readResult(name, content, structuredContent) {
-  if (name !== "read_drop" || !object(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
+  if (name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
     return { content, structuredContent }
   }
   // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
@@ -64,13 +97,15 @@ function catalog(servers, allowed) {
   return available
 }
 
-export async function serveGateway({ env, home, allowed, input, output }) {
+export async function serveGateway({ env, home, allowed, manifest, input, output }) {
+  if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
   if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || !allowed?.length ||
       allowed.some(path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path))) {
     throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
-  await serveTools(input, output, "everyplace-gateway", tools, async ({ name }, args) => {
+  await serveTools(input, output, "everyplace-gateway", manifest ? [...tools, skills] : tools, async ({ name }, args) => {
+    if (name === "skills") return profileSkills(manifest, args.name)
     const calls = name === "execute" ? args.calls : [args]
     if (name === "search") {
       if (args.query !== undefined && typeof args.query !== "string") return invalid

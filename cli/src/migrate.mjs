@@ -4,12 +4,11 @@ import { parseMcpFile } from "skillrc/definitions"
 import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, SKILL_NAME } from "./files.mjs"
+import { agentSkillDirs, hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
 import { antigravityFile } from "./antigravity.mjs"
 import { containsSecret } from "./redaction.mjs"
 
-const MAX_BODY = 256 * 1024
 const MAX_ENTRIES = 200
 const MANIFEST = /^\.(.+)-manifest\.json$/
 const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|AUTH/i

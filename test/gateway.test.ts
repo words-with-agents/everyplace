@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
@@ -89,6 +90,33 @@ test("gateway advertises four MCP tools and filters the selected profile before 
   assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
   assert.deepEqual(calls(), [])
+})
+
+test("skills are opt-in and limited to intact profile instructions", async t => {
+  const { home, run, calls } = fixture(t)
+  const files: Record<string, string> = {}
+  const manifest = join(home, ".everyplace-manifest.json")
+  for (const name of ["good", "edited", "linked", "unmanaged", "sensitive"]) {
+    const body = name === "sensitive" ? "token=private-document-value" : "Read me"
+    const key = `skills/${name}/SKILL.md`
+    mkdirSync(join(home, "skills", name), { recursive: true })
+    if (name === "linked") symlinkSync(join(home, "skills/good/SKILL.md"), join(home, key))
+    else writeFileSync(join(home, key), name === "edited" ? "private" : body)
+    if (name !== "unmanaged") files[key] = createHash("sha256").update(body).digest("hex")
+  }
+  writeFileSync(manifest, JSON.stringify({ files }))
+  const flags = ["--codex-home", home, "--allow", read.path, "--skills-from", manifest]
+  const [list, good, ...denied] = await run([
+    request("skills"), request("skills", { name: "good" }),
+    ...["edited", "linked", "unmanaged", "sensitive", "../good", "good/script.sh", "missing"].map(name => request("skills", { name })),
+    request("skills", { profile: "other" }),
+  ], flags)
+  assert.deepEqual(JSON.parse(list.result.content[0].text), ["good"])
+  assert.deepEqual(JSON.parse(good.result.content[0].text), { name: "good", body: "Read me" })
+  assert.ok(denied.every(r => r.error?.code === -32602 || r.result.isError))
+  assert.deepEqual(calls(), [])
+  writeFileSync(manifest, "{")
+  assert.ok((await run([request("skills")], flags))[0].result.isError)
 })
 
 test("direct calls preserve MCP results and execute runs a prechecked batch in order", async t => {

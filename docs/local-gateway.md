@@ -24,6 +24,10 @@ Replace `$profile` with its absolute path in clients that do not expand shell va
 
 ## Check the connection
 
+To share synced skills with the same client, add `--skills-from /absolute/path/to/workspace/.loadout-manifest.json` to the gateway command. Select the trusted sync manifest belonging to this profile. This grants access to all current and future skill instructions in that workspace. Omit the option to keep them private.
+
+Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script or returns attachments. The host agent may still load its own skills separately.
+
 For Drop’s `read_drop`, the gateway omits the `watch` field and rebuilds the text from the remaining structured document. The same sensitive-data checks apply to that document and to other tool results.
 
 | Tool | Arguments | Result |
