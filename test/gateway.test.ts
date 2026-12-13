@@ -1,0 +1,125 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough, Readable } from "node:stream"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+
+const read = { path: "my-docs.get-page", input: { page: "hello" } }
+const request = (name: string, args: object = {}) => ({ method: "tools/call", params: { name, arguments: args } })
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "gateway-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { PATH: home, CODEX_HOME: "/wrong" }
+  const log = join(home, "calls")
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const assert = require("node:assert/strict")
+assert.deepEqual(process.argv.slice(2), ["app-server", "--stdio"])
+assert.equal(process.env.CODEX_HOME, ${JSON.stringify(home)})
+assert.equal(process.cwd(), require("node:fs").realpathSync(process.env.CODEX_HOME))
+const tool = {name:"get-page",inputSchema:{type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
+const docs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",tools:{
+  "get-page":tool,
+  write:{...tool,name:"write",annotations:{readOnlyHint:false}},
+  missing:{...tool,name:"missing",annotations:undefined},
+  ambiguous:{...tool,name:"ambiguous",annotations:{readOnlyHint:true,destructiveHint:true}},
+  secret:{...tool,name:"secret",description:"private"},
+}}
+require("node:readline").createInterface({input:process.stdin}).on("line", line=>{
+ const {id,method,params} = JSON.parse(line)
+ if(method==="initialized")return
+ let result={}
+ if(method==="thread/start"){
+  assert.equal(params.cwd,process.env.CODEX_HOME)
+  assert.equal(params.ephemeral,true)
+  assert.equal(params.approvalPolicy,"never")
+  assert.equal(params.sandbox,"read-only")
+  result={thread:{id:"ephemeral"}}
+ }else if(method==="mcpServerStatus/list"){
+  assert.equal(params.threadId,"ephemeral")
+  result=params.cursor ? {data:[docs]} : {data:[
+   {...docs,name:"offline",runtimeStatus:"failed"},
+   {...docs,name:"masked",httpUrl:"https://mcp.executor.sh/mcp?connection=private"},
+   {...docs,name:"repeated"},{...docs,name:"repeated",environmentId:"other"},
+  ],nextCursor:"second"}
+ }else if(method==="mcpServer/tool/call"){
+  assert.equal(params.threadId,"ephemeral")
+  assert.equal(params.server,"my-docs")
+  assert.equal(params.environmentId,"scope")
+  assert.equal(params.tool,"get-page")
+  const page=params.arguments.page
+  require("node:fs").appendFileSync("calls",page+"\\n")
+  if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
+  const fail=page==="fail"
+  result={content:[{type:"text",text:fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+ }else assert.equal(method,"initialize")
+ console.log(JSON.stringify({id,result}))
+})
+`, { mode: 0o700 })
+  const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "masked.get-page", "repeated.get-page"]
+  const run = async (requests: object[], flags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])]) => {
+    const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
+    assert.doesNotMatch(text, /private|ephemeral|https?:/)
+    return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
+  }
+  return { run, home, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
+}
+
+test("gateway advertises four MCP tools and filters the selected profile before search and describe", async t => {
+  const { run, calls } = fixture(t)
+  const [init, list, search, describe, empty] = await run([
+    { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "tools/list" },
+    request("search", { query: "DOCUMENT" }), request("describe", { path: read.path }), request("search", { query: "other" }),
+  ])
+  assert.equal(init.result.protocolVersion, "2025-06-18")
+  assert.deepEqual(list.result.tools.map((tool: {name: string}) => tool.name), ["search", "describe", "call", "execute"])
+  assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document" }])
+  assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
+  assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
+  assert.deepEqual(calls(), [])
+})
+
+test("direct calls preserve MCP results and execute runs a prechecked batch in order", async t => {
+  const { run, calls } = fixture(t)
+  const [direct, batch] = await run([
+    request("call", read), request("execute", { calls: [{ ...read, input: { page: "two" } }, read] }),
+  ])
+  assert.deepEqual(direct.result.structuredContent, read.input)
+  assert.equal(direct.result.content[0].text, "hello")
+  assert.deepEqual(JSON.parse(batch.result.content[0].text).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "hello"])
+  assert.deepEqual(calls(), ["hello", "two", "hello"])
+})
+
+test("bad profile selection, hidden tools, code and invalid batches never dispatch", async t => {
+  const { run, home, calls } = fixture(t)
+  for (const flags of [[], ["--allow", read.path], ["--codex-home", home], ["--codex-home", "relative", "--allow", read.path],
+    ...["executor.search", "my-docs.*", "a.b.c"].map(name => ["--codex-home", home, "--allow", name])]) {
+    await assert.rejects(run([], flags), /gateway/)
+  }
+  const hidden = ["my-docs.secret", "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "masked.get-page", "offline.get-page", "repeated.get-page"]
+  const replies = await run([
+    ...hidden.map(path => request("call", { ...read, path })), request("describe", { path: "my-docs.secret" }),
+    request("call", { ...read, profile: "Work" }), request("call", { ...read, input: [] }), request("execute", { code: "run()" }),
+    request("execute", { calls: [read, { ...read, path: "my-docs.write" }] }), request("execute", { calls: Array(11).fill(read) }),
+    request("execute", { calls: [read, { ...read, home }] }),
+  ])
+  assert.ok(replies.every(r => r.error?.code === -32602 || r.result?.isError))
+  assert.deepEqual(calls(), [])
+})
+
+test("an upstream error stops the batch and neither errors nor metadata leak", async t => {
+  const { run, calls } = fixture(t)
+  const replies = await run([
+    request("execute", { calls: [{ ...read, input: { page: "fail" } }, read] }),
+    request("call", { ...read, input: { page: "down" } }),
+  ])
+  assert.ok(replies.every(r => r.result.isError))
+  assert.deepEqual(calls(), ["fail", "down"])
+})

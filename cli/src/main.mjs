@@ -19,6 +19,7 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
   loadout mcp [--share-usage]                               serve local usage over stdio (read only by default)
   loadout github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
+  loadout gateway --codex-home <dir> --allow <server.tool>... serve selected read-only MCP tools over stdio
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
   loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
@@ -145,6 +146,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       login: { type: "string" },
       repo: { type: "string" },
       file: { type: "string", multiple: true },
+      allow: { type: "string", multiple: true },
+      "codex-home": { type: "string" },
       server: { type: "string" },
       workspace: { type: "string" },
       tailscale: { type: "boolean" },
@@ -198,6 +201,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     const { login } = await import("./pool.mjs")
     return login(positionals[2], command === "pool" ? env.LOADOUT_POOL_KEY_FILE : keyFile, output, command)
+  }
+
+  if (command !== "gateway" && (values.allow || values["codex-home"] !== undefined)) {
+    throw new Error("--allow and --codex-home apply only to loadout gateway.")
+  }
+  if (command === "gateway") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => key !== "allow" && key !== "codex-home")) {
+      throw new Error("Run loadout gateway --codex-home <dir> --allow <server.tool>.")
+    }
+    const { serveGateway } = await import("./gateway.mjs")
+    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, input, output })
   }
 
   if (command === "github") {
