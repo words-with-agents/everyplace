@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { test } from "node:test"
 import { safeParse } from "valibot"
 import { ItemBody } from "../server/utils/everyplace-schemas.ts"
-import { connectionCatalog, directServers, logoStyle, logosPerSheet, searchCatalog } from "../app/utils/connection-catalog.ts"
+import { connectionCatalog, connectionConfig, directServers, logoStyle, logosPerSheet, searchCatalog } from "../app/utils/connection-catalog.ts"
 import catalog from "../public/executor-catalog.json" with { type: "json" }
 
 test("the public Executor snapshot keeps the catalog order with one local logo per app", () => {
@@ -77,4 +77,22 @@ test("SuperX only saves the public server address and leaves sign-in to the loca
   assert.ok(accepts(url))
   for (const suffix of ["/example", "?key=example", "#example"]) assert.ok(!accepts(url + suffix))
   assert.ok(accepts("https://team.example/mcp?connection=123"))
+})
+
+test("Landingfolio copies a client-side bearer placeholder and only saves the public URL", () => {
+  const [app] = searchCatalog(connectionCatalog(catalog), "Landingfolio", "Direct MCP")
+  const url = "https://mcp.landingfolio.com/mcp"
+  assert.equal(app?.url, url)
+  const accepts = (body: string) => safeParse(ItemBody, { kind: "connection", name: "Landingfolio", body }).success
+  assert.ok(accepts(url))
+  for (const suffix of ["/example", "?token=example", "#example"]) assert.ok(!accepts(url + suffix))
+
+  const other = "https://other.example/mcp"
+  assert.deepEqual(JSON.parse(connectionConfig([
+    { name: "Design research", body: url },
+    { name: "Landingfolio lookalike", body: other },
+  ])), { mcpServers: {
+    "Design research": { type: "http", url, headers: { Authorization: "Bearer YOUR_LANDINGFOLIO_TOKEN" } },
+    "Landingfolio lookalike": { type: "http", url: other },
+  } })
 })

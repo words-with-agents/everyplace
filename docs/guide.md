@@ -101,7 +101,9 @@ If you import a Wispr Flow, OpenSEO or ViteHub app from Executor, choose the hos
 
 For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use the local entry, not the synced `loadout_<connection-id>` entry, so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
 
-Copy the configuration into your agent, sign in and check the account and permissions on each computer. Try a read-only task, such as listing the projects you can see. Keep your existing connection until the direct server covers the tasks you use.
+For [Landingfolio](https://www.landingfolio.com/mcp), get a token from your Landingfolio dashboard. Replace `YOUR_LANDINGFOLIO_TOKEN` in the copied `Authorization: Bearer` header in your MCP client, or set the bearer token through your client's credential settings. Keep the token out of the server address and the synced workspace.
+
+Copy the configuration into your agent, authenticate as required by the server, and check the account and permissions on each computer. Try a read-only task, such as listing the projects you can see. Keep your existing connection until the direct server covers the tasks you use.
 
 ### Review Executor accounts
 
@@ -119,7 +121,7 @@ Choose **More ways to add and set up → Import from Executor → Copy prompt**.
 
 Open an app’s account count to see the last reported sign-in states in Executor order. The same account can be linked to multiple apps. The inventory counts each link. **Find app** closes the report and searches Connections. For custom apps, check the server address yourself. A saved address cannot confirm who is signed in or what the client can do.
 
-The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this workspace. **Replace inventory** replaces that snapshot without changing saved servers. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
+The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this workspace. **Replace inventory** replaces that snapshot without changing saved servers. To clear a snapshot, import one with the same workspace name and an empty `apps` list. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
 
 ### Check an MCP server
 

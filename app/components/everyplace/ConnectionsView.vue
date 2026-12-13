@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { connectionUrlError, SUPERX_MCP } from "~~/shared/connection-url"
+import { connectionUrlError, LANDINGFOLIO_MCP, SUPERX_MCP } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
-import { logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import { matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
@@ -111,12 +111,11 @@ async function remove(item: Item) {
   }
 }
 
-// One server's entry, in the shape MCP clients read.
-const config = (items: Item[]) =>
-  JSON.stringify({ mcpServers: Object.fromEntries(items.map((c) => [c.name, { type: "http", url: c.body }])) }, null, 2)
 async function copyConfig(items: Item[]) {
-  await copy(config(items))
-  toast.add({ title: "Configuration copied", description: "Paste it into any MCP client's settings." })
+  await copy(connectionConfig(items))
+  toast.add({ title: "Configuration copied", description: items.some(item => item.body === LANDINGFOLIO_MCP)
+    ? "Replace YOUR_LANDINGFOLIO_TOKEN with your dashboard token in your MCP client's settings."
+    : "Paste it into your MCP client's settings." })
 }
 
 const form = reactive({ open: false, name: "", url: "", removing: false })
@@ -333,7 +332,12 @@ const actions = (item: Item) => [
             <template v-if="form.url === SUPERX_MCP">
               Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the server address.
             </template>
-            <template v-else>Sign in when your agent first connects.</template>
+            <template v-else-if="form.url !== LANDINGFOLIO_MCP">Sign in when your agent first connects.</template>
+          </p>
+          <p v-if="form.url === LANDINGFOLIO_MCP" class="text-sm text-muted">
+            Get your token from the <a href="https://www.landingfolio.com/mcp" target="_blank" rel="noreferrer" class="text-default underline">Landingfolio dashboard</a>.
+            In your MCP client's settings, send it as <code>Authorization: Bearer &lt;token&gt;</code>.
+            Keep the token out of the server address and the synced workspace.
           </p>
           <button v-if="directApp" type="button" class="self-start text-sm underline" :aria-expanded="advanced" :disabled="!!urlError || !form.name.trim() || !form.url" @click="advanced = !advanced">
             {{ advanced ? "Hide settings" : "Advanced settings" }}
