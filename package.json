@@ -10,7 +10,8 @@
     "dev": "nuxt dev",
     "build": "pnpm cli:pack && pnpm plugins:pack && nuxt build",
     "plugins:pack": "cd plugins/everyplace && zip -q -FS -r ../../public/everyplace-claude.zip .claude-plugin .mcp.json skills && zip -q -FS -r ../../public/everyplace-openai.zip .codex-plugin .mcp.json skills",
-    "lint": "oxlint",
+    "lint": "pnpm lint:terms && oxlint",
+    "lint:terms": "glosslint doctor && glosslint check --ext vue,ts app",
     "test": "node --test test/*.test.*",
     "typecheck": "nuxt typecheck",
     "postinstall": "nuxt prepare",
@@ -72,6 +73,7 @@
   "devDependencies": {
     "@types/node": "^26.6.10",
     "drizzle-kit": "1.0.0-rc.6",
+    "glosslint": "0.3.0",
     "nitro": "3.0.261103-rc",
     "oxlint": "^1.60.0",
     "sharp": "0.35.5",

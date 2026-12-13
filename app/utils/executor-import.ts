@@ -36,7 +36,7 @@ function preview(item: v.InferOutput<typeof entry>, origin: string) {
   const connection = { kind: "connection" as const, name, recent: item.recent }
   if (item.kind === "app") {
     const body = directServers.get(item.slug) ?? ""
-    return { ...connection, body, detail: body ? "Direct MCP · Sign in again" : "Create a scoped connection in Executor" }
+    return { ...connection, body, detail: body ? "Direct connection · Sign in again" : "Create a scoped connection in Executor" }
   }
   const access = Object.entries(item.access).map(([app, permission]) => `${app} (${permission})`).join(", ")
   const host = item.selfHosted ? executorOrigin(origin) : "https://mcp.executor.sh"

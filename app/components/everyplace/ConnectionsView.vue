@@ -166,7 +166,7 @@ async function submit() {
 }
 function addToClaude(item: Item) {
   const address = item.body.trim()
-  if (window.confirm(`Share this server address with Claude to set up a connector?\n\n${address}`))
+  if (window.confirm(`Share this connection address with Claude to set up a connector?\n\n${address}`))
     window.open(claudeConnector(item.name, address), "_blank", "noopener,noreferrer")
 }
 const actions = (item: Item) => [
@@ -182,16 +182,16 @@ const actions = (item: Item) => [
 <template>
   <div class="flex flex-col gap-8">
     <PageHeader title="Connections">
-      <UiButton v-if="rows.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+      <UiButton v-if="rows.length" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
     </PageHeader>
 
     <UiInput ref="searchInput" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search connections and apps" icon="i-lucide-search" />
 
     <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
-      <UiIcon name="i-lucide-plug" class="mb-1 text-2xl text-dimmed" />
+      <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />
       <h2 class="font-medium">No connections yet</h2>
-      <p class="max-w-sm text-sm text-muted">Search for an app or add your own MCP server. Your saved connections will appear here.</p>
-      <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+      <p class="max-w-sm text-sm text-muted">Find an app by name or paste a connection address.</p>
+      <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
     </div>
 
     <section v-if="filtered.length" class="flex flex-col gap-3">
@@ -207,14 +207,14 @@ const actions = (item: Item) => [
         <li v-for="row in filtered" :key="row.app?.slug ?? row.items[0]?.id" class="flex gap-3 py-3" :class="row.app ? 'items-start' : 'items-center'">
           <span class="grid size-7 shrink-0 place-items-center text-sm">
             <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
-            <UiIcon v-else name="i-lucide-plug" />
+            <UiIcon v-else name="i-mingcute-plugin-2-line" />
           </span>
           <div class="min-w-0 flex-1">
             <div v-if="row.app" class="flex items-center justify-between gap-2">
               <div class="min-w-0">
                 <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" />
               </div>
-              <UiButton v-if="row.setup" size="sm" variant="outline" label="Set up" :aria-label="`Set up ${row.setup.name} via ${row.setup.url ? 'direct MCP' : 'Executor'}`" @click="edit({ app: row.setup })" />
+              <UiButton v-if="row.setup" size="sm" variant="outline" label="Set up" :aria-label="`Set up ${row.setup.name} ${row.setup.url ? 'directly' : 'via Executor'}`" @click="edit({ app: row.setup })" />
             </div>
             <div v-for="item in row.items" :key="item.id" class="flex items-center justify-between gap-2">
               <div class="min-w-0">
@@ -266,7 +266,7 @@ const actions = (item: Item) => [
           {{ matches.length.toLocaleString("en-US") }}
         </span>
         <select v-if="catalog" v-model="category" aria-label="Filter apps" data-slot="select-trigger" class="ml-auto cursor-pointer sm:w-64 pointer-coarse:min-h-11 pointer-coarse:text-base">
-          <option v-for="name in categories" :key="name">{{ name }}</option>
+          <option v-for="name in categories" :key="name" :value="name">{{ name === "Direct MCP" ? "Direct connections" : name }}</option>
         </select>
       </div>
       <div v-if="catalogStatus === 'error'" class="flex items-center gap-2 text-sm text-muted">
@@ -284,11 +284,11 @@ const actions = (item: Item) => [
           :key="app.id"
           type="button"
           class="everyplace-row group min-h-11 min-w-0 gap-2.5 py-1.5"
-          :aria-label="`Add ${app.name} via ${app.url ? 'direct MCP' : 'Executor'}`"
+          :aria-label="`Add ${app.name} ${app.url ? 'directly' : 'via Executor'}`"
           @click="edit({ app })"
         >
           <span v-if="app.icon !== undefined" class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
-          <UiIcon v-else name="i-lucide-plug" />
+          <UiIcon v-else name="i-mingcute-plugin-2-line" />
           <span class="min-w-0 flex-1 wrap-anywhere">{{ app.name }}</span>
           <span class="text-xs font-medium text-dimmed group-hover:text-highlighted">Add</span>
         </button>
@@ -305,14 +305,14 @@ const actions = (item: Item) => [
         </select>
         <UiButton variant="ghost" icon="i-lucide-chevron-right" aria-label="Next page" :disabled="page === pages" @click="changePage(page + 1)" />
       </nav>
-      <UiButton class="self-start" variant="outline" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+      <UiButton class="self-start" variant="outline" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
     </section>
 
     <UiModal
       v-model:open="form.open"
       :fallback-focus="() => searchInput?.focus()"
-      :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom MCP'"
-      :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Everyplace syncs the server address.'"
+      :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom connection'"
+      :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Everyplace syncs the connection address.'"
     >
       <template v-if="!form.removing" #body>
         <form id="everyplace-connection" class="flex flex-col gap-4" @submit.prevent="submit">
@@ -331,7 +331,7 @@ const actions = (item: Item) => [
             Add <strong class="text-default">{{ host(form.url) }}</strong> to {{ workspace.name }}.
             <template v-if="fromInventory">Check that this suggested address belongs to your app. Custom apps can share a catalog name.</template>
             <template v-if="form.url === SUPERX_MCP">
-              Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the server address.
+              Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the connection address.
             </template>
             <template v-else>Sign in when your agent first connects.</template>
           </p>
@@ -344,7 +344,7 @@ const actions = (item: Item) => [
               <UiInput id="connection-name" v-model="form.name" placeholder="Documentation" :autofocus="!executorApp && !directApp" />
             </div>
             <div class="flex flex-col gap-1.5">
-              <label for="connection-url" class="text-sm font-medium">Server address</label>
+              <label for="connection-url" class="text-sm font-medium">Connection address</label>
               <UiInput
                 id="connection-url"
                 v-model="form.url"

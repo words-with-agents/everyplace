@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { useElementVisibility } from "@vueuse/core"
+import { useElementVisibility, useMounted } from "@vueuse/core"
 import { computed, ref, useTemplateRef } from "vue"
+import { useClock } from "../../composables/useClock"
 import ProblemArt from "./ProblemArt.vue"
 import Sky from "./Sky.vue"
 import Walkthrough from "./Walkthrough.vue"
 
-const flips = ref(0)
-const personal = computed(() => flips.value % 2 === 1)
-const paused = ref(false)
+const mounted = useMounted()
+const now = useClock(60_000)
+const choice = ref<boolean>()
+const personal = computed(() => {
+  const hour = now.value.getHours()
+  return choice.value ?? (mounted.value && (hour < 7 || hour >= 19))
+})
 const routesVisible = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"))
 const sources = [
   "M310 0C310 52 500 44 500 100", "M690 0C690 58 500 38 500 100",
@@ -18,33 +23,33 @@ const agents = [
   ["Codex", "codex.webp", "M500 0C457 60 300 43 300 100"],
   ["ChatGPT", "chatgpt.svg", "M500 0V100"],
   ["Copilot", "copilot.png", "M500 0C538 57 700 31 700 100"],
-  ["MCP clients", "mcp.svg", "M500 0C622 39 900 14 900 100"],
+  ["Other agents", "mcp.svg", "M500 0C622 39 900 14 900 100"],
 ]
 function pulseTiming() {
   const duration = 2.8 + Math.random() * 1.8
   return { animationDuration: duration + "s", animationDelay: -Math.random() * duration + "s" }
 }
-const pulses = computed(() => routesVisible.value && !paused.value
+const pulses = computed(() => routesVisible.value
   ? { incoming: sources.map(pulseTiming), outgoing: agents.map(pulseTiming) }
   : null)
 const problems = [
   ["Same rules, different tools", "You write instructions for Claude Code, copy them into Codex, then paste them into chat."],
   ["Skills fall out of sync", "You update a skill on your laptop. Your desktop still runs the old copy."],
-  ["Setting up MCP again", "You dig through config files to find each server address and add it to another agent."],
-  ["Your team has the old copy", "You update the checkout checklist. Your teammate still reviews code with last week’s file from Slack."],
+  ["Setting up connections again", "You already connected Notion and Slack to one agent. Now you have to find the same settings for the next one."],
+  ["No shared source for team skills", "Send a skill in Slack and everyone gets a copy. Where do you edit it so the whole team stays in sync?"],
 ]
 const features = [
   ["Bring your own skills", "Write in Markdown or import a SKILL.md from a public GitHub repository, npm, a file or a website."],
   ["Work and Personal", "Each workspace has its own skills, agent permissions and paired computers."],
   ["Which computer is up to date?", "Open Computers to see which revision each machine has applied."],
-  ["Project settings", "Link AGENTS.md, CLAUDE.md and MCP addresses to a trusted project. Existing settings take precedence."],
+  ["Connections", "Save the addresses for apps like Notion and Linear once. Sync them to linked projects and sign in to each app separately."],
 ]
 const questions = [
   ["What syncs automatically?", "Run everyplace sync --watch on each paired computer to fetch published changes. Offline machines catch up when they reconnect. Web chats don’t refresh automatically."],
-  ["What can my agents see?", "Copilot sees only what you paste. With permission, Claude, ChatGPT and other MCP clients can read published skills, instructions and app names in every workspace you enable, including ones you enable later."],
+  ["What can my agents see?", "You choose which workspaces agents can read. In those workspaces, they can see published skills, instructions and the names of connected apps. Copilot sees only what you paste."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
-  ["Do I still sign in to each app?", "Yes. Everyplace syncs MCP addresses. Each agent needs its own sign-in and permissions for each app."],
-  ["How do I share a skill with a teammate?", "Share the SKILL.md file outside Everyplace. You and your teammate each import a copy into your own workspace."],
+  ["Do I still sign in to each app?", "Yes. Everyplace syncs connection details. You still decide which apps each agent can access."],
+  ["How can my team use one source for a skill?", "For a public skill, have everyone import the same GitHub link. Each teammate can review changes and sync the version they choose to their computers."],
   ["What if a teammate updates a skill on GitHub?", "GitHub import and refresh only work with public repositories. Open the imported skill’s Source tab to review what changed, then decide when to publish the update to your paired computers."],
 ]
 
@@ -56,7 +61,7 @@ useHead({
 </script>
 
 <template>
-  <main class="landing" :class="{ personal }">
+  <main class="landing" :class="{ personal, manual: choice !== undefined }">
     <div class="hero">
       <Sky :night="personal" />
       <header>
@@ -65,7 +70,7 @@ useHead({
       </header>
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
-        <p>Keep your skills and instructions in one place. Use them across agents and computers.</p>
+        <p>Keep your skills, instructions and connections in one place. Use them across agents and computers.</p>
         <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
       </div>
     </div>
@@ -81,14 +86,17 @@ useHead({
           </svg>
           <ul aria-label="Your Everyplace setup">
             <li>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" /></svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 22H6a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3h14v16H6a2 2 0 0 0 0 4M18 18v4M8 7h7m-7 4h4" /></svg>
               Skills
             </li>
             <li>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H5v20h14V7zm0 0v6h5M9 12h6m-6 4h4" /></svg>
               Instructions
             </li>
-            <li><i aria-hidden="true" />MCP servers</li>
+            <li>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5a2.5 2.5 0 1 1 5 0h4a1 1 0 0 1 1 1v4a2.5 2.5 0 1 1 0 5v4a1 1 0 0 1-1 1h-4a2.5 2.5 0 1 0-5 0H5a1 1 0 0 1-1-1v-4a2.5 2.5 0 1 0 0-5V6a1 1 0 0 1 1-1z" /></svg>
+              Connections
+            </li>
             <li>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
               Agent settings
@@ -101,18 +109,18 @@ useHead({
             <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.outgoing[index]" />
           </g>
         </svg>
-        <button type="button" class="switch" :class="{ flipped: flips > 0 }"
-          :aria-label="personal ? 'Switch to Work workspace' : 'Switch to Personal workspace'" @click="flips++">
-          <span :key="flips" class="tab-slot" aria-hidden="true">
+        <button type="button" class="switch"
+          :aria-label="personal ? 'Switch to Work workspace' : 'Switch to Personal workspace'" @click="choice = !personal">
+          <span :key="`tab-${personal}`" class="tab-slot" aria-hidden="true">
             <span class="switch-tab">
-              <span><span class="verb">Switch to </span>{{ personal ? "Work" : "Personal" }}</span>
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <span>{{ personal ? "Work" : "Personal" }}</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path v-if="personal" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
                 <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
               </svg>
             </span>
           </span>
-          <span :key="`coin-${flips}`" class="toss" aria-hidden="true">
+          <span :key="`coin-${personal}`" class="toss" aria-hidden="true">
             <span class="coin">
               <i v-for="i in 48" :key="i" class="reed" :style="{ rotate: i * 7.5 + 'deg' }" />
               <span class="face"><i class="everyplace-mark" /></span>
@@ -121,10 +129,9 @@ useHead({
           </span>
         </button>
         <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
-          <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
+          <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'Other agents' }" alt="" width="26" height="26">{{ name }}</li>
         </ul>
       </div>
-      <button type="button" class="motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
       <section class="problems">
         <h2>What breaks when you switch agents</h2>
         <div class="cards">
@@ -203,8 +210,9 @@ useHead({
   --soft: #223253;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .landing { --fade: 2.2s cubic-bezier(.53,0,.33,1) .65s; --text-fade: .16s ease 1.56s; }
+  .landing.manual { --fade: 2.2s cubic-bezier(.53,0,.33,1) .65s; --text-fade: .16s ease 1.56s; }
 }
+.landing:not(.manual) :deep(.sky),.landing:not(.manual) :deep(.sky *) { transition: none; }
 .landing,.cards article,details,.wrap p,footer {
   transition: background-color var(--fade),color var(--text-fade),border-color var(--fade);
 }
@@ -237,8 +245,7 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .sources li:nth-child(2) { left: 69%; }
 .sources li:nth-child(3) { top: 42%; left: 13%; }
 .sources li:nth-child(4) { top: 42%; left: 87%; }
-.sources li svg,.sources li i { width: 18px; height: 18px; stroke: var(--honey); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.sources li i { background: var(--honey); mask: url('/horizon/mcp.svg') center / contain no-repeat; }
+.sources li svg { width: 18px; height: 18px; stroke: var(--honey); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .pulse { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out infinite both; transition: stroke var(--fade); }
@@ -262,19 +269,19 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
   width: max-content; overflow: hidden; pointer-events: none;
 }
 .switch-tab {
-  display: flex; align-items: center; gap: 9px; min-height: 44px;
-  padding: 0 16px 0 calc(var(--diameter) / 2 + 11px);
-  border-radius: 40px; background: #19273c; color: white;
-  font-size: 14px; font-weight: 600; white-space: nowrap;
+  display: flex; align-items: center; gap: 5px; height: 44px;
+  padding: 0 11px 0 calc(var(--diameter) / 2 + 9px);
+  font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--ink);
+  position: relative; isolation: isolate;
   pointer-events: auto;
 }
-.switch-tab svg { color: var(--honey); }
-.personal .tab-slot { --hide: 100%; left: auto; right: 50%; }
-.personal .switch-tab {
-  flex-direction: row-reverse;
-  padding: 0 calc(var(--diameter) / 2 + 11px) 0 16px; background: var(--honey); color: #1d1b19;
+.switch-tab::before {
+  content: ''; position: absolute; z-index: -1; inset: 8px 0; border-radius: 20px;
+  background: var(--sand); opacity: .92;
 }
-.personal .switch-tab svg { color: inherit; }
+.switch-tab:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.personal .tab-slot { --hide: 100%; left: auto; right: 50%; }
+.personal .switch-tab { flex-direction: row-reverse; padding: 0 calc(var(--diameter) / 2 + 9px) 0 11px; }
 @media (hover: hover) {
   .routes:not(:hover) .switch:not(:focus-visible) .switch-tab {
     pointer-events: none; visibility: hidden; transform: translateX(var(--hide));
@@ -301,15 +308,15 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .reverse .everyplace-mark { background: #17233a; }
 .face::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(110deg,transparent 30%,#fff5,transparent 70%) 120% 0 / 300% 100%; }
 @media (prefers-reduced-motion: no-preference) {
-  .flipped .toss { animation: toss 1.45s both; }
-  .flipped .coin { animation: flip 1.16s .07s cubic-bezier(.36,0,.54,1) both; }
-  .landing:not(.personal) .flipped .coin { animation-direction: reverse; }
-  .flipped .face::after { animation: glint .42s .02s 3; }
+  .manual .toss { animation: toss 1.45s both; }
+  .manual .coin { animation: flip 1.16s .07s cubic-bezier(.36,0,.54,1) both; }
+  .landing.manual:not(.personal) .coin { animation-direction: reverse; }
+  .manual .face::after { animation: glint .42s .02s 3; }
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .switch-tab { transition: transform .36s cubic-bezier(.2,.8,.24,1); }
   .routes:not(:hover) .switch:not(:focus-visible) .switch-tab { transition: transform .24s ease-in, visibility 0s .24s; }
-  .flipped .switch-tab { animation: reveal .36s 1.16s cubic-bezier(.2,.8,.24,1) backwards; }
+  .manual .switch-tab { animation: reveal .36s 1.16s cubic-bezier(.2,.8,.24,1) backwards; }
 }
 @keyframes reveal { from { transform: translateX(var(--hide)); } }
 @keyframes glint { to { background-position: -20% 0; } }
@@ -321,17 +328,10 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
   84% { transform: translateY(5%) rotateX(6deg); }
   92% { transform: translateY(-6%); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .motion { display: none; }
-}
 .agents { padding-top: 12px; }
 .agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
 .agents li { flex-direction: column; gap: 9px; font-size: 16px; font-weight: 600; letter-spacing: -.04em; }
 .agents img { height: 26px; object-fit: contain; }
-.motion { position: absolute; left: 50%; translate: -50% 0; padding: 12px; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
-@media (hover: hover) {
-  .wrap:not(:has(.routes:hover,.motion:hover,.motion:focus-visible)) .motion { opacity: 0; }
-}
 .wrap > section { margin-top: var(--gutter); }
 h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
 .problems h2 { max-width: 17ch; margin: auto; }
@@ -373,7 +373,6 @@ footer b { margin-right: auto; }
 @media(max-width: 700px) {
   .hero { min-height: 0; padding-bottom: clamp(292px,58vw,338px); }
   .switch-tab { font-size: 12px; line-height: 1.1; gap: 6px; }
-  .verb { display: block; font-size: 11px; font-weight: 450; margin-bottom: 2px; }
   .intro p { margin: 14px auto 16px; font-size: 15px; }
   header { padding: 16px 0; }
   .brand { font-size: 18px; gap: 5px; }
@@ -385,7 +384,7 @@ footer b { margin-right: auto; }
   .sources li { font-size: 12px; gap: 5px; padding: 7px 9px; border-radius: 9px; }
   .sources li:nth-child(3) { left: max(13%,54px); }
   .sources li:nth-child(4) { left: min(87%,100% - 60px); }
-  .sources li svg,.sources li i { width: 15px; height: 15px; }
+  .sources li svg { width: 15px; height: 15px; }
   .agents li { font-size: clamp(10px,2.6vw,13px); line-height: 1.12; }
   .agents img { height: 22px; }
   .pulse { stroke-width: 6; }

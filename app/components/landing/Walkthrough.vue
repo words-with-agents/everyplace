@@ -1,88 +1,93 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { ref } from "vue"
 
-const doubleClick = ref(false)
-const example = computed(() => doubleClick.value
-  ? { prompt: "What if a customer clicks twice?", rule: "Two clicks should create one order.", finding: "A double click can create two orders." }
-  : { prompt: "What if checkout times out?", rule: "A retry should never charge twice.", finding: "A retry can charge the customer twice." })
+const offers = [
+  { name: "Free breakfast", email: "Breakfast is on us both mornings.", website: "Breakfast included with every stay" },
+  { name: "Late checkout", email: "You can keep your room until 2 pm on Sunday.", website: "Sleep in with free 2 pm checkout" },
+] as const
+const selected = ref<typeof offers[number]>(offers[0])
 </script>
 
 <template>
   <section id="how-it-works" class="walk">
     <h2>From ChatGPT to Claude Code</h2>
-    <p>You wrote a checklist in ChatGPT. Why paste it into Claude Code every time you review a pull request?</p>
+    <p>Pick a perk for the hotel. Both agents use the same skill.</p>
     <div class="scene">
-      <ol aria-live="polite">
-        <li>
-          <b><img width="23" height="23" src="/horizon/chatgpt.svg" alt="">ChatGPT</b>
-          <h3>Draft the checklist</h3>
-          <div class="sample">
-            <p class="prompt">{{ example.prompt }}</p>
-            <p>{{ example.rule }}</p>
+      <fieldset>
+        <legend><i class="everyplace-mark" />Everyplace</legend>
+        <p>Hotel booking skill</p>
+        <div class="choices">
+          <button v-for="offer in offers" :key="offer.name" type="button" :aria-pressed="selected.name === offer.name" @click="selected = offer">
+            {{ offer.name }}
+          </button>
+        </div>
+      </fieldset>
+      <div class="previews" aria-live="polite">
+        <article>
+          <h3><img src="/horizon/chatgpt.svg" alt="" width="22" height="22">ChatGPT <span>Guest email</span></h3>
+          <div class="email">
+            <strong>Your weekend at Pine Lodge</strong>
+            <p>Hi Sam,</p>
+            <p>Your room is ready for Friday. <mark :key="selected.name">{{ selected.email }}</mark></p>
+            <p>See you soon,<br>Mia at Pine Lodge</p>
           </div>
-        </li>
-        <li>
-          <b><i class="everyplace-mark" />Everyplace</b>
-          <h3>Publish it as a skill</h3>
-          <div class="sample skill">
-            <code>checkout-review / SKILL.md</code>
-            <p>{{ example.rule }}</p>
+        </article>
+        <article>
+          <h3><img src="/horizon/claude.svg" alt="" width="22" height="22">Claude Code <span>Hotel website</span></h3>
+          <div class="postcard">
+            <svg viewBox="0 0 52 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 22 17 4l8 10L35 2l15 20H2Zm16 0 7-8m3-4 5 2 3-4 5 2"/>
+            </svg>
+            <strong>Pine Lodge</strong>
+            <p :key="selected.name">{{ selected.website }}</p>
           </div>
-          <p>Your paired computer gets the skill on its next sync.</p>
-        </li>
-        <li>
-          <b><img width="23" height="23" src="/horizon/claude.svg" alt="">Claude Code</b>
-          <h3>Use it on the next PR</h3>
-          <div class="sample terminal">
-            <code>› Use checkout-review on this diff.</code>
-            <p>{{ example.finding }}</p>
-          </div>
-        </li>
-      </ol>
-      <button type="button" class="pill" @click="doubleClick = !doubleClick">
-        <span aria-hidden="true">↻</span> Try another check
-      </button>
+        </article>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .walk { scroll-margin-top: 40px; }
-.walk > p,li,.sample,.prompt { transition: background-color var(--fade),color var(--text-fade); }
-.walk > p { max-width: 48ch; margin: 22px auto 34px; color: var(--muted); text-wrap: balance; }
-.scene { padding: clamp(20px,3vw,44px); border-radius: 20px; background: var(--scene) center 27% / cover; }
-ol { list-style: none; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; text-align: left; }
-li { position: relative; border-radius: 14px; background: var(--surface); padding: clamp(16px,1.8vw,26px); }
-li + li::before {
-  content: '→'; position: absolute; top: 50%; left: -10px; translate: -50% -50%;
-  display: grid; place-items: center; width: 36px; aspect-ratio: 1; background: var(--honey);
-  color: #1d1b19; border-radius: 50%; font-size: 20px;
+.walk > p { margin: 16px auto 34px; color: var(--muted); text-wrap: balance; transition: color var(--text-fade); }
+.scene { padding: clamp(24px,4vw,48px); border-radius: 24px; background: linear-gradient(#1b293322,#141a2955),var(--scene) center 30% / cover; }
+fieldset,article { background: var(--surface); box-shadow: 0 12px 32px #101c3424; border-radius: 18px; transition: background-color var(--fade); }
+fieldset { position: relative; margin: auto; width: fit-content; max-width: 100%; min-width: 0; border: 0; padding: 21px 24px; }
+legend,h3,.choices { display: flex; align-items: center; }
+legend { float: left; width: 100%; justify-content: center; gap: 6px; font-size: 15px; font-weight: 650; letter-spacing: -.05em; }
+.everyplace-mark { width: 20px; height: 20px; background: currentColor; }
+fieldset p { clear: both; padding: 6px 0 14px; font-size: 23px; font-weight: 550; letter-spacing: -.05em; }
+.choices { border-radius: 24px; background: var(--paper); padding: 4px; gap: 3px; }
+button { flex: 1; padding: 10px 18px; border-radius: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; }
+button:hover { background: var(--soft); }
+button[aria-pressed="true"] { background: var(--ink); color: var(--sand); }
+.previews { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px; margin-top: 28px; }
+article { display: flex; flex-direction: column; padding: 12px; }
+h3 { gap: 9px; font-size: 16px; font-weight: 600; padding: 6px 9px 16px; letter-spacing: -.04em; }
+article:first-child img { filter: var(--mono); transition: filter var(--text-fade); }
+h3 span { margin-left: auto; font-size: 13px; font-weight: 450; color: var(--muted); letter-spacing: -.02em; }
+.email,.postcard { flex: 1; border-radius: 10px; padding: clamp(18px,2.1vw,32px); }
+.email { text-align: left; font-size: 15px; background: var(--paper); transition: background-color var(--fade); }
+.email strong { display: block; padding-bottom: 12px; border-bottom: 1px solid var(--edge); font-size: 17px; font-weight: 600; }
+.email p { margin-top: 12px; }
+mark { color: inherit; background: color-mix(in srgb,var(--honey) 38%,var(--paper)); box-decoration-break: clone; }
+.postcard {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 225px; color: #fff;
+  background: linear-gradient(#0b203356,#0b2033a6),url('/horizon/valley.webp') center / cover; text-shadow: 0 1px 5px #14263c80;
 }
-b { display: flex; align-items: center; gap: 9px; font-size: 15px; }
-.everyplace-mark { width: 23px; height: 23px; background: currentColor; }
-li:first-child img { filter: var(--mono); transition: filter var(--text-fade); }
-h3 { font-size: clamp(19px,1.6vw,23px); font-weight: 600; letter-spacing: -.05em; line-height: 1.15; margin: 22px 0 16px; }
-.sample { display: grid; align-content: center; gap: 14px; min-height: 167px; padding: 16px; border-radius: 10px; background: var(--paper); font-size: 15px; }
-.prompt { background: var(--soft); margin-left: 8%; padding: 9px 13px; border-radius: 15px 15px 2px 15px; }
-code { font: 13px/1.5 monospace; overflow-wrap: anywhere; }
-.skill code { border-bottom: 1px solid var(--edge); padding-bottom: 12px; color: var(--accent); }
-li > p { color: var(--muted); font-size: 14px; margin-top: 14px; }
-.terminal { background: #192332; color: #fff; }
-.terminal p { color: var(--honey); }
-button { margin-top: 24px; padding: 10px 18px; border-radius: 32px; background: white; color: #1d1b19; font-weight: 600; font-size: 14px; box-shadow: 0 2px 14px #151c2440; }
-button span { font-size: 18px; margin-right: 6px; vertical-align: middle; }
-button:hover { background: var(--honey); }
-@media (max-width: 950px) {
-  ol { grid-template-columns: minmax(0,1fr); gap: 24px; }
-  li + li::before { top: -12px; left: 50%; rotate: 90deg; }
-  .sample { min-height: 0; gap: 10px; }
-  h3 { margin: 12px 0; }
-  li { padding: 22px 16px; }
+.postcard svg { width: 46px; }
+.postcard strong { font: 400 clamp(38px,4vw,62px)/1.2 Horizon,Georgia,serif; letter-spacing: -.055em; margin: 6px 0; }
+.postcard p { font-size: 16px; font-weight: 550; text-wrap: balance; }
+@media (prefers-reduced-motion: no-preference) {
+  mark,.postcard p { animation: update .45s ease-out; }
+  @keyframes update { from { opacity: .3; } }
+}
+@media (max-width: 800px) {
   .scene { padding: 16px; }
-  .prompt { justify-self: end; }
-}
-@media (max-width: 470px) {
-  .sample p { min-height: 2lh; align-content: center; }
-  .sample .prompt { min-height: calc(2lh + 18px); }
+  .previews { grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
+  fieldset { width: 100%; padding: 18px 10px; }
+  button { padding: 10px 3px; white-space: normal; font-size: 13px; }
+  h3 { flex-wrap: wrap; padding-inline: 3px; }
+  .email,.postcard { font-size: 14px; }
 }
 </style>
