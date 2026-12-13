@@ -93,6 +93,10 @@ In [Connections](/?view=connections), save an HTTPS MCP address for each app. Fo
 
 Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
 
+For [Wispr Flow](https://github.com/Wispr-AI/wispr-flow-plugin), check the account on the consent screen. Its MCP access is read-only. For [OpenSEO](https://openseo.so/docs/mcp), check the permissions and choose the intended organization. For [ViteHub Console](https://vitehub.dev/docs/console/mcp), check the permissions and pass the intended `team` when making changes. Consent does not choose a team: without `team`, project tools use the team last opened in Console.
+
+If you import a Wispr Flow, OpenSEO or ViteHub app from Executor, choose the hosted server manually in Connections or enter your own address.
+
 For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use the local entry, not the synced `loadout_<connection-id>` entry, so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
 
 Copy the configuration into your agent, sign in and check the account and permissions on each computer. Try a read-only task, such as listing the projects you can see. Keep your existing connection until the direct server covers the tasks you use.
