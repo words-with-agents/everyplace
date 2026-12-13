@@ -1,8 +1,7 @@
 import * as v from "valibot"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { directServers } from "./connection-catalog.ts"
-
-const slug = v.pipe(v.string(), v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/))
+import { appSlug as slug, accountFields } from "../../shared/connection-inventory.ts"
 const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64))
 const recent = v.optional(v.boolean(), false)
 const body = v.pipe(v.string(), v.maxLength(MAX_BODY), v.check(text => !!text.trim()))
@@ -81,12 +80,9 @@ export function importStatus(row: LibraryItem & { localFiles?: true | string }, 
 
 export class ImportProfileError extends Error {}
 
-const accountState = v.picklist([
-  "saved", "reconnect", "unavailable", "credentials_rejected", "forbidden", "upstream_unavailable", "check_failed",
-])
 const inventory = v.strictObject({
   profile: ImportProfile,
-  apps: v.pipe(v.array(v.strictObject({ slug, accounts: v.array(accountState) })), v.minLength(1), v.maxLength(200)),
+  apps: v.pipe(v.array(v.strictObject(accountFields)), v.minLength(1), v.maxLength(200)),
 })
 
 export function reviewInventory(input: unknown, workspaceName: string, items: LibraryItem[]) {

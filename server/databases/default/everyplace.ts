@@ -1,3 +1,4 @@
+import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { user } from "./auth.ts"
@@ -18,6 +19,12 @@ export const everyplaceWorkspaces = sqliteTable(
   },
   (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],
 )
+
+export const connectionInventory = sqliteTable("connection_inventory", {
+  workspaceId: text("workspace_id").primaryKey().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  apps: text("apps", { mode: "json" }).$type<Inventory["apps"]>().notNull(),
+})
 
 /** Skills, connections, scripts and instructions. `version` goes up on each edit; a stale edit gets a 409. */
 export const everyplaceItems = sqliteTable(

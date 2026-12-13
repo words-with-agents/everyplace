@@ -1,0 +1,85 @@
+import type { Inventory } from "../../shared/connection-inventory.ts"
+import type { CatalogApp } from "./connection-catalog.ts"
+
+export type ConnectionInventoryApp = {
+  slug: string
+  name: string
+  accounts: string[]
+  status: "pending" | "executor" | "direct" | "attention"
+  url?: string
+}
+
+type Connection = { name: string; body: string }
+export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {
+  if (!connection) return
+  const item = items.find(item => item.kind === "connection" && item.id === connection.itemId)
+  if (!item || new URL(item.body).searchParams.has("connection")) return
+  return connection.readVersion === item.version ? connection : { itemId: item.id }
+}
+
+export function inventoryDisplay(inventory: Inventory | undefined, items: (Connection & { id: string; version: number })[]): ConnectionInventoryApp[] {
+  const saved = new Map(items.map(item => [item.id, item]))
+  return (inventory?.apps ?? []).map(({ slug, accounts, connection }) => {
+    const item = connection && saved.get(connection.itemId)
+    const fallback = slug.split("-").map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ")
+    const name = item?.name ?? items.find(entry => entry.name.toLowerCase() === fallback.toLowerCase())?.name ?? fallback
+    const url = item && new URL(item.body)
+    const direct = url && !url.searchParams.has("connection") && !url.username && !url.password
+    const verified = direct && item.version === connection?.readVersion
+    const status = verified ? "direct" : accounts.some(state => state !== "saved") ? "attention"
+      : direct || !accounts.length ? "pending" : "executor"
+    return { slug, accounts, name, status, url: direct && !url.search && !url.hash ? item.body : undefined }
+  })
+}
+
+export type ConnectionRow<T extends Connection> = {
+  app?: ConnectionInventoryApp
+  catalogName?: string
+  icon?: number
+  items: T[]
+  setup?: CatalogApp
+}
+
+export function connectionRows<T extends Connection>(items: T[], inventory: ConnectionInventoryApp[] = [], catalog: CatalogApp[]) {
+  const saved = new Set(items.map(item => new URL(item.body).href))
+  const names = new Set(items.map(item => item.name.toLowerCase()))
+  const byAddress = new Map<string, ConnectionRow<T>>()
+  const byName = new Map<string, ConnectionRow<T>>()
+  const byExecutorSetupName = new Map<string, ConnectionRow<T>>()
+  const rows: ConnectionRow<T>[] = []
+  for (const app of inventory) {
+    const suggestion = catalog.find(entry => entry.id === app.slug)
+    const row: ConnectionRow<T> = { app, catalogName: suggestion?.name, icon: suggestion?.icon, items: [] }
+    const url = app.url ?? suggestion?.url
+    const name = app.name.toLowerCase()
+    if (url) {
+      const address = new URL(url).href
+      byAddress.set(address, row)
+      if (app.status !== "direct" && !saved.has(address)) {
+        // Adding a direct route must leave the working Executor route in place.
+        const label = names.has(name) ? app.name.slice(0, 55) + " (direct)" : app.name
+        row.setup = { id: app.slug, name: label, category: "Direct MCP", url }
+      }
+    } else if (suggestion) {
+      const setupName = suggestion.name.toLowerCase()
+      byExecutorSetupName.set(setupName, row)
+      if (!names.has(setupName)) row.setup = suggestion
+    }
+    byName.set(name, row)
+    rows.push(row)
+  }
+  for (const item of items) {
+    const name = item.name.toLowerCase()
+    const row = byAddress.get(new URL(item.body).href) ?? byName.get(name) ?? byExecutorSetupName.get(name)
+    if (row) {
+      row.items.push(item)
+      if (!row.setup?.url) row.setup = undefined
+    } else rows.push({ items: [item] })
+  }
+  return rows
+}
+
+export function matchesConnection({ app, catalogName, items }: ConnectionRow<Connection>, term: string) {
+  const fields = [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])]
+  return fields.join(" ").toLowerCase().includes(term.toLowerCase())
+}

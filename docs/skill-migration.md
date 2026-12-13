@@ -46,6 +46,8 @@ This example registers the local usage tools. The command edits only the named s
 
 To undo this change, run `everyplace antigravity remove --name usage --dry-run` and repeat without `--dry-run`. Use the same data directory as for registration. It stores a local record of the file, name and entry hash. Removal keeps entries created elsewhere or edited since registration. Unpairing a workspace leaves this separate registration in place.
 
+If you registered with Loadout and Everyplace cannot find the record, set `EVERYPLACE_HOME` to the old data directory for both removal commands. The old default is `${XDG_DATA_HOME:-$HOME/.local/share}/loadout`; use your original `LOADOUT_HOME` instead if you set one.
+
 ### Check the selected Codex profile
 
 Run `everyplace connections check` in the trusted project where you use Codex. Set `EVERYPLACE_HOME` to the paired workspace's data directory and `CODEX_HOME` to the matching Codex profile if you use separate profiles. Add `--json` for scripts.

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
+import { currentConnection } from "~/utils/connection-migration"
 import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: []; find: [slug: string] }>()
-const inventory = shallowRef<ReturnType<typeof reviewInventory>>()
+const inventory = shallowRef<ReturnType<typeof reviewInventory> & { version: number; profile: string }>()
+const toast = useToast()
 const accountLabels = {
   saved: "Saved in Executor",
   reconnect: "Sign in again",
@@ -29,7 +31,8 @@ const origin = ref("")
 
 function review(value: unknown, server = "") {
   if (!Array.isArray(value)) {
-    inventory.value = reviewInventory(value, props.workspace.name, props.workspace.items)
+    const { name, items, inventory: previous } = props.workspace
+    inventory.value = { ...reviewInventory(value, name, items), profile: name, version: previous?.version ?? 0 }
     return
   }
   const result = reviewImport(value, server, props.workspace.name)
@@ -116,6 +119,35 @@ onChange(async files => {
   }
 })
 
+async function saveInventory() {
+  const report = inventory.value
+  if (!report || busy.value) return
+  const { id, items, inventory: previous } = props.workspace
+  const apps = report.apps.map(({ slug, accounts }) => {
+    const connection = previous?.apps.find(app => app.slug === slug)?.connection
+    return { slug, accounts, connection: currentConnection(connection, items) }
+  })
+  busy.value = true
+  failure.value = ""
+  try {
+    await $fetch(`/api/workspaces/${id}/inventory`, {
+      method: "POST",
+      body: { profile: report.profile, version: report.version, apps },
+    })
+  } catch (error) {
+    if ((error as { statusCode?: number }).statusCode === 409) {
+      failure.value = "This workspace changed. Review the latest inventory and choose the file again."
+      emit("refresh")
+    } else failure.value = "Couldn’t save the inventory. Try again."
+    return
+  } finally {
+    busy.value = false
+  }
+  toast.add({ title: `Inventory saved in ${report.profile}` })
+  emit("refresh")
+  close()
+}
+
 async function save() {
   busy.value = true
   failure.value = ""
@@ -145,7 +177,7 @@ async function save() {
     @update:open="close"
     :title="inventory ? 'Executor accounts' : 'Import from Executor'"
     :description="inventory
-      ? `Local report for ${workspace.name}. Nothing will sync. Check each account in your agent before switching.`
+      ? `This preview stays local until you save the app names and account statuses in ${workspace.name}. Saving won’t sign you in or change your agents.`
       : `Choose what to sync to every computer in ${workspace.name}. Your Executor setup stays connected.`"
   >
     <template #body>
@@ -172,7 +204,7 @@ async function save() {
                 <p v-else-if="app.accounts[0]" :class="{ 'text-warning': app.accounts[0] !== 'saved' }">{{ accountLabels[app.accounts[0]] }}</p>
                 <p v-else class="text-muted">No linked account</p>
               </div>
-              <UiButton variant="ghost" size="sm" label="Find app" :aria-label="`Find ${app.slug} in Connections`" @click="emit('find', app.slug)" />
+              <UiButton variant="ghost" size="sm" label="Find app" :disabled="busy" :aria-label="`Find ${app.slug} in Connections`" @click="emit('find', app.slug)" />
             </li>
           </ul>
         </template>
@@ -228,16 +260,17 @@ async function save() {
         <p v-if="skipped.length" role="alert" class="text-warning">
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
         </p>
-        <p v-if="failure && !rows.length" role="alert" class="text-error">{{ failure }}</p>
+        <p v-if="failure && !rows.length && !inventory" role="alert" class="text-error">{{ failure }}</p>
         <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length || inventory ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>
     </template>
-    <template v-if="rows.length" #footer>
+    <template v-if="rows.length || inventory" #footer>
       <div class="flex w-full flex-wrap justify-end gap-2">
         <p v-if="failure" role="alert" class="w-full text-sm text-error">{{ failure }}</p>
         <UiButton variant="ghost" :disabled="busy" :label="saved ? 'Done' : 'Cancel'" @click="close" />
+        <UiButton v-if="inventory" :loading="busy" :label="workspace.inventory?.apps.length ? 'Replace inventory' : 'Save inventory'" @click="saveInventory" />
         <UiButton
-          v-if="batch.length"
+          v-else-if="batch.length"
           :loading="busy"
           :label="batch.length === 1 ? 'Import 1 item' : `Import ${batch.length} items`"
           @click="save"

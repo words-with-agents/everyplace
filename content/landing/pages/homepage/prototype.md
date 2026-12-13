@@ -26,7 +26,7 @@ Keep your skills, instructions and app connections in one place. Take them with 
 
 > **Visual:** Work and Personal show different computers and connections.
 
-<!-- Hero diagram detail: centered jade Rutas hub, with no checkmarks or checkboxes on any item, no client sublabels, and no bottom caption or status bar.
+<!-- Hero diagram detail: centered jade Rutas hub, with no checkmarks or checkboxes on any item and no client sublabels. Keep the access explanation below the diagram.
 Switch between Work and Personal. Show the selected workspace’s computers and apps.
 Left (3 groups):
 - Skills: GitHub, npm, SKILL.md, Web

@@ -18,7 +18,7 @@ Prepare a separate local inventory for each workspace I choose. Describe executo
 
 Write a JSON object with the exact workspace name in `profile` and an `apps` array. Use one entry per app like `{"slug":"github","accounts":["saved","reconnect"]}`. Include apps with no linked accounts as `"accounts":[]`. Use the original account order. Copy only each signIn.state (saved, reconnect or unavailable). For a saved account, substitute the latest non-healthy check status from health.apps for this app if present (credentials_rejected, forbidden, upstream_unavailable or check_failed). Leave out identifiers, labels, emails, URLs and every other field.
 
-Keep each inventory under 1 MB with 1–200 unique app slugs. Write it outside the repository without overwriting anything. Tell me where it is and have me open it under Import from Executor in that workspace. This only displays the file locally. Keep a separate import file for the items I want to sync.
+Keep each inventory under 1 MB with 1–200 unique app slugs. Write it outside the repository without overwriting anything. Tell me where it is and have me open it under Import from Executor in that workspace. Preview is local. Save inventory stores only the app slugs and account states in this workspace and keeps them separate from device sync. Keep a separate import file for the items I want to sync.
 
 ## Prepare the file
 
