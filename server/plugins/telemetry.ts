@@ -1,6 +1,6 @@
 import { sendToOTLP } from "evlog/otlp"
 import { definePlugin } from "nitro"
-import { scrubEvent } from "../utils/telemetry"
+import { pageviewUrl, scrubEvent } from "../utils/telemetry"
 
 export default definePlugin((app) => {
   app.hooks!.hook("evlog:enrich", ({ event }) => scrubEvent(event))
@@ -28,7 +28,7 @@ export default definePlugin((app) => {
           event: "$pageview",
           properties: {
             distinct_id: event.visit, view: event.view,
-            $current_url: "https://everyplace.dev/?view=" + event.view,
+            $current_url: pageviewUrl(String(event.view)),
             $process_person_profile: false, $geoip_disable: true,
           },
         }),

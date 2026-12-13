@@ -1,4 +1,6 @@
-export type CatalogApp = { id: string; name: string; category: string; icon: number }
+import { SUPERX_MCP } from "../../shared/connection-url.ts"
+
+export type CatalogApp = { id: string; name: string; category: string; icon?: number; url?: string }
 
 export const logosPerSide = 12
 export const logosPerSheet = logosPerSide ** 2
@@ -13,8 +15,11 @@ export function logoStyle(icon: number) {
   }
 }
 
-// A catalog ID alone doesn't imply a standalone MCP server.
+// Import callers must verify the app is official. A slug match alone does not verify its owner.
 export const directServers = new Map([
+  ["airtable", "https://mcp.airtable.com/mcp"],
+  ["cloudflare", "https://mcp.cloudflare.com/mcp"],
+  ["posthog", "https://mcp.posthog.com/mcp"],
   ["github", "https://api.githubcopilot.com/mcp/"],
   ["linear", "https://mcp.linear.app/mcp"],
   ["notion", "https://mcp.notion.com/mcp"],
@@ -25,11 +30,20 @@ export const directServers = new Map([
   ["supabase", "https://mcp.supabase.com/mcp"],
 ])
 
+// Drop is a manual choice. An Executor app called "drop" may point to a private installation.
+export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
+  return [
+    { id: "drop", name: "Drop", category: "Productivity", url: "https://drop.vitehub.dev/mcp" },
+    { id: "superx", name: "SuperX", category: "Social media", url: SUPERX_MCP },
+    ...snapshot.map(app => ({ ...app, url: directServers.get(app.id) })),
+  ]
+}
+
 export function searchCatalog(apps: CatalogApp[], query: string, category: string) {
   const term = query.trim().toLowerCase()
   return apps.filter(app => {
     if (category === "Direct MCP") {
-      if (!directServers.has(app.id)) return false
+      if (!app.url) return false
     } else if (category !== "All categories" && category !== app.category) return false
     return app.name.toLowerCase().includes(term) || app.id.includes(term) || app.category.toLowerCase().includes(term)
   })

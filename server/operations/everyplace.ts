@@ -3,7 +3,7 @@ import { defineOperation, type OperationContext } from "vite-hub/operations"
 import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
 import { diagnose, startupCost } from "../../shared/doctor.ts"
-import { directServers, searchCatalog } from "../../app/utils/connection-catalog.ts"
+import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/everyplace.ts"
 import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, WorkspaceBody, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { operationUser } from "../utils/operation-user.ts"
@@ -22,6 +22,13 @@ async function session(context: OperationContext) {
 
 const section = "everyplace"
 const workspace = { positional: ["id"] }
+
+export async function searchConnectionCatalog({ query = "", category = "All categories", page = 1 }: { query?: string; category?: string; page?: number }) {
+  const { default: snapshot } = await import("../../public/executor-catalog.json", { with: { type: "json" } })
+  const matches = searchCatalog(connectionCatalog(snapshot), query, category)
+  const apps = matches.slice((page - 1) * 48, page * 48).map(({ id, name, category, url }) => ({ id, name, category, endpoint: url }))
+  return { page, total: matches.length, apps }
+}
 
 export default [
   defineOperation({
@@ -140,13 +147,11 @@ export default [
   }),
   defineOperation({
     name: "everyplace.catalog", section, kind: "read",
-    description: "Search the Executor catalog by name or category. Apps without direct endpoints require a scoped Executor MCP URL.",
+    description: "Search the connections catalog by name or category, including Direct MCP. Apps without direct endpoints require a scoped Executor MCP URL.",
     input: v.object({ query: v.optional(v.string()), category: v.optional(v.string()), page: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))) }),
-    async run({ query, category, page = 1 }, context) {
+    async run(input, context) {
       await session(context)
-      const { default: catalog } = await import("../../public/executor-catalog.json")
-      const matches = searchCatalog(catalog, query ?? "", category ?? "All categories")
-      return { page, total: matches.length, apps: matches.slice((page - 1) * 48, page * 48).map(({ id, name, category }) => ({ id, name, category, endpoint: directServers.get(id) })) }
+      return searchConnectionCatalog(input)
     },
   }),
   defineOperation({
