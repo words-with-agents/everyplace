@@ -29,9 +29,9 @@ test("catalog search combines names, IDs and categories with the active filter",
 
 test("only services with known MCP addresses support direct setup", () => {
   const direct = searchCatalog(connectionCatalog(catalog), "", "Direct MCP")
-  assert.deepEqual(new Set(direct.map(app => app.id)), new Set(["drop", "superx", "openseo", "vitehub", "wispr-flow", ...directServers.keys()]))
+  assert.deepEqual(new Set(direct.map(app => app.id)), new Set(["landingfolio", "drop", "superx", "openseo", "vitehub", "wispr-flow", ...directServers.keys()]))
   assert.equal(directServers.get("github"), "https://api.githubcopilot.com/mcp/")
-  assert.equal(directServers.has("gmail"), false)
+  assert.equal(directServers.get("gmail"), "https://gmailmcp.googleapis.com/mcp/v1")
 })
 
 test("official hosted apps are searchable by name under Direct MCP", () => {

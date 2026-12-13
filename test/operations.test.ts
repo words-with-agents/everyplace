@@ -23,7 +23,7 @@ test("agent catalog searches include hosted servers and return their endpoints",
   assert.equal(apps.find(app => app.id === "superx")?.endpoint, "https://api.superx.so/v1/mcp")
   assert.equal((await searchConnectionCatalog({ query: "Drop" })).apps.find(app => app.id === "drop")?.endpoint, "https://drop.vitehub.dev/mcp")
   assert.equal((await searchConnectionCatalog({ query: "SuperX" })).apps[0]?.endpoint, "https://api.superx.so/v1/mcp")
-  assert.equal((await searchConnectionCatalog({ query: "Gmail" })).apps.find(app => app.id === "gmail")?.endpoint, undefined)
+  assert.equal((await searchConnectionCatalog({ query: "Gmail" })).apps.find(app => app.id === "gmail")?.endpoint, "https://gmailmcp.googleapis.com/mcp/v1")
 })
 
 test("unlinked accounts require the same verified email on both surfaces, never a caller-supplied ID", async () => {

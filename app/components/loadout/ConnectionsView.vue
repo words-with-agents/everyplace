@@ -3,13 +3,15 @@ import { connectionUrlError, SUPERX_MCP } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionCatalog, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
+import { connectionRows, matchesConnection, type ConnectionInventoryApp } from "~/utils/connection-migration"
+import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
 import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail; itemId?: string }>()
+const props = defineProps<{ workspace: WorkspaceDetail; itemId?: string; inventory?: ConnectionInventoryApp[] }>()
 const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
@@ -25,25 +27,29 @@ const connections = computed(() => props.workspace.items.filter((item) => item.k
 const searchInput = useTemplateRef("searchInput")
 const query = ref("")
 const term = computed(() => query.value.trim())
-const filtered = computed(() => connections.value.filter(c => [c.name, host(c.body)].join(" ").toLowerCase().includes(term.value.toLowerCase())))
+const hasInventory = computed(() => !!props.inventory?.length)
+const accountCount = computed(() => props.inventory?.reduce((count, app) => count + app.accounts.length, 0) ?? 0)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
 const { data: catalog, error, status, refresh } = useFetch<CatalogApp[]>("/executor-catalog.json", {
-  server: false, deep: false, transform: connectionCatalog, immediate: connections.value.length > 0,
+  server: false, deep: false, transform: connectionCatalog, immediate: connections.value.length > 0 || hasInventory.value,
 })
+const rows = computed(() => connectionRows(connections.value, props.inventory, catalog.value ?? []))
+const filtered = computed(() => term.value ? rows.value.filter(row => matchesConnection(row, term.value)) : rows.value)
 const category = ref("All categories")
-watch(term, value => {
+watch([term, hasInventory], ([value, inventory]) => {
   if (!value) category.value = "All categories"
-  else if (status.value === "idle") refresh()
+  if ((value || inventory) && status.value === "idle") refresh()
 })
 const categories = computed(() => {
   const values = new Set(catalog.value?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
 })
 const available = computed(() => {
+  const slugs = new Set(props.inventory?.map(app => app.slug))
   const names = new Set(connections.value.map(c => c.name))
   const hosts = new Set(connections.value.map(c => host(c.body)))
-  return (catalog.value ?? []).filter(app => !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
+  return (catalog.value ?? []).filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
 })
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
@@ -59,7 +65,9 @@ function changePage(next: number) {
   browse.value?.scrollIntoView({ block: "start" })
 }
 
-function connectedLogo(item: Item) {
+function connectedLogo({ items: [item], icon }: { items: Item[]; icon?: number }) {
+  if (icon !== undefined) return logoStyle(icon)
+  if (!item) return
   const hostname = host(item.body)
   const app = catalog.value?.find(app => app.url && host(app.url) === hostname)
     ?? catalog.value?.find(app => app.name === item.name)
@@ -113,6 +121,7 @@ const selectedItem = shallowRef<Item>()
 const selectedApp = shallowRef<CatalogApp>()
 const advanced = ref(false)
 const directApp = computed(() => selectedApp.value?.url)
+const fromInventory = computed(() => props.inventory?.some(app => app.slug === selectedApp.value?.id))
 const executorApp = computed(() => directApp.value ? "" : selectedApp.value?.name)
 const urlError = computed(() => {
   if (!form.url) return ""
@@ -170,12 +179,12 @@ const actions = (item: Item) => [
 <template>
   <div class="flex flex-col gap-8">
     <PageHeader title="Connections">
-      <UiButton v-if="connections.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
+      <UiButton v-if="rows.length" icon="i-lucide-plus" label="Add custom MCP" @click="edit()" />
     </PageHeader>
 
     <UiInput ref="searchInput" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search connections and apps" icon="i-lucide-search" />
 
-    <div v-if="!connections.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
+    <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
       <UiIcon name="i-lucide-plug" class="mb-1 text-2xl text-dimmed" />
       <h2 class="font-medium">No connections yet</h2>
       <p class="max-w-sm text-sm text-muted">Search for an app or add your own MCP server. Your saved connections will appear here.</p>
@@ -183,33 +192,51 @@ const actions = (item: Item) => [
     </div>
 
     <section v-if="filtered.length" class="flex flex-col gap-3">
-      <h2 v-if="term" class="text-sm font-semibold">Saved connections</h2>
+      <div v-if="hasInventory" class="text-sm">
+        <h2 class="font-semibold tabular-nums">
+          {{ inventory?.length }} {{ inventory?.length === 1 ? 'app' : 'apps' }} in Executor ·
+          {{ accountCount }} {{ accountCount === 1 ? 'account' : 'accounts' }}
+        </h2>
+        <p class="mt-1 text-muted">Account states reflect the last import. A direct read covers one test. Check each account and computer separately.</p>
+      </div>
+      <h2 v-else-if="term" class="text-sm font-semibold">Saved connections</h2>
       <ul>
-        <li v-for="item in filtered" :key="item.id" class="flex items-center gap-4 py-3">
+        <li v-for="row in filtered" :key="row.app?.slug ?? row.items[0]?.id" class="flex gap-3 py-3" :class="row.app ? 'items-start' : 'items-center'">
           <span class="grid size-7 shrink-0 place-items-center text-sm">
-            <span v-if="connectedLogo(item)" class="brand" :style="connectedLogo(item)" aria-hidden="true" />
+            <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
             <UiIcon v-else name="i-lucide-plug" />
           </span>
           <div class="min-w-0 flex-1">
-            <p class="truncate text-sm font-medium">{{ item.name }}</p>
-            <p class="truncate font-mono text-xs text-muted">{{ host(item.body) }}</p>
+            <div v-if="row.app" class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" />
+              </div>
+              <UiButton v-if="row.setup" size="sm" variant="outline" label="Set up" :aria-label="`Set up ${row.app.name} directly`" @click="edit({ app: row.setup })" />
+            </div>
+            <div v-for="item in row.items" :key="item.id" class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p v-if="item.name !== row.app?.name" class="truncate text-sm font-medium">{{ item.name }}</p>
+                <p class="truncate font-mono text-xs text-muted"><span v-if="hasInventory" class="font-sans">Saved · </span>{{ host(item.body) }}</p>
+              </div>
+              <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
+                <UiButton
+                  variant="ghost"
+                  icon="i-lucide-ellipsis"
+                  :loading="busy === item.id"
+                  :aria-label="`Options for ${item.name}`"
+                />
+              </UiDropdownMenu>
+            </div>
           </div>
-          <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
-            <UiButton
-              variant="ghost"
-              icon="i-lucide-ellipsis"
-              :loading="busy === item.id"
-              :aria-label="`Options for ${item.name}`"
-            />
-          </UiDropdownMenu>
         </li>
       </ul>
-      <div v-if="!term" class="flex flex-wrap items-center justify-between gap-2">
+      <div v-if="!term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-[13px] text-dimmed">
+          <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
           {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
           Copy the configuration into your agent to use it.
         </p>
-        <UiButton variant="outline" icon="i-lucide-copy" label="Copy all" @click="copyConfig(connections)" />
+        <UiButton variant="outline" icon="i-lucide-copy" :label="hasInventory ? 'Copy saved' : 'Copy all'" @click="copyConfig(connections)" />
       </div>
     </section>
 
@@ -230,7 +257,7 @@ const actions = (item: Item) => [
 
     <section v-if="term" class="flex flex-col gap-3">
       <div class="flex flex-wrap items-center gap-2">
-        <h2 ref="browse" tabindex="-1" class="scroll-mt-20 text-sm font-semibold">Apps</h2>
+        <h2 ref="browse" tabindex="-1" class="scroll-mt-20 text-sm font-semibold">{{ hasInventory ? "Other apps" : "Apps" }}</h2>
         <span v-if="catalog" role="status" class="text-xs text-muted tabular-nums">
           <span v-if="pages > 1">{{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, matches.length) }} of </span>
           {{ matches.length.toLocaleString("en-US") }}
@@ -245,7 +272,7 @@ const actions = (item: Item) => [
       </div>
       <p v-else-if="!catalog" class="text-sm text-muted">Loading apps…</p>
       <div v-else-if="!matches.length" class="flex flex-wrap items-center gap-2 text-sm text-muted">
-        <p role="status">No matching apps.</p>
+        <p role="status">{{ hasInventory && filtered.length ? "No other matching apps." : "No matching apps." }}</p>
         <UiButton v-if="category !== 'All categories'" label="Clear filter" variant="link" @click="category = 'All categories'" />
       </div>
       <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-x-9">
@@ -299,6 +326,7 @@ const actions = (item: Item) => [
           </ol>
           <p v-if="directApp" class="text-sm text-muted">
             Add <strong class="text-default">{{ host(form.url) }}</strong> to {{ workspace.name }}.
+            <template v-if="fromInventory">Check that this suggested address belongs to your app. Custom apps can share a catalog name.</template>
             <template v-if="form.url === SUPERX_MCP">
               Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the server address.
             </template>

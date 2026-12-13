@@ -20,6 +20,11 @@ export const directServers = new Map([
   ["airtable", "https://mcp.airtable.com/mcp"],
   ["cloudflare", "https://mcp.cloudflare.com/mcp"],
   ["posthog", "https://mcp.posthog.com/mcp"],
+  ["gmail", "https://gmailmcp.googleapis.com/mcp/v1"],
+  ["google-calendar", "https://calendarmcp.googleapis.com/mcp/v1"],
+  ["netlify", "https://mcp.netlify.com/mcp"],
+  ["productlane", "https://productlane.com/api/mcp"],
+  ["mobbin", "https://api.mobbin.com/mcp"],
   ["github", "https://api.githubcopilot.com/mcp/"],
   ["linear", "https://mcp.linear.app/mcp"],
   ["notion", "https://mcp.notion.com/mcp"],
@@ -33,6 +38,7 @@ export const directServers = new Map([
 // Custom Executor apps can use these same names for private installations. Keep them manual.
 export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
   return [
+    { id: "landingfolio", name: "Landingfolio", category: "Design", url: "https://mcp.landingfolio.com/mcp" },
     { id: "drop", name: "Drop", category: "Productivity", url: "https://drop.vitehub.dev/mcp" },
     { id: "superx", name: "SuperX", category: "Social media", url: SUPERX_MCP },
     { id: "openseo", name: "OpenSEO", category: "Marketing", url: "https://app.openseo.so/mcp" },
