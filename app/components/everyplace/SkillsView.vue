@@ -59,7 +59,12 @@ const groups = computed(() => origins.map(group => ({
 })).filter(group => group.items.length))
 
 const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
-const usage = computed(() => new Map(summarize(data.value?.rows ?? [], { range: 30 }).skills.map(row => [row.name, row.calls])))
+const now = useClock(60_000)
+const summary = computed(() => summarize(data.value?.rows ?? [], {
+  range: 30, now: now.value.getTime(), skillNames: skills.value.map(skill => skill.name),
+}))
+const usage = computed(() => new Map(summary.value.skills.map(row => [row.name, row])))
+const filter = ref("all")
 const columns = [
   { key: "name", label: "Skill" },
   { key: "calls", label: "Calls · 30d" },
@@ -73,8 +78,12 @@ function sortBy(key: SortKey) {
   sort.value = key
 }
 const rows = computed(() => visible.value.map(skill => ({
-  skill, calls: usage.value.get(skill.name), tokens: estimateTokens(skill.body.length),
-})).sort((a, b) => {
+  skill, calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
+  tokens: estimateTokens(skill.body.length),
+})).filter(row => {
+  if (summary.value.empty || filter.value === "all") return true
+  return filter.value === "missing" ? row.calls === 0 : row.errors
+}).sort((a, b) => {
   const key = sort.value
   const comparison = key === "name" ? a.skill.name.localeCompare(b.skill.name) : (a[key] ?? -1) - (b[key] ?? -1)
   return descending.value ? -comparison : comparison
@@ -131,7 +140,14 @@ function deleted() {
       <ItemEditor ref="editor" :key="selected.id" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="min-w-0">
-      <h2 class="mb-5 text-lg font-semibold">All skills <span class="text-sm font-normal text-muted">{{ rows.length }}</span></h2>
+      <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-lg font-semibold">Skills <span class="text-sm font-normal text-muted">{{ rows.length }}</span></h2>
+        <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" aria-describedby="skill-usage-scope" class="rounded-md border border-default bg-default px-2 py-1 text-sm">
+          <option value="all">All activity</option>
+          <option value="missing">No reported calls</option>
+          <option value="errors">With reported skill errors</option>
+        </select>
+      </div>
       <table class="w-full table-fixed text-left text-sm">
         <thead>
           <tr>
@@ -155,13 +171,22 @@ function deleted() {
                 <span class="block truncate text-xs text-muted">{{ description(row.skill) || row.skill.source }}</span>
               </button>
             </th>
-            <td class="text-right tabular-nums">{{ row.calls ?? "—" }}</td>
+            <td class="text-right tabular-nums">
+              {{ row.calls ?? "—" }}
+              <span v-if="row.errors" class="block text-xs text-error">{{ row.errors }} reported {{ row.errors === 1 ? "error" : "errors" }}</span>
+            </td>
             <td class="text-right tabular-nums">{{ row.tokens }}</td>
           </tr>
         </tbody>
       </table>
-      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="query = ''">Clear search</button></p>
-      <p v-else class="mt-4 text-xs text-muted">{{ error ? "Usage unavailable." : "A dash means no calls were reported in the last 30 days." }}</p>
+      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="query = ''; filter = 'all'">Clear filters</button></p>
+      <p id="skill-usage-scope" class="mt-4 text-xs text-muted" role="status">
+        <template v-if="error">Usage unavailable.</template>
+        <template v-else-if="!data">Loading usage…</template>
+        <template v-else-if="summary.empty">No shared activity in the last 30 days. Open Usage to set up sharing.</template>
+        <template v-else>Counts include only computers sharing activity in the last 30 days. A reference to a skill file can count as a call.</template>
+        <template v-if="!error && data && !summary.empty"> For Codex file references, failures are reported under the tool that made the reference, not the skill.</template>
+      </p>
     </section>
   </div>
 </template>
