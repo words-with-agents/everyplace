@@ -158,7 +158,7 @@ test("an origin-only status cannot prove a workspace URL match", async t => {
 test("flushes large JSON reports to a pipe before exiting with code 2", async t => {
   const connections = Array.from({ length: 2_000 }, (_, index) => ({ name: `app-${index}`, url: `https://app.invalid/${index}` }))
   const { env } = fixture(t, connections, [], [[]])
-  const child = spawn("/bin/bash", ["-o", "pipefail", "-c", '"$@" | /bin/cat', "everyplace-pipe", process.execPath, "bin/everyplace.mjs", "connections", "check", "--json"], {
+  const child = spawn("/bin/bash", ["-o", "pipefail", "-c", '"$@" | /bin/cat', "loadout-pipe", process.execPath, "bin/everyplace.mjs", "connections", "check", "--json"], {
     cwd: new URL("../cli/", import.meta.url), env, stdio: ["ignore", "pipe", "inherit"],
   })
   const closed = new Promise<number | null>((resolve, reject) => {
@@ -190,7 +190,7 @@ test("uses fixed errors for invalid input, Codex errors and missing programs", a
   await assert.rejects(fixture(t, [{ name: "private", url: "private" }], [], [])(), /^Error: Cannot read connections.json\. Sync this workspace first\.$/)
   await assert.rejects(fixture(t, [], [], [])(), /^Error: Cannot check MCP servers\. Check Codex and the selected CODEX_HOME\.$/)
   await assert.rejects(fixture(t, [], [], [])("--watch"), /Run everyplace connections check/)
-  const root = mkdtempSync(join(tmpdir(), "everyplace-missing-"))
+  const root = mkdtempSync(join(tmpdir(), "loadout-missing-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const check = () => main(["connections", "check"], { env: { EVERYPLACE_HOME: root, PATH: root } })
   await assert.rejects(check(), /Cannot read connections.json/)

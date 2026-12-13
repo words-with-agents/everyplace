@@ -3,5 +3,8 @@
   "20261212094624_tailscale": "0001_tailscale.sql",
   "20261212145505_primary": "0002_primary.sql",
   "20261212160252_doctor": "0003_doctor.sql",
-  "20261212163616_agent_access": "0004_agent_access.sql"
+  "20261212163616_agent_access": "0004_agent_access.sql",
+  "20261212165826_usage": "0005_usage.sql",
+  "20261212181957_agent_usage_access": "0006_agent_usage_access.sql",
+  "20261212234210_console_links": "0007_console_links.sql"
 }

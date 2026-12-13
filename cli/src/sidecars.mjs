@@ -62,25 +62,24 @@ export function importSidecars({ from, dir, home, store, refresh = false }) {
     const name = entry.name
     if (name.startsWith(".")) continue
     const refuse = (reason) => report.refused.push({ name, reason })
-    if (!entry.isDirectory()) refuse("is not a folder; links are not followed")
-    else if (!SKILL_NAME.test(name)) refuse("its name is not a safe skill name")
-    else if (lexists(join(dir, name)) && !refresh) {
-      if (!indexFile(dir, name)) refuse("incomplete import, use --refresh-sidecars to keep a backup and retry")
-      continue
-    }
-    else if (!lstatSync(join(root, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) refuse("has no SKILL.md file")
-    else {
-      const taken = agentSkillDirs(home).map((agents) => join(agents, name)).find((link) =>
-        lexists(link) && !(lstatSync(link).isSymbolicLink() && readlinkSync(link) === join(store, "skills", name)))
-      if (taken) refuse(`${taken} exists and is not Everyplace's`)
+    try {
+      if (!entry.isDirectory()) refuse("is not a folder; links are not followed")
+      else if (!SKILL_NAME.test(name)) refuse("its name is not a safe skill name")
+      else if (!refresh && lexists(join(dir, name))) {
+        if (!indexFile(dir, name)) refuse("incomplete import, use --refresh-sidecars to keep a backup and retry")
+      }
+      else if (!lstatSync(join(root, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) refuse("has no SKILL.md file")
       else {
-        try {
+        const taken = agentSkillDirs(home).map((agents) => join(agents, name)).find((link) =>
+          lexists(link) && !(lstatSync(link).isSymbolicLink() && readlinkSync(link) === join(store, "skills", name)))
+        if (taken) refuse(`${taken} exists and is not Everyplace's`)
+        else {
           copySkill(join(root, name), dir, name, report.links)
           report.imported.push(name)
-        } catch (error) {
-          refuse(error.message)
         }
       }
+    } catch (error) {
+      refuse(error.message)
     }
   }
   return report

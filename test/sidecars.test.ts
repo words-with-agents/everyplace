@@ -294,6 +294,23 @@ test("a missing or damaged local copy blocks only its skill and a refresh keeps 
   assert.deepEqual(sync().conflicts, [])
 })
 
+test("an inaccessible sidecar index refuses just that skill", { skip: process.platform === "win32" || process.getuid?.() === 0 }, t => {
+  const paths = setup(t)
+  mkdirSync(join(paths.from, "notes"))
+  writeFileSync(join(paths.from, "notes", "SKILL.md"), "notes")
+  const inaccessible = join(paths.dir, "notes")
+  mkdirSync(inaccessible, { recursive: true })
+  chmodSync(inaccessible, 0o600)
+  try {
+    const report = importSidecars(paths)
+    assert.deepEqual(report.imported, ["pdf"])
+    assert.equal(report.refused[0]?.name, "notes")
+    assert.match(report.refused[0].reason, /EACCES/)
+  } finally {
+    chmodSync(inaccessible, 0o700)
+  }
+})
+
 test("an imported text-only skill still takes published updates without a local refresh", t => {
   const { home, from, store, dir } = setup(t)
   const local = join(from, "notes")

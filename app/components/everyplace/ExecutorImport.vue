@@ -46,7 +46,9 @@ function useServer() {
 const selected = ref<boolean[]>([])
 const added = ref<Item[]>([])
 const source = "file:everyplace-executor.json"
-const imported = computed(() => props.workspace.items.filter(item => item.kind === "connection" && item.source === source))
+const imported = computed(() => props.workspace.items.filter(item =>
+  item.kind === "connection" && (item.source === source || item.source === "file:loadout-executor.json"),
+))
 const viaExecutor = computed(() => imported.value.filter(item => {
   const url = new URL(item.body)
   return url.pathname === "/mcp" && url.searchParams.has("connection")

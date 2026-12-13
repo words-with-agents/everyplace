@@ -1,0 +1,241 @@
+import assert from "node:assert/strict"
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { collect, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
+// @ts-expect-error plain JavaScript package
+import { label } from "../cli/src/usage/parse.mjs"
+
+const NOW = Date.now()
+const at = (ms: number) => new Date(NOW - 60_000 + ms).toISOString()
+const day = new Date(NOW - 60_000).toISOString().slice(0, 10)
+const SECRETS = ["sk-ant-api03-PLANTEDsecret1234567890", "ghp_PLANTEDtoken0987654321abcdef", "hunter2-planted-password", "/home/victim/private-project", "raw-claude-session-1111", "raw-codex-session-2222"]
+const jsonl = (lines: object[]) => lines.map((l) => JSON.stringify(l)).join("\n") + "\n"
+
+function setup(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "loadout-usage-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text)
+  }
+  return { home, data, write }
+}
+
+const claudeSession = [
+  { type: "user", sessionId: "raw-claude-session-1111", timestamp: at(0), cwd: "/home/victim/private-project", message: { role: "user", content: "use hunter2-planted-password" } },
+  { type: "assistant", sessionId: "raw-claude-session-1111", timestamp: at(1000), message: { content: [
+    { type: "text", text: "sk-ant-api03-PLANTEDsecret1234567890" },
+    { type: "tool_use", id: "toolu_bash", name: "Bash", input: { command: "curl -H 'Bearer ghp_PLANTEDtoken0987654321abcdef' /home/victim/private-project" } },
+    { type: "tool_use", id: "toolu_skill", name: "Skill", input: { skill: "pdf-tools" } },
+    { type: "tool_use", id: "toolu_mcp", name: "mcp__github__create_issue", input: { body: "hunter2-planted-password" } },
+    { type: "tool_use", id: "toolu_bad", name: "ghp_PLANTEDtoken0987654321abcdef", input: {} },
+  ] } },
+  { type: "user", sessionId: "raw-claude-session-1111", timestamp: at(1200), message: { content: [{ type: "tool_result", tool_use_id: "toolu_skill", content: "skill body" }] } },
+  { type: "user", sessionId: "raw-claude-session-1111", timestamp: at(2500), message: { content: [{ type: "tool_result", tool_use_id: "toolu_bash", content: "sk-ant-api03-PLANTEDsecret1234567890" }] } },
+  { type: "user", sessionId: "raw-claude-session-1111", timestamp: at(4000), message: { content: [{ type: "tool_result", tool_use_id: "toolu_mcp", is_error: true, content: "denied" }] } },
+]
+
+const codexSession = [
+  { timestamp: at(0), type: "session_meta", payload: { id: "raw-codex-session-2222", cwd: "/home/victim/private-project" } },
+  { timestamp: at(1000), type: "response_item", payload: { type: "function_call", name: "shell", call_id: "call_shell", arguments: JSON.stringify({ command: ["cat", "/home/victim/.agents/skills/deploy/SKILL.md", "hunter2-planted-password"] }) } },
+  { timestamp: at(3500), type: "response_item", payload: { type: "function_call_output", call_id: "call_shell", output: "Exit code: 1\nWall time: 2.5 seconds\nOutput:\nsk-ant-api03-PLANTEDsecret1234567890" } },
+  { timestamp: at(4000), type: "response_item", payload: { type: "function_call", name: "linear__list_issues", call_id: "call_mcp", arguments: "{\"q\":\"hunter2-planted-password\"}" } },
+  { timestamp: at(4000), type: "event_msg", payload: { type: "mcp_tool_call_begin", call_id: "call_mcp", invocation: { server: "linear", tool: "list_issues", arguments: { q: "x" } } } },
+  { timestamp: at(5500), type: "event_msg", payload: { type: "mcp_tool_call_end", call_id: "call_mcp", invocation: { server: "linear", tool: "list_issues" }, duration: { secs: 1, nanos: 500_000_000 }, result: { Err: "ghp_PLANTEDtoken0987654321abcdef" } } },
+]
+
+const proxyCalls = [
+  { v: 1, id: "p-1", ts: at(0), kind: "mcp", server: "drop", name: "publish", durationMs: 800, error: false, session: "proxy-s" },
+  { v: 1, id: "p-2", ts: at(1000), kind: "mcp", server: "drop", name: "publish", durationMs: 1200, error: true, session: "proxy-s" },
+  { v: 1, id: "p-3", ts: at(0), kind: "nope", name: "x" },
+  { v: 2, id: "p-4", ts: at(0), kind: "tool", name: "x" },
+]
+
+const row = (rows: any[], kind: string, name: string, server = "") => rows.find((r) => r.kind === kind && r.name === name && r.server === server)
+
+test("records Claude, Codex and proxy calls with timing, outcome and daily totals", async (t) => {
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "-home-victim-private-project", "a.jsonl"), jsonl(claudeSession))
+  write(join(home, ".codex", "sessions", "2026", "12", "12", "rollout-2026-12-12T10-00-00-0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl"), jsonl(codexSession))
+  write(join(data, "usage", "inbox", "proxy.jsonl"), jsonl(proxyCalls))
+  await collect({ home, data, now: NOW })
+  const rows = summary(data, { now: NOW })
+  assert.ok(rows.every((r: any) => r.day === day))
+  assert.deepEqual(row(rows, "session", "claude"), { day, kind: "session", name: "claude", server: "", calls: 1, errors: 0, timed: 1, durationMs: 4000 })
+  assert.deepEqual(row(rows, "session", "codex"), { day, kind: "session", name: "codex", server: "", calls: 1, errors: 0, timed: 1, durationMs: 5500 })
+  assert.equal(row(rows, "session", "proxy").calls, 1)
+  assert.deepEqual(row(rows, "tool", "Bash"), { day, kind: "tool", name: "Bash", server: "", calls: 1, errors: 0, timed: 1, durationMs: 1500 })
+  assert.deepEqual(row(rows, "skill", "pdf-tools"), { day, kind: "skill", name: "pdf-tools", server: "", calls: 1, errors: 0, timed: 1, durationMs: 200 })
+  assert.deepEqual(row(rows, "mcp", "create_issue", "github"), { day, kind: "mcp", name: "create_issue", server: "github", calls: 1, errors: 1, timed: 1, durationMs: 3000 })
+  assert.equal(row(rows, "tool", "other").calls, 1)
+  assert.equal(row(rows, "tool", "other").timed, 0)
+  assert.deepEqual(row(rows, "tool", "shell"), { day, kind: "tool", name: "shell", server: "", calls: 1, errors: 1, timed: 1, durationMs: 2500 })
+  assert.equal(row(rows, "skill", "deploy").calls, 1)
+  assert.deepEqual(row(rows, "mcp", "list_issues", "linear"), { day, kind: "mcp", name: "list_issues", server: "linear", calls: 1, errors: 1, timed: 1, durationMs: 1500 })
+  assert.deepEqual(row(rows, "mcp", "publish", "drop"), { day, kind: "mcp", name: "publish", server: "drop", calls: 2, errors: 1, timed: 2, durationMs: 2000 })
+  assert.equal(rows.filter((r: any) => r.kind !== "session").reduce((n: number, r: any) => n + r.calls, 0), 9)
+
+  const events = recent(data, 3)
+  assert.equal(events.length, 3)
+  assert.ok(events[0].at >= events[1].at && events[1].at >= events[2].at)
+  for (const e of recent(data, 100)) {
+    assert.deepEqual(Object.keys(e).sort(), ["at", "durationMs", "error", "kind", "name", "server", "session", "source"])
+    assert.match(e.session ?? "0".repeat(24), /^[0-9a-f]{24}$/)
+  }
+})
+
+test("never stores text, arguments, outputs, paths, raw session ids or token-like names", async (t) => {
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "-home-victim-private-project", "a.jsonl"), jsonl(claudeSession))
+  write(join(home, ".codex", "sessions", "rollout-x-0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl"), jsonl(codexSession))
+  write(join(data, "usage", "inbox", "p.jsonl"), jsonl([
+    ...proxyCalls,
+    { v: 1, id: "p-9", ts: at(0), kind: "tool", name: "sk-ant-api03-PLANTEDsecret1234567890", session: "raw-claude-session-1111" },
+    { v: 1, id: "p-10", ts: at(0), kind: "mcp", name: "search", server: "AKIAABCDEFGHIJKLMNOP" },
+  ]))
+  await collect({ home, data, now: NOW })
+  const stored = readFileSync(join(data, "usage", "usage.db")).toString("latin1") + JSON.stringify(summary(data, { now: NOW })) + JSON.stringify(recent(data, 1000))
+  for (const secret of [...SECRETS, home, "PLANTED", "toolu_", "call_shell", "victim"]) assert.ok(!stored.includes(secret), `stored ${secret}`)
+  assert.doesNotMatch(stored, /AKIA/)
+  assert.equal(row(summary(data, { now: NOW }), "mcp", "search", "other").calls, 1)
+  for (const bad of ["sk-ant-x", "ghp_x", "a/b", "../x", "", "x".repeat(65), "abc123def456ghi789jkl0", "has space"]) assert.equal(label(bad), "other")
+  for (const good of ["Bash", "create_issue", "plugin:skill", "pdf-tools", "list_issues"]) assert.equal(label(good), good)
+})
+
+test("waits for partial lines and never double counts replays, truncation or rotation", async (t) => {
+  const { home, data, write } = setup(t)
+  const file = join(home, ".claude", "projects", "p", "s.jsonl")
+  const lines = jsonl(claudeSession)
+  const cut = lines.length - 30 // inside the last line, the failed MCP result
+  write(file, lines.slice(0, cut))
+  await collect({ home, data, now: NOW })
+  assert.equal(row(summary(data, { now: NOW }), "mcp", "create_issue", "github").errors, 0)
+  appendFileSync(file, lines.slice(cut))
+  await collect({ home, data, now: NOW })
+  const full = summary(data, { now: NOW })
+  assert.equal(row(full, "mcp", "create_issue", "github").errors, 1)
+  assert.equal(row(full, "mcp", "create_issue", "github").calls, 1)
+
+  await collect({ home, data, now: NOW })
+  assert.deepEqual(summary(data, { now: NOW }), full)
+  writeFileSync(file, lines.slice(0, 100))
+  await collect({ home, data, now: NOW })
+  writeFileSync(file, lines)
+  await collect({ home, data, now: NOW })
+  assert.deepEqual(summary(data, { now: NOW }), full)
+  renameSync(file, file + ".old.jsonl")
+  write(file, jsonl(claudeSession.slice(0, 2)))
+  await collect({ home, data, now: NOW })
+  assert.deepEqual(summary(data, { now: NOW }), full)
+})
+
+test("backfills old files and keeps local history after rotation while sharing only 30 UTC days", async (t) => {
+  const { home, data, write } = setup(t)
+  const dayMs = 86_400_000
+  const old = new Date(NOW - 800 * dayMs)
+  const file = join(data, "usage", "inbox", "archive.jsonl")
+  write(file, jsonl([{ ...proxyCalls[0], id: "old", ts: old.toISOString() }]))
+  utimesSync(file, old, old)
+  write(join(data, "usage", "inbox", "current.jsonl"), jsonl([proxyCalls[1]]))
+  await collect({ home, data, now: NOW })
+  assert.equal(summary(data)[0].day, old.toISOString().slice(0, 10))
+  assert.equal(sharedSummary(data, NOW).length, 1)
+  rmSync(file)
+  const later = NOW + 400 * dayMs
+  await collect({ home, data, now: later })
+  assert.equal(summary(data, { now: later }).length, 3)
+  assert.equal(recent(data, 10).length, 3)
+  assert.deepEqual(sharedSummary(data, later), [])
+  assert.deepEqual(summary(join(home, "missing"), { now: NOW }), [])
+})
+
+test("upgrading a 30-day cursor replays a mixed-age file just once", async (t) => {
+  const { home, data, write } = setup(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  write(join(data, "usage", "inbox", "mixed.jsonl"), jsonl([
+    { ...proxyCalls[0], id: "old", ts: NOW - 400 * 86_400_000 }, proxyCalls[1],
+  ]))
+  await collect({ home, data })
+  const db = new DatabaseSync(join(data, "usage", "usage.db"))
+  db.exec("PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
+  db.close()
+  assert.equal((await collect({ home, data })).lines, 2)
+  assert.equal((await collect({ home, data })).lines, 0)
+  assert.equal(recent(data).length, 3)
+})
+
+test("failed writes leave the cursor in place and idle polls don't write", async (t) => {
+  const { home, data, write } = setup(t)
+  const { DatabaseSync } = await import("node:sqlite")
+  const file = join(data, "usage", "inbox", "calls.jsonl")
+  write(file, jsonl([proxyCalls[0]!]))
+  await collect({ home, data })
+  const db = new DatabaseSync(join(data, "usage", "usage.db"))
+  t.after(() => db.close())
+  const version = () => db.prepare("PRAGMA data_version").get()!.data_version
+  const first = version()
+  assert.equal((await collect({ home, data })).files, 0)
+  assert.equal(version(), first)
+  appendFileSync(file, jsonl([proxyCalls[1]!]))
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+  await assert.rejects(collect({ home, data }), /disk full/)
+  db.exec("DROP TRIGGER broken")
+  await collect({ home, data })
+  assert.equal(row(summary(data), "mcp", "publish", "drop").calls, 2)
+})
+
+test("a proxy can report a native call without doubling the session or the tool", async (t) => {
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "p", "s.jsonl"), jsonl(claudeSession))
+  write(join(data, "usage", "inbox", "p.jsonl"), jsonl([{
+    v: 1, source: "claude", session: "raw-claude-session-1111", id: "toolu_mcp", ts: at(1000),
+    kind: "mcp", server: "github", name: "create_issue", durationMs: 1800, error: true,
+  }]))
+  await collect({ home, data })
+  const rows = summary(data)
+  assert.equal(row(rows, "session", "claude").calls, 1)
+  assert.equal(rows.filter((r: any) => r.kind === "session").length, 1)
+  assert.equal(row(rows, "mcp", "create_issue", "github").calls, 1)
+  assert.equal(row(rows, "mcp", "create_issue", "github").durationMs, 1800)
+})
+
+test("Codex item_completed corrects an earlier generic call even after archiving the rollout", async (t) => {
+  const { home, data, write } = setup(t)
+  const file = join(home, ".codex", "sessions", "rollout-active.jsonl")
+  write(file, jsonl([
+    codexSession[0]!,
+    { timestamp: at(0), type: "response_item", payload: { type: "function_call", call_id: "c1", name: "search" } },
+    { timestamp: at(500), type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "Wall time: 0.5 seconds" } },
+  ]))
+  await collect({ home, data })
+  const archive = join(home, ".codex", "archived_sessions")
+  mkdirSync(archive)
+  const moved = join(archive, "rollout-archived.jsonl")
+  renameSync(file, moved)
+  appendFileSync(moved, jsonl([
+    { timestamp: at(550), type: "event_msg", payload: { type: "item_completed", item: {
+      type: "McpToolCall", id: "c1", server: "github", tool: "search", status: "failed",
+      duration: { secs: 0, nanos: 80_000_000 }, arguments: { password: "private-sentinel" }, error: { message: "private-sentinel" },
+    } } },
+  ]))
+  await collect({ home, data })
+  assert.deepEqual(summary(data).filter((r: any) => r.kind !== "session"), [
+    { day, kind: "mcp", server: "github", name: "search", calls: 1, durationMs: 80, timed: 1, errors: 1 },
+  ])
+  assert.ok(!readFileSync(join(data, "usage", "usage.db")).includes("private-sentinel"))
+})
+
+test("rotation with the same long header and inode still imports replaced lines", async (t) => {
+  const { home, data, write } = setup(t)
+  const file = join(data, "usage", "inbox", "archive.jsonl")
+  const header = { v: 1, ignored: "x".repeat(1500) }
+  write(file, jsonl([header, proxyCalls[0]!]))
+  await collect({ home, data })
+  write(file, jsonl([header, { ...proxyCalls[0], id: "replacement" }, proxyCalls[1]!]))
+  await collect({ home, data })
+  assert.equal(row(summary(data), "mcp", "publish", "drop").calls, 3)
+})

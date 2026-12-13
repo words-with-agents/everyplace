@@ -1,4 +1,7 @@
-import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import type { UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { InferOutput } from "valibot"
+import { user } from "./auth.ts"
+import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
 export const everyplaceWorkspaces = sqliteTable(
@@ -10,6 +13,7 @@ export const everyplaceWorkspaces = sqliteTable(
     name: text("name").notNull(),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
+    agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],
@@ -77,3 +81,25 @@ export const everyplacePairings = sqliteTable(
   },
   (table) => [index("loadout_pairings_workspace_idx").on(table.workspaceId)],
 )
+
+export const everyplaceUsage = sqliteTable(
+  "loadout_usage",
+  {
+    machineId: text("machine_id")
+      .notNull()
+      .references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
+  },
+  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
+)
+
+export const consoleLinks = sqliteTable("console_links", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().unique().references(() => user.id, { onDelete: "cascade" }),
+  userEmail: text("user_email").notNull(),
+  consoleEmail: text("console_email").notNull(),
+  consoleId: text("console_id").unique(),
+  expiresAt: integer("expires_at").notNull(),
+})

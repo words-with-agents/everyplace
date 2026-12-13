@@ -33,7 +33,7 @@ Sign in to [Everyplace](https://everyplace.dev) and choose **Work**. Each worksp
 
 ### 3. Review in Claude Code
 
-[Pair your computer](#pair-a-computer) and run sync with `--project .` in your trusted checkout. Open Claude Code there and sign in to Linear. Replace `SHOP-42` with your issue ID and try this prompt.
+[Pair your computer](#pair-a-computer) and run sync with `--project .` in your trusted checkout. Open Claude Code there, approve the project MCP server and sign in to Linear. In Codex, run `codex mcp list` from the checkout to find the generated server name, then run `codex mcp login <server-name>`. Replace `SHOP-42` with your issue ID and try this prompt.
 
 > Read SHOP-42 in Linear. Use the Checkout review skill to review the current diff against the issue, then run the project tests. Tell me which cases still need coverage.
 
@@ -92,7 +92,9 @@ To see other computers in Everyplace, choose **Link Tailscale** on a paired comp
 <details>
 <summary>Connect an agent to your library</summary>
 
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions and app names. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
+For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Authorized clients can read published skills, instructions and app names in every workspace you enable, including workspaces enabled later. Reading shared daily usage totals requires a separate opt-in. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
+
+Existing Loadout connectors can keep using `https://loadout.wordswithagents.com/mcp`. To switch endpoints, add and authorize a connector at `https://everyplace.dev/mcp`. If you registered a Loadout passkey, sign in at the original domain; passkeys do not carry over to the new domain.
 
 The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/everyplace`. The plugin targets the hosted Everyplace server. Web clients may require administrator approval or restrict plugin installation.
 
@@ -125,9 +127,11 @@ For each new server, copy its configuration from **Connections** into your agent
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
 
-ViteHub CLI and ViteHub MCP use the same Everyplace operations. You need access to the project in ViteHub Console and the same verified email in Everyplace. With a passkey-only account, use the browser link in the prompt or link a provider with that verified email in Account, then sign out of Everyplace and sign back in through that provider before retrying. Confirm passkeys and provider consent yourself on your device.
+Everyplace workspace operations require access to the project in ViteHub Console and a Console request that carries a verified email. If that email matches a verified Everyplace account, no link is needed. With a passkey-only account, use the browser link in the prompt or connect a provider in Account, then sign out of Everyplace and sign back in through that provider to verify your email. Confirm passkeys and provider consent yourself on your device.
 
-From this checkout, sign in and inspect your workspaces.
+If your verified addresses differ, open **Account → ViteHub Console** in Everyplace and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP. This grants MCP access to all your workspaces. The link does not grant CLI access: Console does not currently forward email verification for CLI requests. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. If the Console email matches a verified Everyplace account, MCP uses that account rather than a linked one.
+
+From this checkout, sign in and inspect the CLI commands. Workspace commands such as `workspaces` and `show` require a verified email claim and return 403 without it; use MCP or the signed-in browser in that case.
 
 ```sh
 pnpm vitehub login
@@ -164,6 +168,40 @@ For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or lat
 
 </details>
 
+## Review agent usage
+
+Use the commands in **Usage** on the computer running your agents. With Node.js 22.20 or newer, run the downloadable CLI directly. The second command is optional and requires pairing.
+
+```sh
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace usage
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --share-usage
+```
+
+The shorter commands below assume `everyplace` is on your PATH. Once installed, `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Ordinary pairing and sync leave these logs alone.
+
+Use `everyplace usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
+
+To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. If the computer is still paired to the original Loadout hostname, copy the command from that hostname. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
+
+- The CLI selects names, times and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `usage/usage.db` inside the CLI data directory (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
+- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows the last 30 UTC days. Uploads clean up expired server rows in batches.
+- Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
+
+### Query usage from an agent
+
+- For local history, configure a trusted MCP client with command `everyplace` and arguments `["mcp"]` over stdio. The `get_local_usage` tool accepts `from`, `to` and `page`, using the same dates and pagination as the CLI. The client can see the returned details and may send them to its model provider. Only starting the server with `everyplace mcp --share-usage` enables `share_usage`, which uploads changed summaries once per call to the existing pairing.
+- For shared totals, use `pnpm vitehub everyplace usage <workspace-id>` or the ViteHub MCP read operation `everyplace.usage`. On the Everyplace OAuth connector, `get_usage` requires read or publish access and a separate, default-off opt-in under **Usage → Connector access to usage**. All three take `id`, optional `machineId`, `day` and `page`. Each page holds one computer's daily snapshot. Pass `nextPage` as `page` until it is null. Hosted tools cannot read local events or enable sharing.
+
+### Local proxy input
+
+An adapter at the tool executor on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Everyplace data directory (the legacy directory is reused when it holds the pairing). Run the CLI there. This is a local input contract. The writer is separate. An inference request or a proposed tool call does not confirm execution. Emit only completed calls observed by the executor. Use private files, rotate them on the producer and never include request bodies or credentials.
+
+```json
+{"v":1,"id":"call-42","ts":"2026-12-12T10:00:00Z","kind":"mcp","server":"github","name":"search","session":"s1","durationMs":84,"error":false}
+```
+
+Use a stable call ID and start time in ISO 8601 or Unix milliseconds. Kinds are `tool`, `skill` and `mcp`. MCP calls require a server name. Omit unknown durations. For calls also recorded by a local agent, set `source` to `claude` or `codex` and supply the same session and call IDs so both observations count once. Otherwise the source is `proxy`. Send a given stream from only one computer. Independent computers cannot deduplicate each other's calls from daily totals.
+
 ## Develop
 
 Use Node.js 24.15 or newer, the pnpm version pinned in `package.json` and `zip`. Copy `.env.example` to `.env` and set `BETTER_AUTH_SECRET` to a fresh value from `openssl rand -base64 42`. The dev server supports test accounts through Better Auth's email sign-up endpoint. Production uses social login and passkeys.
@@ -189,7 +227,7 @@ EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
-The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
+The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Leave `VITEHUB_PUBLIC_URL` unset on the hosted Worker so both custom domains retain their own auth origin. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
 
 <details>
 <summary>Inspect activity</summary>
@@ -206,6 +244,8 @@ Set `POSTHOG_HOST` to the regional ingestion URL and `POSTHOG_PROJECT_TOKEN` to 
 Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the release date and the user-visible changes. Deploy it with the app. A new version shows **What's new** in the sidebar until the notes are opened in that browser. Selecting the version beside Everyplace always reopens [the changelog](https://everyplace.dev/?changelog=1) and shows the running build. A new commit alone does not trigger an unread notification.
 
 Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+
+For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Register both the `everyplace.dev` and `loadout.wordswithagents.com` URLs if the provider supports both on one client. A GitHub OAuth App accepts only one callback URL; register the new hosted domain for that app and use the original hostname for existing Loadout passkeys. Verify interactive sign-in on each hostname where the provider is configured to work.
 
 </details>
 
@@ -225,7 +265,7 @@ curl -s localhost:3000/_vitehub/health
 
 In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://everyplace.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `EVERYPLACE_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `EVERYPLACE_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
 
-Compose builds `.output` into `everyplace:local`, binds port 3000 to localhost (`EVERYPLACE_PORT` changes it) and keeps the database in the `everyplace-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
+Compose builds `.output` into `everyplace:local` and binds port 3000 to localhost (`EVERYPLACE_PORT` changes it; `LOADOUT_PORT` still works). The `loadout` service, `loadout-data` and `loadout-vitehub` volumes, and `.data/loadout.db` filename retain their original names. Update from the same checkout with the same Compose project name to reuse them. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
 
 ```caddy
 everyplace.example.com {

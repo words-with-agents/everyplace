@@ -41,8 +41,8 @@ docker exec "$container" node --input-type=module -e '
   assert.equal(metadata.resource, `${origin.origin}/mcp`)
   assert.equal(metadata.resource_documentation, `${origin.origin}/docs#connect-an-agent`)
 '
-docker exec "$container" node -e 'const {DatabaseSync}=require("node:sqlite"); new DatabaseSync(".data/everyplace.db").exec("CREATE TABLE smoke (n INTEGER); INSERT INTO smoke VALUES (1)")'
+docker exec "$container" node -e 'const {DatabaseSync}=require("node:sqlite"); new DatabaseSync(".data/loadout.db").exec("CREATE TABLE smoke (n INTEGER); INSERT INTO smoke VALUES (1)")'
 docker rm -fv "$container" >/dev/null
 container=""
 start
-docker exec "$container" node -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(".data/everyplace.db",{readOnly:true}); if(db.prepare("SELECT n FROM smoke").get().n!==1) process.exit(1)'
+docker exec "$container" node -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(".data/loadout.db",{readOnly:true}); if(db.prepare("SELECT n FROM smoke").get().n!==1) process.exit(1)'

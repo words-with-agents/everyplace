@@ -1,0 +1,96 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain ESM without types
+import { shareUsage } from "../cli/src/share-usage.mjs"
+
+const row = (day: string, kind: string, name: string, calls = 1, server = "") =>
+  ({ day, kind, name, server, calls, errors: 0, timed: calls, durationMs: calls * 10 })
+
+function setup(t: TestContext) {
+  const data = mkdtempSync(join(tmpdir(), "loadout-share-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const bodies: any[] = []
+  return { data, bodies, send: async (body: unknown) => { bodies.push(body); return { stored: true } } }
+}
+
+test("sends one body per day without the day in rows or extra fields", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const secret = { ...row("2026-12-01", "tool", "Read"), path: "/home/me/secret" }
+  await shareUsage(data, "m1", [secret, row("2026-12-02", "session", "claude")], send)
+  assert.equal(bodies.length, 2)
+  assert.deepEqual(Object.keys(bodies[0]).sort(), ["day", "rows", "updatedAt"])
+  assert.deepEqual(Object.keys(bodies[0].rows[0]).sort(), ["calls", "durationMs", "errors", "kind", "name", "server", "timed"])
+  assert.ok(!JSON.stringify(bodies).includes("secret"))
+})
+
+test("skips unchanged days across restarts and resends changed ones", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const summary = [row("2026-12-01", "tool", "Read"), row("2026-12-02", "tool", "Read")]
+  await shareUsage(data, "m1", summary, send)
+  await shareUsage(data, "m1", summary, send)
+  assert.equal(bodies.length, 2)
+  await shareUsage(data, "m1", [summary[0], row("2026-12-02", "tool", "Read", 5)], send)
+  assert.deepEqual(bodies.slice(2).map((b) => b.day), ["2026-12-02"])
+})
+
+test("failed sends retry, propagate, and keep the days that succeeded", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const summary = [row("2026-12-01", "tool", "Read"), row("2026-12-02", "tool", "Read")]
+  const flaky = async (body: any) => {
+    if (body.day === "2026-12-02") throw new Error("offline")
+    return send(body)
+  }
+  await assert.rejects(shareUsage(data, "m1", summary, flaky), /offline/)
+  await shareUsage(data, "m1", summary, send)
+  assert.deepEqual(bodies.map((b) => b.day), ["2026-12-01", "2026-12-02"])
+})
+
+test("retries a changed snapshot that the server did not store", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const day = "2026-12-01"
+  await shareUsage(data, "m1", [row(day, "tool", "Read")], send)
+  const changed = [row(day, "tool", "Read", 2)]
+  await assert.rejects(shareUsage(data, "m1", changed, async () => ({ stored: false })), /did not store/)
+  await shareUsage(data, "m1", changed, send)
+  assert.deepEqual(bodies.map(b => b.rows[0].calls), [1, 2])
+})
+
+test("normalizes redaction masks in previously collected labels before sending", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const day = "2026-12-01"
+  await shareUsage(data, "m1", [row(day, "mcp", "AKIA***", 1, "AKIA***"), row(day, "mcp", "other", 1, "other")], send)
+  assert.deepEqual(bodies[0].rows, [{ kind: "mcp", name: "other", server: "other", calls: 2, errors: 0, timed: 2, durationMs: 20 }])
+})
+
+test("keeps paired computers isolated and stores no raw names", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const summary = [row("2026-12-01", "mcp", "very-private-tool", 2, "private-server")]
+  await shareUsage(data, "machine-a", summary, send)
+  await shareUsage(data, "machine-b", summary, send)
+  assert.equal(bodies.length, 2)
+  const file = join(data, "usage-shared.json")
+  const text = readFileSync(file, "utf8")
+  for (const raw of ["very-private-tool", "private-server", "machine-a", "machine-b"]) assert.ok(!text.includes(raw))
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+})
+
+test("bounds a day to 256 rows, keeping sessions and totals", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const summary = [row("2026-12-01", "session", "codex", 3)]
+  for (let i = 0; i < 300; i++) summary.push(row("2026-12-01", "tool", `tool-${i}`, i + 1))
+  for (let i = 0; i < 300; i++) summary.push(row("2026-12-01", "mcp", `m-${i}`, 1, `srv-${i % 7}`))
+  await shareUsage(data, "m1", summary, send)
+  const rows = bodies[0].rows
+  assert.ok(rows.length <= 256)
+  assert.ok(rows.some((r: any) => r.kind === "session" && r.name === "codex"))
+  assert.ok(rows.some((r: any) => r.kind === "mcp" && r.name === "Other" && r.server === "Other"))
+  assert.ok(rows.some((r: any) => r.kind === "tool" && r.name === "Other" && r.server === ""))
+  for (const field of ["calls", "errors", "timed", "durationMs"]) {
+    const total = (list: any[]) => list.reduce((sum, r) => sum + r[field], 0)
+    assert.equal(total(rows), total(summary))
+  }
+  assert.equal(new Set(rows.map((r: any) => `${r.kind}${r.server}${r.name}`)).size, rows.length)
+})

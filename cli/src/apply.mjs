@@ -184,7 +184,7 @@ export function apply({ items, store, home, project, sidecars }) {
     const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
     const servers = items.filter(item => item.kind === "connection").map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: `everyplace_${id}`, url: new URL(body.trim()).href,
+      name: `loadout_${id}`, url: new URL(body.trim()).href,
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)

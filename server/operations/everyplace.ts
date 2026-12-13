@@ -5,7 +5,9 @@ import * as v from "valibot"
 import { diagnose, startupCost } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/everyplace.ts"
-import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, WorkspaceBody, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, UsageQuery, WorkspaceBody, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { usagePage } from "../utils/usage.ts"
+import { acceptConsoleLink } from "../utils/console-link.ts"
 import { operationUser } from "../utils/operation-user.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
@@ -32,6 +34,15 @@ export async function searchConnectionCatalog({ query = "", category = "All cate
 
 export default [
   defineOperation({
+    name: "loadout.link-console", section, kind: "destructive",
+    description: "Accept a pending Console link requested in Account. Confirm the verified Everyplace email with the owner first.",
+    input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: false,
+    async run({ email }, context) {
+      const { db } = await import("vite-hub/database")
+      return acceptConsoleLink(db, context, email)
+    },
+  }),
+  defineOperation({
     name: "everyplace.workspaces", section, kind: "read",
     description: "List your Everyplace workspaces and their IDs.",
     input: v.object({}),
@@ -57,6 +68,15 @@ export default [
       const { db, user } = await session(context)
       const { items, ...summary } = await getWorkspace(db, user.id, id)
       return { ...summary, items: items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })) }
+    },
+  }),
+  defineOperation({
+    name: "everyplace.usage", section, kind: "read",
+    description: "Read shared usage from the last 30 UTC days. Filter by machineId or day (YYYY-MM-DD). Follow nextPage for more computer days.",
+    input: UsageQuery, cli: workspace,
+    async run(query, context) {
+      const { db, user } = await session(context)
+      return usagePage(db, user.id, query, "console")
     },
   }),
   defineOperation({

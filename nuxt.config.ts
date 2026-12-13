@@ -1,7 +1,8 @@
-import { existsSync, globSync } from "node:fs"
+import { globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
+import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const provider = (name: string) => ({
@@ -15,6 +16,7 @@ export default defineNuxtConfig({
   devtools: { enabled: false },
   buildId: process.env.EVERYPLACE_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
   runtimeConfig: {
+    everyplaceHosted: hosted,
     public: { everyplaceCliArchive: globSync("everyplace-cli/*.tgz", { cwd: "public" })[0] ?? "" },
   },
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
@@ -32,8 +34,6 @@ export default defineNuxtConfig({
   },
   vitehub: {
     host: hosted ? "cloudflare" : "node",
-    // A self-hosted build reads its origin from VITEHUB_PUBLIC_URL when it starts.
-    publicUrl: hosted ? "https://everyplace.dev" : undefined,
     // Mount the SQLite directory as a persistent volume in the generated Docker image.
     dataDir: hosted ? undefined : "/app/.data",
     health: !hosted,
@@ -43,14 +43,14 @@ export default defineNuxtConfig({
       databaseId: "3c1e7cc6-0763-40f5-bae7-2121d7f4ed9d",
       migrateOnDeploy: true,
     } : {
-      connection: { url: existsSync(".data/loadout.db") ? "file:.data/loadout.db" : "file:.data/everyplace.db" },
+      connection: { url: "file:.data/loadout.db" },
       migrateOnStart: { backup: true },
     },
     auth: true,
     console: true,
     comments: { overlay: { presence: false } },
     rateLimit: true,
-    sameOriginWrites: { exclude: ["/mcp", "/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale"] },
+    sameOriginWrites: { exclude: NON_BROWSER_WRITE_ROUTES },
     env: {
       server: {
         auth: {
@@ -79,8 +79,8 @@ export default defineNuxtConfig({
         observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
         preview_urls: false,
         routes: [
-          { pattern: "everyplace.dev", custom_domain: true },
-          { pattern: "loadout.wordswithagents.com", custom_domain: true },
+          { pattern: new URL(HOSTED_ORIGIN).hostname, custom_domain: true },
+          { pattern: new URL(LEGACY_HOSTED_ORIGIN).hostname, custom_domain: true },
         ],
       },
     },
