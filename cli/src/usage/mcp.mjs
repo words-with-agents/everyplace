@@ -1,4 +1,4 @@
-import { createInterface } from "node:readline"
+import { serveTools } from "../mcp-stdio.mjs"
 import { localUsage } from "./index.mjs"
 
 const date = { type: "string", description: "Inclusive UTC day, YYYY-MM-DD" }
@@ -18,24 +18,10 @@ const share = {
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 }
 
-const error = (code, message) => ({ error: { code, message } })
-const versions = ["2025-11-25", "2025-06-18"]
-
 // A local client can neither select a filesystem path nor choose the upload destination.
 export async function serveUsage(input, output, where, upload) {
   const tools = upload ? [getUsage, share] : [getUsage]
-  async function handle({ method, params }) {
-    if (method === "initialize") return { result: {
-      protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0], capabilities: { tools: {} },
-      serverInfo: { name: "loadout-usage", version: "1.0.0" },
-    } }
-    if (method === "ping") return { result: {} }
-    if (method === "tools/list") return { result: { tools } }
-    if (method !== "tools/call") return error(-32601, "Method not found")
-    const tool = tools.find(t => t.name === params?.name)
-    const args = params?.arguments ?? {}
-    if (!tool || typeof args !== "object" || Array.isArray(args) || Object.keys(args).some(k => !Object.hasOwn(tool.inputSchema.properties, k)))
-      return error(-32602, "Unknown tool or invalid arguments")
+  return serveTools(input, output, "loadout-usage", tools, async (tool, args) => {
     try {
       let value
       if (tool === share) {
@@ -48,22 +34,5 @@ export async function serveUsage(input, output, where, upload) {
     } catch {
       return { result: { isError: true, content: [{ type: "text", text: tool === share ? "Could not share usage. Check pairing." : "Check the date range, page and local usage files." }] } }
     }
-  }
-
-  const lines = createInterface({ input, crlfDelay: Infinity })
-  for await (const line of lines) {
-    let request
-    try {
-      request = JSON.parse(line)
-    } catch {
-      output.write(JSON.stringify({ jsonrpc: "2.0", id: null, ...error(-32700, "Parse error") }) + "\n")
-      continue
-    }
-    const valid = request?.jsonrpc === "2.0" && typeof request.method === "string"
-    if (valid && request.id === undefined) continue
-    const reply = valid && ["number", "string"].includes(typeof request.id)
-      ? { id: request.id, ...await handle(request) }
-      : { id: null, ...error(-32600, "Invalid Request") }
-    await new Promise(resolve => output.write(JSON.stringify({ jsonrpc: "2.0", ...reply }) + "\n", resolve))
-  }
+  })
 }
