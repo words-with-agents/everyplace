@@ -62,12 +62,13 @@ export function parseSource(input: string): Source {
     return { kind, name, version, path }
   }
   if (kind === "github") {
-    const [spec, ref] = rest.split("#", 2) as [string, string | undefined]
-    const [owner = "", repo = "", ...path] = spec.split("/")
+    const [spec = "", ref, extra] = rest.split("#")
+    const [owner = "", rawRepo = "", ...path] = spec.split("/")
+    const repo = rawRepo.replace(/\.git$/, "")
     if (!GITHUB_OWNER.test(owner) || !GITHUB_REPO.test(repo) || repo === "." || repo === "..")
       throw new ImportError("Write a GitHub repository as github:owner/repo, with an optional /path.")
-    if (ref !== undefined && (!GITHUB_REF.test(ref) || ref.split("/").includes(".."))) throw new ImportError("That branch, tag or commit isn't valid.")
-    return { kind, owner, repo: repo.replace(/\.git$/, ""), path: cleanPath(path.join("/")), ref }
+    if (extra !== undefined || (ref !== undefined && (!GITHUB_REF.test(ref) || ref.split("/").includes("..")))) throw new ImportError("That branch, tag or commit isn't valid.")
+    return { kind, owner, repo, path: cleanPath(path.join("/")), ref }
   }
   if (kind === "index") {
     let url: URL
