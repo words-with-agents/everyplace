@@ -6,6 +6,7 @@ import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import ItemEditor from "./ItemEditor.vue"
+import SkillOrganizations from "./SkillOrganizations.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
 
@@ -94,6 +95,7 @@ function deleted() {
   <div v-else-if="!skills.length" class="my-auto py-8">
     <PageHeader title="Skills" :intro="intro">
       <CopyPrompt action="skill" :workspace="workspace" />
+      <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
       <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </PageHeader>
@@ -106,6 +108,7 @@ function deleted() {
         <UiButton icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add skill" @click="emit('go', 'add-skill')" />
       </div>
       <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
+      <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
       <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       <nav class="hidden min-h-0 overflow-y-auto lg:block" aria-label="Skills">
         <button type="button" class="loadout-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">

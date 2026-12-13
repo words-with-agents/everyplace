@@ -6,6 +6,8 @@ Sign in to [Loadout](https://loadout.wordswithagents.com) with GitHub, Google or
 
 ## Share a skill with your team
 
+[Create an organization](docs/organization-skills.md) to give your team a shared library. Import a collection with `everyplace skills import ./skills --org quiver`. Review the preview and add `--yes` to publish.
+
 [Use the CLI](docs/skill-releases.md) to publish a folder, invite a coworker, review changes and select a revision for each installation. The public catalog only includes releases you explicitly make public.
 
 ## Publish a skill

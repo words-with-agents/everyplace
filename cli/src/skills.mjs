@@ -1,18 +1,22 @@
 import { isUtf8 } from "node:buffer"
-import { lstatSync, mkdirSync, readFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
-import { parseArgs, stripVTControlCharacters } from "node:util"
+import { isDeepStrictEqual, parseArgs, stripVTControlCharacters } from "node:util"
 import { parseDocument } from "yaml"
 import { SKILL_NAME, writeFile } from "./files.mjs"
+import { ORG_HELP, describeOrganization, organizationInstall, organizationRequest, organizationSlug } from "./organizations.mjs"
 import { inspectSidecars } from "./sidecars.mjs"
 import { checkPublishedName, MAX_FOLDER, releaseFiles } from "./skill-files.mjs"
 
 const HELP = `Manage Everyplace skills with everyplace skills <command> --workspace <id> [--server <url>] [--json]
 
   list                                      skills, invitations and paired computers
+  import <directory> --org <slug>           publish new skills and list the exact revisions
   show <item> [--version N] [--out <dir>]   inspect a revision or save it in a new directory
   browse                                    list public skills
   install <name> --version N                add a public release to this workspace
+  install <org>/<name> [--version N]        pin a team skill in this workspace
+  update [<org>/<name>]                     refresh one or all installed team skills
   preview <invitation>                      read the skill and all attached files
   accept <invitation> --version N           add the reviewed version to this workspace
   decline <invitation>                      dismiss this invitation
@@ -29,9 +33,11 @@ const HELP = `Manage Everyplace skills with everyplace skills <command> --worksp
   public <item> --version N                 make this revision available to everyone
   private <item> --version N                remove the public listing
 
-Set EVERYPLACE_SKILLS_TOKEN to a workspace management token. EVERYPLACE_WORKSPACE
-and EVERYPLACE_SERVER supply defaults. Preview changes locally, then repeat with
---yes to apply. Run everyplace sync on a selected computer to fetch the new files.`
+Use --org <slug> for list, show, publish, propose, approve, reject and rollback.
+Team skills use EVERYPLACE_ORG_TOKEN. Other skills use EVERYPLACE_SKILLS_TOKEN.
+EVERYPLACE_WORKSPACE and EVERYPLACE_SERVER supply defaults. Preview changes
+locally, then repeat with --yes to apply. Run everyplace sync on a selected
+computer to fetch the new files.`
 
 function folderInput(folder) {
   const root = resolve(folder)
@@ -62,6 +68,34 @@ function folderInput(folder) {
   return skill
 }
 
+function collection(dir) {
+  if (!lstatSync(resolve(dir)).isDirectory()) throw new Error("Choose a directory of skill folders without links.")
+  const folders = readdirSync(dir, { withFileTypes: true })
+  if (!folders.length || folders.some(entry => !entry.isDirectory())) {
+    throw new Error("Choose a directory that contains only skill folders.")
+  }
+  return folders.map(entry => entry.name).sort().map(name => folderInput(join(dir, name)))
+}
+
+async function importSkills(folders, send) {
+  const { skills } = await send({ action: "list" })
+  const existing = new Map(skills.map(skill => [skill.name, skill]))
+  for (const { name, body, files } of folders) {
+    const current = existing.get(name)
+    if (!current) continue
+    const { release } = await send({ action: "show", itemId: current.itemId, version: current.version })
+    if (release.body !== body || !isDeepStrictEqual({ ...files }, release.files)) {
+      throw new Error(`${name} differs from v${current.version}. Review it and use publish to replace it.`)
+    }
+  }
+  const pins = []
+  for (const folder of folders) {
+    const { itemId, version, digest } = existing.get(folder.name) ?? await send({ action: "publish", ...folder })
+    pins.push({ name: folder.name, itemId, version, digest })
+  }
+  return { skills: pins }
+}
+
 function saveFolder(dir, release) {
   const files = releaseFiles(release)
   mkdirSync(dir, { mode: 0o700 })
@@ -69,17 +103,13 @@ function saveFolder(dir, release) {
   for (const [file, text] of files) writeFile(join(dir, file), text)
 }
 
-function request(args, values) {
+function request(args, { org, version }) {
   const [action, itemId, second, third, fourth] = args
-  const version = Number(values.version)
-  const hasVersion = values.version !== undefined
-  const validVersion = Number.isSafeInteger(version) && version > 0
   const count = args.length - 1
-  if (values.out !== undefined && (action !== "show" || !values.out)) throw new Error("Use --out <new-folder> with show.")
-  if (hasVersion && !validVersion) throw new Error("Specify a positive version.")
-  if (action === "show" && count === 1) return { action, itemId, version: hasVersion ? version : undefined }
-  if (action === "publish" && count === 1 && !hasVersion) return { action, ...folderInput(itemId) }
-  if (validVersion) {
+  if (action === "import" && org && count === 1 && !version) return { action, skills: collection(itemId) }
+  if (action === "show" && count === 1) return { action, itemId, version }
+  if (action === "publish" && count === 1 && !version) return { action, ...folderInput(itemId) }
+  if (version) {
     if (["publish", "propose"].includes(action) && count === 2) return { action, ...folderInput(itemId), itemId: second, version }
     if (action === "accept" && count === 1) return { action, invitationId: itemId, version }
     if (action === "install" && count === 1) return { action, name: itemId, version }
@@ -104,11 +134,13 @@ function printFolder(folder, print) {
   for (const [file, text] of Object.entries(folder.files)) print("\n" + file + "\n" + text)
 }
 
-function describe(action, result, print) {
-  if (action === "list") {
-    if (!result.skills.length) print("No skills yet. Use everyplace skills publish or everyplace skills browse.")
+function describe(action, result, print, org) {
+  if (action === "import") {
+    for (const skill of result.skills) print(`${skill.name}:${skill.itemId}@${skill.version}  ${skill.digest}`)
+  } else if (action === "list") {
+    if (!result.skills.length) print(org ? `No skills yet. Use everyplace skills import <directory> --org ${org}.` : "No skills yet. Use everyplace skills publish or everyplace skills browse.")
     for (const skill of result.skills) {
-      const mode = skill.role === "owner" ? "owner" : skill.role + (skill.following ? " · following" : " · pinned")
+      const mode = org || skill.role === "owner" ? skill.role : skill.role + (skill.following ? " · following" : " · pinned")
       const update = skill.latest === skill.version ? "" : ` · v${skill.latest} available`
       print(`${skill.itemId}  ${skill.name} v${skill.version} · ${mode}${update}`)
     }
@@ -139,17 +171,19 @@ function describe(action, result, print) {
   }
 }
 
-export async function skills(argv, { env, log, post }) {
+export async function skills(argv, { command, env, log, post }) {
+  const membership = command === "org"
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
-      server: { type: "string" }, workspace: { type: "string" }, version: { type: "string" }, out: { type: "string" },
+      org: { type: "string" }, server: { type: "string" }, workspace: { type: "string" },
+      ...(membership ? {} : { version: { type: "string" }, out: { type: "string" } }),
       yes: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     },
   })
   if (!positionals.length || values.help) {
-    log(HELP)
+    log(membership ? ORG_HELP : HELP)
     return 0
   }
   const workspace = values.workspace ?? env.EVERYPLACE_WORKSPACE
@@ -157,24 +191,42 @@ export async function skills(argv, { env, log, post }) {
   const server = new URL(values.server ?? env.EVERYPLACE_SERVER ?? "https://everyplace.dev")
   const local = server.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(server.hostname)
   if ((!local && server.protocol !== "https:") || server.href !== server.origin + "/") throw new Error("Use the HTTPS origin of your Everyplace server.")
-  const body = request(positionals, values)
+  const { org, out } = values
+  if (org !== undefined) organizationSlug(org)
+  if (out !== undefined && (positionals[0] !== "show" || !out)) throw new Error("Use --out <new-folder> with show.")
+  const version = values.version === undefined ? undefined : Number(values.version)
+  if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) throw new Error("Specify a positive version.")
+  const direct = membership ? organizationRequest(positionals, org) : organizationInstall(positionals, { org, version })
+  const body = direct ?? request(positionals, { org, version })
+  const library = direct ? undefined : org
+  if (library && !["list", "show", "publish", "propose", "review", "rollback", "import"].includes(body.action)) {
+    throw new Error("This command does not support --org.")
+  }
   const print = (line) => log(stripVTControlCharacters(line))
-  if (!values.yes && !["list", "show", "browse", "preview"].includes(body.action)) {
-    if (values.json) log(JSON.stringify({ preview: true, server: server.origin, workspace, ...body }))
+  if (!values.yes && !["list", "show", "browse", "preview", "members"].includes(body.action)) {
+    if (values.json) log(JSON.stringify({ preview: true, server: server.origin, workspace, org: library, ...body }))
     else {
-      print("Preview · " + server.origin + " · " + workspace)
-      const { body: text, files, ...details } = body
+      print("Preview · " + server.origin + " · " + workspace + (library ? " · " + library : ""))
+      const { body: text, files, skills, ...details } = body
       log(JSON.stringify(details, null, 2))
       if (files) printFolder({ body: text, files }, print)
+      for (const skill of skills ?? []) {
+        print("\n" + skill.name)
+        printFolder(skill, print)
+      }
       log("Review the change. Repeat with --yes to apply it.")
     }
     return 0
   }
-  const token = env.EVERYPLACE_SKILLS_TOKEN
-  if (!token) throw new Error("Set EVERYPLACE_SKILLS_TOKEN to a management token from your workspace.")
-  const result = await post(server, `/api/workspaces/${workspace}/skills`, body, token, "error")
-  if (values.out) saveFolder(values.out, result.release)
+  const organization = Boolean(direct || library)
+  const key = organization ? "EVERYPLACE_ORG_TOKEN" : "EVERYPLACE_SKILLS_TOKEN"
+  if (!env[key]) throw new Error(`Set ${key} to a management token from your workspace.`)
+  const path = `/api/workspaces/${workspace}/${organization ? "organizations" : "skills"}`
+  const send = input => post(server, path, library ? { action: "skills", slug: library, input } : input, env[key], "error")
+  const result = body.action === "import" ? await importSkills(body.skills, send) : await send(body)
+  if (out) saveFolder(out, result.release)
   if (values.json) log(JSON.stringify(result))
-  else describe(body.action, result, print)
+  else if (direct) describeOrganization(body.action, result, print)
+  else describe(body.action, result, print, library)
   return 0
 }
