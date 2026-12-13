@@ -1,0 +1,298 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { apply } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+import { releaseFiles } from "../cli/src/skill-files.mjs"
+import { user } from "../server/databases/default/auth.ts"
+import { createPairing, listWorkspaces } from "../server/utils/everyplace.ts"
+import { parse } from "valibot"
+import { skillToken } from "../server/utils/skill-access.ts"
+import { folderSkill } from "../server/utils/skill-catalog.ts"
+import { SkillActionBody } from "../server/utils/skill-actions.ts"
+import { skillRequest } from "../server/utils/skill-library.ts"
+import { deviceServer, testDb } from "./helpers.ts"
+
+const body = "---\nname: review\ndescription: Review a change\n---\nCheck references/list.md"
+
+function setup(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "shared-skills-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const store = join(home, "store")
+  const sync = (files: Record<string, string>, version = 1) =>
+    apply({ home, store, items: [{ kind: "skill", name: "review", body: body + version, files }] })
+  return { home, store, sync }
+}
+
+test("sync applies a full revision, keeps a local edit together with its original instructions and removes managed links on revocation", t => {
+  const { home, store, sync } = setup(t)
+  const linked = join(home, ".agents", "skills", "review")
+  const ref = join(linked, "references/list.md")
+  const script = join(linked, "scripts/check.sh")
+  const instructions = join(linked, "SKILL.md")
+  sync({ "references/list.md": "one", "scripts/check.sh": "exit 1" })
+  assert.equal(readFileSync(ref, "utf8"), "one")
+  assert.equal(statSync(script).mode & 0o111, 0)
+  sync({ "references/list.md": "two" }, 2)
+  assert.equal(readFileSync(ref, "utf8"), "two")
+  assert.equal(existsSync(script), false)
+  writeFileSync(ref, "local edit")
+  assert.equal(sync({ "references/list.md": "three" }, 3).conflicts.length, 1)
+  assert.equal(readFileSync(instructions, "utf8"), body + "2")
+  apply({ home, store, items: [] })
+  assert.equal(existsSync(linked), false)
+  assert.equal(readFileSync(join(store, "skills/review/references/list.md"), "utf8"), "local edit")
+})
+
+test("sync rejects invalid attachment paths before touching the installed revision", t => {
+  const { home, sync } = setup(t)
+  sync({ "references/list.md": "old" })
+  for (const name of ["../out", "/file", "refs\\file", ".env", "SKILL.md", "node_modules/file", "test/SKILL.md", "refs/../bad"]) {
+    assert.throws(() => sync({ [name]: "bad" }, 2), /Invalid skill file/)
+  }
+  const invalid: Record<string, string>[] = [{ "refs": "a", "refs/item": "b" }, { "Name": "a", "name": "b" }, { "bad": "a\0b" }]
+  for (const files of invalid) {
+    assert.throws(() => sync(files, 2), /Invalid skill file/)
+  }
+  assert.equal(readFileSync(join(home, ".agents/skills/review/SKILL.md"), "utf8"), body + "1")
+})
+
+test("sync preserves a published folder and defers validation while all destinations are disabled", t => {
+  const { home, store, sync } = setup(t)
+  sync({ "references/list.md": "old" })
+  const invalid = { kind: "skill", name: "review", body, files: { "../outside": "invalid" } }
+  apply({ home, store, items: [{ ...invalid, disabledAgents: ["codex", "claude"] }] })
+  assert.equal(existsSync(join(home, ".agents/skills/review")), false)
+  assert.equal(existsSync(join(home, ".claude/skills/review")), false)
+  assert.equal(readFileSync(join(store, "skills/review/references/list.md"), "utf8"), "old")
+  assert.throws(() => apply({ home, store, items: [{ ...invalid, disabledAgents: ["claude"] }] }), /Invalid skill file/)
+})
+
+async function cliUsers(t: TestContext) {
+  const db = testDb()
+  const server = await deviceServer(db)
+  t.after(async () => { await server.close() })
+  const fetchDevice = globalThis.fetch
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (url.origin === server.url) return fetchDevice(url, init)
+    const token = await skillToken(db, new Headers(init.headers).get("authorization"))
+    assert.equal(token.itemId, null)
+    assert.equal(url.href, `https://skills.example.org/api/workspaces/${token.workspaceId}/skills`)
+    assert.equal(init.redirect, "error")
+    const input = parse(SkillActionBody, JSON.parse(String(init.body)))
+    return Response.json(await skillRequest(db, token.userId, token.workspaceId, input))
+  })
+  return async (id: string) => {
+    const { home } = setup(t)
+    await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })
+    const [workspace] = await listWorkspaces(db, id)
+    const issued = await skillRequest(db, id, workspace!.id, { action: "token" })
+    assert.ok("token" in issued)
+    const env = {
+      EVERYPLACE_TEST_HOME: home,
+      EVERYPLACE_HOME: join(home, "data"),
+      EVERYPLACE_WORKSPACE: workspace!.id,
+      EVERYPLACE_SERVER: "https://skills.example.org",
+      EVERYPLACE_SKILLS_TOKEN: issued.token,
+    }
+    const lines: string[] = []
+    const run = async (...argv: string[]) => {
+      const code = await main(["skills", ...argv, "--json"], { env, log: (line: string) => lines.push(line) })
+      assert.equal(code, 0)
+      return JSON.parse(lines.pop()!)
+    }
+    async function pair() {
+      const { code } = await createPairing(db, id, workspace!.id)
+      assert.equal(await main(["pair", code, "--server", server.url], { env, log: () => {} }), 0)
+    }
+    const sync = () => main(["sync"], { env, log: () => {} })
+    return { env, home, run, pair, sync }
+  }
+}
+
+function folder(home: string) {
+  const dir = join(home, "review")
+  mkdirSync(join(dir, "references"), { recursive: true })
+  writeFileSync(join(dir, "SKILL.md"), body)
+  writeFileSync(join(dir, "references/list.md"), "revision one")
+  return dir
+}
+
+test("the CLI previews a folder offline, publishes it and checks out an exact revision without replacing files", async t => {
+  const account = await cliUsers(t)
+  const { home, run, env } = await account("author")
+  const dir = folder(home)
+  const token = env.EVERYPLACE_SKILLS_TOKEN
+  env.EVERYPLACE_SKILLS_TOKEN = ""
+  const preview = await run("publish", dir)
+  assert.equal(preview.preview, true)
+  assert.deepEqual(preview.files, { "references/list.md": "revision one" })
+  await assert.rejects(run("publish", dir, "--yes"), /EVERYPLACE_SKILLS_TOKEN/)
+  env.EVERYPLACE_SKILLS_TOKEN = token
+  const { itemId } = await run("publish", dir, "--yes")
+  writeFileSync(join(dir, "references/list.md"), "revision two")
+  await run("publish", dir, itemId, "--version", "1", "--yes")
+  const lines: string[] = []
+  const log = (line: string) => lines.push(line)
+  await main(["skills", "list"], { env, log })
+  assert.equal(lines[0], `${itemId}  review v2 · owner`)
+  await main(["skills", "show", itemId], { env, log })
+  assert.ok(lines.includes("History  v2  v1"))
+  assert.ok(lines.includes("\nreferences/list.md\nrevision two"))
+  const checkout = join(home, "checkout")
+  await run("show", itemId, "--version", "1", "--out", checkout)
+  assert.equal(readFileSync(join(checkout, "references/list.md"), "utf8"), "revision one")
+  await assert.rejects(run("show", itemId, "--out", checkout), { code: "EEXIST" })
+})
+
+test("choose one destination, propose, approve, follow, pin, revoke and sync the team skill", async t => {
+  const account = await cliUsers(t)
+  const owner = await account("owner")
+  const guest = await account("guest")
+  await guest.pair()
+  const { itemId } = await owner.run("publish", folder(owner.home), "--yes")
+  await owner.run("share", itemId, "guest@example.org", "propose", "--yes")
+  const { invitations, machines } = await guest.run("list")
+  const invitation = invitations[0].id
+  const lines: string[] = []
+  const output = { env: guest.env, log: (line: string) => lines.push(line) }
+  await main(["skills", "list"], output)
+  assert.ok(lines.includes(`${invitation}  Invitation to review v1 from owner@example.org · propose`))
+  await main(["skills", "preview", invitation], output)
+  assert.ok(lines.includes("\nSKILL.md\n" + body))
+  assert.ok(lines.includes("\nreferences/list.md\nrevision one"))
+  await assert.rejects(guest.run("accept", invitation, "--yes"), /version/)
+  const { itemId: installed } = await guest.run("accept", invitation, "--version", "1", "--yes")
+  const path = join(guest.home, ".claude/skills/review/references/list.md")
+  await guest.sync()
+  assert.equal(existsSync(path), false)
+  await guest.run("target", installed, machines[0].id, "claude", "on", "--yes")
+  await guest.sync()
+  assert.equal(readFileSync(path, "utf8"), "revision one")
+  assert.equal(existsSync(join(guest.home, ".agents/skills/review")), false)
+  const dir = join(guest.home, "review")
+  await guest.run("show", installed, "--out", dir)
+  writeFileSync(join(dir, "references/list.md"), "revision two")
+  await guest.run("propose", dir, installed, "--version", "1", "--yes")
+  const { proposals, grants } = await owner.run("show", itemId)
+  await owner.run("approve", itemId, proposals[0].id, "--yes")
+  await guest.sync()
+  assert.equal(readFileSync(path, "utf8"), "revision one")
+  await guest.run("follow", installed, "--version", "2", "--yes")
+  await guest.sync()
+  assert.equal(readFileSync(path, "utf8"), "revision two")
+  await owner.run("rollback", itemId, "1", "--version", "2", "--yes")
+  await guest.sync()
+  assert.equal(readFileSync(path, "utf8"), "revision one")
+  await guest.run("pin", installed, "--version", "2", "--yes")
+  await guest.sync()
+  assert.equal(readFileSync(path, "utf8"), "revision two")
+  await owner.run("revoke", itemId, grants[0].id, "--yes")
+  await guest.sync()
+  assert.equal(existsSync(path), false)
+})
+
+test("a recipient can decline an invitation after a newer publication blocks acceptance", async t => {
+  const account = await cliUsers(t)
+  const owner = await account("owner")
+  const guest = await account("guest")
+  const { itemId } = await owner.run("publish", folder(owner.home), "--yes")
+  await owner.run("share", itemId, "guest@example.org", "read", "--yes")
+  const { invitations } = await guest.run("list")
+  const { id } = invitations[0]
+  assert.equal((await guest.run("decline", id)).preview, true)
+  const preview = await guest.run("preview", id)
+  assert.equal(preview.version, 1)
+  assert.deepEqual(preview.files, { "references/list.md": "revision one" })
+  writeFileSync(join(owner.home, "review/references/list.md"), "revision two")
+  await owner.run("publish", join(owner.home, "review"), itemId, "--version", "1", "--yes")
+  await assert.rejects(guest.run("accept", id, "--version", "1", "--yes"), { status: 409 })
+  await guest.run("decline", id, "--yes")
+  const result = await guest.run("list")
+  assert.deepEqual(result.invitations, [])
+  assert.deepEqual(result.skills, [])
+})
+
+test("the public catalog installs an independent copy of the exact listed release", async t => {
+  const account = await cliUsers(t)
+  const owner = await account("owner")
+  const guest = await account("guest")
+  const { itemId } = await owner.run("publish", folder(owner.home), "--yes")
+  assert.deepEqual((await guest.run("browse")).skills, [])
+  await owner.run("public", itemId, "--version", "1", "--yes")
+  const [entry] = (await guest.run("browse")).skills
+  assert.equal(entry.name, "review")
+  await assert.rejects(guest.run("install", entry.name, "--version", "2", "--yes"), { status: 404 })
+  const copy = await guest.run("install", entry.name, "--version", "1", "--yes")
+  await owner.run("private", itemId, "--version", "1", "--yes")
+  assert.deepEqual((await guest.run("browse")).skills, [])
+  const { release } = await guest.run("show", copy.itemId)
+  assert.equal(release.digest, entry.digest)
+})
+
+test("the shared release validator checks names, instructions and all attached text", () => {
+  assert.throws(() => releaseFiles({ name: "credentials", body, files: {} }), /private file/)
+  assert.throws(() => releaseFiles({ body: body + "\n<!-- private -->", files: {} }), /private content/)
+  assert.throws(() => releaseFiles({ body: body + "\n<<<<<<< HEAD", files: {} }), /conflict markers/)
+  assert.throws(() => releaseFiles({ body, files: { "refs/.cache/file": "text" } }), /private file/)
+  assert.throws(() => releaseFiles({ body, files: { "refs/keys.pem": "text" } }), /private file/)
+  assert.throws(() => releaseFiles({ body, files: { "refs/file": "password=secret-example" } }), /private content/)
+  assert.throws(() => releaseFiles({ body, files: { "refs/file": "<<<<<<< HEAD" } }), /conflict markers/)
+})
+
+test("offline preview and publication agree on frontmatter and archive path limits", async t => {
+  const { home } = setup(t)
+  const dir = join(home, "review")
+  mkdirSync(dir)
+  const lines: string[] = []
+  const preview = () => main(["skills", "publish", dir, "--workspace", "ws_test", "--json"], { env: {}, log: (line: string) => lines.push(line) })
+  const overlong = body.replace("Review a change", "a".repeat(1025))
+  writeFileSync(join(dir, "SKILL.md"), overlong)
+  assert.throws(() => folderSkill({ name: "review", body: overlong, files: {} }), /1024/)
+  await assert.rejects(preview(), /1024/)
+
+  const tagged = body.replace("\n---\nCheck", "\nmetadata: !!set { owner }\n---\nCheck")
+  writeFileSync(join(dir, "SKILL.md"), tagged)
+  assert.throws(() => folderSkill({ name: "review", body: tagged, files: {} }), /YAML does not parse/)
+  await assert.rejects(preview(), /YAML does not parse/)
+
+  const markdown = "\uFEFF" + body.replace("Review a change", "a".repeat(1024) + "\nmetadata: !!map { owner: team }")
+  writeFileSync(join(dir, "SKILL.md"), markdown)
+  const overlongPath = "é".repeat(51)
+  writeFileSync(join(dir, overlongPath), "text")
+  assert.throws(() => folderSkill({ name: "review", body: markdown, files: { [overlongPath]: "text" } }), /archive path/)
+  await assert.rejects(preview(), /archive path/)
+  rmSync(join(dir, overlongPath))
+
+  const prefix = "a".repeat(155)
+  const suffix = "é".repeat(50)
+  mkdirSync(join(dir, prefix))
+  writeFileSync(join(dir, prefix, suffix), "text")
+  const skill = { name: "review", body: markdown, files: { [`${prefix}/${suffix}`]: "text" } }
+  assert.equal(folderSkill(skill).name, "review")
+  assert.equal(await preview(), 0)
+  assert.deepEqual(JSON.parse(lines[0]!), { action: "publish", ...skill, preview: true, server: "https://everyplace.dev", workspace: "ws_test" })
+})
+
+test("publishing refuses hidden files, links, likely credentials and non-text content before upload", async t => {
+  const { home } = setup(t)
+  const dir = join(home, "review")
+  mkdirSync(dir)
+  writeFileSync(join(dir, "SKILL.md"), body)
+  const preview = () => main(["skills", "publish", dir, "--workspace", "ws_test"], { env: {} })
+  const bad = join(dir, "file")
+  writeFileSync(bad, Buffer.from([255]))
+  await assert.rejects(preview(), /UTF-8/)
+  writeFileSync(bad, "password=secret-example")
+  await assert.rejects(preview(), /private content/)
+  rmSync(bad)
+  symlinkSync(home, bad)
+  await assert.rejects(preview(), /links/)
+  rmSync(bad)
+  writeFileSync(join(dir, ".env"), "")
+  await assert.rejects(preview(), /private file/)
+})

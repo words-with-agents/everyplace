@@ -66,7 +66,10 @@ useHead({
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
         <p>Keep your skills and instructions in one place. Use them across agents and computers.</p>
-        <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
+        <div class="actions">
+          <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
+          <button type="button" class="pill motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
+        </div>
       </div>
     </div>
 
@@ -124,7 +127,6 @@ useHead({
           <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
         </ul>
       </div>
-      <button type="button" class="motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
       <section class="problems">
         <h2>What breaks when you switch agents</h2>
         <div class="cards">
@@ -222,6 +224,8 @@ nav a:not(.pill):hover { text-decoration: underline; text-underline-offset: 4px;
 .pill:hover { transform: translateY(-2px); }
 .intro { margin: clamp(28px,3.8vw,64px) auto 0; }
 .intro p { width: min(85%,440px); margin: 18px auto 20px; font-size: clamp(16px,1.3vw,19px); font-weight: 500; line-height: 1.4; text-wrap: balance; text-shadow: 0 1px 5px #00325c99; }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-inline: 12px; }
+.intro .motion { background: #19273c; color: white; }
 .intro .pill { min-height: 44px; padding: 10px 18px; font-size: 14px; gap: 9px; }
 h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight: 400; line-height: .99; letter-spacing: -.068em; text-wrap: balance; }
 h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
@@ -328,10 +332,6 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
 .agents li { flex-direction: column; gap: 9px; font-size: 16px; font-weight: 600; letter-spacing: -.04em; }
 .agents img { height: 26px; object-fit: contain; }
-.motion { position: absolute; left: 50%; translate: -50% 0; padding: 12px; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
-@media (hover: hover) {
-  .wrap:not(:has(.routes:hover,.motion:hover,.motion:focus-visible)) .motion { opacity: 0; }
-}
 .wrap > section { margin-top: var(--gutter); }
 h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
 .problems h2 { max-width: 17ch; margin: auto; }

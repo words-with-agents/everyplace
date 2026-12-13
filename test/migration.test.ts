@@ -183,6 +183,7 @@ test("migrate writes an import-compatible bundle of only the selected plain skil
   const bundle = readFileSync(out, "utf8")
   assert.deepEqual(leaks(bundle), [])
   assert.equal(statSync(out).mode & 0o777, 0o600)
+  assert.ok(JSON.parse(bundle).every((row: object) => !Object.hasOwn(row, "profile")))
   const rows = executorImport(JSON.parse(bundle))
   assert.deepEqual(rows.map(row => [row.kind, row.name]), [["skill", "plain-notes"], ["skill", "team-review"], ["skill", "linked-out"]])
   assert.equal(rows[0]!.body, skill("plain-notes"))
@@ -261,6 +262,32 @@ test("a named skill can mark its local files as required without exporting any o
   await assert.rejects(run(env, "migrate", "--skill", "envy", "--with-sidecars", "--out", out), /secret/)
 })
 
+test("migrate fingerprints the package files but leaves installed dependencies local", async t => {
+  const { home, env } = fixture(t)
+  const scripts = join(home, ".claude/skills/with-script/scripts")
+  const modules = join(scripts, "node_modules")
+  const bundle = async (name: string) => {
+    const out = join(home, name)
+    await run(env, "migrate", "--skill", "with-script", "--with-sidecars", "--out", out)
+    return readFileSync(out, "utf8")
+  }
+  write(join(scripts, "package.json"), "{}")
+  write(join(scripts, "package-lock.json"), "{}")
+  const clean = await bundle("clean.json")
+  write(join(modules, "dep/index.js"), "local")
+  symlinkSync("dep/index.js", join(modules, "tool"))
+  assert.equal(await bundle("installed.json"), clean)
+  rmSync(join(scripts, "package.json"))
+  await assert.rejects(bundle("no-project.json"), /cannot be imported/)
+  symlinkSync("package-lock.json", join(scripts, "package.json"))
+  await assert.rejects(bundle("linked-package.json"), /cannot be imported/)
+  rmSync(join(scripts, "package.json"))
+  write(join(scripts, "package.json"), "{}")
+  rmSync(modules, { recursive: true })
+  symlinkSync(home, modules)
+  await assert.rejects(bundle("linked-modules.json"), /cannot be imported/)
+})
+
 test("migration refuses attachments the local importer cannot copy", async t => {
   const { home, env } = fixture(t)
   const dir = join(home, ".claude", "skills", "with-script")
@@ -278,7 +305,9 @@ test("migrate --all bundles only ready skills assigned to the selected profile",
     const out = join(home, profile + ".json")
     const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", profile, "--all", "--out", out)
     assert.match(text, /Choose the destination workspace in Everyplace/)
-    const rows = executorImport(JSON.parse(readFileSync(out, "utf8")))
+    const bundle = JSON.parse(readFileSync(out, "utf8"))
+    assert.equal(bundle[0].profile, profile)
+    const rows = executorImport(bundle, "", profile)
     assert.deepEqual(rows.map(row => row.name), [expected])
   }
 })
@@ -313,7 +342,7 @@ test("migrate explains exclusions and refuses a mixed bundle even with local fil
   const [row] = JSON.parse(readFileSync(out, "utf8"))
   assert.equal(row.name, "with-script")
   assert.equal(typeof row.localFiles, "string")
-  assert.equal(Object.hasOwn(row, "profile"), false)
+  assert.equal(row.profile, "Work")
 })
 
 test("migrate rejects partial, repeated or ambiguous profile selections before writing", async t => {

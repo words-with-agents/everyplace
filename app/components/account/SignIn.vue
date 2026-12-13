@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { socialReturnURLs } from "../../utils/entry-route"
+import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN } from "../../../shared/origin"
+import { signInTarget } from "../../../shared/workspace-routes"
 
 const { providers } = defineProps<{ providers?: AuthProviders | null }>()
 const emit = defineEmits<{ signedIn: [] }>()
@@ -40,7 +41,7 @@ async function run(kind: Pending, action: () => Promise<{ error?: { code?: strin
 }
 
 const withProvider = (provider: "github" | "google") =>
-  run(provider, () => $auth.signIn.social({ provider, ...socialReturnURLs(url) }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
+  run(provider, () => $auth.signIn.social({ provider, callbackURL: signInTarget(url), errorCallbackURL: signInTarget(url, true) }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
 
 const withPasskey = () => run("passkey", () => $auth.signIn.passkey(), "That passkey didn't work. Try another one.")
 
@@ -95,6 +96,9 @@ const signUp = () =>
         />
         <p v-if="mounted && !webauthn" class="mt-2 text-center text-xs text-muted">
           This browser can't use passkeys. Open Everyplace in Chrome, Safari, Firefox or Edge.
+        </p>
+        <p v-if="url.origin === HOSTED_ORIGIN" class="mt-2 text-center text-xs text-muted">
+          Created a passkey on Loadout? <a :href="LEGACY_HOSTED_ORIGIN" class="underline">Sign in on the original domain.</a>
         </p>
       </div>
 

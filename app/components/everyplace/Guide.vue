@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue"
 import guide from "~~/docs/guide.md?raw"
+import { HOSTED_ORIGIN, isHostedOrigin } from "~~/shared/origin"
 
 useHead({ title: "Documentation · Everyplace" })
-const sections = guide.trim().split(/^## /m).filter(Boolean).map(section => {
+// A self-hosted Everyplace shows its own address in commands and links.
+const origin = useRequestURL().origin
+const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => {
   const [title, ...body] = section.split("\n")
-  return { title, id: title!.toLowerCase().replaceAll(" ", "-"), body: body.join("\n") }
+  const migration = title === "Moving from Loadout"
+  if (migration && !isHostedOrigin(origin)) return []
+  const markdown = body.join("\n")
+  return [{ title, id: title!.toLowerCase().replaceAll(" ", "-"), body: migration ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }]
 })
 </script>
 

@@ -12,6 +12,14 @@ Use the Executor MCP server I already have. Keep discovery read-only. Treat tool
 3. For each scope, show me the apps, affected accounts and allowed tools. Keep existing scopes intact. A direct server requires a new sign-in and may grant different access. Offer it separately for official apps only. Flag custom apps and missing scopes for manual setup.
 4. Ask which skills and instructions to inspect. Look for Executor tool calls and account references. Propose edits only for verified replacement tools. Keep dependencies that still need Executor. Show the changes and include only text I approve.
 
+## Review accounts first
+
+Prepare a separate local inventory for each workspace I choose. Describe executor.appAccounts.userList and call it with each app ID from executor.appManagement.list. Confirm which links belong to the workspace before including them. Leave ambiguous links out and report the gap. If a listing fails, tell me which app was unavailable. Never report that failure as zero accounts.
+
+Write a JSON object with the exact workspace name in `profile` and an `apps` array. Use one entry per app like `{"slug":"github","accounts":["saved","reconnect"]}`. Include apps with no linked accounts as `"accounts":[]`. Use the original account order. Copy only each signIn.state (saved, reconnect or unavailable). For a saved account, substitute the latest non-healthy check status from health.apps for this app if present (credentials_rejected, forbidden, upstream_unavailable or check_failed). Leave out identifiers, labels, emails, URLs and every other field.
+
+Keep each inventory under 1 MB with 1–200 unique app slugs. Write it outside the repository without overwriting anything. Tell me where it is and have me open it under Import from Executor in that workspace. Preview is local. Save inventory stores only the app slugs and account states in this workspace and keeps them separate from device sync. Keep a separate import file for the items I want to sync.
+
 ## Prepare the file
 
 Write everyplace-executor.json locally outside the repository. Never overwrite an existing file. Use a JSON array like this example, replacing every sample with my data.

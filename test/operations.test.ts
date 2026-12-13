@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { eq } from "drizzle-orm"
 import type { OperationContext } from "vite-hub/operations"
-import { actionPrompt, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, cliPrefix, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
-import operations from "../server/operations/everyplace.ts"
+import operations, { searchConnectionCatalog } from "../server/operations/everyplace.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { testDb } from "./helpers.ts"
 
@@ -13,7 +14,23 @@ const context: OperationContext = {
   access: { mode: "token", via: "console", sections: "all" },
 }
 
-test("both surfaces require the same verified email on both accounts, never a caller-supplied ID", async () => {
+test("agent catalog searches include hosted servers and return their endpoints", async () => {
+  const { total, apps } = await searchConnectionCatalog({ category: "Direct MCP" })
+  assert.equal(total, apps.length)
+  assert.ok(apps.every(app => app.endpoint))
+  assert.equal(apps.find(app => app.id === "github")?.endpoint, "https://api.githubcopilot.com/mcp/")
+  assert.equal(apps.find(app => app.id === "drop")?.endpoint, "https://drop.vitehub.dev/mcp")
+  assert.equal(apps.find(app => app.id === "superx")?.endpoint, "https://api.superx.so/v1/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "Drop" })).apps.find(app => app.id === "drop")?.endpoint, "https://drop.vitehub.dev/mcp")
+  assert.equal((await searchConnectionCatalog({ query: "SuperX" })).apps[0]?.endpoint, "https://api.superx.so/v1/mcp")
+  for (const [query, id] of [["Gmail", "gmail"], ["Google Calendar", "google-calendar"]]) {
+    const app = (await searchConnectionCatalog({ query })).apps.find(app => app.id === id)
+    assert.ok(app)
+    assert.equal(app.endpoint, undefined)
+  }
+})
+
+test("unlinked accounts require the same verified email on both surfaces, never a caller-supplied ID", async () => {
   const db = testDb()
   await db.insert(user).values([
     { id: "alice", name: "Alice", email: "alice@example.org", emailVerified: true },
@@ -30,7 +47,7 @@ test("both surfaces require the same verified email on both accounts, never a ca
 })
 
 test("every prompt points to an exposed CLI and MCP operation", () => {
-  const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "doctor", "feedback"]
+  const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "usage", "doctor", "feedback"]
   const exposed = new Set(operations.filter(o => o.mcp !== false && o.cli !== false).map(o => o.name))
   for (const action of actions) {
     const prompt = actionPrompt({ action, workspace: { id: "ws_test" } }, "https://everyplace.example")
@@ -53,11 +70,17 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
     if (action !== "pair") {
       assert.match(prompt, /it_xyz.*\n[\s\S]*version 3/)
       const link = new URL(prompt.match(/open (https:\/\/\S+) in my signed-in browser/)![1]!)
-      assert.equal(link.searchParams.get("view"), "connections")
+      assert.equal(link.pathname, "/connections")
+      assert.equal(link.searchParams.has("view"), false)
       assert.equal(link.searchParams.get("workspace"), workspace.id)
       assert.equal(link.searchParams.get("item"), item.id)
     }
   }
+})
+
+test("usage commands use the current installation and its versioned CLI", () => {
+  assert.equal(cliPrefix("https://preview.example", "everyplace-cli/abc.tgz"), "npx --yes --package=https://preview.example/everyplace-cli/abc.tgz everyplace")
+  assert.equal(cliPrefix("https://preview.example"), "npx --yes --package=https://preview.example/everyplace.tgz everyplace")
 })
 
 test("pairing prompts use the current server and only use the hosted Tailscale shortcut", () => {
@@ -65,9 +88,11 @@ test("pairing prompts use the current server and only use the hosted Tailscale s
   const selfHosted = actionPrompt(context, "https://preview.example")
   assert.match(selfHosted, /everyplace pair --server https:\/\/preview\.example`/)
   assert.doesNotMatch(selfHosted, /--tailscale|--peer/)
-  const hosted = actionPrompt(context, "https://everyplace.dev")
-  assert.match(hosted, /everyplace pair --tailscale --peer abcdef0123456789abcdef0123456789`/)
-  assert.doesNotMatch(hosted, /--server/)
+  for (const origin of ["https://everyplace.dev", "https://loadout.wordswithagents.com"]) {
+    const hosted = actionPrompt(context, origin)
+    assert.ok(hosted.includes(`${cliPrefix(origin)} pair --tailscale --peer ${context.peerId}`))
+    assert.doesNotMatch(hosted, /--server/)
+  }
 })
 
 test("browser prompt targets resolve only in the linked workspace and library view", () => {
@@ -93,4 +118,77 @@ test("publishing, removing, sharing and issuing credentials require confirmation
   const publish = operations.find(o => o.name === "everyplace.save")!
   const invalid = await publish.input["~standard"].validate({ id: "ws_abc", item: { name: "../out", kind: "script", body: "bad" } })
   assert.ok(invalid.issues)
+})
+
+test("linking different emails requires approval from both verified accounts", async () => {
+  const operation = operations.find(o => o.name === "loadout.link-console")
+  assert.equal(operation?.kind, "destructive")
+  assert.equal(operation?.cli, false)
+  assert.notEqual(operation?.mcp, false)
+  const { requestConsoleLink, acceptConsoleLink, revokeConsoleLink } = await import("../server/utils/console-link.ts")
+  const db = testDb()
+  const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
+  await db.insert(user).values(owner)
+  const denied = { status: 403 }
+  await assert.rejects(operationUser(db, context), denied)
+  await db.update(user).set({ emailVerified: false })
+  await assert.rejects(requestConsoleLink(db, owner.id, "alice@example.org"), denied)
+  await db.update(user).set({ emailVerified: true })
+  const invite = await requestConsoleLink(db, owner.id, "alice@example.org")
+  await assert.rejects(operationUser(db, context), denied)
+  const cliCaller: OperationContext = {
+    ...context, surface: "cli", user: { id: "console-user", email: "Alice@example.org" },
+  }
+  await assert.rejects(acceptConsoleLink(db, cliCaller, owner.email), denied)
+  await assert.rejects(acceptConsoleLink(db, { ...context, user: { ...context.user!, emailVerified: false } }, owner.email), denied)
+  await assert.rejects(acceptConsoleLink(db, { ...context, user: { ...context.user!, email: "other@example.org" } }, owner.email), denied)
+  await db.update(user).set({ emailVerified: false })
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), denied)
+  await db.update(user).set({ emailVerified: true })
+  await acceptConsoleLink(db, context, owner.email)
+  await assert.rejects(requestConsoleLink(db, owner.id, "other@example.org"), { status: 409 })
+  await revokeConsoleLink(db, "another-owner", invite.id)
+  assert.equal((await operationUser(db, context)).id, owner.id)
+  await assert.rejects(operationUser(db, cliCaller), denied)
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), denied)
+  await assert.rejects(operationUser(db, { ...context, user: { ...context.user!, id: "another" } }), denied)
+  await assert.rejects(operationUser(db, { ...context, user: { ...context.user!, email: "changed@example.org" } }), denied)
+  await db.update(user).set({ email: "changed@example.org" }).where(eq(user.id, owner.id))
+  await assert.rejects(operationUser(db, context), denied)
+  await db.update(user).set({ email: owner.email }).where(eq(user.id, owner.id))
+  await revokeConsoleLink(db, owner.id, invite.id)
+  await assert.rejects(operationUser(db, context), denied)
+})
+
+test("a verified direct match takes precedence over an existing Console link", async () => {
+  const { requestConsoleLink, acceptConsoleLink } = await import("../server/utils/console-link.ts")
+  const db = testDb()
+  const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
+  await db.insert(user).values(owner)
+  await requestConsoleLink(db, owner.id, "alice@example.org")
+  await acceptConsoleLink(db, context, owner.email)
+  await db.insert(user).values({ id: "alice", name: "Alice", email: "alice@example.org", emailVerified: false })
+  assert.equal((await operationUser(db, context)).id, owner.id)
+  await db.update(user).set({ emailVerified: true }).where(eq(user.id, "alice"))
+  assert.equal((await operationUser(db, context)).id, "alice")
+})
+
+test("an expired request cannot be approved or replace a matching verified account", async () => {
+  const operation = operations.find(o => o.name === "loadout.link-console")
+  assert.equal(operation?.kind, "destructive")
+  const { consoleLink, requestConsoleLink, acceptConsoleLink, revokeConsoleLink } = await import("../server/utils/console-link.ts")
+  const { consoleLinks } = await import("../server/databases/default/everyplace.ts")
+  const db = testDb()
+  const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
+  await db.insert(user).values(owner)
+  const expired = await requestConsoleLink(db, owner.id, "alice@example.org")
+  await db.update(consoleLinks).set({ expiresAt: Date.now() - 1 })
+  assert.equal(await consoleLink(db, owner.id), null)
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), { status: 403 })
+  const fresh = await requestConsoleLink(db, owner.id, "alice@example.org")
+  await revokeConsoleLink(db, owner.id, expired.id)
+  assert.equal((await consoleLink(db, owner.id))?.id, fresh.id)
+  await db.insert(user).values({ ...owner, id: "alice", email: "alice@example.org" })
+  await assert.rejects(acceptConsoleLink(db, context, owner.email), { status: 403 })
+  assert.equal((await operationUser(db, context)).id, "alice")
 })

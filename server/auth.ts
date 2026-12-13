@@ -5,9 +5,11 @@ import { APIError } from "better-auth/api"
 import { eq } from "drizzle-orm"
 import * as v from "valibot"
 import { defineAuth } from "vite-hub/auth"
+import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
 import { authProviders, isMember } from "./utils/access"
+import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
 
 /** What the sign-up form sends with a passkey-first sign-up, as the passkey plugin's `context` string. */
 const PasskeySignup = v.pipe(
@@ -47,13 +49,14 @@ async function assertEmailFree(email: string) {
  */
 export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
+  const origin = useRuntimeConfig().everyplaceHosted && !isHostedOrigin(requestOrigin) ? HOSTED_ORIGIN : requestOrigin
   return {
     appName: "Everyplace",
-    baseURL: requestOrigin,
+    baseURL: origin,
     database: drizzleAdapter(db, { provider: "sqlite", schema }),
     secret: env.auth.secret.unseal(),
     route: false,
-    advanced: requestOrigin.startsWith("https://") ? { useSecureCookies: true } : {},
+    advanced: origin.startsWith("https://") ? { useSecureCookies: true } : {},
     socialProviders: {
       ...(providers.github
         ? {
@@ -95,11 +98,11 @@ export default defineAuth(({ env, requestOrigin }) => {
       },
     },
     plugins: [
-      ...mcpOAuth({ resource: `${requestOrigin}/mcp`, loginPage: "/oauth" }),
+      ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
       passkey({
         rpName: "Everyplace",
-        rpID: new URL(requestOrigin).hostname,
-        origin: requestOrigin,
+        rpID: new URL(origin).hostname,
+        origin,
         registration: {
           requireSession: false,
           // Signed out, this is a passkey-first sign-up: the account is created once the passkey verifies.

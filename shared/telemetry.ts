@@ -1,6 +1,7 @@
 import * as v from "valibot"
+import { workspaceViews } from "./workspace-routes.ts"
 
-export const views = ["signin", "home", "skills", "add-skill", "connections", "teleproxy", "scripts", "instructions", "computers", "doctor", "feedback"] as const
+const views = ["signin", ...workspaceViews] as const
 export const browserEvent = v.strictObject({
   view: v.picklist(views),
   action: v.picklist(["view", "vue_error", "script_error", "unhandled_rejection"]),

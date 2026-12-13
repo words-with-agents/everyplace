@@ -1,0 +1,27 @@
+export const workspaceViews = ["home", "skills", "add-skill", "connections", "teleproxy", "scripts", "instructions", "computers", "usage", "doctor", "feedback"] as const
+export type View = typeof workspaceViews[number]
+
+export function viewPath(view: View) {
+  if (view === "home") return "/"
+  if (view === "add-skill") return "/skills/new"
+  return "/" + view
+}
+
+function section(path: string) {
+  return workspaceViews.find(name => viewPath(name) === path) ?? "home"
+}
+
+export function workspaceView(path: string, teleproxy: boolean) {
+  const view = section(path)
+  return view === "teleproxy" && !teleproxy ? "home" : view
+}
+
+export function signInTarget(url: URL, failed = false) {
+  const path = url.pathname === "/oauth" ? "/oauth" : viewPath(section(url.pathname))
+  const query = url.search.slice(1).split("&").filter(Boolean)
+  const params = url.searchParams.has("auth_error")
+    ? query.filter(part => ![...new URLSearchParams(part).keys()].some(key => ["auth_error", "error", "error_description"].includes(key)))
+    : query
+  if (failed) params.push("auth_error=1")
+  return path + (params.length ? "?" + params.join("&") : "")
+}

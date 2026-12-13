@@ -1,6 +1,6 @@
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
-import { FILE_NAME, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
+import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
 
@@ -17,6 +17,7 @@ export const ItemBody = v.pipe(
     name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64)),
     body: v.pipe(v.string(), v.maxLength(MAX_BODY)),
     source: v.optional(v.pipe(v.string(), v.maxLength(500))),
+    profile: v.optional(ImportProfile),
     version: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
   }),
   v.check(
@@ -27,11 +28,11 @@ export const ItemBody = v.pipe(
     (item) => !["script", "instruction"].includes(item.kind) || (FILE_NAME.test(item.name) && !item.name.includes("..")),
     "Use letters, digits, dots, dashes and underscores for this name.",
   ),
-  v.check((item) => item.kind !== "connection" || isHttps(item.body), "A connection is an https URL."),
+  v.check((item) => item.kind !== "connection" || isConnectionUrl(item.body), "Use a public HTTPS server address without credentials."),
   v.check((item) => item.kind === "connection" || item.body.trim().length > 0, "Write something first."),
 )
 
-function isHttps(value: string) {
+function isConnectionUrl(value: string) {
   try {
     const url = new URL(value.trim())
     return !connectionUrlError(url)
@@ -46,7 +47,14 @@ export const PairBody = v.object({
 })
 
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
+export const SkillTargetBody = v.strictObject({
+  itemId: Id("it_"),
+  agent: v.picklist(["codex", "claude"]),
+  enabled: v.boolean(),
+})
 export const SyncBody = v.object({
+  skillFiles: v.optional(v.boolean()),
+  skillTargets: v.optional(v.boolean()),
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
@@ -61,11 +69,12 @@ export const SyncBody = v.object({
 
 const PrimaryId = v.nullable(Id("mc_"))
 export const AccessBody = v.object({ access: v.picklist(["off", "read", "publish"]) })
+export const UsageAccessBody = v.strictObject({ enabled: v.boolean() })
 export const PrimaryBody = v.object({ machineId: PrimaryId, previous: PrimaryId })
 export const DiscoveryBody = v.object({ enabled: v.boolean() })
 const Peer = v.strictObject({
   id: v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/)),
-  name: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_-]{0,62}$/i)),
+  name: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9_ -]{0,62}(?<! )$/i)),
   online: v.boolean(),
 })
 export const TailscaleBody = v.strictObject({
@@ -74,3 +83,44 @@ export const TailscaleBody = v.strictObject({
 })
 
 export const FeedbackBody = v.object({ message: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2000)) })
+
+// Usage summaries carry names only: no arguments, prompts, paths or results.
+const USAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
+const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
+const MAX_USAGE_ROWS = 256
+const UsageRow = v.pipe(
+  v.strictObject({
+    kind: v.picklist(["session", "tool", "skill", "mcp"]),
+    name: v.pipe(v.string(), v.regex(USAGE_NAME)),
+    server: v.union([v.literal(""), v.pipe(v.string(), v.regex(USAGE_NAME))]),
+    calls: v.pipe(Count, v.minValue(1)),
+    errors: Count,
+    timed: Count,
+    durationMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  }),
+  v.check((row) => (row.kind === "mcp") === (row.server !== ""), "Only MCP rows name a server."),
+  v.check((row) => row.kind !== "session" || ["claude", "codex", "proxy"].includes(row.name), "Unknown session source."),
+  v.check((row) => row.errors <= row.calls && row.timed <= row.calls, "Errors and timed calls are part of calls."),
+  v.check((row) => row.durationMs <= row.timed * 30 * 86_400_000, "Duration exceeds the reporting window."),
+)
+// isoDate alone accepts 2026-02-30.
+function isCalendarDay(day: string) {
+  const time = Date.parse(day)
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(day)
+}
+export const UsageQuery = v.object({
+  ...WorkspaceParams.entries,
+  machineId: v.optional(MachineParams.entries.machineId),
+  day: v.optional(v.pipe(v.string(), v.isoDate(), v.check(isCalendarDay))),
+  page: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1_000_000))),
+})
+
+export const UsageBody = v.strictObject({
+  day: v.pipe(v.string(), v.isoDate(), v.check(isCalendarDay, "Not a calendar day.")),
+  updatedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  rows: v.pipe(
+    v.array(UsageRow),
+    v.maxLength(MAX_USAGE_ROWS),
+    v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
+  ),
+})

@@ -1,5 +1,8 @@
 import type { Inventory } from "../../../shared/connection-inventory.ts"
-import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import type { UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { InferOutput } from "valibot"
+import { member, user } from "./auth.ts"
+import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
 export const everyplaceWorkspaces = sqliteTable(
@@ -11,6 +14,7 @@ export const everyplaceWorkspaces = sqliteTable(
     name: text("name").notNull(),
     revision: integer("revision").notNull().default(0),
     agentAccess: text("agent_access", { enum: ["off", "read", "publish"] }).notNull().default("off"),
+    agentUsageAccess: integer("agent_usage_access", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],
@@ -33,6 +37,12 @@ export const everyplaceItems = sqliteTable(
     kind: text("kind", { enum: ["skill", "connection", "script", "instruction"] }).notNull(),
     name: text("name").notNull(),
     body: text("body").notNull(),
+    files: text("files", { mode: "json" }).$type<Record<string, string>>(),
+    digest: text("digest"),
+    publisher: text("publisher"),
+    grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
+    following: integer("following", { mode: "boolean" }).notNull().default(false),
+    optIn: integer("opt_in", { mode: "boolean" }).notNull().default(false),
     source: text("source").notNull().default(""),
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
@@ -52,6 +62,8 @@ export const everyplaceMachines = sqliteTable(
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
+    skillFiles: integer("skill_files", { mode: "boolean" }).notNull().default(false),
+    skillTargets: integer("skill_targets", { mode: "boolean" }).notNull().default(false),
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
@@ -84,3 +96,92 @@ export const everyplacePairings = sqliteTable(
   },
   (table) => [index("loadout_pairings_workspace_idx").on(table.workspaceId)],
 )
+
+export const everyplaceUsage = sqliteTable(
+  "loadout_usage",
+  {
+    machineId: text("machine_id")
+      .notNull()
+      .references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
+  },
+  (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
+)
+
+export const consoleLinks = sqliteTable("console_links", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().unique().references(() => user.id, { onDelete: "cascade" }),
+  userEmail: text("user_email").notNull(),
+  consoleEmail: text("console_email").notNull(),
+  consoleId: text("console_id").unique(),
+  expiresAt: integer("expires_at").notNull(),
+})
+
+/** Skills go to both agent folders unless the owner turns a destination off. */
+export const skillExclusions = sqliteTable(
+  "skill_exclusions",
+  {
+    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" }),
+    agent: text("agent", { enum: ["codex", "claude"] }).notNull(),
+  },
+  table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
+)
+
+const folder = () => ({
+  name: text("name").notNull(),
+  version: integer("version").notNull(),
+  body: text("body").notNull(),
+  files: text("files", { mode: "json" }).$type<Record<string, string>>().notNull(),
+  createdAt: integer("created_at").notNull(),
+})
+
+const skillId = () => text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" })
+
+export const skillReleases = sqliteTable("skill_releases", {
+  ...folder(),
+  itemId: skillId(),
+  digest: text("digest").notNull(),
+  publisher: text("publisher").notNull(),
+}, t => [primaryKey({ columns: [t.itemId, t.version] })])
+
+export const skillGrants = sqliteTable("skill_grants", {
+  memberId: text("member_id").references(() => member.id, { onDelete: "cascade" }),
+  id: text("id").primaryKey(),
+  itemId: skillId(),
+  email: text("email").notNull(),
+  role: text("role", { enum: ["read", "propose", "publish"] }).notNull(),
+}, t => [uniqueIndex("skill_recipient").on(t.itemId, t.email)])
+
+export const skillProposals = sqliteTable("skill_proposals", {
+  ...folder(),
+  id: text("id").primaryKey(),
+  itemId: skillId(),
+  author: text("author").notNull(),
+  grantId: text("grant_id").references(() => skillGrants.id, { onDelete: "cascade" }),
+})
+
+export const publicSkills = sqliteTable("public_skills", {
+  itemId: skillId().primaryKey(),
+  name: text("name").notNull().unique(),
+  version: integer("version").notNull(),
+})
+
+export const skillTokens = sqliteTable("skill_tokens", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  itemId: text("item_id").references(() => everyplaceItems.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: integer("created_at").notNull(),
+})
+
+export const organizationTokens = sqliteTable("organization_tokens", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  name: text("name").notNull(),
+  itemIds: text("item_ids", { mode: "json" }).$type<string[]>(),
+  createdAt: integer("created_at").notNull(),
+})

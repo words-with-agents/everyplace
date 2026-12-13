@@ -2,7 +2,7 @@
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
 import { currentConnection } from "~/utils/connection-migration"
-import { executorOrigin, ImportProfileError, importSource, importStatus, reviewImport, reviewInventory } from "~/utils/executor-import"
+import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -22,7 +22,9 @@ const open = ref(false)
 const { open: choose, onChange } = useFileDialog({ accept: ".json,application/json", multiple: false, reset: true })
 const failure = ref("")
 const busy = ref(false)
-const entries = ref<ReturnType<typeof reviewImport>["rows"]>([])
+type Entry = ReturnType<typeof reviewImport>["rows"][number] & { update?: Pick<Item, "id" | "version"> }
+const entries = ref<Entry[]>([])
+const profile = ref<string>()
 const skipped = ref<number[]>([])
 const pending = shallowRef<unknown>()
 const origin = ref("")
@@ -33,13 +35,17 @@ function review(value: unknown, server = "") {
     inventory.value = { ...reviewInventory(value, name, items), profile: name, version: previous?.version ?? 0 }
     return
   }
-  const result = reviewImport(value, server)
+  const result = reviewImport(value, server, props.workspace.name)
   if (result.selfHosted && !server) {
     pending.value = value
     return
   }
   pending.value = undefined
-  entries.value = result.rows
+  profile.value = result.profile
+  entries.value = result.rows.map(row => ({
+    ...row,
+    update: legacySkillUpdate(row, props.workspace.items, result.profile),
+  }))
   skipped.value = result.skipped
   if (!result.rows.length) failure.value = "No items could be imported. Check the file format and remove unsupported fields."
 }
@@ -57,17 +63,23 @@ function useServer() {
 const selected = ref<boolean[]>([])
 const added = ref<Item[]>([])
 const source = "file:everyplace-executor.json"
-const imported = computed(() => props.workspace.items.filter(item => item.kind === "connection" && item.source === source))
+const imported = computed(() => props.workspace.items.filter(item =>
+  item.kind === "connection" && (item.source === source || item.source === "file:loadout-executor.json"),
+))
 const viaExecutor = computed(() => imported.value.filter(item => {
   const url = new URL(item.body)
   return url.pathname === "/mcp" && url.searchParams.has("connection")
 }).length)
 const rows = computed(() => {
   const items = [...props.workspace.items, ...added.value]
-  return entries.value.map((row, index) => ({ ...row, index, status: importStatus(row, items) }))
+  return entries.value.map((row, index) => {
+    const status = importStatus(row, items)
+    const upgrade = row.update && status === "Name in use"
+    return { ...row, index, status: upgrade ? "Update file list" : status, selectable: upgrade || status === "Available" }
+  })
 })
 const saved = computed(() => rows.value.filter(row => row.status === "Saved").length)
-const batch = computed(() => rows.value.filter(row => row.status === "Available" && selected.value[row.index]))
+const batch = computed(() => rows.value.filter(row => row.selectable && selected.value[row.index]))
 
 function close() {
   if (busy.value) return
@@ -77,6 +89,7 @@ function close() {
 
 function reset() {
   failure.value = ""
+  profile.value = undefined
   inventory.value = undefined
   skipped.value = []
   pending.value = undefined
@@ -143,7 +156,7 @@ async function save() {
     try {
       const item = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
         method: "POST",
-        body: { kind, name, body, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
+        body: { ...row.update, kind, name, body, profile: profile.value, source: ("localFiles" in row ? importSource(row) : undefined) ?? source },
       })
       added.value.push(item)
       selected.value[index] = false
@@ -175,7 +188,8 @@ async function save() {
             {{ inventory.accounts }} {{ inventory.accounts === 1 ? 'account' : 'accounts' }} ·
             {{ inventory.attention }} to review
           </p>
-          <ul class="divide-y divide-default">
+          <p v-if="!inventory.apps.length" class="text-muted">This snapshot has no accounts. Saving it clears the workspace inventory without removing any saved servers.</p>
+          <ul v-else class="divide-y divide-default">
             <li v-for="app in inventory.apps" :key="app.slug" class="flex items-start gap-3 py-3">
               <div class="min-w-0 flex-1 wrap-anywhere">
                 <p class="font-medium">{{ app.slug }}</p>
@@ -214,19 +228,23 @@ async function save() {
           </div>
           <div class="space-y-2 border-t border-default pt-4">
             <h3 class="font-medium">2. Review the file here</h3>
-            <p class="text-muted">Choose everyplace-executor.json. The file stays in this browser. Only the items you select will sync.</p>
+            <p class="text-muted">Choose an account inventory to review locally or an import file such as everyplace-executor.json. The file stays in this browser. Only the items you select for import will sync.</p>
           </div>
         </template>
         <template v-else>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
-          <p class="text-muted">Everyplace cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-if="profile" class="text-muted">Destination workspace · <strong>{{ profile }}</strong></p>
+          <p v-else class="text-muted">Everyplace cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-if="rows.some(row => row.status === 'Update file list')" class="text-muted">
+            Select “Update file list” to record which local files an existing skill needs. Its text stays the same.
+          </p>
           <p v-if="rows.some(row => row.status === 'Name in use')" class="text-muted">
             A name in use has different content in Everyplace. To keep both, change the name in the file and choose it again.
           </p>
           <ul class="divide-y divide-default">
             <li v-for="row in rows" :key="row.index" class="py-3 wrap-anywhere">
               <label class="flex items-start gap-3">
-                <UiCheckbox v-model="selected[row.index]" class="mt-1" :disabled="busy || row.status !== 'Available'" />
+                <UiCheckbox v-model="selected[row.index]" class="mt-1" :disabled="busy || !row.selectable" />
                 <span class="min-w-0 flex-1">
                   <span class="font-medium">{{ row.name }}</span>
                   <span v-if="row.recent" class="ml-2 text-xs text-muted">Used in the last 30 days</span>
@@ -238,7 +256,7 @@ async function save() {
               <pre v-else class="mt-2 max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{{ row.body }}</pre>
             </li>
           </ul>
-          <p v-if="saved" class="text-muted">Saved servers still need a sign-in check. Copy the configuration from Connections and test a familiar task in your agent. Use OAuth for each Executor scope.</p>
+          <p v-if="saved && rows.some(row => row.kind === 'connection' && row.status === 'Saved')" class="text-muted">Saved servers still need a sign-in check. Copy the configuration from Connections and test a familiar task in your agent. Use OAuth for each Executor scope.</p>
         </template>
         <p v-if="skipped.length" role="alert" class="text-warning">
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
@@ -253,7 +271,7 @@ async function save() {
         <UiButton variant="ghost" :disabled="busy" :label="saved ? 'Done' : 'Cancel'" @click="close" />
         <UiButton v-if="inventory" :loading="busy" :label="workspace.inventory?.apps.length ? 'Replace inventory' : 'Save inventory'" @click="saveInventory" />
         <UiButton
-          v-if="batch.length"
+          v-else-if="batch.length"
           :loading="busy"
           :label="batch.length === 1 ? 'Import 1 item' : `Import ${batch.length} items`"
           @click="save"

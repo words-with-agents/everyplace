@@ -1,0 +1,145 @@
+import { lstatSync, readFileSync } from "node:fs"
+import { dirname, isAbsolute, join } from "node:path"
+import { isRecord, linkOnPath } from "skillrc/io"
+import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { isExecutorUrl, withCodexMcp } from "./connections.mjs"
+import { serveTools } from "./mcp-stdio.mjs"
+import { containsSecret } from "./redaction.mjs"
+
+const path = { type: "string", description: "An exact server.tool path returned by search." }
+const operation = {
+  type: "object", properties: { path, input: { type: "object" } }, required: ["path"], additionalProperties: false,
+}
+const limit = 10
+function tool(name, title, description, inputSchema) {
+  return { name, description, inputSchema, annotations: { title, readOnlyHint: true, destructiveHint: false } }
+}
+const tools = [
+  tool("search", "Find tools", "Search available read-only tools by path or description.", {
+    type: "object", properties: { query: { type: "string" } }, additionalProperties: false,
+  }),
+  tool("describe", "Tool details", "Get a tool's input schema before calling it.", {
+    type: "object", properties: { path }, required: ["path"], additionalProperties: false,
+  }),
+  tool("call", "Read from one tool", "Call a single selected tool. Use its input schema.", operation),
+  tool("execute", "Read in order", "Call up to ten tools in order. Stops on the first failure. Accepts no code.", {
+    type: "object", properties: { calls: { type: "array", description: "Between 1 and 10 reads.", items: operation, minItems: 1, maxItems: limit } },
+    required: ["calls"], additionalProperties: false,
+  }),
+]
+
+const invalid = { error: { code: -32602, message: "Invalid gateway arguments." } }
+const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
+const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
+
+const skills = tool("skills", "Profile skills", "List synced skill names or read one skill's instructions by name.", {
+  type: "object", properties: { name: { type: "string" } }, additionalProperties: false,
+})
+
+function profileSkills(manifest, name) {
+  if (name !== undefined && (typeof name !== "string" || !SKILL_NAME.test(name))) return invalid
+  const store = dirname(manifest)
+  const unavailable = failure("Could not read the selected profile skills. Check sync status.")
+  try {
+    if (!lstatSync(manifest).isFile() || !lstatSync(store).isDirectory()) return unavailable
+    const { files } = JSON.parse(readFileSync(manifest, "utf8"))
+    if (!isRecord(files)) return unavailable
+    const names = []
+    for (const [key, digest] of Object.entries(files)) {
+      const [dir, skill, file, extra] = key.split("/")
+      if (dir !== "skills" || file !== "SKILL.md" || extra !== undefined || !SKILL_NAME.test(skill)) continue
+      if ((name !== undefined && name !== skill) || containsSecret(skill) || linkOnPath(store, key)) continue
+      const path = join(store, key)
+      const stat = lstatSync(path, { throwIfNoEntry: false })
+      if (!stat?.isFile() || stat.size > MAX_BODY) continue
+      const body = readFileSync(path, "utf8")
+      if (hash(body) !== digest || containsSecret(body)) continue
+      if (name !== undefined) return json({ name, body })
+      names.push(skill)
+    }
+    return name === undefined ? json(names.sort()) : unavailable
+  } catch {
+    return unavailable
+  }
+}
+
+function validCall(call) {
+  return isRecord(call) && typeof call.path === "string" && (call.input === undefined || isRecord(call.input))
+    && Object.keys(call).every(key => Object.hasOwn(operation.properties, key))
+}
+
+function readResult(name, content, structuredContent) {
+  if (name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
+    return { content, structuredContent }
+  }
+  // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
+  const document = { ...structuredContent }
+  delete document.watch
+  return { content: [{ type: "text", text: JSON.stringify(document) }], structuredContent: document }
+}
+
+function catalog(servers, allowed) {
+  const available = new Map()
+  for (const path of allowed) {
+    const [alias, name] = path.split(".")
+    const matches = servers.filter(server => server.name === alias)
+    if (matches.length !== 1) continue
+    const [server] = matches
+    if (server.runtimeStatus !== "connected" || server.toolsError || server.authStatus === "notLoggedIn") continue
+    const url = server.httpUrl || server.httpOrigin
+    if (url && isExecutorUrl(new URL(url))) continue
+    const tool = server.tools[name]
+    if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
+    const { description = "", inputSchema } = tool
+    if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
+    available.set(path, { server, name, description, inputSchema })
+  }
+  return available
+}
+
+export async function serveGateway({ env, home, allowed, manifest, input, output }) {
+  if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
+  if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || !allowed?.length ||
+      allowed.some(path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path))) {
+    throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> for direct tools only.")
+  }
+  const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
+  await serveTools(input, output, "everyplace-gateway", manifest ? [...tools, skills] : tools, async ({ name }, args) => {
+    if (name === "skills") return profileSkills(manifest, args.name)
+    const calls = name === "execute" ? args.calls : [args]
+    if (name === "search") {
+      if (args.query !== undefined && typeof args.query !== "string") return invalid
+    } else if (!Array.isArray(calls) || !calls.length || calls.length > limit || !calls.every(validCall)) return invalid
+
+    try {
+      return await withCodexMcp(profile, home, async (servers, invoke) => {
+        const available = catalog(servers, allowed)
+        if (name === "search") {
+          const query = args.query?.toLowerCase() ?? ""
+          return json(Array.from(available, ([path, { description }]) => ({ path, description }))
+            .filter(({ path, description }) => (path + " " + description).toLowerCase().includes(query)))
+        }
+        if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed reads.")
+        if (name === "describe") {
+          const { description, inputSchema } = available.get(args.path)
+          return json({ path: args.path, description, inputSchema })
+        }
+        const results = []
+        for (const call of calls) {
+          const target = available.get(call.path)
+          const { content, structuredContent, isError } = await invoke(target.server, target.name, call.input ?? {})
+          if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
+          const result = readResult(target.name, content, structuredContent)
+          const sensitiveText = Array.isArray(result.content) && result.content.some(block =>
+            block?.type === "text" && typeof block.text === "string" && containsSecret(block.text))
+          if (sensitiveText || containsSecret(JSON.stringify(result))) return failure("Stopped before returning potentially sensitive data.")
+          results.push(result)
+        }
+        return name === "call" ? { result: results[0] } : json(results)
+      })
+    } catch {
+      return failure("Could not complete the read. Check the selected Codex profile and its connections.")
+    }
+  })
+  return 0
+}

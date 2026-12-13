@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -9,17 +9,30 @@ import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
 const DEFAULT_SERVER = "https://everyplace.dev"
+const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
+  everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
+  everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
+  everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
+  everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
+  everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
+  everyplace org --help                                        create organizations and manage membership
+  everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
+  everyplace connections check [--json]                        compare synced connections with the current Codex profile
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
+Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
+from all projects on this computer with the paired workspace. Plain sync never collects usage.
+Use --workspace <id> and --server <url> together to require a specific pairing for usage sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Add --sidecars-from <trusted directory> to sync once to keep the full skill folders there on this computer,
@@ -27,13 +40,18 @@ beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
-  const home = env.EVERYPLACE_TEST_HOME || homedir()
+  const home = env.EVERYPLACE_TEST_HOME || env.LOADOUT_TEST_HOME || homedir()
   const base = env.XDG_DATA_HOME || join(home, ".local", "share")
   const legacy = join(base, "loadout")
+  const current = join(base, "everyplace")
   // Keep the original data directory so existing skill links still point at the synced files.
-  const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME ||
-    (existsSync(join(legacy, "config.json")) ? legacy : join(base, "everyplace"))
-  return { home, data, config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
+  const hasLocalData = dir => ["usage/usage.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
+  const useLegacy = !existsSync(join(current, "config.json")) &&
+    (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
+  const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
+  const legacyMarker = join(legacy, UNPAIRED)
+  return { home, data, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
+    config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
@@ -49,9 +67,10 @@ export class ApiError extends Error {
   }
 }
 
-async function post(server, path, body, token) {
+async function post(server, path, body, token, redirect) {
   const res = await fetch(new URL(path, server), {
     method: "POST",
+    redirect,
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
   })
@@ -88,7 +107,7 @@ async function machineState(home, jobs) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = await machineState(home, jobs)
+  const state = { ...await machineState(home, jobs), skillTargets: true, skillFiles: true }
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state }, config.token)
   if (tailscale && res.discoveryId) {
     try {
@@ -114,7 +133,24 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   return revision
 }
 
+async function uploadUsage(where, config) {
+  const { collect, sharedSummary } = await import("./usage/index.mjs")
+  const { shareUsage } = await import("./share-usage.mjs")
+  await collect(where)
+  if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  await shareUsage(where.data, config.machineId, sharedSummary(where.data), body =>
+    post(config.server, "/api/device/usage", body, config.token, "error"))
+}
+
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
+  if (argv[0] === "skills" || argv[0] === "org") {
+    const { skills } = await import("./skills.mjs")
+    return skills(argv.slice(1), { command: argv[0], env, log, post })
+  }
+  if (argv[0] === "antigravity") {
+    const { antigravity } = await import("./antigravity.mjs")
+    return antigravity(argv.slice(1), paths(env), log)
+  }
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -123,9 +159,20 @@ export async function main(argv, { env = process.env, log = console.log, input =
       peer: { type: "string" },
       machine: { type: "string" },
       name: { type: "string" },
+      login: { type: "string" },
+      repo: { type: "string" },
+      file: { type: "string", multiple: true },
+      allow: { type: "string", multiple: true },
+      "codex-home": { type: "string" },
+      "skills-from": { type: "string" },
       server: { type: "string" },
+      workspace: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
+      from: { type: "string" },
+      to: { type: "string" },
+      page: { type: "string" },
+      "share-usage": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
       skill: { type: "string", multiple: true },
@@ -174,6 +221,25 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
   }
 
+  if (command !== "gateway" && (values.allow || values["codex-home"] !== undefined || values["skills-from"] !== undefined)) {
+    throw new Error("--allow, --codex-home and --skills-from apply only to everyplace gateway.")
+  }
+  if (command === "gateway") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "codex-home", "skills-from"].includes(key))) {
+      throw new Error("Run everyplace gateway --codex-home <dir> --allow <server.tool>.")
+    }
+    const { serveGateway } = await import("./gateway.mjs")
+    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, manifest: values["skills-from"], input, output })
+  }
+
+  if (command === "github") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => key !== "login" && key !== "repo" && key !== "file")) {
+      throw new Error("Run everyplace github --login <github login> --repo <owner/name>.")
+    }
+    const { serveGithub } = await import("./github.mjs")
+    return serveGithub({ login: values.login, repo: values.repo, files: values.file, input, output })
+  }
+
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
     throw new Error("Copy the pair command from Computers in Everyplace.")
   }
@@ -204,6 +270,31 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
+  if (command === "mcp") {
+    const { serveUsage } = await import("./usage/mcp.mjs")
+    const config = values["share-usage"] ? readConfig(where.config) : null
+    if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
+    await serveUsage(input, output, where, config ? () => uploadUsage(where, config) : undefined)
+    return 0
+  }
+
+  if (command === "usage") {
+    const { localUsage } = await import("./usage/index.mjs")
+    const report = await localUsage(where, { from: values.from, to: values.to, page: values.page === undefined ? undefined : Number(values.page) })
+    if (values.json) log(JSON.stringify(report))
+    else {
+      const { days } = report
+      log("Local activity · UTC · all projects")
+      if (!days.length) log("No Claude Code, Codex or proxy activity found.")
+      for (const row of days.reverse()) {
+        const name = row.server ? row.server + "/" + row.name : row.name
+        const time = row.timed ? `${row.durationMs} ms across ${row.timed} timed` : "time unknown"
+        log(`${row.day}  ${row.kind}  ${name}  ×${row.calls}  ${row.errors} failed  ${time}`)
+      }
+    }
+    return 0
+  }
+
   if (command === "unpair") {
     const config = readConfig(where.config)
     if (!config) return 0
@@ -223,9 +314,25 @@ export async function main(argv, { env = process.env, log = console.log, input =
       renameSync(where.sidecars, backup)
       log(`Local skill files kept in ${backup}`)
     }
+    if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
     unlinkSync(where.config)
+    if (where.staleMarker && existsSync(where.staleMarker)) {
+      try {
+        rmdirSync(where.staleMarker)
+      } catch {
+        log("Warning: could not clear the legacy marker. The loadout directory may become the default again.")
+      }
+    }
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
+  }
+
+  if (command === "connections") {
+    if (arg !== "check" || positionals.length !== 2 || Object.keys(values).some(key => key !== "json")) {
+      throw new Error("Run everyplace connections check [--json].")
+    }
+    const { checkConnections } = await import("./connections.mjs")
+    return checkConnections(where.store, env, log, values.json)
   }
 
   if (command === "status") {
@@ -263,11 +370,18 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "sync") {
+    const expectedWorkspace = values.workspace
+    const expectedServer = values.server
+    const bound = expectedWorkspace !== undefined || expectedServer !== undefined
+    if (bound && (!values["share-usage"] || !expectedWorkspace || !expectedServer))
+      throw new Error("Use both --workspace and --server with sync --share-usage.")
     const config = readConfig(where.config)
     if (!config) {
       log("Not paired. Run: everyplace pair")
       return 1
     }
+    if (bound && (config.workspaceId !== expectedWorkspace || new URL(config.server).origin !== new URL(expectedServer).origin))
+      throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
     if (values.project) where.project = resolve(values.project)
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
     if (values["sidecars-from"]) {
@@ -283,6 +397,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
       try {
         applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale })
         failures = 0
+        if (values["share-usage"]) {
+          try {
+            await uploadUsage(where, config)
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) throw error
+            log("Couldn't share usage. Run the same command again to retry.")
+            if (!values.watch) return 1
+          }
+        }
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           log(`${error.message}`)

@@ -1,4 +1,5 @@
-import { views, type BrowserEvent } from "../../shared/telemetry"
+import { workspaceView } from "../../shared/workspace-routes"
+import type { BrowserEvent } from "../../shared/telemetry"
 
 export default defineNuxtPlugin((app) => {
   const visit = useCookie("everyplace-visit", { maxAge: 1800, sameSite: "lax", secure: location.protocol === "https:" })
@@ -8,8 +9,8 @@ export default defineNuxtPlugin((app) => {
   let errors = 0
 
   function report(action: BrowserEvent["action"], error?: unknown) {
-    const name = router.currentRoute.value.query.view
-    const view = session.value?.user ? views.find(v => v === name) ?? "home" : "signin"
+    const user = session.value?.user
+    const view = user ? workspaceView(router.currentRoute.value.path, user.teleproxy) : "signin"
     if (action !== "view" && ++errors > 10) return
     const errorType = error instanceof Error ? error.name : ""
     const payload = {
@@ -23,7 +24,7 @@ export default defineNuxtPlugin((app) => {
   }
 
   app.hook("app:mounted", () => {
-    watch([() => !!session.value?.user, () => router.currentRoute.value.query.view], ([signedIn], previous) => {
+    watch([() => !!session.value?.user, () => router.currentRoute.value.path], ([signedIn], previous) => {
       if (!signedIn && previous[0]) visit.value = crypto.randomUUID()
       report("view")
     }, { immediate: true, flush: "post" })
