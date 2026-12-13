@@ -10,7 +10,6 @@ import { validateSkillFolder } from "./skill-folder.mjs"
 
 const HELP = `Manage Everyplace skills with everyplace skills <command> --workspace <id> [--server <url>] [--json]
 
-  adapter                                   print the ViteHub TypeScript adapter offline
   list                                      skills, invitations and paired computers
   import <directory> --org <slug>           publish new skills and list the exact revisions
   show <item> [--version N] [--out <dir>]   inspect a revision or save it in a new directory
@@ -181,11 +180,6 @@ export async function skills(argv, { command, env, log, post }) {
   })
   if (!positionals.length || values.help) {
     log(membership ? ORG_HELP : HELP)
-    return 0
-  }
-  if (!membership && positionals[0] === "adapter") {
-    if (argv.length !== 1) throw new Error("Use everyplace skills adapter without flags.")
-    log(readFileSync(new URL("./vitehub.ts", import.meta.url), "utf8").trimEnd())
     return 0
   }
   const workspace = values.workspace ?? env.EVERYPLACE_WORKSPACE

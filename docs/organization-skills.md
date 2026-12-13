@@ -76,17 +76,18 @@ To publish directly, use `everyplace skills publish ./review it_source --org qui
 
 ## Load a release in a ViteHub Agent
 
-Use a version of ViteHub that exports `skillSource` from `vite-hub/skills` and install `valibot` in the app. The Everyplace CLI includes a TypeScript adapter for everyplace.dev. Save it in your app and commit it with the Agent Definition. The command works offline.
+Install the CLI and adapter together. Use a version of ViteHub that exports `skillSource` from `vite-hub/skills`.
 
 ```sh
-everyplace skills adapter > server/everyplace.ts
+npm install everyplace
+npx everyplace skills --help
 ```
 
 Set `EVERYPLACE_SKILL_TOKEN` on the server to a read-only agent token for the selected skills. The Agent Definition must declare an explicit Workspace with read access to the skill mount path (`skills/` by default). Use the reference printed by `everyplace skills import` in the Agent Definition.
 
 ```ts
 import { skills } from 'vite-hub/agent/capabilities'
-import { everyplace } from '../../everyplace'
+import { everyplace } from 'everyplace/vitehub'
 
 const capabilities = [
   skills({ source: everyplace('design/review@2') }),

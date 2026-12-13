@@ -48,7 +48,7 @@ export function organizationInstall(args, { org, version }) {
   }
   if (action === "update" && args.length === 1) return { action, slug: org }
   const [slug, name, extra] = org ? [org, target] : (target ?? "").split("/")
-  if (!name || !SKILL_NAME.test(name) || name.length > 64 || extra !== undefined) throw new Error("Use an organization and skill name like quiver/review.")
+  if (!name || !SKILL_NAME.test(name) || name.length > 64 || extra !== undefined) throw new Error("Use an organization and skill name like design/review.")
   return { action, slug: organizationSlug(slug), name, version }
 }
 

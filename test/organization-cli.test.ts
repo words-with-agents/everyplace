@@ -174,11 +174,3 @@ test("members propose edits and explicitly refresh their installed skills", asyn
   await owner("org", "remove", selfId, "--org", "quiver", "--yes")
   assert.deepEqual((await guest("org", "list")).organizations, [])
 })
-
-test("the CLI prints the ViteHub adapter offline without a workspace or token", async t => {
-  const network = t.mock.method(globalThis, "fetch")
-  const output: string[] = []
-  await main(["skills", "adapter"], { env: {}, log: (line: string) => output.push(line) })
-  assert.match(output.join("\n"), /export function everyplace\(/)
-  assert.equal(network.mock.callCount(), 0)
-})

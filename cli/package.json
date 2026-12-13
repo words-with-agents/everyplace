@@ -1,6 +1,8 @@
 {
   "name": "everyplace",
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "license": "BUSL-1.1",
+  "homepage": "https://everyplace.dev",
   "private": true,
   "description": "Puts your Everyplace skills, scripts, instructions and connections on this computer.",
   "type": "module",
@@ -8,6 +10,11 @@
   "files": ["bin", "src"],
   "engines": { "node": ">=22.20.0" },
   "dependencies": { "evlog": "2.37.1", "fleethosts": "0.4.0", "skillrc": "0.2.0", "yaml": "2.9.1" },
-  "bundledDependencies": ["evlog", "fleethosts", "skillrc", "yaml"],
-  "scripts": { "test": "node --test ../test/antigravity.test.ts ../test/cli.test.ts ../test/skill-cli.test.ts ../test/organization-cli.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts ../test/gateway.test.ts" }
+  "exports": {
+    ".": { "types": "./src/sdk.d.mts", "import": "./src/sdk.mjs" },
+    "./vitehub": { "types": "./src/vitehub.d.mts", "import": "./src/vitehub.mjs" }
+  },
+  "peerDependencies": { "vite-hub": "*" },
+  "peerDependenciesMeta": { "vite-hub": { "optional": true } },
+  "scripts": { "test": "node --test ../test/antigravity.test.ts ../test/cli.test.ts ../test/skill-cli.test.ts ../test/organization-cli.test.ts ../test/skill-sdk.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts ../test/gateway.test.ts" }
 }

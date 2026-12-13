@@ -41,11 +41,11 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 Open **Computers → Pair computer**. Install Node.js 22.20 or newer. Run the command on that computer and enter the one-time code at the prompt. Codes expire in ten minutes.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace pair
-npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch
+npx --yes everyplace pair
+npx --yes everyplace sync --watch
 ```
 
-The package installs `everyplace` and keeps `loadout` as an alias. The archive keeps the npm package name `loadout` so a global install upgrades in place. Existing pairing and sync commands still work. For a list of commands, run `everyplace --help`. To [share a skill](docs/skill-releases.md), start with `everyplace skills --help`.
+The [npm package](cli/README.md) provides the `everyplace` command, the server API and the optional ViteHub adapter. The offline archive at `/everyplace.tgz` keeps the npm package name `loadout` and the old command alias so global installs can upgrade in place. Existing pairing and sync commands still work. For a list of commands, run `everyplace --help`. To [share a skill](docs/skill-releases.md), start with `everyplace skills --help`.
 
 You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The computer initiating pairing needs OpenSSH 8.7 or newer. The code travels over SSH on standard input. Run the second command on the paired computer.
 
@@ -101,8 +101,8 @@ For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or lat
 Use the commands in **Usage** on the computer running your agents. With Node.js 22.20 or newer, run the downloadable CLI directly. The second command is optional and requires pairing.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace usage
-npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch --share-usage
+npx --yes everyplace usage
+npx --yes everyplace sync --watch --share-usage
 ```
 
 The shorter commands below assume `everyplace` is on your PATH. Once installed, `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Ordinary pairing and sync leave these logs alone.
@@ -148,6 +148,8 @@ pnpm cli:pack
 pnpm plugins:pack
 pnpm dev --host 127.0.0.1
 ```
+
+`pnpm cli:pack` builds the npm package in `.data/everyplace-<version>.tgz` and the offline archives in `public/`. The source package stays private because the CLI needs the bundled skill validator.
 
 Run `node scripts/update-connection-catalog.mjs` to refresh the public catalog and logo sheets from Executor. Review `public/executor-catalog.json` and `public/executor-logos-*.webp` together before committing. Standalone MCP endpoints are maintained separately in `app/utils/connection-catalog.ts`.
 
