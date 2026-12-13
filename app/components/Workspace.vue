@@ -19,6 +19,8 @@ export type { View } from "../../shared/workspace-routes"
 <script setup lang="ts">
 // The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
 // view, since each workspace owns its own skills, connections, scripts, instructions and computers.
+import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "@vite-hub/ui/primitive-rail"
+import "@vite-hub/ui/styles/primitive-rail.css"
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core"
 import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
@@ -108,10 +110,12 @@ const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.
 const main = ref<HTMLElement>()
 watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
 
+const connectionsView = ref<InstanceType<typeof ConnectionsView>>()
 const computersView = ref<InstanceType<typeof ComputersView>>()
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
 const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 1024px)", { ssrWidth: 1280 })
-const rail = computed(() => computers.value && desktop.value)
+const explorer = computed(() => view.value === "skills" || view.value === "connections")
+const rail = computed(() => desktop.value && (computers.value || explorer.value || view.value === "add-skill" || view.value === "teleproxy"))
 const sidebarOpen = ref(false)
 const sidebar = ref<HTMLElement>()
 const openMenu = ref<{ $el: HTMLElement }>()
@@ -167,7 +171,12 @@ const library = computed(() => [
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ])
-const machineCount = computed(() => workspace.value?.machines.length ?? 0)
+const sections = computed(() => [
+  { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
+  { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
+  { view: "usage", label: "Usage", icon: "i-mingcute-chart-line-line", count: 0 },
+] as const)
+const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 // Machines report in on their own, so the page asks again while it is visible.
 const visible = useDocumentVisibility()
@@ -213,6 +222,7 @@ const workspaceItems = computed(() => [
       type: "checkbox" as const,
       onSelect: () => go("home", w.id),
     })),
+    ...(rail.value && current.value ? [{ label: "Edit workspace", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }] : []),
     { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
   ],
 ])
@@ -223,11 +233,56 @@ const userItems = computed(() => [
     { label: "Sign out", icon: "i-mingcute-exit-line", onSelect: () => emit("logout") },
   ],
 ])
+const railMenu = computed(() => [
+  [
+    { label: "Documentation", icon: "i-lucide-book-open-text", onSelect: () => navigateTo("/docs", { external: true }) },
+    { label: "Doctor", icon: "i-mingcute-stethoscope-line", onSelect: () => go("doctor") },
+    { label: "Feedback", icon: "i-mingcute-comment-line", onSelect: () => go("feedback") },
+    { label: `What's new · v${latestRelease.version}`, icon: "i-mingcute-gift-line", onSelect: () => { changelogOpen.value = true } },
+    { label: colorMode.value === "dark" ? "Light mode" : "Dark mode", icon: "i-lucide-sun-moon", onSelect: () => { colorMode.preference = colorMode.value === "dark" ? "light" : "dark" } },
+  ],
+  ...userItems.value,
+])
 </script>
 
 <template>
-  <div class="everyplace flex h-dvh overflow-hidden bg-default text-default" :class="{ 'everyplace-proxy': view === 'teleproxy' }">
-    <!-- Sidebar: a drawer below lg, a fixed column above it. -->
+  <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
+    <PrimitiveRail v-if="rail" label="Main">
+      <template #header>
+        <PrimitiveRailItem label="Everyplace" @click="go('home')">
+          <span aria-hidden="true" class="everyplace-mark size-5" />
+        </PrimitiveRailItem>
+      </template>
+      <PrimitiveRailItem v-if="explorer && (view === 'connections' || count('skill'))" :label="view === 'skills' ? 'Find a skill' : 'Find a connection'" @click="view === 'skills' ? skillsView?.search() : connectionsView?.search()">
+        <UiIcon name="i-lucide-search" />
+      </PrimitiveRailItem>
+      <PrimitiveRailGroup v-for="(group, index) in [sections, library]" :key="index">
+        <PrimitiveRailItem v-if="computers && !index" label="Find a computer" @click="computersView?.search()">
+          <UiIcon name="i-lucide-search" />
+        </PrimitiveRailItem>
+        <PrimitiveRailItem v-for="link in group" :key="link.view" :current="activeSection === link.view" :label="link.label">
+          <UiIcon :name="link.icon" />
+          <template #render="{ props: attrs, children }">
+            <a v-bind="attrs" :href="href(link.view)" @click.exact.prevent="go(link.view)"><component :is="() => children" /></a>
+          </template>
+        </PrimitiveRailItem>
+      </PrimitiveRailGroup>
+      <template #footer>
+        <UpdateReady rail />
+        <!-- Reka opens on click. Keep the label under the pointer until then. -->
+        <UiDropdownMenu v-if="current" :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
+          <PrimitiveRailItem @pointerdown.stop :label="current.name" :aria-label="`Switch workspace, ${current.name}`">
+            <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
+          </PrimitiveRailItem>
+        </UiDropdownMenu>
+        <UiDropdownMenu :items="railMenu" :content="{ align: 'start', side: 'top' }">
+          <PrimitiveRailItem @pointerdown.stop label="Settings and help">
+            <UiIcon name="i-lucide-settings" />
+            <span v-if="unread" class="absolute ml-4 -mt-4 size-1.5 rounded-full bg-blue-500" />
+          </PrimitiveRailItem>
+        </UiDropdownMenu>
+      </template>
+    </PrimitiveRail>
     <div
       v-if="sidebarOpen"
       class="fixed inset-0 z-30 bg-black/30 lg:hidden"
@@ -235,18 +290,16 @@ const userItems = computed(() => [
       @click="sidebarOpen = false"
     />
     <aside
+      v-if="!rail"
       id="everyplace-sidebar"
       class="everyplace-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200 lg:static lg:translate-x-0"
-      :class="rail ? 'everyplace-rail' : sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
+      :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
       ref="sidebar"
       :inert="!desktop && !sidebarOpen"
       aria-label="Sidebar"
       @keydown.esc="sidebarOpen = false"
     >
-      <button v-if="rail" type="button" class="grid h-[55px] shrink-0 place-items-center" aria-label="Everyplace home" @click="go('home')">
-        <span aria-hidden="true" class="everyplace-mark size-6" />
-      </button>
-      <div v-else class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
+      <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="everyplace-mark size-5" />
         <span class="text-[17px] font-semibold tracking-[-0.05em]">Everyplace</span>
         <UiTooltip text="What's new">
@@ -272,46 +325,25 @@ const userItems = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <button v-if="rail" type="button" class="everyplace-nav" title="Find a computer" aria-label="Find a computer" @click="computersView?.search()">
-          <UiIcon name="i-lucide-search" />
-        </button>
-        <a :href="href('home')" title="Home" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
-          <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
-        </a>
-        <a
-          :href="href('computers')" title="Computers"
-          class="everyplace-nav"
-          :aria-current="view === 'computers' ? 'page' : undefined"
-          @click.exact.prevent="go('computers')"
-        >
-          <UiIcon name="i-mingcute-computer-line" /> <span>Computers</span>
-          <span v-if="machineCount" class="everyplace-count">{{ machineCount }}</span>
-        </a>
-
-        <a :href="href('usage')" title="Workspace usage" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
-          <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
-        </a>
-
-        <p class="everyplace-section">Library</p>
-        <a
-          v-for="link in library"
-          :key="link.view"
-          :href="href(link.view)" :title="link.label"
-          class="everyplace-nav"
-          :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
-          @click.exact.prevent="go(link.view)"
-        >
-          <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
-          <span v-if="link.count" class="everyplace-count">{{ link.count }}</span>
-        </a>
+        <template v-for="(group, index) in [sections, library]" :key="index">
+          <p v-if="index" class="everyplace-section">Library</p>
+          <a
+            v-for="link in group" :key="link.view" :href="href(link.view)" :title="link.label"
+            class="everyplace-nav" :aria-current="activeSection === link.view ? 'page' : undefined"
+            @click.exact.prevent="go(link.view)"
+          >
+            <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
+            <span v-if="link.count" class="everyplace-count">{{ link.count }}</span>
+          </a>
+        </template>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
-          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2" :class="{ 'flex-col': rail }">
+          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
             <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
               <button type="button" class="everyplace-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
                 <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
                 <span class="font-medium text-default">{{ current.name }}</span>
-                <UiIcon v-if="!rail" name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+                <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
               </button>
             </UiDropdownMenu>
             <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
@@ -338,7 +370,7 @@ const userItems = computed(() => [
         </div>
       </nav>
 
-      <div class="shrink-0 pb-3" :class="rail ? 'flex flex-col items-center' : 'px-3'">
+      <div class="shrink-0 px-3 pb-3">
         <button
           v-if="unread"
           type="button"
@@ -352,13 +384,9 @@ const userItems = computed(() => [
           <span class="ml-auto size-1.5 rounded-full bg-blue-500" aria-hidden="true" />
         </button>
         <UpdateReady />
-        <div class="flex items-center gap-1" :class="rail && 'flex-col'">
+        <div class="flex items-center gap-1">
           <UiDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }">
-            <button v-if="rail" type="button" class="everyplace-nav" title="Account and workspaces" aria-label="Account and workspaces">
-              <UiIcon name="i-lucide-settings" />
-            </button>
             <button
-              v-else
               type="button"
               class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented/60 active:bg-accented"
             >
@@ -400,8 +428,8 @@ const userItems = computed(() => [
           aria-label="Open sidebar" aria-controls="everyplace-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
         />
       </ComputersView>
-      <div v-else :class="view === 'teleproxy' ? 'flex h-full flex-col' : 'mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12'">
-        <div class="mb-2 flex items-center gap-1.5" :class="{ 'lg:hidden': view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
+      <div v-else :class="(explorer && desktop) || view === 'teleproxy' ? 'flex h-full flex-col' : 'mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12'">
+        <div class="mb-2 flex items-center gap-1.5" :class="{ 'lg:hidden': explorer || view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
             ref="openMenu"
             class="-ml-3 min-h-11 min-w-11 lg:hidden"
@@ -448,7 +476,7 @@ const userItems = computed(() => [
             @refresh="refresh"
           />
           <ConnectionsView
-            v-else-if="view === 'connections'"
+            v-else-if="view === 'connections'" ref="connectionsView"
             :key="`c-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
             :inventory="inventory"

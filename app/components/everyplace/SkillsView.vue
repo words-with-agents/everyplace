@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
 import { estimateTokens } from "@loadsheet/core"
 import { skillFields } from "../../../shared/skill-fields"
@@ -16,16 +17,35 @@ const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; crea
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
 const skills = computed(() => props.workspace.items
   .filter(item => item.kind === "skill")
-  .map(item => ({ ...item, description: skillFields(item.body).description }))
+  .map(item => ({ ...item, description: skillFields(item.body).description, group: skillSource(item) }))
   .sort((a, b) => a.name.localeCompare(b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
 const editor = ref<InstanceType<typeof ItemEditor>>()
 const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
-defineExpose({ finishEditing })
+const tree = useTemplateRef("tree")
+watch(selectedId, async id => {
+  if (!id) return
+  await nextTick()
+  const branch = tree.value?.querySelector<HTMLElement>("[aria-current=page]")
+  const group = branch?.closest("details")
+  if (group) group.open = true
+  branch?.scrollIntoView({ block: "nearest" })
+})
+const file = ref("")
+const attachment = computed(() => selected.value?.files?.[file.value])
+const folders = computed(() => Map.groupBy(Object.keys(selected.value?.files ?? {}), path => path.slice(0, path.lastIndexOf("/") + 1)))
+const searchInput = useTemplateRef("searchInput")
+async function search() {
+  await select()
+  await nextTick()
+  searchInput.value?.focus()
+}
+defineExpose({ finishEditing, search })
 async function select(id?: string) {
   if (!await finishEditing()) return
+  file.value = ""
   selection.value = id ?? null
 }
 
@@ -36,29 +56,12 @@ async function accepted(itemId: string) {
   emit("refresh")
 }
 
-const origins = [
-  { id: "shared", label: "Shared with me", icon: "i-lucide-users" },
-  { id: "written", label: "Written here", icon: "i-lucide-pencil-line" },
-  { id: "github", label: "GitHub", icon: "i-simple-icons-github" },
-  { id: "npm", label: "npm", icon: "i-simple-icons-npm" },
-  { id: "index", label: "Skill index", icon: "i-lucide-globe" },
-  { id: "file", label: "Imported files", icon: "i-lucide-files" },
-]
-function origin(skill: Item) {
-  if (skill.shared) return "shared"
-  if (!skill.source) return "written"
-  const prefix = skill.source.split(":")[0]
-  return prefix === "github" || prefix === "npm" || prefix === "index" ? prefix : "file"
-}
+const groups = computed(() => Map.groupBy(skills.value, skill => skill.group))
 const query = ref("")
 const visible = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return skills.value.filter(skill => !q || [skill.name, skill.source, skill.description].some(value => value.toLowerCase().includes(q)))
+  return skills.value.filter(skill => !q || [skill.name, skill.source, skill.description, skill.group].some(value => value.toLowerCase().includes(q)))
 })
-const groups = computed(() => origins.map(group => ({
-  ...group, items: visible.value.filter(skill => origin(skill) === group.id),
-})).filter(group => group.items.length))
-
 const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
 const now = useClock(60_000)
 const summary = computed(() => summarize(data.value?.rows ?? [], {
@@ -94,6 +97,7 @@ function created(item: Item) {
   emit("created", item.id)
 }
 function deleted() {
+  file.value = ""
   selection.value = null
   emit("refresh")
 }
@@ -101,7 +105,7 @@ function deleted() {
 
 <template>
   <AddSkillForm v-if="adding" :workspace="workspace" @cancel="emit('go', 'skills')" @created="created" @refresh="emit('refresh')" />
-  <div v-else-if="!skills.length" class="my-auto py-8">
+  <div v-else-if="!skills.length" class="my-auto py-8 lg:px-10">
     <PageHeader title="Skills" :intro="intro">
       <CopyPrompt action="skill" :workspace="workspace" />
       <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
@@ -109,47 +113,79 @@ function deleted() {
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </PageHeader>
   </div>
-  <div v-else class="grid min-w-0 flex-1 items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
-    <aside class="flex min-w-0 flex-col gap-3 lg:sticky lg:top-5 lg:max-h-[calc(100dvh-3rem)]" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
-      <div class="flex items-center gap-1">
-        <h1 tabindex="-1" class="mr-auto text-lg font-semibold">Skills</h1>
-        <CopyPrompt action="skill" :workspace="workspace" />
-        <UiButton icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add skill" @click="emit('go', 'add-skill')" />
+  <div v-else class="explorer">
+    <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
+      <div class="explorer-bar">
+        <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
+        <span aria-hidden="true" class="text-dimmed">/</span>
+        <h1 tabindex="-1" class="font-semibold">Skills</h1>
+        <UiButton class="ml-auto" icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add skill" @click="emit('go', 'add-skill')" />
       </div>
-      <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
-      <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
-      <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
-      <nav class="hidden min-h-0 overflow-y-auto lg:block" aria-label="Skills">
+      <nav ref="tree" class="explorer-tree" aria-label="Skills">
         <button type="button" class="everyplace-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
-          <UiIcon name="i-lucide-layout-grid" />All skills<span class="everyplace-count">{{ visible.length }}</span>
+          <UiIcon name="i-lucide-list" />All skills<span class="everyplace-count">{{ skills.length }}</span>
         </button>
-        <section v-for="group in groups" :key="group.id">
-          <h2 class="everyplace-section flex items-center gap-2"><UiIcon :name="group.icon" />{{ group.label }}</h2>
-          <button
-            v-for="skill in group.items" :key="skill.id" type="button" class="everyplace-nav"
-            :aria-current="selectedId === skill.id ? 'page' : undefined" @click="select(skill.id)"
-          >
-            <span class="truncate font-mono text-[13px]">{{ skill.name }}</span>
-            <span v-if="updates.has(skill.id)" class="shrink-0 text-xs text-muted">v{{ updates.get(skill.id) }} available</span>
-          </button>
-        </section>
-        <p v-if="!visible.length" class="px-2 py-4 text-sm text-muted">No matching skills.</p>
+        <details v-for="[source, items] in groups" :key="source" open>
+          <summary>
+            <UiIcon name="i-lucide-chevron-right" /><span class="truncate" :title="source">{{ source }}</span>
+            <span class="everyplace-count">{{ items.length }}</span>
+          </summary>
+          <div class="explorer-branch">
+            <template v-for="skill in items" :key="skill.id">
+              <button
+                type="button" class="everyplace-nav" :class="{ 'font-semibold': selectedId === skill.id }"
+                @click="select(skill.id)"
+              >
+                <span class="truncate">{{ skill.name }}</span>
+                <span v-if="updates.has(skill.id)" class="shrink-0 text-xs text-muted">v{{ updates.get(skill.id) }} available</span>
+              </button>
+              <div v-if="selectedId === skill.id" class="explorer-branch text-xs">
+                <button type="button" class="everyplace-nav" :aria-current="attachment === undefined ? 'page' : undefined" @click="file = ''">SKILL.md</button>
+                <div v-for="[folder, paths] in folders" :key="folder">
+                  <div v-if="folder" class="flex items-center gap-1 px-2 py-1 text-muted">
+                    <UiIcon name="i-lucide-folder" /><span class="truncate">{{ folder.slice(0, -1) }}</span>
+                  </div>
+                  <div :class="folder && 'explorer-branch'">
+                    <button
+                      v-for="path in paths" :key="path" type="button" class="everyplace-nav"
+                      :aria-current="file === path ? 'page' : undefined" @click="file = path"
+                    >
+                      <span class="truncate" :title="path">{{ path.slice(folder.length) }}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </details>
       </nav>
+      <div class="border-t border-default p-2 max-lg:border-none">
+        <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
+      </div>
     </aside>
-    <div v-if="selected" class="min-w-0">
+    <div v-if="selected" :key="selected.id" class="explorer-panel">
       <UiButton class="lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All skills" @click="select()" />
-      <ItemEditor ref="editor" :key="selected.id" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
+      <template v-if="attachment !== undefined">
+        <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
+        <pre class="mt-4 text-[13px] whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
+      </template>
+      <ItemEditor v-show="attachment === undefined" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
-    <section v-else class="min-w-0">
-      <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-lg font-semibold">Skills <span class="text-sm font-normal text-muted">{{ rows.length }}</span></h2>
+    <section v-else class="explorer-panel">
+      <div class="explorer-bar">
+        <h2 class="mr-auto font-semibold">All skills</h2>
+        <CopyPrompt action="skill" :workspace="workspace" />
+      </div>
+      <div class="my-4 flex flex-wrap items-center gap-2">
+        <UiInput ref="searchInput" v-model="query" type="search" size="sm" icon="i-lucide-search" placeholder="Filter skills or sources" aria-label="Search skills" />
+        <span class="ml-auto text-xs text-muted">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</span>
         <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" aria-describedby="skill-usage-scope" class="rounded-md border border-default bg-default px-2 py-1 text-sm">
           <option value="all">All activity</option>
           <option value="missing">No reported calls</option>
           <option value="errors">With reported skill errors</option>
         </select>
       </div>
-      <table class="w-full table-fixed text-left text-sm">
+      <table class="w-full table-fixed text-left text-[13px]">
         <thead>
           <tr>
             <th
@@ -166,10 +202,10 @@ function deleted() {
         <tbody>
           <tr v-for="row in rows" :key="row.skill.id" class="border-t border-default hover:bg-muted">
             <th scope="row" class="pr-3 text-left font-normal">
-              <button type="button" class="block w-full cursor-pointer py-3 text-left" @click="select(row.skill.id)">
-                <span class="block truncate font-mono text-[13px] font-medium">{{ row.skill.name }}</span>
+              <button type="button" :title="row.skill.description" class="block w-full cursor-pointer py-2 text-left" @click="select(row.skill.id)">
+                <span class="block truncate font-medium">{{ row.skill.name }}</span>
                 <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
-                <span class="block truncate text-xs text-muted">{{ row.skill.description || row.skill.source }}</span>
+                <span class="block truncate text-xs text-muted">{{ row.skill.group }}</span>
               </button>
             </th>
             <td class="text-right tabular-nums">
