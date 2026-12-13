@@ -120,10 +120,10 @@ watch(sidebarOpen, async (open) => {
   if (open) sidebar.value?.querySelector("button")?.focus()
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
-function go(next: View) {
+function go(next: View, targetWorkspace?: string) {
   const query = {
     ...route.query,
-    workspace: route.query.workspace ? workspaceId.value : undefined,
+    workspace: targetWorkspace ?? (route.query.workspace ? workspaceId.value : undefined),
     view: next === "home" ? undefined : next,
     item: undefined,
   }
@@ -165,10 +165,9 @@ async function createWorkspace() {
   try {
     const created = await $fetch<{ id: string; name: string }>("/api/workspaces", { method: "POST", body: { name } })
     await refreshList()
-    savedId.value = created.id
     newOpen.value = false
     newName.value = ""
-    go("home")
+    go("home", created.id)
   } catch {
     toast.add({ title: "Couldn't create the workspace", description: "Try again in a moment.", color: "error" })
   } finally {
@@ -184,10 +183,7 @@ const userItems = computed(() => [
       icon: w.name === "Personal" ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
       checked: w.id === workspaceId.value,
       type: "checkbox" as const,
-      onSelect: () => {
-        savedId.value = w.id
-        go("home")
-      },
+      onSelect: () => go("home", w.id),
     })),
     { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
   ],

@@ -2,12 +2,13 @@
 import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the workspace. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
-import { useTimeAgo } from "@vueuse/core"
+import { useEventListener, useTimeAgo } from "@vueuse/core"
 import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
 import MachineStatus from "./MachineStatus.vue"
+import SkillComputers from "./SkillComputers.vue"
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
@@ -16,17 +17,17 @@ const toast = useToast()
 
 const draft = ref(props.item.body)
 const name = ref(props.item.name)
-const baseVersion = ref(props.item.version)
+const base = shallowRef(props.item)
 const isNew = computed(() => !props.item.id)
-const dirty = computed(() => isNew.value || draft.value !== props.item.body || name.value !== props.item.name)
-const outdated = computed(() => baseVersion.value < props.item.version)
+const dirty = computed(() => isNew.value || draft.value !== base.value.body || name.value !== base.value.name)
+const outdated = computed(() => base.value.version < props.item.version)
 watch(
   () => props.item,
-  (item, previous) => {
-    if (draft.value !== previous.body || name.value !== previous.name) return
+  item => {
+    if (dirty.value || item.version <= base.value.version) return
     draft.value = item.body
     name.value = item.name
-    baseVersion.value = item.version
+    base.value = item
   },
 )
 
@@ -77,43 +78,89 @@ const tabs = computed(() => [
   { value: "computers" as const, label: "Computers" },
 ])
 
-const publishing = ref(false)
-async function publish() {
-  if (nameError.value || outdated.value) return
-  publishing.value = true
-  const body = isSkill.value ? withField(draft.value, "name", name.value) : draft.value
+const reviewing = ref(false)
+const automatic = computed(() => isSkill.value && !isNew.value && !reviewing.value)
+const failed = ref(false)
+const publishing = shallowRef<Promise<boolean>>()
+let timer: ReturnType<typeof setTimeout>
+function publish() {
+  clearTimeout(timer)
+  if (publishing.value) return publishing.value
+  if (!dirty.value || nameError.value || outdated.value) return Promise.resolve(false)
+  publishing.value = save().finally(() => { publishing.value = undefined })
+  return publishing.value
+}
+async function save() {
+  failed.value = false
+  const submitted = draft.value
+  const rename = name.value !== base.value.name
+  const body = isSkill.value && (rename || !automatic.value) ? withField(submitted, "name", name.value) : submitted
   try {
     const saved = await $fetch<Item>(`/api/workspaces/${props.workspace.id}/items`, {
       method: "POST",
       body: {
-        ...(isNew.value ? {} : { id: props.item.id, version: baseVersion.value }),
+        ...(isNew.value ? {} : { id: props.item.id, version: base.value.version }),
         kind: props.item.kind,
         name: name.value.trim(),
         body,
         source: props.item.source,
       },
     })
-    baseVersion.value = saved.version
-    draft.value = saved.body
-    toast.add({ title: `Published ${saved.name}`, description: "Computers in this workspace pick it up on their next sync." })
+    base.value = saved
+    if (draft.value === submitted) draft.value = saved.body
+    else if (rename && isSkill.value) draft.value = withField(draft.value, "name", saved.name)
+    if (!automatic.value) toast.add({ title: `Published ${saved.name}`, description: "Computers pick it up on their next sync." })
+    reviewing.value = false
     emit("saved", saved)
+    return true
   } catch (error: unknown) {
+    failed.value = true
     const status = (error as { statusCode?: number }).statusCode
     toast.add(
       status === 409
         ? { title: "Someone published a newer version", description: "Copy your edits before loading the new version.", color: "warning" }
         : { title: "Couldn't publish", description: "Your edits are still here. Try again in a moment.", color: "error" },
     )
-    emit("refresh")
-  } finally {
-    publishing.value = false
+    if (status === 409) emit("refresh")
+    return false
   }
 }
+watch([draft, name, publishing, automatic], () => {
+  clearTimeout(timer)
+  if (automatic.value && !publishing.value && dirty.value && !failed.value && !outdated.value && !nameError.value) {
+    timer = setTimeout(publish, 500)
+  }
+})
+async function finishEditing(): Promise<boolean> {
+  if (publishing.value && !await publishing.value) return false
+  if (!dirty.value) return true
+  if (!automatic.value || nameError.value || outdated.value || failed.value) {
+    toast.add({ title: "Save or discard your edits before leaving.", color: "warning" })
+    return false
+  }
+  return await publish() && !dirty.value
+}
+defineExpose({ finishEditing })
+const router = useRouter()
+let unregister: (() => void) | undefined
+onMounted(() => {
+  if (!isSkill.value || isNew.value) return
+  unregister = router.beforeEach(() => finishEditing())
+  useEventListener(window, "beforeunload", event => {
+    if (dirty.value || publishing.value) event.preventDefault()
+  })
+})
+onBeforeUnmount(() => {
+  clearTimeout(timer)
+  unregister?.()
+})
 function discard() {
   if (isNew.value) return emit("close")
-  baseVersion.value = props.item.version
-  draft.value = props.item.body
-  name.value = props.item.name
+  if (outdated.value) base.value = props.item
+  draft.value = base.value.body
+  name.value = base.value.name
+  reviewing.value = false
+  failed.value = false
 }
 
 const confirmDelete = ref(false)
@@ -157,6 +204,7 @@ async function checkSource() {
 }
 function takeUpstream() {
   if (!upstream.value) return
+  reviewing.value = true
   draft.value = upstream.value.body
   tab.value = "edit"
   mode.value = "markdown"
@@ -186,8 +234,11 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         />
         <p v-if="nameError && dirty" class="text-xs text-error">{{ nameError }}</p>
       </div>
-      <UiBadge v-if="!isNew" :label="`v${item.version}`" variant="subtle" size="sm" class="rounded-full font-mono" />
+      <UiBadge v-if="!isNew" :label="`v${base.version}`" variant="subtle" size="sm" class="rounded-full font-mono" />
       <UiBadge v-if="isNew" label="Draft" variant="outline" size="sm" class="rounded-full" />
+      <span v-else-if="automatic" role="status" class="text-xs text-muted">
+        {{ publishing ? "Saving…" : failed || outdated || nameError ? "Unsaved" : dirty ? "Waiting to save" : "Saved" }}
+      </span>
       <UiBadge v-else-if="dirty" label="Unpublished edits" color="warning" variant="subtle" size="sm" class="rounded-full" />
     </header>
     <div v-if="outdated" role="alert" class="flex flex-wrap items-center gap-3 py-3 text-sm text-warning">
@@ -269,6 +320,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               class="rounded-full"
               size="sm"
               label="Review in editor"
+              :disabled="dirty || !!publishing"
               @click="takeUpstream"
             />
             <UiButton
@@ -287,6 +339,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         </div>
       </div>
 
+      <SkillComputers v-else-if="isSkill && !isNew" :item="item" :workspace="workspace" @refresh="emit('refresh')" />
       <div v-else class="flex flex-col gap-4">
         <p class="text-sm text-muted">
           Publishing makes revision {{ workspace.revision + 1 }} of {{ workspace.name }}. Online computers apply it within
@@ -316,6 +369,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         size="sm"
         icon="i-lucide-trash-2"
         label="Remove"
+        :disabled="!!publishing || dirty"
         @click="confirmDelete = true"
       />
       <template v-if="!dirty && item.kind !== 'script'">
@@ -325,13 +379,14 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </template>
       <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
         <CopyPrompt :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
-        <UiButton v-if="dirty" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
+        <UiButton v-if="dirty && (!automatic || failed || nameError || outdated)" :disabled="!!publishing" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
         <UiButton
+          v-if="!automatic || failed"
           class="rounded-full"
           size="sm"
-          :label="isNew ? 'Publish' : 'Publish changes'"
+          :label="failed ? 'Retry save' : isNew ? 'Publish' : 'Publish changes'"
           :disabled="!dirty || !!nameError || outdated"
-          :loading="publishing"
+          :loading="!!publishing"
           @click="publish"
         />
       </div>
