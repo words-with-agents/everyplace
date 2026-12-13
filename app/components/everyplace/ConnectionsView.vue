@@ -31,6 +31,7 @@ const host = (url: string) => {
 }
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
 const searchInput = useTemplateRef("searchInput")
+defineExpose({ search: () => searchInput.value?.focus() })
 const query = ref("")
 const term = computed(() => query.value.trim())
 const hasInventory = computed(() => !!props.inventory?.length)
@@ -194,34 +195,39 @@ const actions = (item: Item) => [
 </script>
 
 <template>
-  <div class="grid min-w-0 flex-1 content-start items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
-    <aside class="flex min-w-0 flex-col gap-3 lg:sticky lg:top-5 lg:max-h-[calc(100dvh-3rem)]" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
-      <div class="flex items-center justify-between gap-1">
-        <h1 tabindex="-1" class="text-lg font-semibold tracking-tight">Connections</h1>
+  <div class="explorer">
+    <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
+      <div class="explorer-bar justify-between">
+        <h1 tabindex="-1" class="flex min-w-0 items-center gap-2 font-semibold">
+          <span class="truncate font-normal max-lg:hidden">{{ workspace.name }}</span>
+          <span class="font-normal text-dimmed max-lg:hidden">/</span> Connections
+        </h1>
         <UiButton v-if="selected" icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add custom connection" @click="edit()" />
       </div>
-      <UiInput ref="searchInput" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search apps and servers" icon="i-lucide-search" />
-      <nav v-if="rows.length" class="hidden min-h-0 overflow-y-auto lg:block" aria-label="Connections">
+      <UiInput ref="searchInput" size="sm" class="my-2 lg:mx-2" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search apps and servers" icon="i-lucide-search" />
+      <nav v-if="rows.length" class="explorer-tree" aria-label="Connections">
         <button type="button" class="everyplace-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
-          <UiIcon name="i-lucide-layout-grid" />All connections<span class="everyplace-count">{{ filtered.length }}</span>
+          <UiIcon name="i-lucide-list" />All connections<span class="everyplace-count">{{ filtered.length }}</span>
         </button>
         <template v-for="group in groups" :key="group.title">
-          <section v-if="group.rows.length">
-            <h2 class="everyplace-section">{{ group.title }}</h2>
-            <button
-              v-for="row in group.rows" :key="rowId(row)" type="button" class="everyplace-nav"
-              :aria-current="row === selected ? 'page' : undefined" @click="select(row)"
-            >
-              <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
-              <UiIcon v-else name="i-mingcute-plugin-2-line" />
-              <span>{{ rowName(row) }}</span>
-            </button>
-          </section>
+          <details v-if="group.rows.length" open>
+            <summary><UiIcon name="i-lucide-chevron-right" />{{ group.title }}<span class="everyplace-count">{{ group.rows.length }}</span></summary>
+            <div class="explorer-branch">
+              <button
+                v-for="row in group.rows" :key="rowId(row)" type="button" class="everyplace-nav"
+                :aria-current="row === selected ? 'page' : undefined" @click="select(row)"
+              >
+                <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
+                <UiIcon v-else name="i-mingcute-plugin-2-line" />
+                <span>{{ rowName(row) }}</span>
+              </button>
+            </div>
+          </details>
         </template>
       </nav>
     </aside>
 
-    <div ref="panel" tabindex="-1" class="flex min-w-0 scroll-mt-20 flex-col gap-6 outline-none">
+    <div ref="panel" tabindex="-1" class="explorer-panel flex scroll-mt-20 flex-col gap-6 outline-none">
       <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
       <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
         <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />
@@ -231,8 +237,8 @@ const actions = (item: Item) => [
       </div>
 
       <section v-else-if="filtered.length" class="flex flex-col gap-3">
-        <header class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="flex min-w-0 items-center gap-2 text-lg font-semibold tracking-tight wrap-anywhere">
+        <header class="explorer-bar flex-wrap justify-between">
+          <h2 class="flex min-w-0 items-center gap-2 font-semibold wrap-anywhere">
             <span v-if="selected && connectedLogo(selected)" class="brand" :style="connectedLogo(selected)" aria-hidden="true" />
             {{ selected ? rowName(selected) : 'All connections' }}
             <span v-if="!selected" class="text-sm font-normal text-muted">{{ filtered.length }}</span>

@@ -84,9 +84,10 @@ async function applyReset() {
 
 <template>
   <div class="flex min-h-0 flex-1 text-sm tabular-nums">
-    <aside class="min-h-0 w-full flex-col border-r border-default bg-muted md:flex md:w-64 md:shrink-0" :class="menu ? 'flex' : 'hidden'" aria-label="Teleproxy accounts" @keydown.esc="menu = false">
-      <div class="flex h-14 shrink-0 items-center gap-2 px-4 font-medium">
-        <span class="truncate text-muted">{{ workspace.name }}</span> / Teleproxy
+    <aside class="explorer-list min-h-0 w-full flex-col border-r border-default bg-muted md:flex md:w-64 md:shrink-0" :class="menu ? 'flex' : 'hidden'" aria-label="Teleproxy accounts" @keydown.esc="menu = false">
+      <div class="explorer-bar shrink-0 px-4 font-semibold">
+        <span class="truncate font-normal">{{ workspace.name }}</span>
+        <span aria-hidden="true" class="font-normal text-dimmed">/</span> Teleproxy
         <UiButton class="ml-auto md:hidden" icon="i-lucide-x" aria-label="Close accounts" variant="ghost" @click="menu = false" />
       </div>
       <nav class="min-h-0 flex-1 overflow-y-auto p-2" aria-label="Teleproxy">
@@ -129,7 +130,7 @@ async function applyReset() {
     </aside>
 
     <div class="min-w-0 flex-1 flex-col md:flex" :class="menu ? 'hidden' : 'flex'">
-      <header class="flex min-h-14 shrink-0 items-center gap-2 border-b border-default px-4 lg:px-7">
+      <header class="flex min-h-(--explorer-bar-height) shrink-0 items-center gap-2 border-b border-default px-4 lg:px-7">
         <UiButton class="md:hidden" icon="i-lucide-panel-left" aria-label="Show accounts" variant="ghost" @click="menu = true" />
         <UiButton v-if="detail" variant="ghost" icon="i-lucide-arrow-left" :aria-label="`Back to ${page}`" @click="open()" />
         <h1 class="min-w-0 flex-1 truncate font-medium">{{ detail?.name ?? page }}</h1>

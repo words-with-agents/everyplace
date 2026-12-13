@@ -1,6 +1,7 @@
 import { deepStrictEqual } from "node:assert"
 import { test } from "node:test"
 import { availableUpdates, changedFiles, skillFiles } from "../app/utils/skill-review.ts"
+import { skillSource } from "../app/utils/skill-source.ts"
 
 test("review includes added and removed empty files and omits unchanged references", () => {
   const skill = { name: "test", body: "same", files: { "empty.md": "", "references/list.md": "ok" } }
@@ -31,4 +32,28 @@ test("only pinned skills with a newer version show an update", () => {
     { itemId: "current", version: 3, latest: 3, following: false },
     { itemId: "following", version: 2, latest: 3, following: true },
   ]), new Map([["new", 3]]))
+})
+
+test("the skill tree groups by repository, package or index, independent of paths and versions", () => {
+  const sources = [
+    "github:team/tools/skills/review#main", "github:team/tools/docs#v2", "github:other/tools",
+    "npm:@studio/tools@2.0.0/skills/notes", "npm:demo/skills/review", "index:https://example.org/skills",
+    "file:skillrc-local:abc", "", "org:design", "github:legacy",
+  ]
+  deepStrictEqual(sources.map(source => skillSource({ source }).label), [
+    "team/tools", "team/tools", "other/tools", "@studio/tools", "demo", "example.org",
+    "Imported files", "Written here", "design", "github:legacy",
+  ])
+  deepStrictEqual(skillSource({ source: "", shared: true }).label, "Shared with me")
+})
+
+test("the skill tree keeps same-host indexes and a same-named package separate", () => {
+  const sources = [
+    "index:https://example.org/skills", "index:https://example.org/other", "npm:example.org",
+    "index:https://EXAMPLE.ORG/skills", "npm:example.org@2/skills/demo",
+  ]
+  deepStrictEqual(sources.map(source => skillSource({ source }).key), [
+    "index:https://example.org/skills", "index:https://example.org/other", "npm:example.org",
+    "index:https://example.org/skills", "npm:example.org",
+  ])
 })

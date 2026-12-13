@@ -34,14 +34,17 @@ const items = computed(() =>
 )
 const draft = ref<Item | null>(null)
 const intro = computed(() => !items.value.length && !draft.value ? { icon: copy.value.icon, text: copy.value.lead } : undefined)
+const showList = ref(false)
 const selectedId = ref<string | null>(props.itemId ?? items.value[0]?.id ?? null)
 const selected = computed(() => draft.value ?? items.value.find((item) => item.id === selectedId.value) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
 
 function create() {
+  showList.value = false
   draft.value = { id: "", kind: props.kind, name: copy.value.name, body: copy.value.starter, source: "", version: 0, updatedAt: Date.now() }
 }
 function select(id: string) {
+  showList.value = false
   draft.value = null
   selectedId.value = id
 }
@@ -57,16 +60,21 @@ function deleted() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8" :class="intro && 'my-auto py-8'">
+  <div v-if="intro" class="my-auto py-8 lg:px-10">
     <PageHeader :title="copy.title" :intro="intro">
-      <template v-if="!draft">
-        <CopyPrompt :action="kind" :workspace="workspace" />
-        <UiButton icon="i-lucide-plus" :label="copy.add" @click="create" />
-      </template>
+      <CopyPrompt :action="kind" :workspace="workspace" />
+      <UiButton icon="i-lucide-plus" :label="copy.add" @click="create" />
     </PageHeader>
-
-    <div v-if="!intro" class="grid items-start gap-8 lg:grid-cols-[16rem_minmax(0,1fr)]">
-      <ul class="min-w-0" :class="selected && 'max-lg:hidden'" :aria-label="copy.title">
+  </div>
+  <div v-else class="explorer">
+    <aside class="explorer-list" :class="selected && !showList && 'max-lg:hidden'" :aria-label="copy.title">
+      <div class="explorer-bar">
+        <span class="truncate max-lg:hidden">{{ workspace.name }}</span>
+        <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
+        <h1 tabindex="-1" class="font-semibold">{{ copy.title }}</h1>
+        <UiButton v-if="!draft" class="ml-auto" variant="ghost" size="sm" icon="i-lucide-plus" :aria-label="copy.add" @click="create" />
+      </div>
+      <ul class="min-h-0 flex-1 overflow-y-auto lg:px-2 lg:py-2.5">
         <li v-if="draft">
           <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">
             <UiIcon :name="copy.icon" class="text-muted" />
@@ -77,9 +85,8 @@ function deleted() {
         <li v-for="item in items" :key="item.id">
           <button
             type="button"
-            class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm outline-none hover:bg-elevated/60 focus-visible:ring-2 focus-visible:ring-inverted/40"
-            :class="!draft && item.id === selectedId && 'bg-elevated'"
-            :aria-current="!draft && item.id === selectedId ? 'true' : undefined"
+            class="everyplace-nav min-h-12"
+            :aria-current="!draft && item.id === selectedId ? 'page' : undefined"
             @click="select(item.id)"
           >
             <UiIcon :name="copy.icon" class="shrink-0 text-muted" />
@@ -90,26 +97,29 @@ function deleted() {
           </button>
         </li>
       </ul>
-
-      <div v-if="selected" class="flex min-w-0 flex-col gap-3">
-        <UiButton
-          class="self-start rounded-full lg:hidden"
-          variant="ghost"
-          size="sm"
-          icon="i-lucide-arrow-left"
-          :label="`All ${copy.title.toLowerCase()}`"
-          @click="draft = null; selectedId = null"
-        />
-        <ItemEditor
-          :key="selected.id || 'draft'"
-          :item="selected"
-          :workspace="workspace"
-          @saved="saved"
-          @deleted="deleted"
-          @refresh="emit('refresh')"
-          @close="draft = null"
-        />
+      <div v-if="!draft" class="p-2">
+        <CopyPrompt :action="kind" :workspace="workspace" />
       </div>
+    </aside>
+
+    <div v-if="selected" class="explorer-panel flex min-w-0 flex-col gap-3" :class="showList && 'max-lg:hidden'">
+      <UiButton
+        class="self-start rounded-full lg:hidden"
+        variant="ghost"
+        size="sm"
+        icon="i-lucide-arrow-left"
+        :label="`All ${copy.title.toLowerCase()}`"
+        @click="draft = null; showList = true"
+      />
+      <ItemEditor
+        :key="selected.id || 'draft'"
+        :item="selected"
+        :workspace="workspace"
+        @saved="saved"
+        @deleted="deleted"
+        @refresh="emit('refresh')"
+        @close="draft = null"
+      />
     </div>
   </div>
 </template>
