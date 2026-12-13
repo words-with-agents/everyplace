@@ -14,9 +14,11 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
+  everyplace connections check [--json]                        compare synced connections with the current Codex profile
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
@@ -123,6 +125,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
       peer: { type: "string" },
       machine: { type: "string" },
       name: { type: "string" },
+      login: { type: "string" },
+      repo: { type: "string" },
+      file: { type: "string", multiple: true },
       server: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
@@ -172,6 +177,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     const { login } = await import("./pool.mjs")
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
+  }
+
+  if (command === "github") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => key !== "login" && key !== "repo" && key !== "file")) {
+      throw new Error("Run everyplace github --login <github login> --repo <owner/name>.")
+    }
+    const { serveGithub } = await import("./github.mjs")
+    return serveGithub({ login: values.login, repo: values.repo, files: values.file, input, output })
   }
 
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
@@ -226,6 +239,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     unlinkSync(where.config)
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
+  }
+
+  if (command === "connections") {
+    if (arg !== "check" || positionals.length !== 2 || Object.keys(values).some(key => key !== "json")) {
+      throw new Error("Run everyplace connections check [--json].")
+    }
+    const { checkConnections } = await import("./connections.mjs")
+    return checkConnections(where.store, env, log, values.json)
   }
 
   if (command === "status") {

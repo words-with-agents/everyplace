@@ -15,6 +15,7 @@
     "test": "node --test test/*.test.*",
     "typecheck": "nuxt typecheck",
     "postinstall": "nuxt prepare",
+    "smoke:mcp": "node scripts/smoke-mcp.mjs --local",
     "cli:pack": "node scripts/pack-cli.mjs",
     "db:generate": "vitehub database generate"
   },

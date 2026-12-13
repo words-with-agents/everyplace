@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
-import { executorImport, importSource, importStatus, reviewImport } from "../app/utils/executor-import.ts"
+import * as v from "valibot"
+import { ItemBody } from "../server/utils/everyplace-schemas.ts"
+import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport } from "../app/utils/executor-import.ts"
 import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
@@ -25,6 +27,16 @@ test("official hosted apps stay separate from custom apps and self-hosted connec
   assert.equal(importStatus(airtable!, [{ ...airtable!, body: "https://team.example/mcp" }]), "Name in use")
   assert.equal(importStatus(custom!, []), "Needs setup")
   assert.equal(importStatus(drop!, []), "Needs setup")
+})
+
+test("custom apps with names from the hosted catalog still need a server choice", () => {
+  const rows = executorImport([
+    { kind: "app", name: "OpenSEO", slug: "openseo" },
+    { kind: "app", name: "ViteHub Console", slug: "vitehub" },
+    { kind: "app", name: "Wispr Flow", slug: "wispr-flow" },
+  ])
+  assert.deepEqual(rows.map(row => row.body), ["", "", ""])
+  assert.deepEqual(rows.map(row => importStatus(row, [])), ["Needs setup", "Needs setup", "Needs setup"])
 })
 
 test("rejects extra credentials, arbitrary endpoints, conflicting names and invalid files", () => {
@@ -93,4 +105,63 @@ test("review isolates malformed rows by number and never exposes their contents"
   assert.doesNotMatch(JSON.stringify(report), /private|secret/)
   assert.throws(() => reviewImport(Array(201).fill(app)))
   assert.throws(() => reviewImport([app, null, app]))
+})
+
+test("the entire file must target the current workspace before selecting any rows", () => {
+  const skill = { kind: "skill", name: "notes", body: "Read.", profile: "Work" }
+  const second = { ...skill, name: "review", localFiles: "a".repeat(64) }
+  assert.throws(() => executorImport([skill], "", "Personal"), /Work/)
+  assert.throws(() => executorImport([skill], "", "work"), /Work/)
+  assert.throws(() => executorImport([skill]), /Work/)
+  for (const other of [{ ...second, profile: "Personal" }, { ...second, profile: undefined }, app]) {
+    assert.throws(() => executorImport([skill, other], "", "Work"), /mix/)
+    assert.throws(() => executorImport([other, skill], "", "Work"), /mix/)
+  }
+  assert.throws(() => reviewImport([skill, { profile: "Personal" }], "", "Work"), /mix/)
+  const { rows, profile } = reviewImport([skill, second], "", "Work")
+  assert.equal(profile, "Work")
+  assert.equal(rows.length, 2)
+  assert.ok(rows[1]?.kind === "skill")
+  assert.equal(importSource(rows[1]), "file:skillrc-local:" + second.localFiles)
+})
+
+test("every selected skill checks its profile against the owned workspace before saving", async () => {
+  const db = testDb()
+  const [personal, work] = await listWorkspaces(db, "user")
+  assert.ok(personal && work)
+  const rows = executorImport(["notes", "review"].map(name => ({ kind: "skill", name, body: "Read.", profile: "Work" })), "", work.name)
+  const item = v.parse(ItemBody, { ...rows[1], profile: work.name })
+  await assert.rejects(saveItem(db, "user", personal.id, item), { status: 409 })
+  await assert.rejects(saveItem(db, "other", personal.id, item), { status: 404 })
+  assert.deepEqual((await getWorkspace(db, "user", personal.id)).items, [])
+  const saved = await saveItem(db, "user", work.id, item)
+  assert.equal(saved.name, "review")
+  assert.equal(Object.hasOwn(saved, "profile"), false)
+})
+
+test("a profile export can upgrade an unchanged legacy file marker exactly once", async () => {
+  const db = testDb()
+  const [workspace] = await listWorkspaces(db, "user")
+  assert.ok(workspace)
+  const skill = { kind: "skill" as const, name: "notes", body: "Read.\n" }
+  const old = await saveItem(db, "user", workspace.id, { ...skill, source: "file:skillrc-local" })
+  const bundle = [{ ...skill, profile: workspace.name, localFiles: "a".repeat(64) }]
+  const { rows, profile } = reviewImport(bundle, "", workspace.name)
+  const [row] = rows
+  assert.ok(row?.kind === "skill")
+  const update = legacySkillUpdate(row, [old], profile)
+  assert.deepEqual(update, { id: old.id, version: old.version })
+  assert.equal(legacySkillUpdate(row, [old], undefined), undefined)
+  assert.equal(legacySkillUpdate({ ...row, localFiles: true }, [old], profile), undefined)
+  for (const mismatch of [{ name: "other" }, { body: "Read." }, { source: "" }, { source: "file:skillrc-local:" + "b".repeat(64) }]) {
+    assert.equal(legacySkillUpdate(row, [{ ...old, ...mismatch }], profile), undefined)
+  }
+  const input = v.parse(ItemBody, { ...skill, ...update, source: importSource(row), profile })
+  const saved = await saveItem(db, "user", workspace.id, input)
+  assert.equal(saved.body, old.body)
+  assert.equal(saved.id, old.id)
+  assert.equal(importStatus(row, [saved]), "Saved")
+  assert.equal(legacySkillUpdate(row, [saved], profile), undefined)
+  await assert.rejects(saveItem(db, "user", workspace.id, input), { status: 409 })
+  assert.equal((await getWorkspace(db, "user", workspace.id)).items.length, 1)
 })
