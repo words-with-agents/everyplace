@@ -55,7 +55,7 @@ export function paths(env = process.env) {
     (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
   const legacyMarker = join(legacy, UNPAIRED)
-  return { home, data, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
+  return { home, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
     config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
@@ -345,7 +345,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log("Skill samples · UTC · first of every three calls per skill")
       if (!report.samples.length) log("No skill calls on this page.")
       for (const row of report.samples) {
-        log(`${row.at}  ${row.source}  ${row.previous ?? "–"} → ${row.name}${row.error ? " (failed)" : ""} → ${row.next ?? "–"}`)
+        log(`${row.at}  ${row.source}  ${row.previous ?? "–"} → ${row.name} (${row.assessment}) → ${row.next ?? "–"}`)
+      }
+      for (const skill of report.currentSkills ?? []) {
+        log(`Current ${skill.name} · ${skill.clauses} clauses · ${skill.conflicts} conflicts · ${skill.review} to review`)
       }
       if (report.nextPage) log(`Continue with --page ${report.nextPage}`)
     } else {

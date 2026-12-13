@@ -88,7 +88,7 @@ export const writer = (db) => {
 
 // A tool row's duration is the explicit one, or the gap between its call and its result.
 const rows = (includeInvocation = false) => `
-  SELECT rowid, ${includeInvocation ? "id, invocation_id, " : ""}coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
+  SELECT rowid, ${includeInvocation ? "id, invocation_id, end_ts, " : ""}coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
     CASE WHEN duration_ms IS NOT NULL THEN duration_ms WHEN end_ts > ts THEN end_ts - ts END AS dur
   FROM events WHERE kind IS NOT NULL AND name IS NOT NULL`
 
@@ -106,7 +106,8 @@ export const skillSamplesQuery = `
     FROM (${rows(true)}) WHERE at >= ? AND at < ? AND kind != 'session'
   ), context AS (
     SELECT *, CASE WHEN session IS NOT NULL THEN lag(label) OVER history END AS previous,
-              CASE WHEN session IS NOT NULL THEN lead(label) OVER history END AS next
+              CASE WHEN session IS NOT NULL THEN lead(label) OVER history END AS next,
+              CASE WHEN session IS NOT NULL THEN lag(kind) OVER history END AS previous_kind
     FROM activity
     WHERE id NOT IN (SELECT invocation_id FROM activity WHERE invocation_id IS NOT NULL)
     WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
@@ -114,4 +115,6 @@ export const skillSamplesQuery = `
     SELECT *, row_number() OVER (PARTITION BY name ORDER BY at, rowid) AS occurrence
     FROM context WHERE kind = 'skill'
   )
-  SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
+  SELECT skills.*, call.error AS read_error
+  FROM skills LEFT JOIN events AS call ON call.id = skills.invocation_id
+  WHERE occurrence % 3 = 1 ORDER BY at DESC, skills.rowid DESC LIMIT ? OFFSET ?`
