@@ -51,7 +51,7 @@ export async function importIndex(address: string, fetcher: Fetch = fetch): Prom
     if (entry.type === "archive") {
       const data = await download(entry.url, LIMITS.download, `the archive of ${entry.name}`, fetcher)
       await checkDigest(data, entry.digest, entry.name)
-      if (data[0] === 0x50 && data[1] === 0x4b) throw new ImportError(`${entry.name} is a zip archive; Loadout reads tar and .tar.gz.`, 422)
+      if (data[0] === 0x50 && data[1] === 0x4b) throw new ImportError(`${entry.name} is a zip archive; Everyplace reads tar and .tar.gz.`, 422)
       const [skill] = await skillsInArchive(data, { base: "", stripTop: false, source: () => stored })
       const name = skill && skillName(skill.body, entry.name)
       if (skill && name && !skills.has(name)) skills.set(name, { ...skill, name })

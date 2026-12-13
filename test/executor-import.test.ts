@@ -2,9 +2,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import * as v from "valibot"
-import { ItemBody } from "../server/utils/loadout-schemas.ts"
+import { ItemBody } from "../server/utils/everyplace-schemas.ts"
 import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport } from "../app/utils/executor-import.ts"
-import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
+import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 const app = { kind: "app", name: "GitHub", slug: "github" }

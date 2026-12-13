@@ -2,9 +2,9 @@ import { and, eq, or } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OperationContext } from "vite-hub/operations"
 import { user } from "../databases/default/auth.ts"
-import { consoleLinks } from "../databases/default/loadout.ts"
+import { consoleLinks } from "../databases/default/everyplace.ts"
 import { verifiedCaller } from "./console-link.ts"
-import type { Db } from "./loadout.ts"
+import type { Db } from "./everyplace.ts"
 
 export async function operationUser(db: Db, context: OperationContext) {
   const caller = verifiedCaller(context)

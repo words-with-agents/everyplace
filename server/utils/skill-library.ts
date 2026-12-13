@@ -5,8 +5,8 @@ import { skillDigest } from "vite-hub/skills"
 import { folderSkill, publicReleases } from "./skill-catalog.ts"
 import { user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
-import { loadoutItems as items, skillGrants as grants, skillReleases as releases, publicSkills, skillProposals as proposals, loadoutMachines, loadoutWorkspaces, skillTokens } from "../databases/default/loadout.ts"
-import { type Db, newId, ownWorkspace, setSkillTarget, sha256, isUniqueViolation } from "./loadout.ts"
+import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
+import { type Db, newId, ownWorkspace, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
@@ -52,8 +52,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const [shared] = await db.select({ original: items, role: grants.role, memberId: grants.memberId,
       from: sql<string>`coalesce(${organization.slug}, ${user.email})` }).from(grants)
       .innerJoin(items, eq(items.id, grants.itemId))
-      .innerJoin(loadoutWorkspaces, eq(loadoutWorkspaces.id, items.workspaceId))
-      .leftJoin(user, eq(user.id, loadoutWorkspaces.userId))
+      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, items.workspaceId))
+      .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
       .leftJoin(organization, eq(organization.id, items.workspaceId)).where(eq(grants.id, item.grantId))
     if (!shared) throw missing()
     return { item, ...shared }
@@ -126,12 +126,12 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const invitations = personal && person.emailVerified ? await db.select({
       id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
     }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
-      .innerJoin(loadoutWorkspaces, eq(loadoutWorkspaces.id, source.workspaceId))
-      .innerJoin(user, eq(user.id, loadoutWorkspaces.userId))
+      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
+      .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
       .leftJoin(items, eq(items.grantId, grants.id))
       .where(and(eq(grants.email, email), isNull(grants.memberId), isNull(items.id))) : []
-    const machines = await db.select({ id: loadoutMachines.id, name: loadoutMachines.name }).from(loadoutMachines)
-      .where(eq(loadoutMachines.workspaceId, workspaceId))
+    const machines = await db.select({ id: everyplaceMachines.id, name: everyplaceMachines.name }).from(everyplaceMachines)
+      .where(eq(everyplaceMachines.workspaceId, workspaceId))
     const tokens = await db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: skillTokens.createdAt })
       .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId))
     return { invitations, machines, tokens, skills: rows.map(({ upstream, visible, role, ...row }) => ({

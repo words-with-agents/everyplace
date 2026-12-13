@@ -1,7 +1,7 @@
 import * as v from "valibot"
 import { isAttachmentKey } from "../../cli/src/skill-files.mjs"
 import { SKILL_NAME, MAX_BODY } from "../../shared/item-rules.ts"
-import { ItemParams, SkillTargetBody, MachineParams } from "./loadout-schemas.ts"
+import { ItemParams, SkillTargetBody, MachineParams } from "./everyplace-schemas.ts"
 
 const itemId = ItemParams.entries.itemId
 const version = v.pipe(v.number(), v.integer(), v.minValue(1))

@@ -35,6 +35,6 @@ export default definePlugin((app) => {
       }).then(response => { if (!response.ok) throw new Error("Pageview refused") }))
     }
     const results = await Promise.allSettled(requests)
-    if (results.some(result => result.status === "rejected")) console.warn("[loadout] PostHog delivery failed")
+    if (results.some(result => result.status === "rejected")) console.warn("[everyplace] PostHog delivery failed")
   })
 })
