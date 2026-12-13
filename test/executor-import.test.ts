@@ -29,6 +29,16 @@ test("official hosted apps stay separate from custom apps and self-hosted connec
   assert.equal(importStatus(drop!, []), "Needs setup")
 })
 
+test("custom apps with names from the hosted catalog still need a server choice", () => {
+  const rows = executorImport([
+    { kind: "app", name: "OpenSEO", slug: "openseo" },
+    { kind: "app", name: "ViteHub Console", slug: "vitehub" },
+    { kind: "app", name: "Wispr Flow", slug: "wispr-flow" },
+  ])
+  assert.deepEqual(rows.map(row => row.body), ["", "", ""])
+  assert.deepEqual(rows.map(row => importStatus(row, [])), ["Needs setup", "Needs setup", "Needs setup"])
+})
+
 test("rejects extra credentials, arbitrary endpoints, conflicting names and invalid files", () => {
   for (const bad of [
     [], [{ ...scope, token: "secret" }], [{ ...scope, id: "id&key=secret" }], [{ ...scope, access: {} }],
