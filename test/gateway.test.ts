@@ -23,6 +23,7 @@ assert.equal(process.cwd(), require("node:fs").realpathSync(process.env.CODEX_HO
 const tool = {name:"get-page",inputSchema:{type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
 const docs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",tools:{
   "get-page":tool,
+  read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
   missing:{...tool,name:"missing",annotations:undefined},
   ambiguous:{...tool,name:"ambiguous",annotations:{readOnlyHint:true,destructiveHint:true}},
@@ -49,12 +50,16 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,"my-docs")
   assert.equal(params.environmentId,"scope")
-  assert.equal(params.tool,"get-page")
+  assert.ok(["get-page","read_drop"].includes(params.tool))
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
   const fail=page==="fail"
   result={content:[{type:"text",text:fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+  if(params.tool==="read_drop"){
+   const doc={content:page,watch:{token:"private-watch-value"}}
+   result={content:[{type:"text",text:JSON.stringify(doc)}],structuredContent:doc}
+  }
  }else assert.equal(method,"initialize")
  console.log(JSON.stringify({id,result}))
 })
@@ -95,6 +100,20 @@ test("direct calls preserve MCP results and execute runs a prechecked batch in o
   assert.equal(direct.result.content[0].text, "hello")
   assert.deepEqual(JSON.parse(batch.result.content[0].text).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "hello"])
   assert.deepEqual(calls(), ["hello", "two", "hello"])
+})
+
+test("Drop reads omit watch data in both representations and still screen the document", async t => {
+  const { run, home } = fixture(t)
+  const path = "my-docs.read_drop"
+  const doc = { path, input: { page: "hello" } }
+  const [direct, batch, blocked] = await run([
+    request("call", doc), request("execute", { calls: [doc] }),
+    request("call", { path, input: { page: "token=private-document-value" } }),
+  ], ["--codex-home", home, "--allow", path])
+  assert.deepEqual(direct.result.structuredContent, { content: "hello" })
+  assert.deepEqual(JSON.parse(direct.result.content[0].text), direct.result.structuredContent)
+  assert.deepEqual(JSON.parse(batch.result.content[0].text), [direct.result])
+  assert.equal(blocked.result.isError, true)
 })
 
 test("bad profile selection, hidden tools, code and invalid batches never dispatch", async t => {

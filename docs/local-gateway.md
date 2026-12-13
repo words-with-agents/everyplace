@@ -24,6 +24,8 @@ Replace `$profile` with its absolute path in clients that do not expand shell va
 
 ## Check the connection
 
+For Drop’s `read_drop`, the gateway omits the `watch` field and rebuilds the text from the remaining structured document. The same sensitive-data checks apply to that document and to other tool results.
+
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `search` | `{"query":"page"}` or `{}` | Available paths and descriptions |

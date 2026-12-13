@@ -35,6 +35,16 @@ function validCall(call) {
     && Object.keys(call).every(key => Object.hasOwn(operation.properties, key))
 }
 
+function readResult(name, content, structuredContent) {
+  if (name !== "read_drop" || !object(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
+    return { content, structuredContent }
+  }
+  // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
+  const document = { ...structuredContent }
+  delete document.watch
+  return { content: [{ type: "text", text: JSON.stringify(document) }], structuredContent: document }
+}
+
 function catalog(servers, allowed) {
   const available = new Map()
   for (const path of allowed) {
@@ -84,7 +94,7 @@ export async function serveGateway({ env, home, allowed, input, output }) {
           const target = available.get(call.path)
           const { content, structuredContent, isError } = await invoke(target.server, target.name, call.input ?? {})
           if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
-          const result = { content, structuredContent }
+          const result = readResult(target.name, content, structuredContent)
           if (containsSecret(JSON.stringify(result))) return failure("Stopped before returning potentially sensitive data.")
           results.push(result)
         }
