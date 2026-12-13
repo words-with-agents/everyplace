@@ -11,13 +11,14 @@ function places(tool) {
 // Scoped to the reporting computer so Everyplace never gets a Tailscale node ID.
 const peerId = (token, id) => createHmac("sha256", token).update(id).digest("hex").slice(0, 32)
 const address = (ips) => ips.find((ip) => isIP(ip) && !ip.includes("%"))
+const peerLabel = /^[a-z0-9][a-z0-9_ -]{0,62}(?<! )$/i
 
 export async function discoverPeers(token) {
   const net = await tailnet(places("TAILSCALE"))
   if ("error" in net) return null
   const peers = new Map()
   for (const { id, host, ips, online } of net.peers) {
-    if (!id || !/^[a-z0-9][a-z0-9_-]{0,62}$/i.test(host) || !address(ips)) continue
+    if (!id || !peerLabel.test(host) || !address(ips)) continue
     if (!peers.get(id)?.online) peers.set(id, { id: peerId(token, id), name: host, online })
   }
   return [...peers.values()].sort((a, b) => Number(b.online) - Number(a.online)).slice(0, 100)
@@ -29,8 +30,7 @@ async function computers() {
   return net.peers.flatMap(({ id, host, ips, online }) => {
     const ip = address(ips)
     if (!online || !ip) return []
-    const name = /^[a-z0-9_-]+$/i.test(host) ? host : "Computer"
-    return [{ id, ip, label: name }]
+    return [{ id, ip, label: peerLabel.test(host) ? host : "Computer" }]
   })
 }
 
