@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref } from "vue"
+import { useElementVisibility } from "@vueuse/core"
+import { ref, useTemplateRef } from "vue"
 import Sky from "./Sky.vue"
 import Walkthrough from "./Walkthrough.vue"
 
 const personal = ref(false)
+const routesVisible = useElementVisibility(useTemplateRef<HTMLUListElement>("destinations"), { rootMargin: "0px 0px 32px" })
 const agents = [
   ["Claude Code", "claude.svg", "M500 0C412 50 100 8 100 100"],
   ["Codex", "codex.webp", "M500 0C457 60 300 43 300 100"],
@@ -67,11 +69,15 @@ useHead({
     <div class="wrap">
       <div class="routes" aria-hidden="true">
         <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
-          <path v-for="[name, , route] in agents" :key="name" :d="route" vector-effect="non-scaling-stroke" />
+          <g v-for="([name, , route], index) in agents" :key="name">
+            <path :d="route" vector-effect="non-scaling-stroke" />
+            <path v-if="routesVisible" :key="personal ? 'night' : 'day'" class="pulse" :d="route" pathLength="100"
+              :style="{ animationDelay: index * 0.17 + 's' }" />
+          </g>
         </svg>
         <span class="route-origin"><i class="everyplace-mark" /></span>
       </div>
-      <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
+      <ul ref="destinations" class="agents" aria-label="Agents and clients for your Everyplace setup">
         <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
       </ul>
       <section class="problems">
@@ -188,8 +194,19 @@ h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
 .intro p { grid-area: 1 / 1; width: min(465px,80%); margin: 22px auto 24px; font-size: clamp(16px,1.3vw,20px); line-height: 1.42; font-weight: 500; text-wrap: balance; text-shadow: 0 1px 6px #00376790; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
 .agents,.cards { display: grid; grid-template-columns: repeat(5,1fr); }
-.routes { position: relative; margin: -4px 0 12px; }
-.routes svg { width: 100%; height: clamp(68px,8vw,108px); fill: none; stroke: var(--accent); stroke-width: 1.4; opacity: .63; transition: stroke var(--fade); }
+.routes { --overlap: clamp(64px,7vw,120px); position: relative; margin: calc(-1 * var(--overlap)) 0 12px; }
+.routes svg { width: 100%; height: calc(var(--overlap) + clamp(32px,3vw,52px)); fill: none; stroke: var(--accent); stroke-width: 1.4; transition: stroke var(--fade); }
+.routes path:first-child { opacity: .72; }
+.pulse { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel 2.1s ease-in-out 2 both; }
+  .personal .pulse { stroke: #fff3bb; filter: drop-shadow(0 0 3px #ffd08daa); }
+}
+@keyframes travel {
+  from { stroke-dashoffset: 5; opacity: 0; }
+  20%,65% { opacity: 1; }
+  85%,to { stroke-dashoffset: -101; opacity: 0; }
+}
 .route-origin { position: absolute; top: 0; left: 50%; translate: -50% -50%; display: grid; place-items: center; width: clamp(48px,5vw,68px); aspect-ratio: 1; background: #1d1b19; border: 1px solid var(--honey); border-radius: 50%; box-shadow: 0 4px 16px #2c1a1021; }
 .route-origin .everyplace-mark { width: 55%; aspect-ratio: 1; background: var(--honey); }
 .agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
@@ -255,6 +272,7 @@ footer b { margin-right: auto; }
   .intro p { width: min(86%,380px); margin: 18px auto 22px; font-size: 16px; }
   .agents li { font-size: clamp(10px,2.6vw,13px); line-height: 1.12; }
   .agents img { height: 22px; }
+  .pulse { stroke-width: 6; }
   .cards,.features .cards,.sharing { grid-template-columns: 1fr; }
   .cards { margin-top: 30px; }
   .cards code { margin-bottom: 16px; }
