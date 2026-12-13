@@ -121,7 +121,7 @@ Choose **More ways to add and set up → Import from Executor → Copy prompt**.
 
 Open an app’s account count to see the last reported sign-in states in Executor order. The same account can be linked to multiple apps. The inventory counts each link. **Find app** closes the report and searches Connections. For custom apps, check the server address yourself. A saved address cannot confirm who is signed in or what the client can do.
 
-The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this workspace. **Replace inventory** replaces that snapshot without changing saved servers. To clear a snapshot, import one with the same workspace name and an empty `apps` list. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
+The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this workspace. **Replace inventory** replaces that snapshot without changing saved servers. To clear a snapshot, import one with the **Executor profile** shown in the import dialog as `profile` and an empty `apps` list. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
 
 ### Check an MCP server
 
