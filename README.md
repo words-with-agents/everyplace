@@ -21,7 +21,9 @@ The chat gets a copy. To let an agent fetch later edits, [connect it to your wor
 
 ## Sync with Codex or Claude Code
 
-On a computer with Node.js 22.20 or newer, open **Computers → Pair computer** and copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted. After pairing finishes, run the full second command (`sync --watch`) you copied and leave it running to pick up later edits.
+Install Node.js 22.20 or newer. Open **Computers → Add computer** and choose **Manual** to pair this computer. The hosted app defaults to [Tailscale](docs/reference.md#pair-a-computer) for pairing another computer over SSH.
+
+Copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted. Leave the second command (`sync --watch`) running on the paired computer to pick up later edits.
 
 When **Computers** shows **Up to date**, start a new agent session and ask it to use `meeting-notes`.
 

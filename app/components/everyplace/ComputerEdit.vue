@@ -1,0 +1,58 @@
+<script setup lang="ts">
+import { computerIcons, type ComputerIcon } from "../../../shared/computer-activity"
+import type { Machine, WorkspaceDetail } from "../Workspace.vue"
+import ComputerDevice from "./ComputerDevice.vue"
+
+const props = defineProps<{ workspace: WorkspaceDetail; machine: Machine }>()
+const emit = defineEmits<{ close: []; refresh: [] }>()
+const toast = useToast()
+const name = ref(props.machine.name)
+const icon = ref<ComputerIcon>(props.machine.icon ?? "ridge")
+const labels = {
+  ridge: "Sunrise", server: "Server", tide: "Coast", dusk: "Twilight",
+  forest: "Forest", desktop: "Desktop", mini: "Mini", tower: "Tower",
+}
+const saving = ref(false)
+async function save() {
+  if (!name.value.trim() || saving.value) return
+  saving.value = true
+  try {
+    await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, {
+      method: "PATCH", body: { name: name.value.trim(), icon: icon.value },
+    })
+    emit("refresh")
+    emit("close")
+    toast.add({ title: "Computer updated" })
+  } catch {
+    toast.add({ title: "Couldn't update the computer", description: "Try again in a moment.", color: "error" })
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <UiModal :open="true" title="Edit computer" :description="`Only in ${workspace.name}. The computer keeps its system name.`" @update:open="emit('close')">
+    <template #body>
+      <form id="edit-computer" class="flex flex-col gap-2 text-sm" @submit.prevent="save">
+        <label for="computer-name" class="font-medium">Display name</label>
+        <UiInput id="computer-name" v-model="name" autofocus required maxlength="80" autocomplete="off" @focus="($event.target as HTMLInputElement).select()" />
+        <fieldset class="mt-4 grid grid-cols-4 gap-2">
+          <legend class="mb-2 font-medium">Icon</legend>
+          <button
+            v-for="choice in computerIcons" :key="choice" type="button" class="rounded-lg p-2 hover:bg-muted aria-pressed:bg-elevated aria-pressed:ring-2 aria-pressed:ring-inverted"
+            :aria-label="labels[choice]" :title="labels[choice]" :aria-pressed="icon === choice" @click="icon = choice"
+          >
+            <ComputerDevice :icon="choice" class="w-full" />
+          </button>
+        </fieldset>
+      </form>
+    </template>
+    <template #footer>
+      <div class="flex justify-end gap-2">
+        <UiButton variant="ghost" label="Cancel" @click="emit('close')" />
+        <UiButton type="submit" form="edit-computer" label="Save changes" :disabled="!name.trim()" :loading="saving" />
+      </div>
+    </template>
+  </UiModal>
+</template>

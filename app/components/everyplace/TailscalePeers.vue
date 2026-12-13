@@ -34,7 +34,7 @@ async function toggle() {
 </script>
 
 <template>
-  <div class="mt-3 space-y-2 pl-8 text-xs text-muted">
+  <div class="space-y-2 border-t border-default py-4 wrap-anywhere text-xs text-muted">
     <div class="flex flex-wrap items-center gap-2">
       <span v-if="discovery" class="flex items-center gap-1.5 font-medium text-default">
         <UiIcon name="i-lucide-network" />

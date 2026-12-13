@@ -1,3 +1,4 @@
+import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { UsageBody } from "../../utils/everyplace-schemas.ts"
@@ -65,6 +66,8 @@ export const everyplaceMachines = sqliteTable(
       .notNull()
       .references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    icon: text("icon").$type<ComputerIcon>(),
+    activityEpoch: integer("activity_epoch").notNull().default(0),
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
@@ -114,6 +117,19 @@ export const everyplaceUsage = sqliteTable(
     rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
   },
   (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
+)
+
+export const computerSessions = sqliteTable(
+  "computer_sessions",
+  {
+    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    epoch: integer("epoch").notNull(),
+    details: text("details", { mode: "json" }).notNull().$type<Omit<ComputerSession, "machineId" | "id" | "updatedAt">>(),
+    answer: text("answer"),
+  },
+  table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_sessions_updated_idx").on(table.updatedAt)],
 )
 
 export const consoleLinks = sqliteTable("console_links", {

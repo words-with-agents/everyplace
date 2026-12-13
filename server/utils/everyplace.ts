@@ -1,7 +1,7 @@
 import { and, asc, eq, exists, gt, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { MachineBody, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { canUseTeleproxy } from "./access.ts"
 import { everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
@@ -27,6 +27,7 @@ export interface Item {
 export interface Machine {
   id: string
   name: string
+  icon: typeof everyplaceMachines.$inferSelect.icon
   lastSeen: number
   revision: number
   skillFiles: boolean
@@ -190,6 +191,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
       (m): Machine => ({
         id: m.id,
         name: m.name,
+        icon: m.icon,
         lastSeen: m.lastSeen,
         revision: m.revision,
         skillFiles: m.skillFiles,
@@ -301,6 +303,15 @@ export async function setPrimary(db: Db, userId: string, workspaceId: string, ma
     ))
     .returning({ primaryMachineId: current })
   if (!updated) throw new HTTPError({ status: 409, message: "The computer list changed. Check the current primary and try again." })
+  return updated
+}
+
+export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody>) {
+  await ownWorkspace(db, userId, workspaceId)
+  const [updated] = await db.update(everyplaceMachines).set(edit)
+    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+    .returning({ id: everyplaceMachines.id })
+  if (!updated) throw new HTTPError({ status: 404, message: "No computer with that id." })
   return updated
 }
 

@@ -3,7 +3,7 @@
 [Getting started](../README.md) · [Illustrated guide](https://everyplace.dev/docs)
 
 - [Publish a skill](#publish-a-skill) · [Import from Executor](#import-from-executor) · [Use a web chat](#use-a-web-chat)
-- [Pair a computer](#pair-a-computer) · [Work with an agent](#work-with-an-agent) · [Choose the primary computer](#choose-the-primary-computer)
+- [Pair a computer](#pair-a-computer) · [Share agent activity](#share-agent-activity) · [Work with an agent](#work-with-an-agent) · [Choose the primary computer](#choose-the-primary-computer)
 - [Teleproxy](#teleproxy) · [Review agent usage](#review-agent-usage) · [See activity](#see-activity)
 - [Develop](#develop) · [Publish release notes](#publish-release-notes) · [Deploy](#deploy) · [Self-host](#self-host)
 
@@ -84,28 +84,48 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 ## Pair a computer
 
-Open **Computers → Pair computer** and copy both commands before the dialog closes. On the computer with Node.js 22.20 or newer, run the first command and enter the one-time code at the prompt. Codes expire in ten minutes. After pairing finishes, run the second command and leave it running for automatic updates.
+Open **Computers → Add computer**. Use Node.js 22.20 or newer. Copy both commands before the dialog closes.
 
-```sh
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace pair
-npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
-```
+- **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
+- **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there. Self-hosted workspaces use this method.
 
-The CLI keeps `loadout` as an alias. If you use `npx`, replace `everyplace` in the examples below with the full command prefix shown in your workspace. Run `everyplace --help` to see which commands your version supports.
+Enter the one-time code at the terminal prompt within ten minutes. Tailscale pairing sends it over SSH on standard input. Run the second command (`everyplace sync --watch`) on the newly paired computer.
+
+The CLI keeps `loadout` as an alias. If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your workspace. Run `everyplace --help` to see which commands your version supports.
 
 For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and `npx --yes everyplace sync --watch`. The offline archive keeps the npm name `loadout` so global installations can upgrade in place.
 
-You can also run the first command with `pair --tailscale` on a computer that already has trusted SSH access to the other one. Choose a peer from the list provided by fleethosts. Both computers need Node.js and Tailscale. The computer initiating pairing needs OpenSSH 8.7 or newer. The code travels over SSH on standard input. Run the second command on the paired computer.
-
-To see other computers in Everyplace, choose **Link Tailscale** on a paired computer, then run the watcher on that computer with `sync --tailscale --watch`. The workspace can see up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. Choose an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the pairing code. **Disconnect** clears the list and rejects late reports. This leaves Tailscale itself connected.
+To list peers in the app, select a paired computer, choose **Settings → Link Tailscale** and run `everyplace sync --tailscale --watch` there. The workspace sees up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. On the hosted app, select an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the code. **Disconnect** clears the list and leaves Tailscale connected.
 
 - Keep the watcher running for automatic updates. It polls every 30 seconds, backs off when offline and stops when the computer is removed. Use `sync` for one update.
-- **Sync computers** requests a new revision from all paired watchers. Look for each computer to report the new revision.
+- **Sync → Sync all** requests a fresh copy on every paired computer. Select a computer and open **Sync** to check its status and skill assignments.
 - Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
-- The CLI reports free memory and disk space. Add `--jobs` to share names of running fleetjobs projects for the job map.
+- **All computers → Capacity** compares the last reported free memory and disk space, even for offline computers. Add `--jobs` to share names of running fleetjobs projects for the job map.
 - `status` prints the workspace and local path. New installations use `$XDG_DATA_HOME/everyplace`, defaulting to `~/.local/share/everyplace`. Existing pairings keep their original data directory. Set `EVERYPLACE_HOME` to override it. Keep its private config file safe. The workspace folder contains skills, scripts, instructions and connections.json.
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Everyplace keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
 - `unpair` disconnects the computer, removes the links Everyplace created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
+
+## Share agent activity
+
+Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the workspace and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
+
+Sharing stays on for this pairing across future syncs. Run `everyplace sync --no-share-activity` to stop sharing and delete this computer’s shared sessions and questions. This leaves local logs and shared usage totals intact.
+
+Sharing covers sessions active in the last 30 days across all projects in the current OS account, including activity before pairing. The CLI sends a hashed session ID, agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
+
+The 30-day window controls what you can see, not when rows are deleted. Later uploads clean up expired rows in batches. If uploads stop, expired sessions and questions may stay on the server until you clear sharing or remove the computer.
+
+Select a computer or **All computers** and open **Sessions** to search and filter by agent or status. The 7-day and 30-day views group sessions by the UTC date of their last activity. **Running** changes to **Idle** after two minutes without an update.
+
+### Ask for a choice
+
+With activity sharing on, an agent can explicitly send a question and its choices to the paired workspace.
+
+```sh
+everyplace ask "Which tests should I run?" --choice "Unit tests" --choice "All tests" --timeout 120
+```
+
+Open **Computers → Needs input**, select the question and choose one answer. The waiting command prints the choice. If time runs out it fails without choosing. Use 2 to 6 distinct choices. The default timeout is 300 seconds. Set `--timeout` to any whole number from 1 to 1800 seconds. Keep secrets and local paths out of questions and choices.
 
 ## Work with an agent
 
@@ -132,7 +152,9 @@ To edit, read `everyplace.item` first. Pass `{ "id": "<workspace-id>", "item": {
 
 ## Choose the primary computer
 
-Under **Computers**, choose **Make primary** on the computer you use as the reference for local changes. Each workspace starts without a primary. Choose another computer to switch, or **Clear primary** to unset it. Removing the primary clears the choice. Selection alone never publishes local edits or replaces files.
+In **Computers**, select a computer and open **Settings**. Use **Edit name & icon** to change how it appears in this workspace. Its system name stays the same.
+
+Choose **Make primary** to open this computer first in the workspace. Teleproxy also uses this choice when enabled. Each workspace starts without a primary. Choose another computer to switch or **Clear primary** to unset it. Removing the primary clears the choice.
 
 In ViteHub CLI or MCP, read `everyplace.show` and pass its `primaryMachineId` as `previous` to `everyplace.primary`. Use `null` for an empty selection. Pass the new computer ID as `machineId` or `null` to clear it. Use `--input @file.json` in the CLI or confirm with `run_destructive_operation` in MCP. If the selection changed, read it again before confirming.
 
@@ -168,7 +190,7 @@ To review usage locally, run this command from the [development checkout](#devel
 node cli/bin/everyplace.mjs usage
 ```
 
-In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Ordinary pairing and sync leave these logs alone.
+In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace` when running from the checkout. `everyplace usage` works offline without pairing. It reads Claude Code project logs and active and archived Codex rollouts across **all projects** in the current OS account. It imports the available history on first use and keeps it indefinitely. The database grows with use. An upgrade from the 30-day collector rescans available logs once. Deleted source files cannot restore previously discarded events. Sync reads these logs only when you share usage or agent activity.
 
 With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
 
@@ -298,4 +320,4 @@ everyplace.example.com {
 
 To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Everyplace copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
 
-Computers pair with the command that Computers shows, which names your server. The Tailscale pairing shortcut works only with the hosted app.
+Use the command in **Computers → Add computer** to pair with your server. The Tailscale pairing shortcut works only with the hosted app.

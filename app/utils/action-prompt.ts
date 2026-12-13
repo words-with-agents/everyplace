@@ -55,9 +55,17 @@ export function supportsTailscalePairing(origin: string) {
 
 export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`
 
-export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
+function shareCommand(kind: "usage" | "activity", origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-  return `${cliPrefix(origin, archive)} sync --watch --share-usage --workspace ${quote(workspaceId)} --server ${quote(origin)}`
+  return `${cliPrefix(origin, archive)} sync${kind === "usage" ? " --watch" : ""} --share-${kind} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
+}
+
+export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
+  return shareCommand("usage", origin, workspaceId, archive)
+}
+
+export function activityShareCommand(origin: string, workspaceId: string, archive?: string) {
+  return shareCommand("activity", origin, workspaceId, archive)
 }
 
 export function pairingCommand(origin: string, tailscale?: boolean, peerId?: string) {

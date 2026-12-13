@@ -1,6 +1,9 @@
 // Turns transcript and proxy lines into usage records. Only labels, times and outcomes
 // leave this file: arguments, outputs, messages and paths are read and dropped here.
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
+import { basename, isAbsolute, join } from "node:path"
+import { containsSecret, SENSITIVE_FILE } from "../redaction.mjs"
 
 export const digest = (value) => createHash("sha256").update(value).digest("hex")
 
@@ -30,12 +33,26 @@ function classify(name, skill) {
   return { kind: "tool", server: "", name: label(name) }
 }
 
-export function claudeLine(o, _ctx, emit) {
+// Only a Git root's public-looking basename can become a project label.
+function project(cwd) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return
+  const name = label(basename(cwd))
+  if (name !== "other" && !SENSITIVE_FILE.test(name) && !containsSecret(name) && existsSync(join(cwd, ".git"))) return name
+}
+
+export function claudeLine(o, ctx, emit) {
   const session = opaque(o.sessionId)
   const ts = time(o.timestamp)
   if (!session || ts === null) return
-  emit({ source: "claude", session, key: `session:${session}`, kind: "session", name: "claude", server: "", ts, endTs: ts })
   const content = o.message?.content
+  let status
+  if (o.type === "assistant") {
+    if (o.isApiErrorMessage === true) status = "failed"
+    else if (o.message?.stop_reason === "end_turn") status = "done"
+    else if (Array.isArray(content) && content.some(c => c?.type === "tool_use")) status = "running"
+  } else if (o.type === "system" && o.subtype === "turn_duration") status = "done"
+  if (o.cwd && ctx.project === undefined) ctx.project = project(o.cwd) ?? null
+  emit({ source: "claude", session, key: `session:${session}`, kind: "session", name: "claude", server: "", ts, endTs: ts, status, project: ctx.project })
   if (!Array.isArray(content)) return
   for (const c of content) {
     const id = opaque(c?.id ?? c?.tool_use_id)
@@ -77,7 +94,14 @@ export function codexLine(o, ctx, emit) {
   const session = ctx.session
   if (!session) return
   const base = { source: "codex", session }
-  emit({ ...base, key: `session:${session}`, kind: "session", name: "codex", server: "", ts, endTs: ts })
+  let status
+  if (o.type === "event_msg") {
+    if (p.type === "task_complete") status = p.error == null ? "done" : "failed"
+    else if (p.type === "turn_aborted" || p.type === "task_failed") status = "failed"
+    else if (p.type === "task_started" || p.type === "mcp_tool_call_begin") status = "running"
+  } else if (o.type === "response_item" && ["function_call", "custom_tool_call", "local_shell_call"].includes(p.type)) status = "running"
+  emit({ ...base, key: `session:${session}`, kind: "session", name: "codex", server: "", ts, endTs: ts,
+    status, project: o.type === "session_meta" ? project(p.cwd) : undefined })
   if (o.type === "event_msg" && p.type === "item_completed" && p.item?.type === "McpToolCall") {
     const item = p.item
     const key = opaque(item.id)

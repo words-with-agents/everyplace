@@ -64,15 +64,28 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-On [Computers](/computers), choose **Pair computer** and copy the pairing command shown there. It names the Everyplace server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
+Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair and copy both commands before the dialog closes. They use the Everyplace server shown in your workspace.
+
+- **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number. Both need Node.js and Tailscale.
+- **Manual** lets you run the first command directly on the computer you want to add. Self-hosted workspaces show this command automatically.
+
+Enter the one-time code only at the terminal prompt, never in a chat. It expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
 
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
 ```
 
-Publishing automatically advances the workspace revision. **Sync computers** requests a fresh copy even if nothing changed, for example to restore a missing file. The watcher normally polls every 30 seconds. A stopped watcher needs to start again. An offline computer catches up when it reconnects. The website cannot run arbitrary commands or force a cloud chat to refresh.
+Select a computer and open **Sync** to check its revision and skill assignments. To change where a skill goes, open the skill and choose **Computers**. **Sync all** asks every paired computer to fetch a fresh copy, even if nothing changed.
 
 **Up to date** means the computer reported applying the revision. An agent may need a new session to see it. **Local changes kept** means a file or link was left alone. Check the terminal, move the conflicting file somewhere safe if appropriate, then sync again.
+
+### Agent activity
+
+Sharing is off by default. To opt in, select the computer, open **Settings → Share activity** and run the displayed `--share-activity` command there. It shares 30 days of activity across all projects in your computer account, including agent names, times, status and available Git project names. Chat transcripts and prompts stay local.
+
+The command leaves library sync settings unchanged. Sharing continues on future syncs for this pairing. To stop and clear the shared history, replace `--share-activity` with `--no-share-activity` and run the command again.
+
+Choose **All computers → Overview** for the last 24 hours or **Capacity** to compare free memory and disk space. Select one computer to see the last 7 or 30 days of activity. Choose a day to open **Sessions**. When an agent runs `everyplace ask`, open **Needs input** and choose an answer. Only explicit questions and their choices appear there.
 
 ### Project configuration
 

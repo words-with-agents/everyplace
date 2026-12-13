@@ -108,7 +108,10 @@ const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.
 const main = ref<HTMLElement>()
 watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
 
-const desktop = useMediaQuery("(min-width: 1024px)", { ssrWidth: 1280 })
+const computersView = ref<InstanceType<typeof ComputersView>>()
+const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
+const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 1024px)", { ssrWidth: 1280 })
+const rail = computed(() => computers.value && desktop.value)
 const sidebarOpen = ref(false)
 const sidebar = ref<HTMLElement>()
 const openMenu = ref<{ $el: HTMLElement }>()
@@ -234,13 +237,16 @@ const userItems = computed(() => [
     <aside
       id="everyplace-sidebar"
       class="everyplace-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200 lg:static lg:translate-x-0"
-      :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
+      :class="rail ? 'everyplace-rail' : sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
       ref="sidebar"
       :inert="!desktop && !sidebarOpen"
       aria-label="Sidebar"
       @keydown.esc="sidebarOpen = false"
     >
-      <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
+      <button v-if="rail" type="button" class="grid h-[55px] shrink-0 place-items-center" aria-label="Everyplace home" @click="go('home')">
+        <span aria-hidden="true" class="everyplace-mark size-6" />
+      </button>
+      <div v-else class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="everyplace-mark size-5" />
         <span class="text-[17px] font-semibold tracking-[-0.05em]">Everyplace</span>
         <UiTooltip text="What's new">
@@ -266,6 +272,9 @@ const userItems = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
+        <button v-if="rail" type="button" class="everyplace-nav" title="Find a computer" aria-label="Find a computer" @click="computersView?.search()">
+          <UiIcon name="i-lucide-search" />
+        </button>
         <a :href="href('home')" title="Home" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
           <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
         </a>
@@ -297,12 +306,12 @@ const userItems = computed(() => [
         </a>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
-          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
+          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2" :class="{ 'flex-col': rail }">
             <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
               <button type="button" class="everyplace-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
                 <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
                 <span class="font-medium text-default">{{ current.name }}</span>
-                <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+                <UiIcon v-if="!rail" name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
               </button>
             </UiDropdownMenu>
             <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
@@ -329,7 +338,7 @@ const userItems = computed(() => [
         </div>
       </nav>
 
-      <div class="shrink-0 px-3 pb-3">
+      <div class="shrink-0 pb-3" :class="rail ? 'flex flex-col items-center' : 'px-3'">
         <button
           v-if="unread"
           type="button"
@@ -343,9 +352,13 @@ const userItems = computed(() => [
           <span class="ml-auto size-1.5 rounded-full bg-blue-500" aria-hidden="true" />
         </button>
         <UpdateReady />
-        <div class="flex items-center gap-1">
+        <div class="flex items-center gap-1" :class="rail && 'flex-col'">
           <UiDropdownMenu :items="userItems" :content="{ align: 'start', side: 'top' }">
+            <button v-if="rail" type="button" class="everyplace-nav" title="Account and workspaces" aria-label="Account and workspaces">
+              <UiIcon name="i-lucide-settings" />
+            </button>
             <button
+              v-else
               type="button"
               class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented/60 active:bg-accented"
             >
@@ -378,7 +391,16 @@ const userItems = computed(() => [
     </aside>
 
     <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
-      <div :class="view === 'teleproxy' ? 'flex h-full flex-col' : 'mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12'">
+      <ComputersView
+        v-if="computers && workspace" ref="computersView" :key="workspace.id" :workspace="workspace" :refresh="refresh"
+        @home="followBreadcrumb('home')"
+      >
+        <UiButton
+          ref="openMenu" class="-ml-3 min-h-11 min-w-11" icon="i-lucide-panel-left" variant="ghost"
+          aria-label="Open sidebar" aria-controls="everyplace-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
+        />
+      </ComputersView>
+      <div v-else :class="view === 'teleproxy' ? 'flex h-full flex-col' : 'mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12'">
         <div class="mb-2 flex items-center gap-1.5" :class="{ 'lg:hidden': view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
             ref="openMenu"
@@ -446,7 +468,6 @@ const userItems = computed(() => [
             @refresh="refresh"
           />
           <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
-          <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />

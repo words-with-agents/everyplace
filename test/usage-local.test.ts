@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { collect, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
+import { activitySessions, collect, recent, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 // @ts-expect-error plain JavaScript package
 import { label } from "../cli/src/usage/parse.mjs"
 
@@ -56,6 +56,55 @@ const proxyCalls = [
 ]
 
 const row = (rows: any[], kind: string, name: string, server = "") => rows.find((r) => r.kind === kind && r.name === name && r.server === server)
+
+test("replays skill-sampling v2 cursors once without changing events or losing missing logs", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { home, data, write } = setup(t)
+  const cwd = join(home, "demo")
+  mkdirSync(join(cwd, ".git"), { recursive: true })
+  const available = join(home, ".claude", "projects", "demo.jsonl")
+  const missing = join(home, ".claude", "projects", "missing.jsonl")
+  write(available, jsonl([
+    { type: "assistant", sessionId: "available", timestamp: at(0), cwd, message: { content: [{ type: "tool_use", id: "call", name: "Read" }] } },
+    { type: "assistant", sessionId: "available", timestamp: at(1000), message: { stop_reason: "end_turn" } },
+  ]))
+  write(missing, jsonl([{ type: "user", sessionId: "missing", timestamp: at(2000) }]))
+  await collect({ home, data, now: NOW })
+  const database = join(data, "usage", "usage.db")
+  const db = new DatabaseSync(database)
+  const events = db.prepare("SELECT * FROM events ORDER BY id").all()
+  db.exec("DROP TABLE session_state; PRAGMA user_version = 2")
+  db.close()
+  rmSync(missing)
+
+  assert.equal((await collect({ home, data, now: NOW })).lines, 2)
+  assert.equal((await collect({ home, data, now: NOW })).lines, 0)
+  const [unavailable, restored] = activitySessions(data, NOW)
+  assert.equal(unavailable.status, "idle")
+  assert.equal(restored.status, "done")
+  assert.equal(restored.project, "demo")
+  const upgraded = new DatabaseSync(database, { readOnly: true })
+  try {
+    assert.deepEqual(upgraded.prepare("SELECT * FROM events ORDER BY id").all(), events)
+  } finally {
+    upgraded.close()
+  }
+})
+
+test("a Claude turn duration completes a turn without an end_turn stop reason", async t => {
+  const { home, data, write } = setup(t)
+  const transcript = join(home, ".claude", "projects", "demo.jsonl")
+  const sessionId = "claude-turn"
+  write(transcript, jsonl([
+    { type: "assistant", sessionId, timestamp: at(0), message: { content: [{ type: "tool_use", id: "call", name: "Read" }] } },
+    { type: "assistant", sessionId, timestamp: at(1000), message: { stop_reason: null, content: [{ type: "text", text: "Done" }] } },
+  ]))
+  await collect({ home, data, now: NOW })
+  assert.equal(activitySessions(data, NOW)[0].status, "running")
+  appendFileSync(transcript, jsonl([{ type: "system", subtype: "turn_duration", sessionId, timestamp: at(2000), durationMs: 2000 }]))
+  await collect({ home, data, now: NOW })
+  assert.equal(activitySessions(data, NOW)[0].status, "done")
+})
 
 test("records Claude, Codex and proxy calls with timing, outcome and daily totals", async (t) => {
   const { home, data, write } = setup(t)
