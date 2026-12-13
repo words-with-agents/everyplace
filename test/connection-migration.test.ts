@@ -55,6 +55,19 @@ test("pending apps match catalog names and offer the existing Executor setup", (
   assert.equal(row?.setup, undefined)
 })
 
+test("an Executor connection saved with the setup name stays on its inventory row", () => {
+  const inventory = { version: 1, apps: [{ slug: "perplexityai", accounts: ["reconnect" as const] }] }
+  const entries = connectionCatalog(snapshot)
+  const [before] = connectionRows([], inventoryDisplay(inventory, []), entries)
+  assert.equal(before?.setup?.name, "Perplexity AI")
+  const saved = { id: "it_p", version: 1, name: before!.setup!.name, body: "https://executor.example/mcp?connection=perplexity" }
+  const rows = connectionRows([saved], inventoryDisplay(inventory, [saved]), entries)
+  assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0]?.items, [saved])
+  assert.equal(rows[0]?.setup, undefined)
+  assert.deepEqual(rows[0]?.app, before?.app)
+})
+
 test("a workspace without an inventory keeps its original saved rows", () => {
   assert.deepEqual(connectionRows([legacy], undefined, catalog).map(row => row.items), [[legacy]])
   assert.deepEqual(connectionRows([], [], catalog), [])

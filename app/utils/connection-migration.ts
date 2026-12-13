@@ -45,6 +45,7 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
   const names = new Set(items.map(item => item.name.toLowerCase()))
   const byAddress = new Map<string, ConnectionRow<T>>()
   const byName = new Map<string, ConnectionRow<T>>()
+  const byExecutorSetupName = new Map<string, ConnectionRow<T>>()
   const rows: ConnectionRow<T>[] = []
   for (const app of inventory) {
     const suggestion = catalog.find(entry => entry.id === app.slug)
@@ -59,12 +60,17 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
         const label = names.has(name) ? app.name.slice(0, 55) + " (direct)" : app.name
         row.setup = { id: app.slug, name: label, category: "Direct MCP", url }
       }
-    } else if (suggestion && !names.has(suggestion.name.toLowerCase())) row.setup = suggestion
+    } else if (suggestion) {
+      const setupName = suggestion.name.toLowerCase()
+      byExecutorSetupName.set(setupName, row)
+      if (!names.has(setupName)) row.setup = suggestion
+    }
     byName.set(name, row)
     rows.push(row)
   }
   for (const item of items) {
-    const row = byAddress.get(new URL(item.body).href) ?? byName.get(item.name.toLowerCase())
+    const name = item.name.toLowerCase()
+    const row = byAddress.get(new URL(item.body).href) ?? byName.get(name) ?? byExecutorSetupName.get(name)
     if (row) {
       row.items.push(item)
       if (!row.setup?.url) row.setup = undefined
