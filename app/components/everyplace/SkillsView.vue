@@ -123,10 +123,12 @@ function deleted() {
   <div v-else class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Skill list">
       <div class="explorer-bar">
-        <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
-        <span aria-hidden="true" class="text-dimmed">/</span>
+        <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
+        <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Skills</h1>
-        <UiButton class="ml-auto" icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add skill" @click="emit('go', 'add-skill')" />
+        <UiTooltip text="Add skill">
+          <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add skill" @click="emit('go', 'add-skill')" />
+        </UiTooltip>
       </div>
       <nav ref="tree" class="explorer-tree" aria-label="Skills">
         <button type="button" class="everyplace-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
@@ -166,7 +168,8 @@ function deleted() {
           </div>
         </details>
       </nav>
-      <div class="border-t border-default p-2 max-lg:border-none">
+      <div class="flex gap-1 max-lg:flex-wrap lg:flex-col lg:border-t lg:border-default lg:p-2">
+        <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
         <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       </div>
     </aside>
