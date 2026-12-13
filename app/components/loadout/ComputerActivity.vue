@@ -2,8 +2,8 @@
 import type { ComputerSession } from "../../../shared/computer-activity"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
-import { activityShareCommand } from "../../utils/action-prompt"
 import { agentName, sessionDay, sessionTrack } from "../../utils/computer-sessions"
+import ComputerActivitySharing from "./ComputerActivitySharing.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import ComputerHistory from "./ComputerHistory.vue"
@@ -17,9 +17,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ sessions: []; machine: [id: string]; refresh: []; capacity: [] }>()
 const toast = useToast()
-const origin = useRequestURL().origin
-const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
-const shareCommand = computed(() => activityShareCommand(origin, props.workspace.id, archive))
 const now = useClock(15_000)
 const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id, m])))
 const rows = computed(() => props.sessions.filter(s => props.machine ? s.machineId === props.machine.id : machines.value.has(s.machineId)))
@@ -207,15 +204,14 @@ async function reply(row: ComputerSession, answer: string) {
           <UiIcon name="i-lucide-chevron-right" class="text-xs text-dimmed" />
         </button>
       </template>
-      <p v-if="!visible.length" class="my-5 text-sm text-muted">
+      <div v-if="!visible.length" class="my-5 text-sm text-muted">
         <template v-if="needsInput">{{ query || agent ? "No questions match these filters." : "No agents need input." }}</template>
         <template v-else-if="!rows.length">
-          No sessions shared. Run this on the paired computer to share session status, Git project labels and 30 days of history with this workspace.
-          <code class="my-2 block rounded-md bg-muted p-3 text-xs wrap-anywhere select-all">{{ shareCommand }}</code>
-          Sharing stays on for future syncs. Replace <code>--share-activity</code> with <code>--no-share-activity</code> to stop sharing and delete shared activity.
+          No sessions shared.
+          <ComputerActivitySharing :workspace="workspace" class="mt-2" />
         </template>
         <template v-else>{{ tab === "overview" ? "No agents running." : "No sessions match these filters." }}</template>
-      </p>
+      </div>
       <UiButton
         v-if="tab === 'sessions' && matches.length > limit" class="mx-auto mt-4 flex" variant="ghost"
         icon="i-lucide-chevron-down" label="Show more sessions" @click="limit += 12"

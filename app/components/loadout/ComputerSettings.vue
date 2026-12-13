@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { bytes } from "../../utils/computer"
+import ComputerActivitySharing from "./ComputerActivitySharing.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import TailscalePeers from "./TailscalePeers.vue"
@@ -49,6 +50,7 @@ async function remove() {
       <div class="computer-fact"><dt>Free memory</dt><dd>{{ bytes(machine.memoryFree) }}</dd></div>
       <div class="computer-fact"><dt>Revision</dt><dd>{{ machine.revision < 0 ? "—" : `r${machine.revision}` }}</dd></div>
     </dl>
+    <ComputerActivitySharing :workspace="workspace" class="border-t border-default py-4" />
     <TailscalePeers :workspace="workspace" :machine="machine" @refresh="refresh()" @pair="emit('pair', $event)" />
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default py-5">
       <div>
