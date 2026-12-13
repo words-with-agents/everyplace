@@ -2,6 +2,9 @@ import { globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
+import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
+
+const workspacePaths = workspaceViews.map(viewPath)
 
 const hosted = process.env.LOADOUT_HOST === "cloudflare"
 const provider = (name: string) => ({
@@ -69,7 +72,7 @@ export default defineNuxtConfig({
   nitro: {
     modules: [evlog({
       env: { service: "loadout" },
-      include: ["/", "/api/**"],
+      include: [...workspacePaths, "/api/**"],
       pretty: false,
       errorHandler: false,
     })],
@@ -87,6 +90,6 @@ export default defineNuxtConfig({
     "/oauth": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } },
     "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
-    "/": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } },
+    ...Object.fromEntries(workspacePaths.map(path => [path, { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } }])),
   },
 })

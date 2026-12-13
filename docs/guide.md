@@ -2,7 +2,7 @@
 
 An Everyplace workspace keeps the skills, instructions and app connections you use together. Start in **Personal** or switch to **Work** at the bottom of the sidebar. Choose the pencil beside the workspace name to rename it or upload a logo. Each workspace has its own library, permissions and computers.
 
-Suppose you turn meeting transcripts into action lists. Open [Skills → Add skill](/?view=add-skill), enter “Meeting notes” as the task and “When I paste a transcript” as the trigger. In **Steps**, ask for decisions first, an owner and deadline for each action, and a flag for missing dates. Choose **Create skill**. You’ll see `meeting-notes` in your library. You can try it in a web chat without pairing a computer.
+Suppose you turn meeting transcripts into action lists. Open [Skills → Add skill](/skills/new), enter “Meeting notes” as the task and “When I paste a transcript” as the trigger. In **Steps**, ask for decisions first, an owner and deadline for each action, and a flag for missing dates. Choose **Create skill**. You’ll see `meeting-notes` in your library. You can try it in a web chat without pairing a computer.
 
 ![Home with options for Claude, ChatGPT and paired computers](/guide/home.png)
 
@@ -53,7 +53,7 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-On [Computers](/?view=computers), choose **Pair computer** and copy the pairing command shown there. It names the Everyplace server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
+On [Computers](/computers), choose **Pair computer** and copy the pairing command shown there. It names the Everyplace server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
 
 ```sh
 npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch
@@ -91,7 +91,7 @@ The agent uses the local `gh` login. Its permissions outside these tools stay th
 
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `EVERYPLACE_POOL_KEY_FILE` set, run `everyplace pool login claude` or `everyplace pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
-In [Connections](/?view=connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Select the app in the list to check its accounts or choose **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
+In [Connections](/connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Select the app in the list to check its accounts or choose **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
 
 Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
 

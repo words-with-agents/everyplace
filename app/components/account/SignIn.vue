@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { signInTarget } from "../../../shared/workspace-routes"
+
 const { providers } = defineProps<{ providers?: AuthProviders | null }>()
 const emit = defineEmits<{ signedIn: [] }>()
 
@@ -38,7 +40,7 @@ async function run(kind: Pending, action: () => Promise<{ error?: { code?: strin
 }
 
 const withProvider = (provider: "github" | "google") =>
-  run(provider, () => $auth.signIn.social({ provider, callbackURL: url.pathname === "/oauth" ? "/oauth" + url.search : "/", errorCallbackURL: "/?auth_error=1" }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
+  run(provider, () => $auth.signIn.social({ provider, callbackURL: signInTarget(url), errorCallbackURL: signInTarget(url, true) }), `Couldn't start ${provider === "github" ? "GitHub" : "Google"} sign-in.`)
 
 const withPasskey = () => run("passkey", () => $auth.signIn.passkey(), "That passkey didn't work. Try another one.")
 

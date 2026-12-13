@@ -20,15 +20,17 @@ export interface WorkspaceDetail {
   primaryMachineId: string | null
   machines: Machine[]
 }
-export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "teleproxy" | "usage" | "doctor" | "feedback"
+export type { View } from "../../shared/workspace-routes"
 </script>
 
 <script setup lang="ts">
 // The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
 // view, since each workspace owns its own skills, connections, scripts, instructions and computers.
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
+import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import "./loadout/workspace.css"
 import WorkspaceSettings from "./loadout/WorkspaceSettings.vue"
 import Changelog from "./loadout/Changelog.vue"
@@ -78,11 +80,10 @@ const { data: list, refresh: refreshList } = await useAsyncData(`loadout-workspa
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("loadout-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
-watch(() => route.query.workspace, (id) => {
-  if (typeof id === "string" && workspaces.value.some((w) => w.id === id)) savedId.value = id
-}, { immediate: true })
+const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
+watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
 const workspaceId = computed(
-  () => workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
+  () => linkedId.value ?? workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
 )
 const current = computed(() => workspaces.value.find((w) => w.id === workspaceId.value))
 
@@ -98,12 +99,7 @@ const {
 
 const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
 
-const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "usage", "doctor", "feedback"]
-const view = computed<View>(() => {
-  const value = String(route.query.view ?? "")
-  if (value === "teleproxy" && props.user.teleproxy) return value
-  return VIEWS.includes(value as View) ? (value as View) : "home"
-})
+const view = computed(() => workspaceView(route.path, props.user.teleproxy))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item]))
 const main = ref<HTMLElement>()
@@ -119,22 +115,30 @@ watch(sidebarOpen, async (open) => {
   if (open) sidebar.value?.querySelector("button")?.focus()
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
+function href(next: View) {
+  return router.resolve(workspaceDestination(route, next, workspaceId.value)).href
+}
+
 function go(next: View, targetWorkspace?: string) {
-  const query = {
-    ...route.query,
-    workspace: targetWorkspace ?? (route.query.workspace ? workspaceId.value : undefined),
-    view: next === "home" ? undefined : next,
-    item: undefined,
-  }
-  const target = { path: route.path, query }
   sidebarOpen.value = false
-  return next === "add-skill" ? router.push(target) : router.replace(target)
+  return navigateWorkspace(router, window, next, workspaceId.value, targetWorkspace)
+}
+
+function skillCreated(itemId: string) {
+  if (view.value === "add-skill" && workspaceId.value)
+    return replaceWithCreatedSkill(router, workspaceId.value, itemId)
 }
 
 async function followBreadcrumb(next: "home" | "skills") {
-  if (await go(next)) return
-  await nextTick()
-  main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  const focusHeading = () => {
+    if (route.path === viewPath(next)) main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  }
+  if (await go(next) === "back") {
+    watch(() => route.path, focusHeading, { once: true, flush: "post" })
+  } else {
+    await nextTick()
+    focusHeading()
+  }
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
@@ -259,35 +263,35 @@ const userItems = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <button type="button" class="loadout-nav" :aria-current="view === 'home' ? 'page' : undefined" @click="go('home')">
+        <a :href="href('home')" class="loadout-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
           <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
-        </button>
-        <button
-          type="button"
+        </a>
+        <a
+          :href="href('computers')"
           class="loadout-nav"
           :aria-current="view === 'computers' ? 'page' : undefined"
-          @click="go('computers')"
+          @click.exact.prevent="go('computers')"
         >
           <UiIcon name="i-mingcute-computer-line" /> <span>Computers</span>
           <span v-if="machineCount" class="loadout-count">{{ machineCount }}</span>
-        </button>
+        </a>
 
-        <button type="button" class="loadout-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click="go('usage')">
+        <a :href="href('usage')" class="loadout-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
           <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
-        </button>
+        </a>
 
         <p class="loadout-section">Library</p>
-        <button
+        <a
           v-for="link in library"
           :key="link.view"
-          type="button"
+          :href="href(link.view)"
           class="loadout-nav"
           :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
-          @click="go(link.view)"
+          @click.exact.prevent="go(link.view)"
         >
           <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
           <span v-if="link.count" class="loadout-count">{{ link.count }}</span>
-        </button>
+        </a>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
           <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
@@ -303,22 +307,22 @@ const userItems = computed(() => [
           <a href="/docs" class="loadout-nav">
             <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
           </a>
-          <button
-            type="button"
+          <a
+            :href="href('doctor')"
             class="loadout-nav"
             :aria-current="view === 'doctor' ? 'page' : undefined"
-            @click="go('doctor')"
+            @click.exact.prevent="go('doctor')"
           >
             <UiIcon name="i-mingcute-stethoscope-line" /> <span>Doctor</span>
-          </button>
-          <button
-            type="button"
+          </a>
+          <a
+            :href="href('feedback')"
             class="loadout-nav"
             :aria-current="view === 'feedback' ? 'page' : undefined"
-            @click="go('feedback')"
+            @click.exact.prevent="go('feedback')"
           >
             <UiIcon name="i-mingcute-comment-line" /> <span>Feedback</span>
-          </button>
+          </a>
         </div>
       </nav>
 
@@ -415,6 +419,7 @@ const userItems = computed(() => [
             :item-id="itemId"
             :adding="view === 'add-skill'"
             @go="go"
+            @created="skillCreated"
             @refresh="refresh"
           />
           <ConnectionsView
