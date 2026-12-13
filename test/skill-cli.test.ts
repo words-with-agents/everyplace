@@ -93,8 +93,8 @@ async function cliUsers(t: TestContext) {
     const issued = await skillRequest(db, id, workspace!.id, { action: "token" })
     assert.ok("token" in issued)
     const env = {
-      LOADOUT_TEST_HOME: home,
-      LOADOUT_HOME: join(home, "data"),
+      EVERYPLACE_TEST_HOME: home,
+      EVERYPLACE_HOME: join(home, "data"),
       EVERYPLACE_WORKSPACE: workspace!.id,
       EVERYPLACE_SERVER: "https://skills.example.org",
       EVERYPLACE_SKILLS_TOKEN: issued.token,

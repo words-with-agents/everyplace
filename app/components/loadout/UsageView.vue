@@ -10,7 +10,7 @@ import PageHeader from "./PageHeader.vue"
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()
 const origin = useRequestURL().origin
-const archive = useRuntimeConfig().public.loadoutCliArchive || undefined
+const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const cli = cliPrefix(origin, archive)
 const { copy, copied, text: copiedText } = useClipboard({ legacy: true })
 const commands = [

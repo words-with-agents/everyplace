@@ -22,7 +22,7 @@ export async function collect({ home, data, now = Date.now() }) {
   let batch = []
   let sanitized
   initLogger({
-    env: { service: "loadout-usage", environment: "local" },
+    env: { service: "everyplace-usage", environment: "local" },
     silent: true,
     pretty: false,
     redact: SAFE_REDACTION,

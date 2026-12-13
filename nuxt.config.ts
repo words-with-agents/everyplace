@@ -15,7 +15,7 @@ export default defineNuxtConfig({
   devtools: { enabled: false },
   buildId: process.env.LOADOUT_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
   runtimeConfig: {
-    public: { loadoutCliArchive: globSync("loadout-cli/*.tgz", { cwd: "public" })[0] ?? "" },
+    public: { everyplaceCliArchive: globSync("everyplace-cli/*.tgz", { cwd: "public" })[0] ?? "" },
   },
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
   colorMode: { classSuffix: "" },

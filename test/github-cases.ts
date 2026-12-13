@@ -163,7 +163,7 @@ test("gh failures return a fixed message, never the raw error", async () => {
   assert.ok(!text.includes(SECRET))
 })
 
-test("loadout github accepts one valid login and one owner/name repo", async () => {
+test("everyplace github accepts one valid login and one owner/name repo", async () => {
   const none = new PassThrough().end()
   const output = new PassThrough()
   const bad = [
@@ -174,16 +174,16 @@ test("loadout github accepts one valid login and one owner/name repo", async () 
     ["github", "--login", "octo", "--repo", "acme/widgets", "extra"],
     ["github", "--login", "octo", "--repo", "acme/widgets", "--peer", "other"],
   ]
-  for (const argv of bad) await assert.rejects(main(argv, { input: none, output }), /loadout github --login/)
+  for (const argv of bad) await assert.rejects(main(argv, { input: none, output }), /everyplace github --login/)
 })
 
-test("the loadout binary serves the tools through the gh on PATH, without shell or network", async (t) => {
+test("the everyplace binary serves the tools through the gh on PATH, without shell or network", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "loadout-gh-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const log = join(dir, "calls.log")
   writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$*" in\n  *" user") echo '{"login":"octo"}';;\n  *) echo '${JSON.stringify(repoBody)}';;\nesac\n`)
   chmodSync(join(dir, "gh"), 0o755)
-  const child = spawn(process.execPath, [new URL("../cli/bin/loadout.mjs", import.meta.url).pathname, "github", "--login", "Octo", "--repo", "acme/widgets"], { env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, GH_HOST: "evil.example" } })
+  const child = spawn(process.execPath, [new URL("../cli/bin/everyplace.mjs", import.meta.url).pathname, "github", "--login", "Octo", "--repo", "acme/widgets"], { env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, GH_HOST: "evil.example" } })
   let out = ""
   let err = ""
   child.stdout.on("data", (chunk) => (out += chunk))
@@ -205,7 +205,7 @@ test("without --file the file tool does not exist and behaviour is unchanged", a
   assert.ok(!replies[0].result.tools.some((tool: { name: string }) => tool.name === "github_read_file"))
   assert.equal(replies[1].error.code, -32602)
   assert.equal(calls.length, 0)
-  await assert.rejects(serveGithub({ login: "octo", repo: "acme/widgets", files: ["../x"], input: new PassThrough().end(), output: new PassThrough() }), /loadout github/)
+  await assert.rejects(serveGithub({ login: "octo", repo: "acme/widgets", files: ["../x"], input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/)
 })
 
 test("--file exposes github_read_file with an enum of exactly those paths", async () => {
@@ -243,7 +243,7 @@ test("unselected paths, traversal and extra arguments never reach gh", async () 
 
 test("invalid --file values are rejected", async () => {
   for (const file of ["../x", "/etc/passwd", "a//b", "a/../b", "a\\b", "", "dir/.", "a b"]) {
-    await assert.rejects(serveGithub({ login: "octo", repo: "acme/widgets", files: [file], input: new PassThrough().end(), output: new PassThrough() }), /loadout github/, file)
+    await assert.rejects(serveGithub({ login: "octo", repo: "acme/widgets", files: [file], input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/, file)
   }
 })
 
@@ -303,7 +303,7 @@ test("a different signed-in account cannot read files", async () => {
   assert.deepEqual(calls.map((args) => args.at(-1)), ["user"])
 })
 
-test("loadout github accepts repeated --file and still rejects unrelated options", async () => {
+test("everyplace github accepts repeated --file and still rejects unrelated options", async () => {
   const output = new PassThrough()
   let text = ""
   output.on("data", (chunk) => (text += chunk))
@@ -312,8 +312,8 @@ test("loadout github accepts repeated --file and still rejects unrelated options
   input.end(JSON.stringify(rpc(1, "tools/list")) + "\n")
   await done
   assert.deepEqual(JSON.parse(text).result.tools.at(-1).inputSchema.properties.path.enum, selected)
-  await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "../x"], { input: new PassThrough().end(), output: new PassThrough() }), /loadout github/)
-  await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "a", "--name", "x"], { input: new PassThrough().end(), output: new PassThrough() }), /loadout github/)
+  await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "../x"], { input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/)
+  await assert.rejects(main(["github", "--login", "octo", "--repo", "acme/widgets", "--file", "a", "--name", "x"], { input: new PassThrough().end(), output: new PassThrough() }), /everyplace github/)
 })
 
 const pull = {
