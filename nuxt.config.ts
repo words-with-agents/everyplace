@@ -61,6 +61,10 @@ export default defineNuxtConfig({
           github: provider("GITHUB"),
           google: provider("GOOGLE"),
         },
+        posthog: {
+          host: env({ source: env.source("POSTHOG_HOST"), default: "" }),
+          projectToken: env({ secret: true, source: env.source("POSTHOG_PROJECT_TOKEN"), default: "" }),
+        },
         everyplace: {
           teleproxyUsers: env({ secret: true, source: env.source(["EVERYPLACE_TELEPROXY_USERS", "LOADOUT_TELEPROXY_USERS"]), default: "" }),
           members: env({ secret: true, source: env.source(["EVERYPLACE_MEMBERS", "LOADOUT_MEMBERS"]), default: "" }),
