@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { dirname, join, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
-import { sidecarFiles } from "./sidecars.mjs"
+import { isDependencyDirectory, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
@@ -41,6 +41,11 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
     const stat = lstatSync(path)
     const wanted = desired.get(rel)
     if (stat.isDirectory()) {
+      if (isDependencyDirectory(path)) {
+        // Never replace a local installation or write through one of its links.
+        if (replacingDirectory || wanted || [...desired.keys()].some(file => file.startsWith(rel + "/"))) return path
+        return
+      }
       for (const entry of readdirSync(path)) {
         const conflict = inspect(`${rel}/${entry}`, replacingDirectory || !!wanted)
         if (conflict) return conflict

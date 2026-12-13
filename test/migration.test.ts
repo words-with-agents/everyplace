@@ -261,6 +261,32 @@ test("a named skill can mark its local files as required without exporting any o
   await assert.rejects(run(env, "migrate", "--skill", "envy", "--with-sidecars", "--out", out), /secret/)
 })
 
+test("migrate fingerprints the package files but leaves installed dependencies local", async t => {
+  const { home, env } = fixture(t)
+  const scripts = join(home, ".claude/skills/with-script/scripts")
+  const modules = join(scripts, "node_modules")
+  const bundle = async (name: string) => {
+    const out = join(home, name)
+    await run(env, "migrate", "--skill", "with-script", "--with-sidecars", "--out", out)
+    return readFileSync(out, "utf8")
+  }
+  write(join(scripts, "package.json"), "{}")
+  write(join(scripts, "package-lock.json"), "{}")
+  const clean = await bundle("clean.json")
+  write(join(modules, "dep/index.js"), "local")
+  symlinkSync("dep/index.js", join(modules, "tool"))
+  assert.equal(await bundle("installed.json"), clean)
+  rmSync(join(scripts, "package.json"))
+  await assert.rejects(bundle("no-project.json"), /cannot be imported/)
+  symlinkSync("package-lock.json", join(scripts, "package.json"))
+  await assert.rejects(bundle("linked-package.json"), /cannot be imported/)
+  rmSync(join(scripts, "package.json"))
+  write(join(scripts, "package.json"), "{}")
+  rmSync(modules, { recursive: true })
+  symlinkSync(home, modules)
+  await assert.rejects(bundle("linked-modules.json"), /cannot be imported/)
+})
+
 test("migration refuses attachments the local importer cannot copy", async t => {
   const { home, env } = fixture(t)
   const dir = join(home, ".claude", "skills", "with-script")
