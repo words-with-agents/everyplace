@@ -231,6 +231,10 @@ Show one example only when trying a control explains the change. The Usage entry
 
 ## Deploy
 
+Automatic production deployment is off by default. Before enabling it, reconcile the live release with `main`: verify the public landing page and the saved-server and pending-account views are present on `main`, and check both production hostnames. Then set the repository Actions variable `EVERYPLACE_AUTO_DEPLOY` to `true`. The next push to `main` deploys the Worker artifact only after both CI jobs pass; pull requests and manual workflow runs never deploy. Unset the variable to disable automatic deployment for future runs.
+
+If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
+
 Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `wwa-loadout` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so each custom domain keeps its own auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
 
 **Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in workspace reads and paired-device sync depend on the new schema, including `0009_skill_targets.sql` and `0010_skill_releases.sql`. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
