@@ -61,7 +61,7 @@ export default defineHandler(async event => {
         handler: async ({ id, query }) => result((await library.list(id, "content")).filter(item => item.name.toLowerCase().includes(query?.toLowerCase() ?? ""))),
       }),
       defineTool({
-        name: "get_skill", description: "Read a current skill or instruction by workspace id and itemId.",
+        name: "get_skill", description: "Read an installed skill or instruction by workspace id and itemId. For proposals, use get_skill_proposal_base instead.",
         annotations: read, inputSchema: toStandardJsonSchema(ItemParams),
         async handler({ id, itemId }) {
           const item = await library.read(id, itemId)
@@ -88,7 +88,19 @@ export default defineHandler(async event => {
         },
       }),
       defineTool({
-        name: "propose_skill", description: "Submit a complete skill for review. Read get_skill first. Preserve all supporting files. This does not publish.",
+        name: "get_skill_proposal_base", description: "Read the latest upstream skill version, body and files for a proposal without changing the installed revision.",
+        annotations: read, inputSchema: toStandardJsonSchema(ItemParams),
+        async handler({ id, itemId }) {
+          try {
+            return result(await library.proposalBase(id, itemId))
+          } catch (error) {
+            if (error instanceof HTTPError) return result(error.message, true)
+            throw error
+          }
+        },
+      }),
+      defineTool({
+        name: "propose_skill", description: "Submit a complete skill for review. Read get_skill_proposal_base first and use its version. Preserve all supporting files. This does not publish.",
         annotations: { destructiveHint: false, readOnlyHint: false, openWorldHint: false },
         inputSchema: toStandardJsonSchema(proposal),
         async handler(args) {

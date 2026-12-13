@@ -54,9 +54,19 @@ function folderInput(folder) {
   const body = files["SKILL.md"]
   delete files["SKILL.md"]
   const doc = parseDocument(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)?.[1] ?? "")
-  if (doc.errors.length || doc.get("name") !== name || typeof doc.get("description") !== "string" || !doc.get("description").trim()) {
-    throw new Error("SKILL.md needs frontmatter with the folder name and a description.")
+  if (doc.errors.length || doc.get("name") !== name) throw new Error("SKILL.md needs valid frontmatter with the folder name.")
+  const { description, compatibility, metadata, license, "allowed-tools": allowedTools } = doc.toJSON()
+  if (typeof description !== "string" || !description.trim() || description.length > 1024) {
+    throw new Error("The SKILL.md description must be a non-empty string of at most 1024 characters.")
   }
+  if (compatibility !== undefined && (typeof compatibility !== "string" || !compatibility.trim() || compatibility.length > 500)) {
+    throw new Error("SKILL.md compatibility must be a non-empty string of at most 500 characters.")
+  }
+  if (metadata !== undefined && (!metadata || typeof metadata !== "object" || Array.isArray(metadata) || Object.values(metadata).some(value => typeof value !== "string"))) {
+    throw new Error("SKILL.md metadata must map string keys to string values.")
+  }
+  if (license !== undefined && typeof license !== "string") throw new Error("SKILL.md license must be a string.")
+  if (allowedTools !== undefined && typeof allowedTools !== "string") throw new Error("SKILL.md allowed-tools must be a string.")
   const skill = { name, body, files }
   releaseFiles(skill)
   return skill

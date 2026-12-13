@@ -33,7 +33,7 @@ watch(
 )
 
 // Skill frontmatter: the visual view edits `description` as a field and the rest as blocks.
-const FRONT = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/
+const FRONT = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/
 const nameLine = (body: string) => body.match(FRONT)?.[1]?.match(/^name:[^\r\n]*/m)?.[0]
 function field(body: string, key: string) {
   const value = body.match(FRONT)?.[1]?.match(new RegExp(`^${key}:[ \\t]*(.*)$`, "m"))?.[1]?.trim() ?? ""
@@ -47,7 +47,7 @@ function withField(body: string, key: string, value: string) {
   const at = lines.findIndex((l) => l.startsWith(`${key}:`))
   if (at >= 0) lines[at] = line
   else lines.push(line)
-  return `---\n${lines.join("\n")}\n---\n${body.slice(front[0].length)}`
+  return `${body.startsWith("\uFEFF") ? "\uFEFF" : ""}---\n${lines.join("\n")}\n---\n${body.slice(front[0].length)}`
 }
 const isSkill = computed(() => props.item.kind === "skill")
 const missingFields = computed(() => isSkill.value && !props.item.shared && (!field(draft.value, "name") || !field(draft.value, "description")))
@@ -97,11 +97,11 @@ async function save() {
   failed.value = false
   const submitted = draft.value
   const rename = name.value !== base.value.name
-  const body = isSkill.value && (rename || !automatic.value) ? withField(submitted, "name", name.value) : submitted
+  const body = isSkill.value && !props.item.managed && (rename || !automatic.value) ? withField(submitted, "name", name.value) : submitted
   try {
     if (props.item.managed) {
       const current = base.value
-      const nextName = name.value.trim()
+      const nextName = current.name
       await $fetch(`/api/workspaces/${props.workspace.id}/skills`, {
         method: "POST",
         body: { action: "publish", itemId: current.id, version: current.version, name: nextName, body, files: current.files ?? {} },
@@ -134,11 +134,11 @@ async function save() {
     return true
   } catch (error: unknown) {
     failed.value = true
-    const status = (error as { statusCode?: number }).statusCode
+    const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string } }
     toast.add(
       status === 409
         ? { title: "Someone published a newer version", description: "Copy your edits before loading the new version.", color: "warning" }
-        : { title: "Couldn't publish", description: "Your edits are still here. Try again in a moment.", color: "error" },
+        : { title: "Couldn't publish", description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
     )
     if (status === 409) emit("refresh")
     return false

@@ -69,6 +69,34 @@ test("the invited account sees only its skill and can propose, pin and follow co
   assert.deepEqual((await getWorkspace(db, "luis", guest.id)).items, [])
 })
 
+test("the workspace connector can propose against upstream without upgrading a pinned skill", async () => {
+  const { agentLibrary, setAgentAccess } = await import("../server/utils/agent-library.ts")
+  const { owner, guest, db } = await setup()
+  const { itemId } = await owner.library.run({ action: "publish", ...folder("one") })
+  await owner.library.run({ action: "share", itemId, email: "luis@example.org", role: "propose" })
+  const [invitation] = (await guest.library.list()).invitations
+  assert.ok(invitation)
+  const { itemId: local } = await guest.library.run({ action: "accept", version: 1, invitationId: invitation.id })
+  await owner.library.run({ action: "publish", itemId, version: 1, ...folder("two") })
+
+  const connector = agentLibrary(db, "luis")
+  await setAgentAccess(db, "luis", guest.id, "read")
+  await assert.rejects(connector.proposalBase(guest.id, local), { status: 403 })
+  await setAgentAccess(db, "luis", guest.id, "publish")
+  await assert.rejects(connector.proposalBase(owner.id, itemId), { status: 404 })
+  const installed = await connector.read(guest.id, local)
+  assert.equal(installed?.version, 1)
+  await assert.rejects(connector.propose(guest.id, { itemId: local, version: 1, ...folder("stale") }), { status: 409 })
+
+  const base = await connector.proposalBase(guest.id, local)
+  assert.deepEqual(base, { itemId: local, version: 2, ...folder("two") })
+  await connector.propose(guest.id, { ...base, body: base.body + "\nProposed change" })
+  assert.deepEqual((await owner.library.show(itemId)).proposals[0]?.files, folder("two").files)
+  assert.deepEqual(await connector.read(guest.id, local), installed)
+  await owner.library.run({ action: "revoke", itemId, grantId: invitation.id })
+  await assert.rejects(connector.proposalBase(guest.id, local), { status: 404 })
+})
+
 test("only the chosen public release is discoverable and makes a complete independent copy", async () => {
   const { owner: { library }, guest, db } = await setup()
   const { serveCatalog } = await import("../server/utils/skill-catalog.ts")
