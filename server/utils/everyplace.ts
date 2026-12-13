@@ -39,6 +39,13 @@ export interface Machine {
   jobs: string[]
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
+export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
+  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "primaryMachineId"
+> & {
+  items: Item[] | null
+  machines: Machine[]
+}
+
 export interface ItemInput {
   id?: string
   kind: ItemKind
@@ -158,10 +165,12 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
   return { revision }
 }
 
-export async function getWorkspace(db: Db, userId: string, workspaceId: string) {
+export function getWorkspace(db: Db, userId: string, workspaceId: string): Promise<WorkspaceUpdate & { items: Item[] }>
+export function getWorkspace(db: Db, userId: string, workspaceId: string, since: string | null): Promise<WorkspaceUpdate>
+export async function getWorkspace(db: Db, userId: string, workspaceId: string, since?: string | null) {
   const workspace = await ownWorkspace(db, userId, workspaceId)
   const [items, machines, exclusions] = await Promise.all([
-    itemsOf(db, workspaceId),
+    since === String(workspace.revision) ? null : itemsOf(db, workspaceId),
     db.select().from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
     db.select({ ...targetColumns, machineId: skillExclusions.machineId }).from(skillExclusions)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, skillExclusions.machineId))
