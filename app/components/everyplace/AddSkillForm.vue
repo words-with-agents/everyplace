@@ -4,6 +4,10 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Four ways in: write a task in your own words, paste a SKILL.md, upload files, or import from npm, GitHub or a skill
 // index. Imports show a preview first, with the skills that would replace one of the same name marked.
 import { useFileDialog } from "@vueuse/core"
+import { stringify } from "yaml"
+import { SKILL_NAME } from "../../../shared/item-rules"
+import { skillFields } from "../../../shared/skill-fields"
+import { skillName, skillSlug } from "../../../shared/skill-import"
 import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
@@ -20,20 +24,11 @@ const ways: { value: Way; label: string; icon: string }[] = [
   { value: "import", label: "Import", icon: "i-lucide-package" },
 ]
 
-const slug = (text: string) =>
-  text
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64)
-const nameFromBody = (body: string) => body.match(/^---[\s\S]*?^name:\s*["']?([^"'\n]+)["']?\s*$/m)?.[1]?.trim()
-
 // Write
 const title = ref("")
 const when = ref("")
 const steps = ref("")
-const writeName = computed(() => slug(title.value))
+const writeName = computed(() => skillSlug(title.value))
 
 // Paste and upload end in the same preview list as an import.
 type Candidate = { name: string; body: string; source: string; selected: boolean }
@@ -48,13 +43,11 @@ watch([way, pasted, importSource], () => {
   failure.value = ""
 })
 
-const describe = (body: string) => body.match(/^description:\s*(.*)$/m)?.[1]?.replace(/^["']|["']$/g, "") || "No description"
 const existing = (name: string) => props.workspace.items.find((item) => item.kind === "skill" && item.name === name)
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 function previewPaste() {
-  const name = nameFromBody(pasted.value) ?? ""
-  candidates.value = [{ name: SKILL_NAME.test(name) ? name : slug(name), body: pasted.value, source: "", selected: true }]
+  const name = skillSlug(skillFields(pasted.value).name)
+  candidates.value = [{ name, body: pasted.value, source: "", selected: true }]
 }
 
 const { open: pickFiles, onChange } = useFileDialog({ accept: ".md,.markdown,text/markdown", multiple: true, reset: true })
@@ -69,8 +62,8 @@ onChange(async (files) => {
   candidates.value = await Promise.all(
     Array.from(files).map(async (file) => {
       const body = await file.text()
-      const name = nameFromBody(body) ?? slug(file.name.replace(/\.(md|markdown)$/i, "").replace(/^SKILL$/i, "skill"))
-      return { name: SKILL_NAME.test(name) ? name : slug(name), body, source: `file:${file.name}`, selected: true }
+      const name = skillName(body, file.name.replace(/\.(md|markdown)$/i, "").replace(/^SKILL$/i, "skill"))
+      return { name, body, source: `file:${file.name}`, selected: true }
     }),
   )
 })
@@ -127,8 +120,10 @@ async function save() {
             source: "",
             body: [
               "---",
-              `name: ${writeName.value}`,
-              `description: ${JSON.stringify(when.value.trim() || `Use this to ${title.value.trim().toLowerCase()}`)}`,
+              stringify({
+                name: writeName.value,
+                description: when.value.trim() || `Use this to ${title.value.trim().toLowerCase()}`,
+              }).trimEnd(),
               "---",
               "",
               `# ${title.value.trim()}`,
@@ -240,7 +235,7 @@ async function save() {
                 spellcheck="false"
                 aria-label="Skill name"
               />
-              <p class="truncate text-xs text-muted">{{ describe(candidate.body) }}</p>
+              <p class="truncate text-xs text-muted">{{ skillFields(candidate.body).description || "No description" }}</p>
               <p v-if="!SKILL_NAME.test(candidate.name)" class="text-xs text-error">Use lowercase words joined by dashes</p>
               <p v-else-if="duplicate(candidate.name)" class="text-xs text-error">Give each selected skill a unique name.</p>
               <details class="mt-1 text-xs text-muted">

@@ -1,4 +1,5 @@
 import { estimateTokens } from "@loadsheet/core"
+import { skillFields } from "./skill-fields.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 type Report = { revision: number; items: Item[]; machines: Machine[] }
@@ -8,7 +9,6 @@ const hours = (ms: number) => {
   const h = ms / 3_600_000
   return h < 1 ? `${Math.max(1, Math.round(ms / 60_000))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`
 }
-const descriptionOf = (body: string) => body.match(/^description:\s*(.*)$/m)?.[1]?.trim() ?? ""
 
 type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills"; action: string }
 export function diagnose(workspace: Report, t = Date.now()) {
@@ -35,7 +35,7 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "watch", icon: "i-lucide-memory-stick", title: `${m.name} is short on memory`, detail: `${Math.round(m.memoryFree / 1024 ** 2)} MB free when it last reported. Jobs there may wait or slow down.`, view: "computers", action: "Open computers" })
   }
   for (const item of workspace.items) {
-    if (item.kind === "skill" && !descriptionOf(item.body))
+    if (item.kind === "skill" && !skillFields(item.body).description.trim())
       list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
     if (item.kind === "skill" && item.body.length > 40_000)
       list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(item.body.length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
@@ -50,7 +50,7 @@ export function startupCost(workspace: Report) {
     .map((item) => ({
       name: item.name,
       kind: item.kind,
-      tokens: estimateTokens(item.kind === "skill" ? descriptionOf(item.body).length + item.name.length : item.body.length),
+      tokens: estimateTokens(item.kind === "skill" ? skillFields(item.body).description.length + item.name.length : item.body.length),
     }))
     .sort((a, b) => b.tokens - a.tokens)
   const total = rows.reduce((sum, row) => sum + row.tokens, 0)

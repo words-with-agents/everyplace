@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer"
 import { HTTPError } from "h3"
 import { BranchMovedError, forgeErrorStatus, repoRef } from "vite-hub/forge"
+import { validateSkillFiles, validateSkillFolder } from "../../cli/src/skill-folder.mjs"
 import { LIMITS, parseSource } from "../../shared/skill-import.ts"
 import { skillGithubProvider } from "./github.ts"
 import { getWorkspace, newId, type Db } from "./everyplace.ts"
@@ -54,6 +55,14 @@ export async function githubSkill(db: Db, userId: string, workspaceId: string, i
   const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(file.content, "base64"))
   if (!push) return { state: "review", repo, path, branch, body, sha, access, private: repository.private } as const
   if (body === item.body) throw new HTTPError({ status: 409, message: "GitHub already matches the saved skill." })
+
+  try {
+    const skill = { body: item.body, files: {} }
+    if (source.path) validateSkillFolder({ ...skill, name: source.path.split("/").at(-1)! })
+    else validateSkillFiles(skill)
+  } catch (cause) {
+    throw new HTTPError({ status: 422, message: cause instanceof Error ? cause.message : "Invalid SKILL.md." })
+  }
 
   const message = `feat(skills): update ${item.name}`
   const direct = push.mode === "direct"
