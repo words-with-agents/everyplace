@@ -4,7 +4,7 @@ import { test } from "node:test"
 import * as v from "valibot"
 import { ItemBody } from "../server/utils/everyplace-schemas.ts"
 import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "../app/utils/executor-import.ts"
-import { createWorkspace, listWorkspaces, saveItem, getWorkspace, updateWorkspace } from "../server/utils/everyplace.ts"
+import { createWorkspace, initializeWorkspaces, saveItem, getWorkspace, updateWorkspace } from "../server/utils/everyplace.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
 import { testDb } from "./helpers.ts"
 
@@ -62,7 +62,7 @@ test("the skill example can be saved once and resumed across workspace refreshes
   const rows = executorImport(JSON.parse(skill.split("```json")[1]!.split("```")[0]!))
   assert.deepEqual(rows.map(row => row.kind).sort(), ["connection", "connection", "instruction", "skill"])
   const db = testDb()
-  const [workspace] = await listWorkspaces(db, "user")
+  const [workspace] = await initializeWorkspaces(db, "user")
   for (const row of rows) {
     assert.equal(importStatus(row, []), "Available")
     await saveItem(db, "user", workspace!.id, row)
@@ -136,7 +136,7 @@ test("the entire file must target the current workspace before selecting any row
 
 test("renaming and reusing a workspace name cannot retarget Executor files", async () => {
   const db = testDb()
-  const [personal, work] = await listWorkspaces(db, "user")
+  const [personal, work] = await initializeWorkspaces(db, "user")
   assert.ok(personal && work)
   const skill = { kind: "skill" as const, name: "notes", body: "Read.", profile: "Work" }
   const report = { profile: "Work", apps: [{ slug: "github", accounts: [] }] }
@@ -162,7 +162,7 @@ test("renaming and reusing a workspace name cannot retarget Executor files", asy
 
 test("every selected skill checks its profile against the owned workspace before saving", async () => {
   const db = testDb()
-  const [personal, work] = await listWorkspaces(db, "user")
+  const [personal, work] = await initializeWorkspaces(db, "user")
   assert.ok(personal && work)
   const rows = executorImport(["notes", "review"].map(name => ({ kind: "skill", name, body: "Read.", profile: "Work" })), "", work.name)
   const item = v.parse(ItemBody, { ...rows[1], profile: work.name })
@@ -176,7 +176,7 @@ test("every selected skill checks its profile against the owned workspace before
 
 test("a profile export can upgrade an unchanged legacy file marker exactly once", async () => {
   const db = testDb()
-  const [workspace] = await listWorkspaces(db, "user")
+  const [workspace] = await initializeWorkspaces(db, "user")
   assert.ok(workspace)
   const skill = { kind: "skill" as const, name: "notes", body: "Read.\n" }
   const old = await saveItem(db, "user", workspace.id, { ...skill, source: "file:skillrc-local" })

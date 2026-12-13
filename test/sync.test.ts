@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, listWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, initializeWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 test("sync requests reach every paired computer on its next poll, even without content edits", async () => {
   const db = testDb()
-  const [ws, other] = await listWorkspaces(db, "owner")
+  const [ws, other] = await initializeWorkspaces(db, "owner")
   const pair = async (id: string, name: string) => {
     const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, name)
     return machineFromToken(db, "Bearer " + token)
@@ -28,7 +28,7 @@ test("sync requests reach every paired computer on its next poll, even without c
 
 test("skill destinations are scoped to one workspace, computer and agent", async () => {
   const db = testDb()
-  const [ws, other] = await listWorkspaces(db, "owner")
+  const [ws, other] = await initializeWorkspaces(db, "owner")
   const pair = async (id: string) => {
     const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
     return machineFromToken(db, "Bearer " + token)
