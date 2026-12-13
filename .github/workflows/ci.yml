@@ -65,7 +65,7 @@ jobs:
           path: .output/
           include-hidden-files: true # D1 migrations live under server/.vitehub
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Install the npm package without ViteHub
         run: |
           archive="$PWD/.data/everyplace-$(node -p "require('./cli/package.json').version").tgz"
@@ -84,7 +84,7 @@ jobs:
           sh scripts/check-image.sh
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EVERYPLACE_AUTO_DEPLOY == 'true'
     needs: [check, teleproxy]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -105,10 +105,14 @@ jobs:
           name: worker
           path: .output
       - name: Prevent an old run from rolling back production
-        if: github.run_attempt > 1
         env:
           GH_TOKEN: ${{ github.token }}
-        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Refusing to deploy $GITHUB_SHA because main is now at $main_sha"
+            exit 1
+          fi
       - name: Deploy the tested Worker
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
