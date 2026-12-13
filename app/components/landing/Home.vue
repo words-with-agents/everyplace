@@ -45,7 +45,7 @@ useHead({
       </header>
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
-        <p>Keep your skills, instructions and app connections in one place, even when you switch agents or computers.</p>
+        <p>Keep skills, instructions and MCP connections in one place. Publish once to sync your paired computers.</p>
         <a class="pill" href="#how-it-works">See how it works <span aria-hidden="true">↓</span></a>
       </div>
       <Preview v-model="personal" />

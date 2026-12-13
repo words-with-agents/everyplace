@@ -2,86 +2,96 @@
 import { computed, ref } from "vue"
 
 const personal = defineModel<boolean>({ required: true })
-const sections = ["Skills", "Computers", "Connections"] as const
-const section = ref<typeof sections[number]>("Skills")
-const workspace = computed(() => personal.value ? "Personal" : "Work")
-const preview = computed(() => personal.value ? {
-  skills: [
-    ["trip-planner", "Trip planner", "Plan a weekend hike.", "Check the trail conditions.", "Save an offline map."],
-    ["reading-notes", "Reading notes", "Summarize a chapter.", "Keep the author’s examples.", "List open questions."],
-    ["photo-log", "Photo log", "Organize a day of photos.", "Group photos by location.", "Keep the best shot from each stop."],
-  ],
-  computers: ["MacBook Air", "iMac"],
-  connections: ["Notion", "Google Drive"],
-} : {
-  skills: [
-    ["checkout-review", "Checkout review", "Check for duplicate orders.", "Two clicks create one order.", "A retry never charges twice."],
-    ["release-notes", "Release notes", "Write a changelog entry.", "Group changes by feature.", "Link each pull request."],
-    ["triage", "Triage", "Review incoming bugs.", "Record steps to reproduce.", "Look for duplicate issues."],
-  ],
+const sections = ["Skills", "Instructions", "Connections"]
+const agents = [
+  { name: "Claude Code", icon: "claude.svg" },
+  { name: "Codex", icon: "codex.webp" },
+]
+const work = {
+  name: "Work",
   computers: ["MacBook Pro", "Mac Studio"],
-  connections: ["Linear", "GitHub", "Slack"],
-})
+  items: [
+    { name: "Checkout review", file: "SKILL.md", current: "Check for duplicate orders.", change: "Make sure a retry never charges twice." },
+    { name: "Test rules", file: "AGENTS.md · CLAUDE.md", current: "Run pnpm test before committing.", change: "Include the failing test in the bug report." },
+    { name: "Linear", file: "MCP", current: "Sync the server address. Sign in on each computer.", change: "https://mcp.linear.app/mcp" },
+  ],
+}
+const home = {
+  name: "Personal",
+  computers: ["MacBook Air", "iMac"],
+  items: [
+    { name: "Trip planner", file: "SKILL.md", current: "Check the trail conditions.", change: "Download an offline map before leaving." },
+    { name: "Travel notes", file: "AGENTS.md · CLAUDE.md", current: "Group hikes by region.", change: "Include distance and elevation gain." },
+    { name: "Notion", file: "MCP", current: "Sync the server address. Sign in on each computer.", change: "https://mcp.notion.com/mcp" },
+  ],
+}
+const workspace = computed(() => personal.value ? home : work)
 const selected = ref(0)
-const skill = computed(() => preview.value.skills[selected.value]!)
+const item = computed(() => workspace.value.items[selected.value]!)
+const published = ref(new Set<string>())
+const synced = computed(() => published.value.has(item.value.name))
+
+function toggleUpdate() {
+  if (synced.value) published.value.delete(item.value.name)
+  else published.value.add(item.value.name)
+}
 </script>
 
 <template>
   <section class="preview" aria-label="Sample workspace">
-    <div class="picker">
-      <button v-for="name in sections" :key="name" :aria-pressed="name === section" @click="section = name">{{ name }}</button>
+    <div class="toolbar">
+      <b><span class="everyplace-mark" />{{ workspace.name }}</b>
+      <span class="demo">Demo</span>
+      <button class="switch" @click="personal = !personal">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path v-if="!personal" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+          <path v-else d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
+        </svg>
+        Switch to <span><Transition name="roll"><strong :key="workspace.name">{{ personal ? "Work" : "Personal" }}</strong></Transition></span>
+      </button>
     </div>
-    <div class="window">
-      <div class="toolbar">
-        <b><span class="everyplace-mark" />Everyplace</b>
-        <span class="crumb">/ &nbsp; {{ workspace }}</span>
-        <button class="switch" @click="personal = !personal">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 9a8.4 8.4 0 0 1 14.6-2.4L21 9m0-5v5h-5M20 15a8.4 8.4 0 0 1-14.6 2.4L3 15m0 5v-5h5"/>
-          </svg>
-          Switch to <span><Transition name="roll"><strong :key="workspace">{{ personal ? "Work" : "Personal" }}</strong></Transition></span>
+    <div class="body">
+      <div class="library">
+        <button v-for="(label, i) of sections" :key="label" :aria-pressed="selected === i" @click="selected = i">
+          <span>{{ label }}</span><b>{{ workspace.items[i]!.name }}</b>
         </button>
       </div>
-      <div class="body">
-        <h2>{{ section }}</h2>
-        <div v-if="section === 'Skills'" class="library">
-          <div class="list">
-            <button v-for="(row, i) of preview.skills" :key="row[0]" :aria-pressed="i === selected" @click="selected = i">
-              <code>{{ row[0] }}</code><small>v{{ 3 - i }}</small>
-              <span>{{ row[2] }}</span>
-            </button>
-          </div>
-          <article :key="skill[0]">
-            <code>SKILL.md</code>
-            <h3>{{ skill[1] }}</h3>
-            <p>{{ skill[2] }}</p>
-            <p v-for="item in skill.slice(3)" :key="item" class="check">{{ item }}</p>
-          </article>
+      <article :key="item.name" :class="{ synced }">
+        <div class="heading">
+          <div><code>{{ item.file }}</code><h2>{{ item.name }}</h2></div>
+          <button class="publish" @click="toggleUpdate">{{ synced ? "Reset demo" : "Sync to both" }}</button>
         </div>
-        <template v-else-if="section === 'Computers'">
-          <div v-for="name in preview.computers" :key="name" class="row"><b>{{ name }}</b><span>Revision 3 · Up to date</span></div>
-        </template>
-        <template v-else>
-          <div v-for="name in preview.connections" :key="name" class="row"><b>{{ name }}</b><span>{{ workspace }} · MCP</span></div>
-        </template>
-      </div>
+        <p>{{ item.current }}</p>
+        <p class="change">{{ item.change }}</p>
+        <svg class="paths" viewBox="0 0 400 42" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M200 0V6Q200 20 180 20H114Q96 20 96 36V42M200 6Q200 20 220 20H286Q304 20 304 36V42"/>
+        </svg>
+        <div class="targets" aria-live="polite">
+          <div v-for="(agent, i) of agents" :key="agent.name" class="target">
+            <img :src="'/horizon/' + agent.icon" width="23" height="23" alt="">
+            <div><b>{{ agent.name }}</b><span>{{ workspace.computers[i] }}</span></div>
+            <small v-if="synced">✓ <span>Synced</span></small>
+          </div>
+        </div>
+      </article>
     </div>
   </section>
 </template>
 
 <style scoped>
-.preview { position: relative; width: min(67%, 930px); margin: 40px auto 0; color: #242323; font: 14px/1.45 'Geist Variable',sans-serif; letter-spacing: -.02em; }
-.picker, .switch, .toolbar, .toolbar b, .row { display: flex; align-items: center; }
-.picker { width: fit-content; margin: 0 auto 26px; border-radius: 30px; padding: 4px; background: #fff1d8; box-shadow: 0 2px 6px #67401c0f; }
-.picker button { padding: 8px 17px; font-size: 13px; font-weight: 500; border-radius: 22px; }
-.picker button[aria-pressed=true] { background: white; box-shadow: 0 1px 5px #654c3020; }
-.window { background: #fff; border-radius: 16px; text-align: left; box-shadow: 0 24px 70px #44351830, 0 0 0 1px #351e1012; overflow: hidden; }
-.toolbar { padding: 14px 3.6%; border-bottom: 1px solid #ecebea; gap: 12px; }
-.toolbar b { font-size: 17px; letter-spacing: -.05em; gap: 7px; }
-.everyplace-mark { display: block; width: 21px; height: 21px; background: currentColor; }
-.crumb,.list span,.list small, article code,.row span { color: #6a6867; font-size: 13px; }
-.switch { margin-left: auto; padding: 8px 12px; font-size: 13px; border-radius: 20px; background: #f6f5f2; }
-.switch:hover,.list button:hover { background: #f2f1ed; }
+.preview {
+  position: relative; z-index: 1; width: min(69%, 890px); margin: 40px auto 0;
+  color: #242323; font: 14px/1.45 'Geist Variable',Meadow,sans-serif; text-align: left; letter-spacing: -.02em;
+  background: white; border-radius: 17px; box-shadow: 0 18px 56px #44351828,0 0 0 1px #351e1012; overflow: hidden;
+  --line: #e9e6df;
+}
+.toolbar,.toolbar b,.switch,.heading,.target { display: flex; align-items: center; }
+.toolbar { padding: 14px 3%; border-bottom: 1px solid var(--line); gap: 12px; }
+.toolbar b { font-size: 19px; letter-spacing: -.05em; gap: 9px; }
+.everyplace-mark { display: block; width: 23px; height: 23px; background: currentColor; }
+.demo { color: #736958; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; font-size: 12px; }
+.switch { margin-left: auto; padding: 9px 14px; font-size: 13px; border-radius: 22px; background: #f7f3ed; }
+.switch:hover,.library button:hover { background: #f1ede5; }
 .switch svg { margin-right: 7px; transition: transform .42s cubic-bezier(.23,1,.32,1); }
 .personal .switch svg { transform: rotate(180deg); }
 .switch span { display: grid; width: 4.4em; text-align: left; margin-left: .3em; transition: width .22s cubic-bezier(.23,1,.32,1); }
@@ -90,38 +100,74 @@ const skill = computed(() => preview.value.skills[selected.value]!)
 .roll-enter-active,.roll-leave-active { transition: opacity .18s, transform .2s cubic-bezier(.23,1,.32,1); }
 .roll-enter-from { opacity: 0; transform: translateY(6px); }
 .roll-leave-to { opacity: 0; transform: translateY(-6px); }
-.body { padding: 20px 4% 32px; min-height: 340px; }
-.body h2 { font: 600 26px/1.2 'Geist Variable',sans-serif; letter-spacing: -.045em; margin-bottom: 17px; }
-.library { display: grid; grid-template-columns: 35% 1fr; gap: 4%; }
-.list button { display: grid; grid-template-columns: 1fr auto; text-align: left; gap: 5px; width: 100%; padding: 13px; border-radius: 9px; }
-.list button[aria-pressed=true] { background: #f1f0ee; }
-.list span { grid-column: span 2; }
-.list code { font-size: 13px; font-weight: 550; }
-article { padding: 20px 6%; border: 1px solid #e7e5df; border-radius: 10px; }
-article h3 { font-size: 22px; letter-spacing: -.035em; font-weight: 600; margin: 10px 0 4px; }
-.check { margin-top: 12px; }
-.check::before { content: "✓"; color: #40705b; margin-right: 9px; }
-.row { justify-content: space-between; padding: 18px 0; border-top: 1px solid #ecebea; }
-@media (max-width: 930px) {
-  .preview { width: 82%; }
-  .list span { font-size: 12px; }
+.body { display: grid; grid-template-columns: 26% 1fr; }
+.library { padding: 18px 12px; background: #fbfaf8; border-right: 1px solid var(--line); }
+.library button { display: block; text-align: left; width: 100%; padding: 13px 15px; border-radius: 10px; }
+.library button + button { margin-top: 6px; }
+.library button[aria-pressed=true] { background: #eeeae2; }
+.library span,.target div span,code { display: block; font-size: 12px; color: #686460; }
+.library span { margin-bottom: 3px; }
+.library b,.target b { font-weight: 570; }
+article { padding: 25px 6% 30px; min-width: 0; }
+.heading { justify-content: space-between; gap: 6px; margin-bottom: 14px; }
+h2 { font-size: clamp(20px,2vw,26px); font-weight: 600; letter-spacing: -.045em; }
+.publish { background: var(--ink); color: white; font-size: 13px; padding: 10px 16px; border-radius: 22px; font-weight: 550; white-space: nowrap; }
+.publish:hover { background: #49443e; }
+.change { background: #fff3dc; margin-top: 8px; padding: 8px 12px; border-radius: 6px; overflow-wrap: anywhere; }
+.change::before { content: '+'; margin-right: 8px; color: #905700; }
+.paths { width: 100%; height: 38px; fill: none; stroke: #b8afa0; stroke-width: 1.15; }
+.targets { display: grid; grid-template-columns: 1fr 1fr; gap: 4%; }
+.target { position: relative; padding: 12px; gap: 9px; border: 1px solid var(--line); border-radius: 10px; }
+.target img { height: 23px; object-fit: contain; }
+.target small { margin-left: auto; font-size: 12px; font-weight: 550; }
+.synced .change,.synced .target { background: #edf7f0; border-color: #bcdac7; }
+.synced .change::before { content: '✓'; color: #236043; }
+.synced small { color: #236043; }
+.synced .paths { stroke: #438360; }
+@media(prefers-reduced-motion:no-preference) {
+  .synced .paths path { animation: send .48s ease-out both; }
+  .synced .target { animation: arrive .32s .44s ease-out both; }
 }
-@media (max-width: 690px) {
+@keyframes send { from { stroke-dasharray: 150; stroke-dashoffset: 150; } to { stroke-dasharray: 150; stroke-dashoffset: 0; } }
+@keyframes arrive { from { transform: translateY(3px); background: white; border-color: var(--line); } }
+@media(max-width: 1100px) {
+  .preview { width: 82%; }
+  .library button { padding: 12px 9px; }
+  .target { padding: 10px; }
+  .target small { position: absolute; right: -1px; top: -7px; background: #236043; color: white; text-align: center; border-radius: 50%; width: 18px; line-height: 18px; }
+  .target small span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media(max-width: 800px) {
   .preview { width: 90%; margin-top: 28px; }
-  .picker { margin-bottom: 18px; }
-  .picker button { font-size: 12px; padding: 7px 12px; }
-  .toolbar { padding: 10px; }
-  .toolbar b { font-size: 15px; }
-  .crumb,.list span,.list small { display: none; }
-  .switch { font-size: 11px; padding: 6px; }
-  .body { padding: 16px; min-height: 296px; }
-  .body h2 { font-size: 20px; margin-bottom: 10px; }
-  .library { display: block; }
-  .list { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 12px; }
-  .list button { display: block; width: auto; padding: 7px 5px; }
-  .list code,.row span { font-size: clamp(10px,2.9vw,12px); }
-  article { padding: 12px; font-size: 13px; }
-  article h3 { font-size: 18px; margin: 6px 0; }
-  .check { margin-top: 6px; }
+  .body { display: block; }
+  .library { display: flex; padding: 6px; border: none; border-bottom: 1px solid var(--line); }
+  .library button { text-align: center; padding: 10px 2px; }
+  .library button + button { margin-top: 0; }
+  .library b { display: none; }
+  .library span { margin: 0; color: inherit; font-weight: 550; }
+  article { padding: 19px 5%; }
+  .toolbar { padding: 11px 4%; gap: 7px; }
+  .toolbar b { font-size: 16px; gap: 5px; }
+  .switch { padding: 8px 10px; font-size: 12px; }
+  .target { display: grid; grid-template-columns: auto 1fr; gap: 6px; align-content: start; font-size: 13px; }
+
+}
+@media(max-width: 520px) {
+  .preview { font-size: 13px; }
+  .demo { font-size: 10px; }
+  .publish { padding: 8px 11px; font-size: 12px; }
+  .paths { height: 28px; }
+  .change { min-height: calc(2lh + 16px); align-content: center; }
+  .heading + p { min-height: 2lh; align-content: center; }
+  code { font-size: 10px; }
+  .target img { width: 18px; height: 18px; }
+  .target div span { font-size: 11px; }
+}
+@media(max-width: 370px) {
+  .demo { padding: 1px 3px; font-size: 9px; }
+  .toolbar { gap: 5px; padding-inline: 9px; }
+  .target { font-size: 12px; padding: 8px; }
+  .switch { font-size: 11px; }
+  h2 { font-size: 17px; }
 }
 </style>
