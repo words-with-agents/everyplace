@@ -1,5 +1,11 @@
 export const releases = [
   {
+    version: "0.1.7",
+    date: "2026-12-13",
+    title: "Explore Everyplace before signing in",
+    changes: ["Switch between day and night on the homepage. Open Dashboard to sign in to your own workspace."],
+  },
+  {
     version: "0.1.6",
     date: "2026-12-13",
     title: "Run the Everyplace CLI",

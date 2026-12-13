@@ -5,7 +5,7 @@ import { env } from "vite-hub/env"
 import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 
-const workspacePaths = workspaceViews.map(viewPath)
+const workspacePaths = [...workspaceViews.map(viewPath), "/dashboard"]
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const provider = (name: string) => ({

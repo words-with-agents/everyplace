@@ -14,7 +14,7 @@ Suppose you turn meeting transcripts into action lists. Open [Skills → Add ski
 
 ## Web chats
 
-1. On [Home](/), choose **Use in Claude** or **Use in ChatGPT**. You can also start from a published skill or instruction.
+1. On [Home](/dashboard), choose **Use in Claude** or **Use in ChatGPT**. You can also start from a published skill or instruction.
 2. Select the entries you need. Check the preview for confidential text. Skills and instructions include their full published contents. Apps include only their names. Scripts stay out.
 3. Choose **Copy & open**, paste into the new chat, review and send. If the browser blocks the tab, choose **Open chat**. Use **Copy prompt** for another client.
 4. Paste a transcript and ask “Turn this into meeting notes.” Check that the answer includes owners and deadlines.
