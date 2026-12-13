@@ -29,8 +29,8 @@ function readProfiles(file, profile) {
   }
   const owners = new Map()
   for (const [owner, names] of Object.entries(root)) {
-    if (!owner.trim() || owner.trim() !== owner || !isStringList(names) || names.some(name => name.length > 64 || !SKILL_NAME.test(name))) {
-      throw new Error("Each profile must have a name and a list of skill names in --profiles.")
+    if (!owner.trim() || owner.trim() !== owner || owner.length > 60 || !isStringList(names) || names.some(name => name.length > 64 || !SKILL_NAME.test(name))) {
+      throw new Error("Use workspace names of 1–60 characters and lists of skill names in --profiles.")
     }
     for (const name of names) {
       if (owners.has(name)) throw new Error(`${name} is listed more than once in --profiles.`)
@@ -208,7 +208,11 @@ export function writeBundle(report, selected, out) {
     const skill = report.skills.find((skill) => skill.name === name)
     if (!skill) throw new Error(`No skill named ${name} in ~/.claude/skills, ~/.agents/skills or ~/.codex/skills.`)
     if (skill.problems.length) throw new Error(`${name} can't be bundled: ${skill.problems.join("; ")}.`)
-    return { kind: "skill", name, body: skill.body, ...(skill.sidecars.length && { localFiles: attachmentDigest(skill.sidecars) }) }
+    return {
+      kind: "skill", name, body: skill.body,
+      ...(report.profile && { profile: report.profile }),
+      ...(skill.sidecars.length && { localFiles: attachmentDigest(skill.sidecars) }),
+    }
   })
   if (rows.length === 0) throw new Error("No skill is ready to bundle.")
   if (rows.length > MAX_ENTRIES) throw new Error(`Loadout imports up to ${MAX_ENTRIES} entries per file. Choose fewer skills.`)

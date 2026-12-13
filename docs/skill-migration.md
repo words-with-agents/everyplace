@@ -77,4 +77,6 @@ loadout migrate --profiles profiles.json --profile Personal --skill travel-notes
 
 The report still lists every local skill and MCP server. Skills outside the selected profile and skills missing from the file appear as blocked. `--all` takes only ready skills in the selected profile. Naming a blocked skill stops the entire export, including with `--with-sidecars`. Each skill can appear only once in the file.
 
-Use both flags on every export. Omitting both restores the unfiltered behavior. The profile only selects skills locally. Check the destination workspace before importing each file, since the bundle carries no profile information. Keep separate home directories and `LOADOUT_HOME` values when syncing both profiles on one computer.
+Use both flags on every export. The CLI writes the exact destination workspace name in each skill’s `profile` field. **Import from Executor** shows that destination and checks the whole file before you select skills. Open the matching workspace to continue. A file that mixes profiles or combines tagged and untagged entries must be split at export. The server checks the destination again for each selected skill.
+
+Omitting both flags keeps the original unfiltered format. Older files without a destination still work in any workspace. To protect an earlier export, regenerate it with both flags and use a version of Loadout that understands `profile`. The label is editable and only guards against mistakes. Keep separate home directories and `LOADOUT_HOME` values when syncing both profiles on one computer.
