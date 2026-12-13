@@ -17,7 +17,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   const home = mkdtempSync(join(tmpdir(), "loadout-cli-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const data = join(home, "data")
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
   const lines: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => lines.push(line) })
   const db = testDb()
@@ -57,7 +57,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.doesNotMatch(lines.join(" "), /private-/)
   assert.equal(uploads, 0)
   assert.equal(usageShareCommand("https://example.test", pairing.workspaceId, "versioned.tgz"),
-    `npx --yes --package=https://example.test/versioned.tgz loadout sync --watch --share-usage --workspace '${pairing.workspaceId}' --server 'https://example.test'`)
+    `npx --yes --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --workspace '${pairing.workspaceId}' --server 'https://example.test'`)
   const shareTo = (workspaceId: string, origin: string) => ["sync", "--share-usage", "--workspace", workspaceId, "--server", origin]
   await assert.rejects(run(...shareTo("ws_other", "https://example.test")), /does not match/)
   await assert.rejects(run(...shareTo(pairing.workspaceId, "https://other.example.test")), /does not match/)
@@ -77,7 +77,7 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   const home = mkdtempSync(join(tmpdir(), "loadout-mcp-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const data = join(home, "data")
-  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: data }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
   const folder = join(data, "usage", "inbox")
   mkdirSync(folder, { recursive: true })
   const archive = Array.from({ length: 51 }, (_, i) => ({

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -32,6 +32,16 @@ function setup(t: TestContext) {
   symlinkSync(root, join(pdf, "up"))
   return { root, home, from, store: join(data, "workspace"), dir: join(data, "sidecars") }
 }
+
+test("sync can still read an existing Loadout sidecar index", t => {
+  const { home, from, store, dir } = setup(t)
+  importSidecars({ from, dir, home, store })
+  renameSync(join(dir, "pdf", ".everyplace-sidecars.json"), join(dir, "pdf", ".loadout-sidecars.json"))
+  assert.deepEqual(importSidecars({ from, dir, home, store }).refused, [])
+  const report = apply({ items: [skill()], store, home, sidecars: dir })
+  assert.deepEqual(report.conflicts, [])
+  assert.deepEqual(readFileSync(join(store, "skills/pdf/assets/logo.png")), PNG)
+})
 
 test("keeps a skill's full folder beside a matching published SKILL.md, without following links", (t) => {
   const { root, home, from, store, dir } = setup(t)
@@ -91,7 +101,7 @@ test("never takes over an existing agent skill and undoes cleanly", (t) => {
   mkdirSync(join(home, ".agents", "skills", "pdf"), { recursive: true })
   const refused = importSidecars({ from, dir, home, store })
   assert.deepEqual(refused.imported, [])
-  assert.match(refused.refused[0].reason, /is not Loadout's/)
+  assert.match(refused.refused[0].reason, /is not Everyplace's/)
   rmSync(join(home, ".agents"), { recursive: true })
 
   importSidecars({ from, dir, home, store })
@@ -130,7 +140,7 @@ test("a missing or damaged local copy blocks only its skill and a refresh keeps 
   const backup = readdirSync(dir).find(name => name.startsWith(".backup-pdf-"))
   assert.equal(readFileSync(join(dir, backup!, "original"), "utf8"), "keep")
   assert.deepEqual(sync().conflicts, [])
-  writeFileSync(join(dir, "pdf", ".loadout-sidecars.json"), "{")
+  writeFileSync(join(dir, "pdf", ".everyplace-sidecars.json"), "{")
   items[1]!.body = "new notes"
   assert.equal(sync().conflicts.length, 1)
   assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "new notes")

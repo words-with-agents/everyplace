@@ -4,8 +4,8 @@ import { parseMcpFile } from "skillrc/definitions"
 import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
-import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
+import { agentSkillDirs, hash, manifestFile, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
 import { antigravityFile } from "./antigravity.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
@@ -49,7 +49,7 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
   const places = (program) => Object.freeze({ program, state: join(stateHome, program), config: join(configHome, program) })
   const problems = []
 
-  const loadoutLinks = JSON.parse(readText(join(store, ".loadout-manifest.json")) ?? '{"links":{}}').links
+  const everyplaceLinks = JSON.parse(readText(manifestFile(store)) ?? '{"links":{}}').links
   const states = new Map()
   const found = new Map()
   for (const dir of [...agentSkillDirs(home), join(home, ".codex", "skills")]) {
@@ -68,7 +68,7 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
       if (entry.name.startsWith(".") || !(entry.isDirectory() || entry.isSymbolicLink())) continue
       const path = join(dir, entry.name)
       const at = { path: show(path), problems: [], sidecars: [], sensitive: [], manager: null }
-      if (loadoutLinks[path]) at.manager = { program: "loadout" }
+      if (everyplaceLinks[path]) at.manager = { program: "everyplace" }
       for (const { program, links } of managers) if (links[entry.name]) at.manager = { program, source: links[entry.name].source }
       readSkill(path, entry.name, at, states.get(at.manager?.program))
       found.set(entry.name, [...(found.get(entry.name) ?? []), at])
@@ -103,7 +103,7 @@ function readSkill(path, name, at, state) {
     at.problems.push("is a broken link")
     return
   }
-  if (at.manager?.program === "loadout") at.problems.push("already synced by Loadout")
+  if (at.manager?.program === "everyplace") at.problems.push("already synced by Everyplace")
   if (state?.conflicts?.[name]) at.problems.push(`has a merge conflict in ${at.manager.program}`)
   const file = join(dir, "SKILL.md")
   const stat = lstatSync(file, { throwIfNoEntry: false })
@@ -117,7 +117,7 @@ function readSkill(path, name, at, state) {
   try {
     inspectSidecars(dir, (file, stat) => {
       if (file === "SKILL.md") return
-      if (file === ".loadout-sidecars.json" || (!stat.isDirectory() && !isAttachment(file, stat))) {
+      if (isSidecarIndex(file) || (!stat.isDirectory() && !isAttachment(file, stat))) {
         at.problems.push("has links, special files or reserved names that cannot be imported")
       }
       if (stat.isDirectory()) return
@@ -214,12 +214,12 @@ function describeServer(agent, scope, name, server) {
     else if (SECRET_NAME.test(key)) auth.push(`literal env ${key}`)
   if (server.headersHelper !== undefined) auth.push("header helper")
   if (server.oauth !== undefined) auth.push("OAuth client settings")
-  const { servers } = parseMcpFile({ program: "loadout" }, JSON.stringify({ mcpServers: { [name]: server } }))
+  const { servers } = parseMcpFile({ program: "everyplace" }, JSON.stringify({ mcpServers: { [name]: server } }))
   out.portable = name in servers
   return out
 }
 
-/** The import file for Loadout's Import dialog: the selected skills' SKILL.md text, nothing else. */
+/** The import file for Everyplace's Import dialog: the selected skills' SKILL.md text, nothing else. */
 export function writeBundle(report, selected, out) {
   const rows = [...new Set(selected)].map((name) => {
     const skill = report.skills.find((skill) => skill.name === name)
@@ -232,9 +232,9 @@ export function writeBundle(report, selected, out) {
     }
   })
   if (rows.length === 0) throw new Error("No skill is ready to bundle.")
-  if (rows.length > MAX_ENTRIES) throw new Error(`Loadout imports up to ${MAX_ENTRIES} entries per file. Choose fewer skills.`)
+  if (rows.length > MAX_ENTRIES) throw new Error(`Everyplace imports up to ${MAX_ENTRIES} entries per file. Choose fewer skills.`)
   const json = JSON.stringify(rows, null, 2) + "\n"
-  if (Buffer.byteLength(json) > 1024 ** 2) throw new Error("Loadout imports up to 1 MiB per file. Choose fewer skills.")
+  if (Buffer.byteLength(json) > 1024 ** 2) throw new Error("Everyplace imports up to 1 MiB per file. Choose fewer skills.")
   if (existsSync(out)) throw new Error(`${out} exists. Choose a new file.`)
   mkdirSync(dirname(out), { recursive: true })
   writeFileSync(out, json, { flag: "wx", mode: 0o600 })
@@ -249,7 +249,7 @@ export function describeInventory(report) {
       ? `  blocked  ${skill.name}${from}: ${skill.problems.join("; ")}`
       : `  ready    ${skill.name}${from} (${skill.locations.join(", ")})`)
   }
-  lines.push(`MCP servers (${report.mcp.length}). Loadout saves only an HTTPS address; sign in again in each agent.`)
+  lines.push(`MCP servers (${report.mcp.length}). Everyplace saves only an HTTPS address; sign in again in each agent.`)
   for (const server of report.mcp) {
     const state = server.disabled ? " (disabled)" : ""
     const where = server.host ? ` ${server.host}` : ""
@@ -259,6 +259,6 @@ export function describeInventory(report) {
   for (const problem of report.problems) lines.push(problem)
   lines.push(report.profile
     ? `Nothing was changed. To bundle ready skills for ${report.profile}, repeat this command with --skill <name> --out <file>.`
-    : "Nothing was changed. Bundle ready skills with: loadout migrate --skill <name> --out <file>")
+    : "Nothing was changed. Bundle ready skills with: everyplace migrate --skill <name> --out <file>")
   return lines
 }

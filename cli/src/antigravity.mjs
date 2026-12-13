@@ -17,7 +17,7 @@ function request(argv) {
   const { name, "dry-run": dryRun = false } = values
   const [action] = positionals
   if (positionals.length !== 1 || !["add", "remove"].includes(action) || !name || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) || containsSecret(name)) {
-    throw new Error("Run loadout antigravity add or remove with --name <server>.")
+    throw new Error("Run everyplace antigravity add or remove with --name <server>.")
   }
   if (action === "remove") {
     if (split >= 0) throw new Error("Remove takes only a server name and optional --dry-run.")
@@ -55,7 +55,7 @@ export function antigravity(argv, { home, data }, log) {
     if (error || (record && (record.key !== name || record.file !== file))) throw new Error("Invalid Antigravity ownership record.")
     const path = ["mcpServers", name]
     let decision
-    const result = editConfigFile({ program: "loadout" }, file, root => {
+    const result = editConfigFile({ program: "everyplace" }, file, root => {
       decision = decideEntry({ file, key: name, current: valueAt(root, path), record, desired })
       switch (decision.action) {
         case "write":

@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
-import { skillDestinations, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { isDependencyDirectory, sidecarFiles } from "./sidecars.mjs"
 
@@ -112,7 +112,7 @@ export function plan(items, enabled = () => true) {
  * or removes a file it wrote and nobody changed since; anything else is kept and reported.
  */
 export function apply({ items, store, home, project, sidecars }) {
-  const manifestPath = join(store, ".loadout-manifest.json")
+  const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
   const destinations = Object.entries(skillDestinations(home))
@@ -273,7 +273,7 @@ export function apply({ items, store, home, project, sidecars }) {
 /** Only the number of mismatches leaves this computer. An unreadable manifest isn't a clean check. */
 export function checkInstallation(store) {
   try {
-    const manifest = JSON.parse(readFileSync(join(store, ".loadout-manifest.json"), "utf8"))
+    const manifest = JSON.parse(readFileSync(manifestFile(store), "utf8"))
     let changed = 0
     for (const [rel, expected] of Object.entries(manifest.files)) {
       const file = join(store, rel)
@@ -291,7 +291,7 @@ export function checkInstallation(store) {
 }
 
 export function detach(store) {
-  const manifest = readOrNull(join(store, ".loadout-manifest.json"))
+  const manifest = readOrNull(manifestFile(store))
   if (manifest) removeLinks(JSON.parse(manifest).links, {}, [])
 }
 
@@ -312,7 +312,7 @@ export function describe(report, store, home) {
   for (const path of report.linked) lines.push(`linked ${show(path)}`)
   for (const path of report.removed) lines.push(`removed ${show(path)}`)
   for (const path of report.local) lines.push(`using existing project settings at ${show(path)}`)
-  for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Loadout's`)
+  for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Everyplace's`)
   for (const name of report.skipped) lines.push(`skipped ${name}: its name is not a safe file name`)
   for (const conflict of report.conflicts) lines.push(`left the local files of ${conflict}`)
   return lines

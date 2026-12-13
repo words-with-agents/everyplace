@@ -56,7 +56,7 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 On [Computers](/computers), choose **Pair computer** and copy the pairing command shown there. It names the Loadout server you are using. Install Node.js 22.20 or newer and run the copied command on the intended machine. Enter the one-time code there, then leave the sync command below running. Never paste the code into a chat. It expires in ten minutes.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch
+npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch
 ```
 
 Publishing automatically advances the workspace revision. **Sync computers** requests a fresh copy even if nothing changed, for example to restore a missing file. The watcher normally polls every 30 seconds. A stopped watcher needs to start again. An offline computer catches up when it reconnects. The website cannot run arbitrary commands or force a cloud chat to refresh.
@@ -65,12 +65,12 @@ Publishing automatically advances the workspace revision. **Sync computers** req
 
 ### Project configuration
 
-By default, Loadout links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `loadout status` with the same CLI to find it.
+By default, Loadout links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `everyplace status` with the same CLI to find it.
 
 To apply instructions and MCP settings to one trusted project, run the watcher there with the optional flag below, in place of the ordinary watcher.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/loadout.tgz loadout sync --watch --project .
+npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace sync --watch --project .
 ```
 
 Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Loadout uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
@@ -79,7 +79,7 @@ Loadout links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTT
 
 **Settings → Account** manages the ways you sign in to Loadout and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
 
-For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `loadout github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
+For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
 
 Use `github_open_pulls` to list up to 20 open pull requests, newest first. Pass `page` starting at 1 for more. Use `github_pull` with a pull request `number` to see its state, head SHA and check counts. Both verify the login and read only the configured repository, including for pull requests from forks. They omit descriptions and logs. The breakdown by conclusion covers up to 100 latest check runs. If `checks.truncated` is true, only the total covers all runs. Check counts exclude legacy commit statuses and do not determine merge readiness.
 
@@ -89,7 +89,7 @@ Add `--file <relative/path>` (repeatable) to also expose `github_read_file`. It 
 
 The agent uses the local `gh` login. Its permissions outside these tools stay the same. Use separate operating system accounts if the agent also has shell access and you need to isolate profiles.
 
-If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `LOADOUT_POOL_KEY_FILE` set, run `loadout pool login claude` or `loadout pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
+If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `EVERYPLACE_POOL_KEY_FILE` set, run `everyplace pool login claude` or `everyplace pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
 In [Connections](/connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
 

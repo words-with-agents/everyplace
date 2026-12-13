@@ -19,9 +19,9 @@ function write(path: string, text: string) {
   writeFileSync(path, text)
 }
 
-/** A home directory with hand-made, fleetrc-managed and Loadout-managed skills and authenticated MCP config. */
+/** A home directory with hand-made, fleetrc-managed and Everyplace-managed skills and authenticated MCP config. */
 function fixture(t: TestContext) {
-  const home = mkdtempSync(join(tmpdir(), "loadout-migrate-"))
+  const home = mkdtempSync(join(tmpdir(), "everyplace-migrate-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const claude = join(home, ".claude", "skills")
   const agents = join(home, ".agents", "skills")
@@ -61,11 +61,11 @@ function fixture(t: TestContext) {
     conflicts: { "merged-one": { dir: merged, files: ["SKILL.md"] } },
   }))
 
-  // Loadout's own sync.
-  const store = join(home, ".local", "share", "loadout", "workspace")
+  // Everyplace's own sync.
+  const store = join(home, ".local", "share", "everyplace", "workspace")
   write(join(store, "skills", "synced", "SKILL.md"), skill("synced"))
   symlinkSync(join(store, "skills", "synced"), join(claude, "synced"))
-  write(join(store, ".loadout-manifest.json"), JSON.stringify({ files: {}, links: { [join(claude, "synced")]: join(store, "skills", "synced") } }))
+  write(join(store, ".everyplace-manifest.json"), JSON.stringify({ files: {}, links: { [join(claude, "synced")]: join(store, "skills", "synced") } }))
 
   write(join(home, ".claude.json"), JSON.stringify({
     oauthAccount: { accountUuid: SECRETS[6], emailAddress: SECRETS[7] },
@@ -102,7 +102,7 @@ function fixture(t: TestContext) {
     `SECRET_TOKEN = "${SECRETS[5]}"`,
     "",
   ].join("\n"))
-  return { home, env: { LOADOUT_TEST_HOME: home, PATH: "" } }
+  return { home, env: { EVERYPLACE_TEST_HOME: home, PATH: "" } }
 }
 
 /** Every file's hash and every link's target under `dir`, to prove a run changed nothing. */
@@ -138,8 +138,8 @@ test("migrate inventories skills, sidecars, conflicts and MCP auth without chang
   assert.deepEqual(skills["linked-out"].problems, [])
   assert.deepEqual(skills["team-review"].problems, [])
   assert.deepEqual(skills["team-review"].manager, { program: "fleetrc", source: "team" })
-  assert.equal(skills.synced.manager.program, "loadout")
-  assert.match(skills.synced.problems.join(), /already synced by Loadout/)
+  assert.equal(skills.synced.manager.program, "everyplace")
+  assert.match(skills.synced.problems.join(), /already synced by Everyplace/)
   assert.deepEqual(skills["with-script"].sidecars, ["scripts/run.sh"])
   assert.match(skills["with-script"].problems.join(), /sidecar/)
   assert.deepEqual(skills.envy.sensitive, [".env"])
@@ -304,7 +304,7 @@ test("migrate --all bundles only ready skills assigned to the selected profile",
   for (const [profile, expected] of [["Work", "team-review"], ["Travel", "plain-notes"]] as const) {
     const out = join(home, profile + ".json")
     const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", profile, "--all", "--out", out)
-    assert.match(text, /Choose the destination workspace in Loadout/)
+    assert.match(text, /Choose the destination workspace in Everyplace/)
     const bundle = JSON.parse(readFileSync(out, "utf8"))
     assert.equal(bundle[0].profile, profile)
     const rows = executorImport(bundle, "", profile)
@@ -351,7 +351,7 @@ test("migrate rejects partial, repeated or ambiguous profile selections before w
   const profiles = join(home, "profiles.json")
   const args = ["migrate", "--all", "--out", out]
   const both = ["--profiles", profiles, "--profile", "Work"]
-  await assert.rejects(run(env, "sync", ...both), /only to loadout migrate/)
+  await assert.rejects(run(env, "sync", ...both), /only to everyplace migrate/)
   for (const flags of [["--profile", "Work"], ["--profiles", profiles], [...both, "--profile", "Personal"], [...both, "--profiles", profiles]]) {
     await assert.rejects(run(env, ...args, ...flags), /together, once each/)
   }

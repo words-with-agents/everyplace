@@ -9,7 +9,7 @@ function supportsPoolStatus(version) {
 
 export async function login(provider, keyFile, output, command) {
   const service = command === "pool" ? "Pool" : "Teleproxy"
-  if (provider !== "claude" && provider !== "codex") throw new Error(`Run loadout ${command} login <claude|codex>.`)
+  if (provider !== "claude" && provider !== "codex") throw new Error(`Run everyplace ${command} login <claude|codex>.`)
   if (!output.isTTY) throw new Error(`Run ${service} sign-in in a private terminal on this computer.`)
   const panel = "http://127.0.0.1:8317/management.html#/oauth"
   if (!keyFile) {

@@ -6,13 +6,13 @@ Use the CLI to publish a folder, invite a colleague and choose which version a c
 
 Open **Skills → Invitations and CLI** in the workspace. Select **Manage all skills**, create a token and store it in your password manager. Inject it into the shell as `EVERYPLACE_SKILLS_TOKEN`. Anyone with this token can publish and share your skills. Keep it out of command arguments, configuration files and chat. Revoke it under **Active tokens** when you finish. Pairing a computer only grants sync access.
 
-Use the CLI command and workspace ID shown with the token. These examples use the installed `loadout` binary. If you use `npx`, replace `loadout` with the full package command shown by your server.
+Use the CLI command and workspace ID shown with the token. These examples use the installed `everyplace` binary. If you use `npx`, replace `everyplace` with the full package command shown by your server.
 
 ```sh
 export EVERYPLACE_SERVER=https://everyplace.dev
 export EVERYPLACE_WORKSPACE=ws_example
-loadout skills list
-loadout skills --help
+everyplace skills list
+everyplace skills --help
 ```
 
 You can also pass `--workspace` and `--server`. Use the HTTPS origin that issued your token. Add `--json` for machine-readable output. Omit `--yes` to preview a write locally, including the contents of files to upload. Keep previews out of shared terminal logs.
@@ -22,9 +22,9 @@ You can also pass `--workspace` and `--server`. Use the HTTPS origin that issued
 Start with a directory named `review`. Its `SKILL.md` needs frontmatter with `name: review` and a description. Put the checklist in `references/checklist.md`. Review the preview before uploading.
 
 ```sh
-loadout skills publish ./review
-loadout skills publish ./review --yes
-loadout skills share it_example colleague@example.org propose --yes
+everyplace skills publish ./review
+everyplace skills publish ./review --yes
+everyplace skills share it_example colleague@example.org propose --yes
 ```
 
 Use the returned item ID in place of `it_example`. A reader can install releases. A proposer can also send edits. A publisher can change the original skill for everyone who follows it. An accepted invitation gives the recipient access to this skill and its release history. Check older versions before sharing. Invite the same address with another role to change permissions. A published skill keeps its name. For a different name, publish a new folder.
@@ -36,41 +36,41 @@ The folder can contain up to 64 UTF-8 files totaling 512 KiB, including up to 25
 In the recipient’s own workspace, use `list` to find the invitation ID and the paired computer. Accepting creates a new local item ID. Choose each destination explicitly.
 
 ```sh
-loadout skills list
-loadout skills preview gr_example
-loadout skills accept gr_example --version 1 --yes
-loadout skills target it_local mc_example claude on --yes
-loadout sync
+everyplace skills list
+everyplace skills preview gr_example
+everyplace skills accept gr_example --version 1 --yes
+everyplace skills target it_local mc_example claude on --yes
+everyplace sync
 ```
 
-Read every file in the preview. Replace `gr_example` and `1` with the invitation ID and the version you reviewed. If a newer version appears before you accept, review it again. Use `loadout skills decline gr_example --yes` to dismiss the invitation. Run `sync` on the selected computer or leave `sync --watch` running there. Use `codex` for the shared `~/.agents/skills` directory, which other agents can also read. Use `off` to remove a managed link. Upgrade the CLI on each computer before installing multi-file skills. Scripts arrive as plain files. Sync keeps local edits and reports a conflict instead of applying part of an update.
+Read every file in the preview. Replace `gr_example` and `1` with the invitation ID and the version you reviewed. If a newer version appears before you accept, review it again. Use `everyplace skills decline gr_example --yes` to dismiss the invitation. Run `sync` on the selected computer or leave `sync --watch` running there. Use `codex` for the shared `~/.agents/skills` directory, which other agents can also read. Use `off` to remove a managed link. Upgrade the CLI on each computer before installing multi-file skills. Scripts arrive as plain files. Sync keeps local edits and reports a conflict instead of applying part of an update.
 
 ## Propose and review
 
 Use `show` to see the revision, history and available changes. Save a copy in a new directory with the skill’s name. Edit those files or have your agent prepare a change there.
 
 ```sh
-loadout skills show it_local --version 1 --out ./review
-loadout skills propose ./review it_local --version 1
-loadout skills propose ./review it_local --version 1 --yes
+everyplace skills show it_local --version 1 --out ./review
+everyplace skills propose ./review it_local --version 1
+everyplace skills propose ./review it_local --version 1 --yes
 ```
 
 A publisher can inspect the proposal and approve or reject it. Run `show` again if the base version changed.
 
 ```sh
-loadout skills show it_example
-loadout skills approve it_example pr_example --yes
+everyplace skills show it_example
+everyplace skills approve it_example pr_example --yes
 ```
 
-To publish directly, use `loadout skills publish ./review it_example --version 1 --yes`. To restore version 1 when the current version is 2, use `loadout skills rollback it_example 1 --version 2 --yes`. This creates another release and keeps the history.
+To publish directly, use `everyplace skills publish ./review it_example --version 1 --yes`. To restore version 1 when the current version is 2, use `everyplace skills rollback it_example 1 --version 2 --yes`. This creates another release and keeps the history.
 
 ## Choose updates and visibility
 
-- `loadout skills pin it_local --version 2 --yes` updates the recipient to version 2 and keeps it there.
-- `loadout skills follow it_local --version 2 --yes` also accepts future publications from the original owner.
-- `loadout skills revoke it_example gr_example --yes` removes the recipient’s access. Find the grant ID with `show`. Sync removes managed links on the next poll. Files already copied elsewhere may remain.
-- `loadout skills public it_example --version 2 --yes` makes the selected release available to anyone. Use `private` to remove the listing.
-- `loadout skills browse` lists public releases. `loadout skills install review --version 2 --yes` creates an independent copy. Use `target` to select destinations.
+- `everyplace skills pin it_local --version 2 --yes` updates the recipient to version 2 and keeps it there.
+- `everyplace skills follow it_local --version 2 --yes` also accepts future publications from the original owner.
+- `everyplace skills revoke it_example gr_example --yes` removes the recipient’s access. Find the grant ID with `show`. Sync removes managed links on the next poll. Files already copied elsewhere may remain.
+- `everyplace skills public it_example --version 2 --yes` makes the selected release available to anyone. Use `private` to remove the listing.
+- `everyplace skills browse` lists public releases. `everyplace skills install review --version 2 --yes` creates an independent copy. Use `target` to select destinations.
 
 ## Review in the web app
 

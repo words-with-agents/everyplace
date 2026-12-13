@@ -43,7 +43,7 @@ class Refusal extends Error {}
 function parseFiles(files) {
   const paths = [...new Set(files)]
   if (paths.some((path) => typeof path !== "string" || path.length > 300 || !path.split("/").every((segment) => SEGMENT.test(segment)))) {
-    throw new Error("Run loadout github --login <github login> --repo <owner/name> [--file <relative/path>].")
+    throw new Error("Run everyplace github --login <github login> --repo <owner/name> [--file <relative/path>].")
   }
   return paths
 }
@@ -51,7 +51,7 @@ function parseFiles(files) {
 function parseGithubTarget({ login, repo }) {
   const [owner, name, extra] = typeof repo === "string" ? repo.split("/") : []
   if (typeof login !== "string" || !LOGIN.test(login) || extra !== undefined || !LOGIN.test(owner ?? "") || !SEGMENT.test(name ?? "")) {
-    throw new Error("Run loadout github --login <github login> --repo <owner/name>.")
+    throw new Error("Run everyplace github --login <github login> --repo <owner/name>.")
   }
   return { login, repo: `${owner}/${name}` }
 }
@@ -222,7 +222,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     const ok = (result) => ({ jsonrpc: "2.0", id, result })
     if (method === "initialize") {
       const asked = params?.protocolVersion
-      return ok({ protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "loadout-github", version: "0.0.0" } })
+      return ok({ protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "everyplace-github", version: "0.0.0" } })
     }
     if (method === "ping") return ok({})
     if (method === "tools/list") return ok({ tools })

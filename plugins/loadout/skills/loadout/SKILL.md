@@ -11,6 +11,6 @@ For usage questions call get_usage with the workspace id. Filter by machineId or
 
 For a new skill, draft a complete SKILL.md with a lowercase, dash-separated name and a description. For an edit, fetch the current version first. Show the workspace, proposed change and effect on paired computers. Get explicit confirmation before create_skill or update_skill. These require Read and publish. For a versioned or shared skill, use propose_skill with the item ID, current version, name, complete body and all supporting files. This submits the change for review. On conflict, read again and ask about the revised change.
 
-Use the Everyplace CLI for folder publication, sharing, approval and installation. Start with loadout skills --help. Preview writes without --yes, show the user what would change and confirm the exact revision and recipients before applying. Keep private files and tokens out of chat.
+Use the Everyplace CLI for folder publication, sharing, approval and installation. Start with everyplace skills --help. Preview writes without --yes, show the user what would change and confirm the exact revision and recipients before applying. Keep private files and tokens out of chat.
 
 A prompt is a snapshot. A connector reads on demand. A paired computer applies a revision on its next poll. Report only what you can verify. Never request pairing codes, session cookies or keys in a chat. See https://loadout.wordswithagents.com/docs for setup and limits.

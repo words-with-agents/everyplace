@@ -21,7 +21,7 @@ const share = {
 // A local client can neither select a filesystem path nor choose the upload destination.
 export async function serveUsage(input, output, where, upload) {
   const tools = upload ? [getUsage, share] : [getUsage]
-  return serveTools(input, output, "loadout-usage", tools, async (tool, args) => {
+  return serveTools(input, output, "everyplace-usage", tools, async (tool, args) => {
     try {
       let value
       if (tool === share) {
