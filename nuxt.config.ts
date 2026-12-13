@@ -92,6 +92,7 @@ export default defineNuxtConfig({
     "/oauth": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } },
     "/mcp": { headers: { "cache-control": "private, no-store" } },
     "/api/**": { headers: { "cache-control": "private, no-store" } },
+    "/landing": { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } },
     ...Object.fromEntries(workspacePaths.map(path => [path, { headers: { "cache-control": "private, no-store", "x-frame-options": "DENY" } }])),
   },
 })
