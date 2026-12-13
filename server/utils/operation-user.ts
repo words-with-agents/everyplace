@@ -14,6 +14,8 @@ export async function operationUser(db: Db, context: OperationContext) {
       eq(user.email, caller.email),
       and(eq(consoleLinks.consoleId, caller.id), eq(consoleLinks.consoleEmail, caller.email)),
     )))
+  const direct = people.find(person => person.email === caller.email)
+  if (direct) return direct
   if (people.length !== 1)
     throw new HTTPError({ status: 403, message: "Use the same verified email or link ViteHub Console in Account." })
   return people[0]!

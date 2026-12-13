@@ -29,7 +29,7 @@ async function changeAccess() {
     <UiButton v-if="error" label="Retry loading access" variant="outline" size="sm" @click="refresh()" />
     <UiSkeleton v-else-if="!data" class="h-5 w-1/2" />
     <template v-else-if="link">
-      <p v-if="link.connected" class="break-all text-sm">Console access granted to {{ link.email }}.</p>
+      <p v-if="link.connected" class="break-all text-sm">ViteHub MCP access granted to {{ link.email }}.</p>
       <p v-else class="text-sm text-muted">
         In ViteHub MCP, sign in as <strong>{{ link.email }}</strong> and approve
         <code>loadout.link-console</code> for <strong>{{ user.email }}</strong>
@@ -42,7 +42,7 @@ async function changeAccess() {
     </template>
     <form v-else class="space-y-3" @submit.prevent="changeAccess">
       <p class="text-sm text-muted">
-        If Console uses a different email, enter your verified Console address. Once you accept there, that account can read and change all your workspaces through the CLI and MCP.
+        If Console uses a different email, enter your verified Console address. Once you accept in ViteHub MCP, that account can read and change all your workspaces through MCP.
       </p>
       <UiInput v-model="email" type="email" required placeholder="Console email" aria-label="Console email" class="w-full" />
       <UiButton type="submit" size="sm" variant="outline" label="Request link" :loading="busy" :disabled="!email.trim() || email.trim().toLowerCase() === user.email" />

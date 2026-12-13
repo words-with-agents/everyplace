@@ -99,6 +99,8 @@ test("publishing, removing, sharing and issuing credentials require confirmation
 test("linking different emails requires approval from both verified accounts", async () => {
   const operation = operations.find(o => o.name === "loadout.link-console")
   assert.equal(operation?.kind, "destructive")
+  assert.equal(operation?.cli, false)
+  assert.notEqual(operation?.mcp, false)
   const { requestConsoleLink, acceptConsoleLink, revokeConsoleLink } = await import("../server/utils/console-link.ts")
   const db = testDb()
   const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
@@ -110,6 +112,10 @@ test("linking different emails requires approval from both verified accounts", a
   await db.update(user).set({ emailVerified: true })
   const invite = await requestConsoleLink(db, owner.id, "alice@example.org")
   await assert.rejects(operationUser(db, context), denied)
+  const cliCaller: OperationContext = {
+    ...context, surface: "cli", user: { id: "console-user", email: "Alice@example.org" },
+  }
+  await assert.rejects(acceptConsoleLink(db, cliCaller, owner.email), denied)
   await assert.rejects(acceptConsoleLink(db, { ...context, user: { ...context.user!, emailVerified: false } }, owner.email), denied)
   await assert.rejects(acceptConsoleLink(db, { ...context, user: { ...context.user!, email: "other@example.org" } }, owner.email), denied)
   await db.update(user).set({ emailVerified: false })
@@ -119,7 +125,7 @@ test("linking different emails requires approval from both verified accounts", a
   await assert.rejects(requestConsoleLink(db, owner.id, "other@example.org"), { status: 409 })
   await revokeConsoleLink(db, "another-owner", invite.id)
   assert.equal((await operationUser(db, context)).id, owner.id)
-  assert.equal((await operationUser(db, { ...context, surface: "cli" })).id, owner.id)
+  await assert.rejects(operationUser(db, cliCaller), denied)
   await assert.rejects(acceptConsoleLink(db, context, owner.email), denied)
   await assert.rejects(operationUser(db, { ...context, user: { ...context.user!, id: "another" } }), denied)
   await assert.rejects(operationUser(db, { ...context, user: { ...context.user!, email: "changed@example.org" } }), denied)
@@ -128,6 +134,19 @@ test("linking different emails requires approval from both verified accounts", a
   await db.update(user).set({ email: owner.email }).where(eq(user.id, owner.id))
   await revokeConsoleLink(db, owner.id, invite.id)
   await assert.rejects(operationUser(db, context), denied)
+})
+
+test("a verified direct match takes precedence over an existing Console link", async () => {
+  const { requestConsoleLink, acceptConsoleLink } = await import("../server/utils/console-link.ts")
+  const db = testDb()
+  const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
+  await db.insert(user).values(owner)
+  await requestConsoleLink(db, owner.id, "alice@example.org")
+  await acceptConsoleLink(db, context, owner.email)
+  await db.insert(user).values({ id: "alice", name: "Alice", email: "alice@example.org", emailVerified: false })
+  assert.equal((await operationUser(db, context)).id, owner.id)
+  await db.update(user).set({ emailVerified: true }).where(eq(user.id, "alice"))
+  assert.equal((await operationUser(db, context)).id, "alice")
 })
 
 test("an expired request cannot be approved or replace a matching verified account", async () => {

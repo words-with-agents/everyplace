@@ -55,11 +55,11 @@ To see other computers in Loadout, choose **Link Tailscale** on a paired compute
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
 
-ViteHub CLI and ViteHub MCP use the same Loadout operations. You need access to the project in ViteHub Console. If your verified email matches your Loadout account, you already have access. For a passkey-only account, connect a provider with the same email in Account, then sign out and back in through that provider to verify it.
+Loadout workspace operations require access to the project in ViteHub Console and a Console request that carries a verified email. If that email matches a verified Loadout account, no link is needed. For a passkey-only account, connect a provider with the same email in Account, then sign out and back in through that provider to verify it.
 
-If your verified addresses differ, open **Account → ViteHub Console** in Loadout and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP or `pnpm vitehub loadout link-console <loadout-email> --url https://loadout.wordswithagents.com`. This grants CLI and MCP access to all your workspaces. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. A Console account with its own matching verified Loadout account cannot link to another one.
+If your verified addresses differ, open **Account → ViteHub Console** in Loadout and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP. This grants MCP access to all your workspaces. The link does not grant CLI access: Console does not currently forward email verification for CLI requests. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. If the Console email matches a verified Loadout account, MCP uses that account rather than a linked one.
 
-From this checkout, sign in and inspect your workspaces.
+From this checkout, sign in and inspect the CLI commands. Workspace commands such as `workspaces` and `show` require a verified email claim and return 403 without it; use MCP or the signed-in browser in that case.
 
 ```sh
 pnpm vitehub login

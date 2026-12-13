@@ -28,7 +28,7 @@ export default [
   defineOperation({
     name: "loadout.link-console", section, kind: "destructive",
     description: "Accept a pending Console link requested in Account. Confirm the verified Loadout email with the owner first.",
-    input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: { positional: ["email"] },
+    input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: false,
     async run({ email }, context) {
       const { db } = await import("vite-hub/database")
       return acceptConsoleLink(db, context, email)
