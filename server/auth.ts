@@ -8,7 +8,7 @@ import { defineAuth } from "vite-hub/auth"
 import { useRuntimeConfig } from "nuxt/server"
 import { db, schema } from "vite-hub/database"
 import { user as users } from "./databases/default/auth"
-import { authProviders, isMember } from "./utils/access"
+import { authProviders, isMember, memberPolicy } from "./utils/access"
 import { serverOnlyOAuthOptions } from "./utils/oauth-options"
 import { HOSTED_ORIGIN, isHostedOrigin } from "../shared/origin"
 
@@ -45,8 +45,7 @@ async function assertEmailFree(email: string) {
  * is unverified, so Better Auth never links a GitHub or Google sign-in to it on its own (`requireLocalEmailVerified`);
  * its owner links them from Account instead.
  *
- * `EVERYPLACE_MEMBERS` limits accounts to those emails, verified by GitHub or Google; someone removed from it since can't
- * start a new session. The dev server also takes email and password, so QA can sign in without a provider.
+ * The access policy rechecks `EVERYPLACE_MEMBERS` on each request. The dev server also accepts email and password.
  */
 export default defineAuth(({ env, requestOrigin }) => {
   const providers = authProviders(env)
@@ -85,20 +84,8 @@ export default defineAuth(({ env, requestOrigin }) => {
       user: {
         create: { before: async (person) => (isMember(person, env) ? { data: person } : false) },
       },
-      session: {
-        create: {
-          // Someone taken off EVERYPLACE_MEMBERS since they joined can't sign in again.
-          before: async (session) => {
-            const [person] = await db
-              .select({ email: users.email, emailVerified: users.emailVerified })
-              .from(users)
-              .where(eq(users.id, session.userId))
-              .limit(1)
-            if (!person || !isMember(person, env)) return false
-          },
-        },
-      },
     },
+    access: { policy: memberPolicy(env) },
     plugins: [
       ...mcpOAuth({ resource: `${origin}/mcp`, loginPage: "/oauth" }),
       passkey({
