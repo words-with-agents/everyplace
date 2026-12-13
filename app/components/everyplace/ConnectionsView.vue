@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { connectionUrlError, LANDINGFOLIO_MCP, SUPERX_MCP } from "~~/shared/connection-url"
+import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
@@ -113,7 +113,7 @@ async function remove(item: Item) {
 
 async function copyConfig(items: Item[]) {
   await copy(connectionConfig(items))
-  toast.add({ title: "Configuration copied", description: items.some(item => item.body === LANDINGFOLIO_MCP)
+  toast.add({ title: "Configuration copied", description: items.some(item => isLandingfolioMcp(item.body))
     ? "Replace YOUR_LANDINGFOLIO_TOKEN with your dashboard token in your MCP client's settings."
     : "Paste it into your MCP client's settings." })
 }
@@ -332,9 +332,9 @@ const actions = (item: Item) => [
             <template v-if="form.url === SUPERX_MCP">
               Set the API key in your agent. If you use Add to Claude, keep the public address and choose API key → Authorization: Bearer in Claude. Never put the key in the server address.
             </template>
-            <template v-else-if="form.url !== LANDINGFOLIO_MCP">Sign in when your agent first connects.</template>
+            <template v-else-if="!isLandingfolioMcp(form.url)">Sign in when your agent first connects.</template>
           </p>
-          <p v-if="form.url === LANDINGFOLIO_MCP" class="text-sm text-muted">
+          <p v-if="isLandingfolioMcp(form.url)" class="text-sm text-muted">
             Get your token from the <a href="https://www.landingfolio.com/mcp" target="_blank" rel="noreferrer" class="text-default underline">Landingfolio dashboard</a>.
             In your MCP client's settings, send it as <code>Authorization: Bearer &lt;token&gt;</code>.
             Keep the token out of the server address and the synced workspace.

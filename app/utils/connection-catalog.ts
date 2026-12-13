@@ -1,4 +1,4 @@
-import { LANDINGFOLIO_MCP, SUPERX_MCP } from "../../shared/connection-url.ts"
+import { isLandingfolioMcp, LANDINGFOLIO_MCP, SUPERX_MCP } from "../../shared/connection-url.ts"
 
 export type CatalogApp = { id: string; name: string; category: string; icon?: number; url?: string }
 
@@ -53,7 +53,7 @@ export function connectionConfig(items: { name: string; body: string }[]) {
     mcpServers: Object.fromEntries(items.map(({ name, body }) => [name, {
       type: "http",
       url: body,
-      ...(body === LANDINGFOLIO_MCP ? { headers: { Authorization: "Bearer YOUR_LANDINGFOLIO_TOKEN" } } : {}),
+      ...(isLandingfolioMcp(body) ? { headers: { Authorization: "Bearer YOUR_LANDINGFOLIO_TOKEN" } } : {}),
     }])),
   }, null, 2)
 }

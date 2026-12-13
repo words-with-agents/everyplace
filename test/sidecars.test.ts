@@ -446,6 +446,30 @@ test("sync skips installed dependencies and preserves a computer's own copy acro
   assert.equal(readFileSync(join(modules, "dep.js"), "utf8"), "source only")
 })
 
+test("turning both destinations off and Codex back on preserves installed dependencies", t => {
+  const { home, from, store, dir } = setup(t)
+  writeFileSync(join(from, "pdf/scripts/package.json"), "{}")
+  importSidecars({ from, home, store, dir })
+  const codex = join(home, ".agents/skills/pdf")
+  const claude = join(home, ".claude/skills/pdf")
+  const installed = join(store, "skills/pdf/scripts")
+  const modules = join(installed, "node_modules")
+  const sync = (disabledAgents: string[]) => apply({ items: [{ ...skill(), disabledAgents }], store, home, sidecars: dir })
+
+  assert.deepEqual(sync([]).conflicts, [])
+  assert.ok(existsSync(codex) && existsSync(claude))
+  mkdirSync(modules)
+  writeFileSync(join(modules, "dep.js"), "local dependency")
+
+  assert.deepEqual(sync(["codex", "claude"]).conflicts, [])
+  assert.ok(!existsSync(codex) && !existsSync(claude))
+  assert.equal(readFileSync(join(installed, "package.json"), "utf8"), "{}")
+
+  assert.deepEqual(sync(["claude"]).conflicts, [])
+  assert.equal(readFileSync(join(codex, "scripts/node_modules/dep.js"), "utf8"), "local dependency")
+  assert.ok(!existsSync(claude))
+})
+
 test("an older local index containing installed dependencies needs a fresh import", t => {
   const { home, from, store, dir } = setup(t)
   const scripts = join(from, "pdf/scripts")

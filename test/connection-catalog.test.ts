@@ -87,12 +87,16 @@ test("Landingfolio copies a client-side bearer placeholder and only saves the pu
   assert.ok(accepts(url))
   for (const suffix of ["/example", "?token=example", "#example"]) assert.ok(!accepts(url + suffix))
 
+  const explicitPort = "https://mcp.landingfolio.com:443/mcp"
+  assert.ok(accepts(explicitPort))
   const other = "https://other.example/mcp"
   assert.deepEqual(JSON.parse(connectionConfig([
     { name: "Design research", body: url },
+    { name: "Explicit default port", body: explicitPort },
     { name: "Landingfolio lookalike", body: other },
   ])), { mcpServers: {
     "Design research": { type: "http", url, headers: { Authorization: "Bearer YOUR_LANDINGFOLIO_TOKEN" } },
+    "Explicit default port": { type: "http", url: explicitPort, headers: { Authorization: "Bearer YOUR_LANDINGFOLIO_TOKEN" } },
     "Landingfolio lookalike": { type: "http", url: other },
   } })
 })

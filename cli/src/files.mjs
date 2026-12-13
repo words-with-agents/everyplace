@@ -6,7 +6,8 @@ export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export const MAX_BODY = 256 * 1024
 
 /** Where agents look for user skills. Everyplace links its copy into each one that has no skill by that name. */
-export const agentSkillDirs = (home) => [join(home, ".claude", "skills"), join(home, ".agents", "skills")]
+export const skillDestinations = (home) => ({ claude: join(home, ".claude", "skills"), codex: join(home, ".agents", "skills") })
+export const agentSkillDirs = (home) => Object.values(skillDestinations(home))
 
 export function manifestFile(store) {
   const legacy = join(store, ".loadout-manifest.json")

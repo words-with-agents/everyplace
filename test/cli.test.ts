@@ -10,7 +10,7 @@ import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
-import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/everyplace.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 import "./github-cases.ts"
 
@@ -128,6 +128,46 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   } finally {
     await server.close()
   }
+})
+
+test("sync acknowledges a disabled skill without its required local files", async (t) => {
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "u1")
+  const id = ws!.id
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const run = (...args: string[]) => main(args, { env, log() {} })
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    if (url.pathname === "/api/device/pair") return Response.json(await claimPairing(db, body.code, body.name))
+    assert.equal(url.pathname, "/api/device/sync")
+    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    return Response.json(await deviceSync(db, machine, body))
+  })
+  const { code } = await createPairing(db, "u1", id)
+  assert.equal(await run("pair", code, "--server", "https://everyplace.test"), 0)
+  const pdf = await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Requires a helper", source: `file:skillrc-local:${attachmentDigest(["helper.txt"])}` })
+  const workspace = () => getWorkspace(db, "u1", id)
+  const machineId = (await workspace()).machines[0]!.id
+  const target = (agent: "codex" | "claude", enabled: boolean) => setSkillTarget(db, "u1", id, machineId, { itemId: pdf.id, agent, enabled })
+
+  assert.equal(await run("sync"), 2)
+  assert.equal((await workspace()).machines[0]!.conflict, true)
+  await target("codex", false)
+  await target("claude", false)
+  await saveItem(db, "u1", id, { kind: "skill", name: "notes", body: "Still enabled" })
+  assert.equal(await run("sync"), 0)
+  const view = await workspace()
+  assert.equal(view.machines[0]!.conflict, false)
+  assert.equal(view.machines[0]!.revision, view.revision)
+  assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "Still enabled")
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
+  assert.ok(!existsSync(join(home, ".claude/skills/pdf")))
+
+  await target("codex", true)
+  assert.equal(await run("sync"), 2)
+  assert.equal((await workspace()).machines[0]!.conflict, true)
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
 })
 
 test("a local file named like a temporary download survives sync", (t) => {
@@ -260,4 +300,22 @@ test("sync imports local files and unpair backs them up outside the next workspa
   } finally {
     await server.close()
   }
+})
+
+test("toggling a skill only changes managed links for the selected agent", (t) => {
+  const { home, store } = temp(t)
+  const skill = item("skill", "notes", "Notes")
+  const claude = join(home, ".claude", "skills", skill.name)
+  const codex = join(home, ".agents", "skills", skill.name)
+  apply({ items: [skill], store, home })
+  apply({ items: [{ ...skill, disabledAgents: ["claude"] }], store, home })
+  assert.ok(!existsSync(claude))
+  assert.ok(existsSync(codex))
+  mkdirSync(claude)
+  writeFileSync(join(claude, "SKILL.md"), "mine")
+  apply({ items: [{ ...skill, disabledAgents: ["codex"] }], store, home })
+  assert.ok(!existsSync(codex))
+  assert.equal(readFileSync(join(claude, "SKILL.md"), "utf8"), "mine")
+  apply({ items: [skill], store, home })
+  assert.equal(readFileSync(join(codex, "SKILL.md"), "utf8"), "Notes")
 })

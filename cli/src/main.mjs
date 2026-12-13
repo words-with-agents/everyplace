@@ -101,7 +101,7 @@ async function machineState(home, jobs) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = await machineState(home, jobs)
+  const state = { ...await machineState(home, jobs), skillTargets: true }
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state }, config.token)
   if (tailscale && res.discoveryId) {
     try {
