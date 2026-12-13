@@ -1,74 +1,91 @@
 <script setup lang="ts">
-import { ref } from "vue"
+import { shallowRef } from "vue"
 
+const chatgpt = { name: "ChatGPT", icon: "chatgpt.svg" }
+const claude = { name: "Claude Code", icon: "claude.svg" }
+const codex = { name: "Codex", icon: "codex.webp" }
 const examples = [
   {
     task: "Sales follow-up",
-    skill: "Turn call notes into a follow-up email",
-    instructions: "Open with the buyer’s goal. End with one next step and a date.",
+    skills: ["Summarize a call", "Draft a follow-up email"],
     connections: ["Gmail", "Google Calendar"],
+    sharing: "Skills shared with Sales",
+    destinations: [["You", chatgpt], ["Maya", claude], ["Sam", codex]],
   },
   {
     task: "Product launch",
-    skill: "Turn a product brief into a launch post",
-    instructions: "Lead with what customers can do now. Show one example in plain English.",
+    skills: ["Write a launch post", "Check brand voice"],
     connections: ["Google Drive", "Slack"],
+    sharing: "Skills shared with Marketing",
+    destinations: [["Alex", claude], ["You", chatgpt], ["Jo", codex]],
   },
   {
     task: "Code review",
-    skill: "Check a code change against the issue",
-    instructions: "Flag missing tests. Explain how each bug would affect a customer.",
+    skills: ["Check the fix", "Find missing tests"],
     connections: ["GitHub", "Linear"],
+    sharing: "Skills synced to both computers",
+    destinations: [["Laptop", claude], ["Desktop", codex]],
   },
   {
     task: "Weekly update",
-    skill: "Summarize the team’s week",
-    instructions: "Group updates by project. Name the person who can unblock each task.",
+    skills: ["Collect team wins", "Write a weekly recap"],
     connections: ["Notion", "Slack"],
+    sharing: "Skills shared with your team",
+    destinations: [["Sam", codex], ["Maya", claude], ["You", chatgpt]],
   },
-]
-const selected = ref(0)
+] as const
+const current = shallowRef<(typeof examples)[number]>(examples[0])
 </script>
 
 <template>
   <section id="how-it-works" class="walk">
     <h2>From ChatGPT to Claude Code</h2>
-    <p>Pick a task to see what you can reuse when you switch agents.</p>
+    <p>Share skills with your team. Sync them across computers.</p>
     <div class="scene">
       <div class="library">
         <div class="choices" role="group" aria-label="Choose an example">
-          <button v-for="(example, index) in examples" :key="example.task" type="button"
-            :aria-pressed="selected === index" @click="selected = index">
+          <button v-for="example in examples" :key="example.task" type="button"
+            :aria-pressed="current === example" @click="current = example">
             {{ example.task }}
           </button>
         </div>
         <div class="setup">
-          <h3><span class="everyplace-mark" aria-hidden="true" />Saved in Everyplace</h3>
+          <img src="/horizon/journals.webp" alt="" width="96" height="96" loading="lazy">
           <div class="examples" aria-live="polite" aria-atomic="true">
-            <dl v-for="(example, index) in examples" :key="example.task" :aria-hidden="selected !== index">
-              <div>
-                <dt>Skill</dt>
-                <dd>{{ example.skill }}</dd>
+            <article v-for="example in examples" :key="example.task" :aria-hidden="current !== example">
+              <h3>Skills</h3>
+              <ul class="skills">
+                <li v-for="skill in example.skills" :key="skill">{{ skill }}</li>
+              </ul>
+              <div class="connections">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M9 5a2.5 2.5 0 1 1 5 0h4a1 1 0 0 1 1 1v4a2.5 2.5 0 1 1 0 5v4a1 1 0 0 1-1 1h-4a2.5 2.5 0 1 0-5 0H5a1 1 0 0 1-1-1v-4a2.5 2.5 0 1 0 0-5V6a1 1 0 0 1 1-1z" />
+                </svg>
+                <span>Connections</span>
+                <b v-for="app in example.connections" :key="app">{{ app }}</b>
               </div>
-              <div>
-                <dt>Instructions</dt>
-                <dd>{{ example.instructions }}</dd>
-              </div>
-              <div>
-                <dt>Connections</dt>
-                <dd><span v-for="app in example.connections" :key="app">{{ app }}</span></dd>
-              </div>
-            </dl>
+            </article>
           </div>
         </div>
-        <div class="reuse">
-          <div class="agents">
-            <img src="/horizon/chatgpt.svg" alt="ChatGPT" width="24" height="24">
-            <img src="/horizon/claude.svg" alt="Claude Code" width="24" height="24">
-            <img src="/horizon/codex.webp" alt="Codex" width="24" height="24">
-          </div>
-          <p>Your agents can read the same skill and instructions. Linked projects also get connection details. You sign in to each app separately.</p>
+        <div class="saved" aria-live="polite">
+          <span class="everyplace-mark" aria-hidden="true" />{{ current.sharing }}
         </div>
+      </div>
+      <div class="destinations">
+        <svg class="branches" viewBox="0 0 600 60" preserveAspectRatio="none" aria-hidden="true">
+          <path v-if="current.destinations.length === 2" d="M300 0C300 36 150 18 150 60M300 0C300 36 450 18 450 60" />
+          <path v-else d="M300 0C300 36 100 18 100 60M300 0V60M300 0C300 36 500 18 500 60" />
+        </svg>
+        <ul :aria-label="current.sharing">
+          <li v-for="[label, agent] in current.destinations" :key="label">
+            <strong>
+              <svg v-if="label === 'Laptop'" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16V5h16v11M4 16h16l2 4H2z" /></svg>
+              <svg v-else-if="label === 'Desktop'" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M12 17v4m-5 0h10" /></svg>
+              {{ label }}
+            </strong>
+            <span><img :src="'/horizon/' + agent.icon" :class="{ mono: agent === chatgpt }" alt="" width="17" height="17">{{ agent.name }}</span>
+          </li>
+        </ul>
       </div>
     </div>
   </section>
@@ -76,45 +93,55 @@ const selected = ref(0)
 
 <style scoped>
 .walk { scroll-margin-top: 40px; }
-.walk > p { max-width: 60ch; margin: 16px auto 34px; color: var(--muted); text-wrap: balance; transition: color var(--text-fade); }
-.scene { padding: clamp(24px,5vw,68px); border-radius: 24px; background: linear-gradient(#1b293322,#141a2955),var(--scene) center 25% / cover; }
-.library { display: grid; grid-template-columns: 31% 1fr; max-width: 790px; margin: auto; overflow: hidden; border-radius: 18px; background: var(--surface); box-shadow: 0 12px 32px #101c3424; text-align: left; }
-.library,.choices,button,dd span { transition: background-color var(--fade),color var(--text-fade); }
-.choices { display: grid; gap: 6px; align-content: center; padding: 18px; background: var(--paper); }
-button { padding: 14px; border-radius: 10px; text-align: left; font-weight: 580; }
+.walk > p { text-wrap: balance; margin: 16px auto 30px; color: var(--muted); transition: color var(--text-fade); }
+.scene { padding: clamp(32px,5vw,68px) 5%; border-radius: 24px; color: var(--ink); background: linear-gradient(#1b293322,#141a2955),var(--scene) center 25% / cover; }
+.library,.destinations li { background: var(--surface); box-shadow: 0 8px 26px #101c3424; }
+.library { max-width: 700px; margin: auto; overflow: hidden; border-radius: 18px; }
+.choices { display: grid; grid-template-columns: repeat(4,1fr); gap: 4px; padding: 8px; background: var(--paper); }
+button { padding: 10px 4px; min-height: 44px; border-radius: 11px; font-size: 15px; font-weight: 580; transition: none; }
 button:hover { background: var(--soft); }
 button[aria-pressed="true"] { color: var(--sand); background: var(--ink); }
-.setup { padding: 28px 34px; }
-h3,.reuse,.agents { display: flex; align-items: center; }
-h3 { gap: 9px; font-size: 19px; font-weight: 640; letter-spacing: -.04em; }
-.everyplace-mark { width: 24px; height: 24px; background: currentColor; }
-.examples { display: grid; margin-top: 20px; }
-dl { grid-area: 1 / 1; }
-dl[aria-hidden="true"] { visibility: hidden; }
-dl div + div { margin-top: 14px; }
-dt { color: var(--muted); font-size: 14px; }
-dd { margin: 3px 0 0; line-height: 1.4; text-wrap: pretty; }
-dd span { display: inline-block; border-radius: 6px; padding: 4px 9px; background: var(--soft); font-size: 14px; font-weight: 550; }
-dd span + span { margin-left: 6px; }
-.reuse { grid-column: 1 / -1; border-top: 1px solid var(--edge); padding: 20px 30px; gap: 22px; color: var(--muted); font-size: 15px; text-wrap: pretty; }
-.agents { flex: none; gap: 12px; }
-.agents img:first-child { filter: var(--mono); transition: filter var(--text-fade); }
-@media (prefers-reduced-motion: no-preference) {
-  dl[aria-hidden="false"] { animation: reveal .22s ease-out; }
-  @keyframes reveal { from { opacity: 0; transform: translateY(4px); } }
+.setup { display: grid; grid-template-columns: 17% 1fr; gap: 5%; align-items: center; padding: 30px 6%; text-align: left; }
+.examples { display: grid; }
+article { grid-area: 1 / 1; }
+article[aria-hidden="true"] { visibility: hidden; }
+h3 { font-size: 15px; color: var(--muted); font-weight: 500; }
+.skills { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0 17px; }
+.skills li { font-size: 19px; font-weight: 610; line-height: 1.25; letter-spacing: -.04em; }
+.skills li + li { border-left: 1px solid var(--edge); padding-left: 14px; }
+.connections,.saved,.destinations strong,.destinations span { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; }
+.connections { justify-content: start; color: var(--muted); flex-wrap: wrap; }
+.connections svg { width: 18px; height: 18px; }
+.connections b { color: var(--ink); font-weight: 550; background: var(--soft); border-radius: 6px; padding: 3px 8px; }
+.saved { border-top: 1px solid var(--edge); padding: 13px; font-weight: 580; }
+.everyplace-mark { width: 20px; height: 20px; background: currentColor; }
+.destinations { max-width: 600px; margin: auto; }
+.branches { width: 100%; height: 54px; stroke: #fff5d8; stroke-width: 2; fill: none; filter: drop-shadow(0 1px 2px #382302aa); }
+.branches path { vector-effect: non-scaling-stroke; }
+.destinations ul { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; justify-items: center; }
+.destinations li { padding: 10px 16px; min-width: 144px; border-radius: 12px; }
+.destinations strong { font-size: 16px; }
+.destinations strong svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linejoin: round; }
+.destinations span { margin-top: 3px; color: var(--muted); gap: 6px; }
+.mono { filter: var(--mono); }
+@media (max-width: 800px) {
+  .scene { padding: 24px 12px; }
+  .choices { grid-template-columns: 1fr 1fr; }
+  button { font-size: 14px; }
+  .setup { padding: 22px 18px; }
 }
-@media (max-width: 900px) {
-  .scene { padding: 26px 14px; }
-  .choices { padding: 10px; }
-  .setup { padding: 22px; }
-}
-@media (max-width: 700px) {
-  .library { grid-template-columns: 1fr; font-size: 15px; }
-  .choices { grid-template-columns: 1fr 1fr; gap: 4px; }
-  button { padding: 10px 2px; min-height: 44px; font-size: 13px; text-align: center; }
-  .setup { padding: 20px 16px; }
-  h3 { font-size: 17px; }
-  .reuse { display: grid; gap: 10px; padding: 16px; font-size: 14px; }
-  .agents img { width: 20px; }
+@media (max-width: 600px) {
+  .setup { grid-template-columns: 1fr; }
+  .setup > img { display: none; }
+  .skills { display: grid; }
+  .skills li { font-size: 17px; }
+  .skills li + li { padding-left: 0; border: 0; }
+  .connections { gap: 5px; font-size: 13px; }
+  .connections span { position: absolute; clip-path: inset(50%); }
+  .saved { font-size: 13px; padding: 10px; }
+  .branches { height: 38px; }
+  .destinations li { padding: 9px 2px; min-width: 0; width: 95%; }
+  .destinations strong { font-size: 14px; gap: 4px; }
+  .destinations span { font-size: 12px; flex-direction: column; gap: 4px; }
 }
 </style>
