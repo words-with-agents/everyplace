@@ -30,6 +30,7 @@ import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/cor
 import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
+import { navigateWorkspace, workspaceDestination } from "../utils/workspace-navigation"
 import "./loadout/workspace.css"
 import Changelog from "./loadout/Changelog.vue"
 import CopyPrompt from "./loadout/CopyPrompt.vue"
@@ -78,11 +79,10 @@ const { data: list, refresh: refreshList } = await useAsyncData(`loadout-workspa
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("loadout-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
-watch(() => route.query.workspace, (id) => {
-  if (typeof id === "string" && workspaces.value.some((w) => w.id === id)) savedId.value = id
-}, { immediate: true })
+const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
+watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
 const workspaceId = computed(
-  () => workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
+  () => linkedId.value ?? workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
 )
 const current = computed(() => workspaces.value.find((w) => w.id === workspaceId.value))
 
@@ -114,32 +114,25 @@ watch(sidebarOpen, async (open) => {
   if (open) sidebar.value?.querySelector("button")?.focus()
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
-function destination(next: View, targetWorkspace?: string) {
-  const query = {
-    ...route.query,
-    workspace: targetWorkspace ?? (route.query.workspace ? workspaceId.value : undefined),
-    view: undefined,
-    item: undefined,
-  }
-  return { path: viewPath(next), query }
-}
-
 function href(next: View) {
-  return router.resolve(destination(next)).href
+  return router.resolve(workspaceDestination(route, next, workspaceId.value)).href
 }
 
 function go(next: View, targetWorkspace?: string) {
-  const target = destination(next, targetWorkspace)
   sidebarOpen.value = false
-  return next === view.value || (view.value === "add-skill" && next === "skills")
-    ? router.replace(target)
-    : router.push(target)
+  return navigateWorkspace(router, window, next, workspaceId.value, targetWorkspace)
 }
 
 async function followBreadcrumb(next: "home" | "skills") {
-  if (await go(next)) return
-  await nextTick()
-  main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  const focusHeading = () => {
+    if (route.path === viewPath(next)) main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  }
+  if (await go(next) === "back") {
+    watch(() => route.path, focusHeading, { once: true, flush: "post" })
+  } else {
+    await nextTick()
+    focusHeading()
+  }
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0

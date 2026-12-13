@@ -16,9 +16,12 @@ export function workspaceView(path: string, teleproxy: boolean) {
   return view === "teleproxy" && !teleproxy ? "home" : view
 }
 
-export function signInTarget(url: URL) {
-  if (url.pathname === "/oauth") return "/oauth" + url.search
-  const query = new URLSearchParams(url.search)
-  query.delete("auth_error")
-  return viewPath(section(url.pathname)) + (query.size ? "?" + query : "")
+export function signInTarget(url: URL, failed = false) {
+  const path = url.pathname === "/oauth" ? "/oauth" : viewPath(section(url.pathname))
+  const query = url.search.slice(1).split("&").filter(Boolean)
+  const params = url.searchParams.has("auth_error")
+    ? query.filter(part => ![...new URLSearchParams(part).keys()].some(key => ["auth_error", "error", "error_description"].includes(key)))
+    : query
+  if (failed) params.push("auth_error=1")
+  return path + (params.length ? "?" + params.join("&") : "")
 }

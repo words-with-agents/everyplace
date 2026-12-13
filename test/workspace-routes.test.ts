@@ -35,3 +35,13 @@ test("sign-in returns to the selected section and keeps the OAuth continuation i
   assert.equal(signInTarget(url("/skills/new")), "/skills/new")
   assert.equal(signInTarget(url("/oauth?state=a%20b")), "/oauth?state=a%20b")
 })
+
+test("provider failures retain the destination and retries remove error parameters", () => {
+  const continuation = "/connections?workspace=ws_one&item=it_one&changelog=1"
+  const errorTarget = signInTarget(url(continuation), true)
+  assert.equal(errorTarget, continuation + "&auth_error=1")
+  assert.equal(signInTarget(url(errorTarget + "&error=access_denied&error_description=Cancelled")), continuation)
+  const oauth = "/oauth?state=a%20b&sig=abc"
+  assert.equal(signInTarget(url(oauth), true), oauth + "&auth_error=1")
+  assert.equal(signInTarget(url(oauth + "&auth_error=1&error=access_denied")), oauth)
+})
