@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { useElementVisibility } from "@vueuse/core"
-import { ref, useTemplateRef } from "vue"
+import { computed, ref, useTemplateRef } from "vue"
 import Sky from "./Sky.vue"
 import Walkthrough from "./Walkthrough.vue"
 
 const personal = ref(false)
-const routesVisible = useElementVisibility(useTemplateRef<HTMLUListElement>("destinations"), { rootMargin: "0px 0px 32px" })
+const routesVisible = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"))
+const sources = [
+  "M310 0C310 52 500 44 500 100", "M690 0C690 58 500 38 500 100",
+  "M130 42C130 85 436 72 500 100", "M870 42C870 89 580 66 500 100",
+]
 const agents = [
   ["Claude Code", "claude.svg", "M500 0C412 50 100 8 100 100"],
   ["Codex", "codex.webp", "M500 0C457 60 300 43 300 100"],
@@ -13,6 +17,13 @@ const agents = [
   ["Copilot", "copilot.png", "M500 0C538 57 700 31 700 100"],
   ["MCP clients", "mcp.svg", "M500 0C622 39 900 14 900 100"],
 ]
+function pulseTiming() {
+  const duration = 2.8 + Math.random() * 1.8
+  return { animationDuration: duration + "s", animationDelay: -Math.random() * duration + "s" }
+}
+const pulses = computed(() => routesVisible.value
+  ? { incoming: sources.map(pulseTiming), outgoing: agents.map(pulseTiming) }
+  : null)
 const problems = [
   ["Same rules, different tools", "You symlink skills into Claude Code and Codex, then paste the same rules into chat."],
   ["Skills fall out of sync", "You update a skill on your laptop. Your desktop still runs the old copy."],
@@ -49,10 +60,6 @@ useHead({
       </header>
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
-        <div class="summary" aria-live="polite">
-          <p :aria-hidden="personal">Keep skills, instructions and MCP connections in one place. Publish once to sync your paired computers.</p>
-          <p :aria-hidden="!personal">Your trip planning skill, trail notes and Notion connection stay together, separate from work.</p>
-        </div>
         <div class="actions">
           <a class="pill" href="#how-it-works">See how it works <span aria-hidden="true">↓</span></a>
           <button class="pill switch" @click="personal = !personal">
@@ -67,17 +74,39 @@ useHead({
     </div>
 
     <div class="wrap">
-      <div class="routes" aria-hidden="true">
-        <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
+      <div ref="routes" class="routes">
+        <div class="sources">
+          <svg class="branches" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+            <g v-for="(route, index) in sources" :key="route">
+              <path :d="route" vector-effect="non-scaling-stroke" />
+              <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.incoming[index]" />
+            </g>
+          </svg>
+          <ul aria-label="Your Everyplace setup">
+            <li>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" /></svg>
+              Skills
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H5v20h14V7zm0 0v6h5M9 12h6m-6 4h4" /></svg>
+              Instructions
+            </li>
+            <li><i aria-hidden="true" />MCP servers</li>
+            <li>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+              Agent settings
+            </li>
+          </ul>
+        </div>
+        <svg aria-hidden="true" viewBox="0 0 1000 100" preserveAspectRatio="none">
           <g v-for="([name, , route], index) in agents" :key="name">
             <path :d="route" vector-effect="non-scaling-stroke" />
-            <path v-if="routesVisible" :key="personal ? 'night' : 'day'" class="pulse" :d="route" pathLength="100"
-              :style="{ animationDelay: index * 0.17 + 's' }" />
+            <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.outgoing[index]" />
           </g>
         </svg>
         <span class="route-origin"><i class="everyplace-mark" /></span>
       </div>
-      <ul ref="destinations" class="agents" aria-label="Agents and clients for your Everyplace setup">
+      <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
         <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
       </ul>
       <section class="problems">
@@ -180,32 +209,34 @@ nav a:not(.pill):hover { text-decoration: underline; text-underline-offset: 4px;
 .pill:hover { transform: translateY(-2px); }
 nav .pill { font-size: 14px; padding: 10px 18px; }
 .intro { margin: clamp(28px,3.8vw,64px) auto 0; }
-.actions { display: flex; justify-content: center; gap: 12px; }
+.actions { margin-top: clamp(24px,2.4vw,36px); display: flex; justify-content: center; gap: 12px; }
 .switch { min-width: 13.25em; justify-content: center; gap: 8px; color: white; background: #10233c66; border: 1px solid #ffffff85; backdrop-filter: blur(12px); }
 .switch:hover { background: #10233c85; }
 h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight: 400; line-height: .99; letter-spacing: -.068em; text-wrap: balance; }
 h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
-.summary { display: grid; align-items: center; }
-.summary p[aria-hidden=true] { opacity: 0; pointer-events: none; user-select: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .summary p { transition: opacity .32s ease-out .24s; }
-  .summary p[aria-hidden=true] { transition: opacity .24s ease-in; }
-}
-.intro p { grid-area: 1 / 1; width: min(465px,80%); margin: 22px auto 24px; font-size: clamp(16px,1.3vw,20px); line-height: 1.42; font-weight: 500; text-wrap: balance; text-shadow: 0 1px 6px #00376790; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
 .agents,.cards { display: grid; grid-template-columns: repeat(5,1fr); }
 .routes { --overlap: clamp(64px,7vw,120px); position: relative; margin: calc(-1 * var(--overlap)) 0 12px; }
-.routes svg { width: 100%; height: calc(var(--overlap) + clamp(32px,3vw,52px)); fill: none; stroke: var(--accent); stroke-width: 1.4; transition: stroke var(--fade); }
-.routes path:first-child { opacity: .72; }
+.routes > svg { width: 100%; height: calc(var(--overlap) + clamp(32px,3vw,52px)); fill: none; stroke: var(--accent); stroke-width: 1.4; transition: stroke var(--fade); }
+.routes g path:first-child { opacity: .72; }
+.sources { position: absolute; bottom: 100%; left: 50%; translate: -50%; width: min(94%,900px); height: clamp(180px,16vw,270px); }
+.branches { width: 100%; height: 100%; fill: none; stroke: #fff5d8; stroke-width: 1.5; filter: drop-shadow(0 1px 2px #39260d99); }
+.sources li { position: absolute; top: 0; left: 31%; width: max-content; translate: -50% -50%; display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 12px; background: #101f2ed9; color: white; font-size: 15px; font-weight: 550; white-space: nowrap; border: 1px solid #ffffff59; box-shadow: 0 3px 14px #061b3433; backdrop-filter: blur(10px); }
+.sources li:nth-child(2) { left: 69%; }
+.sources li:nth-child(3) { top: 42%; left: 13%; }
+.sources li:nth-child(4) { top: 42%; left: 87%; }
+.sources li svg,.sources li i { width: 18px; height: 18px; stroke: var(--honey); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sources li i { background: var(--honey); mask: url('/horizon/mcp.svg') center / contain no-repeat; }
 .pulse { display: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel 2.1s ease-in-out 2 both; }
+  .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out infinite both; transition: stroke var(--fade); }
+  .branches .pulse { stroke: #fff7cf; stroke-width: 2.6; stroke-dasharray: 3 110; }
   .personal .pulse { stroke: #fff3bb; filter: drop-shadow(0 0 3px #ffd08daa); }
 }
 @keyframes travel {
   from { stroke-dashoffset: 5; opacity: 0; }
-  20%,65% { opacity: 1; }
-  85%,to { stroke-dashoffset: -101; opacity: 0; }
+  15%,48% { opacity: 1; }
+  70%,to { stroke-dashoffset: -101; opacity: 0; }
 }
 .route-origin { position: absolute; top: 0; left: 50%; translate: -50% -50%; display: grid; place-items: center; width: clamp(48px,5vw,68px); aspect-ratio: 1; background: #1d1b19; border: 1px solid var(--honey); border-radius: 50%; box-shadow: 0 4px 16px #2c1a1021; }
 .route-origin .everyplace-mark { width: 55%; aspect-ratio: 1; background: var(--honey); }
@@ -255,11 +286,10 @@ footer b { margin-right: auto; }
   .agents li { font-size: 14px; gap: 6px; }
   .sharing > div { padding: 24px 5%; }
   .sharing img { object-fit: cover; height: 100%; }
-  .intro p { width: 56%; }
   .faq { grid-template-columns: 1fr; gap: 38px; }
 }
 @media(max-width: 700px) {
-  .hero { min-height: 0; padding-bottom: clamp(235px,58vw,320px); }
+  .hero { min-height: 0; padding-bottom: clamp(292px,58vw,338px); }
   .actions { gap: 8px; }
   .switch { min-width: 11.6em; }
   .actions .pill { min-height: 44px; padding: 11px 12px; gap: 6px; font-size: clamp(12px,3.4vw,14px); }
@@ -269,7 +299,11 @@ footer b { margin-right: auto; }
   nav .pill { font-size: 12px; padding: 9px 12px; }
   h1 { font-size: clamp(46px,14vw,76px); }
   .intro { margin-top: 36px; }
-  .intro p { width: min(86%,380px); margin: 18px auto 22px; font-size: 16px; }
+  .sources { width: 100%; height: 150px; }
+  .sources li { font-size: 12px; gap: 5px; padding: 7px 9px; border-radius: 9px; }
+  .sources li:nth-child(3) { left: max(13%,54px); }
+  .sources li:nth-child(4) { left: min(87%,100% - 60px); }
+  .sources li svg,.sources li i { width: 15px; height: 15px; }
   .agents li { font-size: clamp(10px,2.6vw,13px); line-height: 1.12; }
   .agents img { height: 22px; }
   .pulse { stroke-width: 6; }
