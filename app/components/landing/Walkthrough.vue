@@ -48,17 +48,19 @@ const step = ref(0)
 
 <style scoped>
 .walk { scroll-margin-top: 40px; }
-.walk > p { max-width: 46ch; margin: 22px auto 28px; color: #565047; text-wrap: balance; }
-.steps { display: inline-flex; background: var(--honey); padding: 4px; border-radius: 30px; }
+.walk > p,article,small,.sample,.prompt { transition: background-color var(--fade),color var(--text-fade); }
+.sample:not(.terminal) img { filter: var(--mono); }
+.walk > p { max-width: 46ch; margin: 22px auto 28px; color: var(--muted); text-wrap: balance; }
+.steps { display: inline-flex; color: #1d1b19; background: var(--honey); padding: 4px; border-radius: 30px; }
 .steps button { padding: 9px 18px; border-radius: 24px; font-size: 15px; font-weight: 550; }
 .steps button[aria-pressed=true] { background: white; }
-.scene { padding: clamp(24px,5vw,80px); border-radius: 20px; margin-top: 40px; background: url('/horizon/park.webp') center / cover; }
+.scene { padding: clamp(24px,5vw,80px); border-radius: 20px; margin-top: 40px; background: var(--scene) center / cover; }
 .scene.night { background-image: url('/horizon/lake.webp'); }
-article { background: white; border-radius: 14px; display: grid; align-items: center; grid-template-columns: 39% 55%; gap: 6%; padding: 5%; text-align: left; }
-small { font: 13px monospace; color: #81512b; }
+article { background: var(--surface); border-radius: 14px; display: grid; align-items: center; grid-template-columns: 39% 55%; gap: 6%; padding: 5%; text-align: left; }
+small { font: 13px monospace; color: var(--accent); }
 h3 { font-size: clamp(24px,2.4vw,36px); letter-spacing: -.05em; font-weight: 550; line-height: 1.1; margin: 18px 0; }
-.sample { background: #f8f6f1; padding: 28px; border-radius: 13px; font-size: 15px; min-height: 272px; display: grid; align-content: center; gap: 13px; }
-.prompt { background: #ebe6da; margin-left: 12%; padding: 12px 18px; border-radius: 18px; }
+.sample { background: var(--paper); padding: 28px; border-radius: 13px; font-size: 15px; min-height: 272px; display: grid; align-content: center; gap: 13px; }
+.prompt { background: var(--soft); margin-left: 12%; padding: 12px 18px; border-radius: 18px; }
 .entry { display: flex; justify-content: space-between; border-top: 1px solid var(--edge); padding-top: 12px; }
 .terminal { background: #202127; color: white; font: 14px/1.65 monospace; }
 @media (max-width: 820px) {

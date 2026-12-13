@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue"
 import Sky from "./Sky.vue"
-import Preview from "./Preview.vue"
 import Walkthrough from "./Walkthrough.vue"
 
 const personal = ref(false)
@@ -45,21 +44,26 @@ useHead({
       </header>
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
-        <p>Keep skills, instructions and MCP connections in one place. Publish once to sync your paired computers.</p>
-        <a class="pill" href="#how-it-works">See how it works <span aria-hidden="true">↓</span></a>
+        <div class="summary" aria-live="polite">
+          <p :aria-hidden="personal">Keep skills, instructions and MCP connections in one place. Publish once to sync your paired computers.</p>
+          <p :aria-hidden="!personal">Your trip planning skill, trail notes and Notion connection stay together, separate from work.</p>
+        </div>
+        <div class="actions">
+          <a class="pill" href="#how-it-works">See how it works <span aria-hidden="true">↓</span></a>
+          <button class="pill switch" @click="personal = !personal">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path v-if="personal" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
+              <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+            </svg>
+            Switch to {{ personal ? "Work" : "Personal" }}
+          </button>
+        </div>
       </div>
-      <Preview v-model="personal" />
     </div>
 
     <div class="wrap">
-      <div class="routes" aria-hidden="true">
-        <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
-          <path d="M500 14C420 60 100 8 100 97M500 14C450 69 300 48 300 97M500 14V97M500 14C545 58 700 40 700 97M500 14C610 47 900 14 900 97"/>
-        </svg>
-        <span class="everyplace-mark" />
-      </div>
       <ul class="agents">
-        <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" alt="" width="26" height="26">{{ name }}</li>
+        <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
       </ul>
       <section class="problems">
         <h2>What breaks when you switch agents</h2>
@@ -109,6 +113,15 @@ useHead({
 @font-face { font-family: Meadow; src: url('/horizon/dm-sans.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
 .landing {
   --sand: #fff2df;
+  --surface: #fff;
+  --muted: #565047;
+  --accent: #90582c;
+  --paper: #f8f6f1;
+  --soft: #ebe6da;
+  --fade: 0s;
+  --text-fade: 0s;
+  --scene: url('/horizon/park.webp');
+  --mono: invert(0);
   --ink: #1d1b19;
   --honey: #ffd08d;
   --edge: #39291524;
@@ -120,53 +133,79 @@ useHead({
   letter-spacing: -.024em;
   overflow: clip;
 }
-.landing :deep(:focus-visible) { outline: 3px solid #995021; outline-offset: 3px; }
-.hero { position: relative; isolation: isolate; text-align: center; padding-bottom: 48px; }
-.hero::after { content: ''; pointer-events: none; position: absolute; inset: auto 0 0; height: 150px; background: linear-gradient(transparent,var(--sand) 94%); }
+.landing.personal {
+  color-scheme: dark;
+  --sand: #0c1529;
+  --scene: url('/horizon/night.webp');
+  --mono: invert(1);
+  --surface: #16223a;
+  --ink: #f4f4f8;
+  --muted: #c0cbdf;
+  --edge: #c9d4f330;
+  --accent: #ffcd91;
+  --paper: #0e192c;
+  --soft: #223253;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .landing { --fade: 2.2s cubic-bezier(.53,0,.33,1) .65s; --text-fade: .16s ease 1.56s; }
+}
+.landing,.cards article,.sharing,details,.wrap p,.cards code,footer {
+  transition: background-color var(--fade),color var(--text-fade),border-color var(--fade);
+}
+.landing :deep(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
+.hero { position: relative; isolation: isolate; text-align: center; min-height: clamp(690px,60vw,1050px); padding-bottom: 280px; }
 header,nav,.brand,.pill,.agents li { display: flex; align-items: center; }
 header { width: min(91%,1420px); margin: auto; padding: 24px 0; justify-content: space-between; }
 .brand { font-weight: 670; font-size: 23px; letter-spacing: -.06em; gap: 8px; }
-.brand .everyplace-mark,.routes .everyplace-mark { display: block; width: 1.15em; height: 1.15em; background: currentColor; }
+.brand .everyplace-mark { display: block; width: 1.15em; height: 1.15em; background: currentColor; }
 header,.intro { color: white; text-shadow: 0 1px 5px #00356445; }
-header::before { content: ''; position: absolute; inset: 0 0 auto; height: 52%; background: linear-gradient(#11345c42,#153f6c38 68%,transparent); z-index: -1; }
+header::before { content: ''; position: absolute; inset: 0 0 auto; height: 64%; background: linear-gradient(#11345c42,transparent 58%),radial-gradient(ellipse 42% 52% at 50% 66%,#06305a63,transparent); z-index: -1; }
 nav { font-size: 15px; font-weight: 550; gap: 28px; }
 nav a:not(.pill):hover { text-decoration: underline; text-underline-offset: 4px; }
-.pill { display: inline-flex; gap: 14px; padding: 13px 22px; background: white; color: var(--ink); text-shadow: none; border-radius: 40px; font-weight: 600; font-size: 15px; transition: transform .22s; }
+.pill { display: inline-flex; gap: 14px; padding: 13px 22px; background: white; color: #1d1b19; text-shadow: none; border-radius: 40px; font-weight: 600; font-size: 15px; transition: transform .22s; }
 .pill:hover { transform: translateY(-2px); }
 nav .pill { font-size: 14px; padding: 10px 18px; }
-.intro { margin: clamp(20px,2.4vw,48px) auto 0; }
+.intro { margin: clamp(28px,3.8vw,64px) auto 0; }
+.actions { display: flex; justify-content: center; gap: 12px; }
+.switch { min-width: 13.25em; justify-content: center; gap: 8px; color: white; background: #10233c66; border: 1px solid #ffffff85; backdrop-filter: blur(12px); }
+.switch:hover { background: #10233c85; }
 h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight: 400; line-height: .99; letter-spacing: -.068em; text-wrap: balance; }
 h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
-.intro p { width: min(465px,80%); margin: 22px auto 24px; font-size: clamp(16px,1.3vw,20px); line-height: 1.42; font-weight: 500; text-wrap: balance; text-shadow: 0 1px 6px #00376790; }
+.summary { display: grid; align-items: center; }
+.summary p[aria-hidden=true] { opacity: 0; pointer-events: none; user-select: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .summary p { transition: opacity .32s ease-out .24s; }
+  .summary p[aria-hidden=true] { transition: opacity .24s ease-in; }
+}
+.intro p { grid-area: 1 / 1; width: min(465px,80%); margin: 22px auto 24px; font-size: clamp(16px,1.3vw,20px); line-height: 1.42; font-weight: 500; text-wrap: balance; text-shadow: 0 1px 6px #00376790; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
-.routes { width: 100%; position: relative; margin: -20px 0 10px; }
-.routes svg { width: 100%; height: clamp(62px,7vw,100px); fill: none; stroke: #b49b78; stroke-width: 1.2; }
-.routes::after { content: ''; position: absolute; width: 50px; height: 44px; left: 50%; top: 0; translate: -50% -23%; border-radius: 50%; background: var(--sand); }
-.routes .everyplace-mark { z-index: 1; position: absolute; top: 0; left: 50%; translate: -50% -23%; width: 44px; height: 44px; }
 .agents,.cards { display: grid; grid-template-columns: repeat(5,1fr); }
+.agents { padding-top: 16px; }
+.agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
 .agents li { justify-content: center; gap: 9px; font-size: 17px; font-weight: 600; letter-spacing: -.04em; }
 .agents img { height: 26px; object-fit: contain; }
 .wrap > section { margin-top: var(--gutter); }
 h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
 .problems h2 { max-width: 17ch; margin: auto; }
 .cards { gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); margin-top: 46px; }
-.cards article,.sharing { border-radius: 16px; background: white; }
+.cards article,.sharing { border-radius: 16px; background: var(--surface); }
 .cards article { text-align: left; padding: clamp(20px,2.1vw,36px); }
-.cards code { font-size: 13px; color: #966339; display: block; margin-bottom: 38px; }
+.cards code { font-size: 13px; color: var(--accent); display: block; margin-bottom: 38px; }
 h3 { font-weight: 600; font-size: 21px; line-height: 1.18; letter-spacing: -.044em; text-wrap: balance; }
-.wrap p { color: #565047; text-wrap: pretty; margin-top: 12px; line-height: 1.55; }
+.wrap p { color: var(--muted); text-wrap: pretty; margin-top: 12px; line-height: 1.55; }
 .sharing { display: grid; grid-template-columns: 39% 61%; align-items: center; padding: 18px; }
-.sharing img { border-radius: 9px; width: 100%; }
+.sharing img { border-radius: 9px; width: 100%; transition: filter var(--fade); }
+.personal .sharing img { filter: brightness(.75) saturate(.8); }
 .sharing > div { padding: 32px 9%; }
 .sharing small { text-transform: uppercase; letter-spacing: .12em; font-size: 12px; }
 .sharing h2 { margin: 22px auto; }
 .sharing p { max-width: 38ch; margin: auto; text-wrap: balance; }
 .folder { width: 260px; position: relative; height: 220px; margin: 64px auto 0; }
-.folder span { position: absolute; top: 12%; left: 26%; width: 48%; height: 63%; padding: 16px; font: 12px monospace; background: white; border-radius: 6px; box-shadow: 0 4px 26px #6b481624; }
+.folder span { position: absolute; top: 12%; left: 26%; width: 48%; height: 63%; padding: 16px; font: 12px monospace; color: #1d1b19; background: white; border-radius: 6px; box-shadow: 0 4px 26px #6b481624; }
 .folder span::after { content: ''; display: block; height: 42px; margin-top: 14px; background: repeating-linear-gradient(#ede9e0 0 4px,transparent 4px 10px); }
 .folder span:first-child { transform: translate(-78%,10%) rotate(-12deg); }
 .folder span:last-of-type { transform: translate(78%,10%) rotate(12deg); }
-.folder b { position: absolute; inset: 46% 0 0; background: var(--ink); color: var(--honey); justify-content: center; border-radius: 6px 16px 16px 16px; }
+.folder b { position: absolute; inset: 46% 0 0; background: #1d1b19; color: var(--honey); justify-content: center; border-radius: 6px 16px 16px 16px; }
 .folder b::before { content: ''; position: absolute; background: inherit; top: -12px; left: 0; width: 40%; height: 16px; border-radius: 14px 28px 0 0; }
 .features .cards { grid-template-columns: repeat(2,1fr); }
 .faq { text-align: left; display: grid; grid-template-columns: 36% 56%; gap: 8%; margin-bottom: var(--gutter); }
@@ -176,8 +215,11 @@ summary { display: flex; justify-content: space-between; align-items: center; ga
 summary::after { content: '+'; }
 details[open] summary::after { content: '−'; }
 .faq p { margin: 0 0 20px; }
-footer { background: var(--ink); color: var(--sand); }
-footer > div { display: grid; place-items: center; height: clamp(360px,39vw,680px); background: url('/horizon/valley.webp') center 77% / cover; }
+footer { background: #1d1b19; color: #fff2df; }
+.personal footer { background: #091123; color: var(--ink); }
+footer > div { position: relative; isolation: isolate; display: grid; place-items: center; height: clamp(360px,39vw,680px); background: url('/horizon/valley.webp') center 77% / cover; }
+footer > div::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(#0c1529,#13244d55 45%,#09112399); opacity: 0; transition: opacity var(--fade); }
+.personal footer > div::before { opacity: 1; }
 footer .pill { background: var(--honey); font-size: clamp(19px,2.3vw,36px); letter-spacing: -.05em; padding: .8em 1.35em; box-shadow: 0 6px 30px #4c280536; }
 footer nav { width: 88%; margin: auto; padding: 38px 0; }
 footer b { margin-right: auto; }
@@ -190,8 +232,10 @@ footer b { margin-right: auto; }
   .faq { grid-template-columns: 1fr; gap: 38px; }
 }
 @media(max-width: 700px) {
-  .hero { padding-bottom: 32px; }
-  .hero::after { height: 85px; }
+  .hero { min-height: 0; padding-bottom: clamp(235px,58vw,320px); }
+  .actions { gap: 8px; }
+  .switch { min-width: 11.6em; }
+  .actions .pill { min-height: 44px; padding: 11px 12px; gap: 6px; font-size: clamp(12px,3.4vw,14px); }
   header { padding: 16px 0; }
   .brand { font-size: 18px; gap: 5px; }
   nav { gap: 12px; font-size: 13px; }
@@ -199,8 +243,6 @@ footer b { margin-right: auto; }
   h1 { font-size: clamp(46px,14vw,76px); }
   .intro { margin-top: 36px; }
   .intro p { width: min(86%,380px); margin: 18px auto 22px; font-size: 16px; }
-  .routes { margin-top: -6px; }
-  .routes::after,.routes .everyplace-mark { width: 32px; height: 32px; }
   .agents li { flex-direction: column; font-size: clamp(10px,2.6vw,13px); line-height: 1.12; justify-content: start; }
   .agents img { height: 22px; }
   .cards,.features .cards,.sharing { grid-template-columns: 1fr; }
