@@ -161,6 +161,14 @@ The Cloudflare build requires `zip` and includes the CLI tarball and both plugin
 
 Prepend an entry to `app/utils/releases.ts` with a higher numeric version, the release date and the user-visible changes. Deploy it with the app. A new version shows **What's new** in the sidebar until the notes are opened in that browser. Selecting the version beside Loadout always reopens [the changelog](https://loadout.wordswithagents.com/?changelog=1) and shows the running build. A new commit alone does not trigger an unread notification.
 
+### Write the weekly entry
+
+Review the merged changes since the commit that introduced the newest version in `app/utils/releases.ts`. Check the behavior in the app. Skip the week if nothing changed for users. Combine related changes in one entry so people get one unread notice.
+
+Write a title that names one task. In the first item of `changes`, tell the reader where to start and what they will see. Include required setup, privacy choices or upgrade steps here. The modal folds the rest. Add up to three short items for other changes. Omit internal work.
+
+Show one example only when trying a control explains the change. The Usage entry uses `example: "usage"` to show the period switch with sample counts. For a different task, add its own example in `Changelog.vue`. Use local sample data, never read the workspace or save settings, and support keyboard input and reduced motion. Check the narrow modal and run `node --test test/releases.test.ts`.
+
 ## Deploy
 
 Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
