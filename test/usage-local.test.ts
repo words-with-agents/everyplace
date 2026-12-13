@@ -161,7 +161,7 @@ test("upgrading a 30-day cursor replays a mixed-age file just once", async (t) =
   ]))
   await collect({ home, data })
   const db = new DatabaseSync(join(data, "usage", "usage.db"))
-  db.exec("PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
+  db.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 0; DELETE FROM events WHERE duration_ms = 800")
   db.close()
   assert.equal((await collect({ home, data })).lines, 2)
   assert.equal((await collect({ home, data })).lines, 0)

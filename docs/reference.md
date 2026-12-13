@@ -158,6 +158,8 @@ With the npm package, use `npx --yes everyplace usage` to review locally or `npx
 
 Use `everyplace usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
 
+Use `everyplace usage --sample-skills` or pass `sampleSkills: true` to the local `get_local_usage` tool to review calls 1, 4, 7 and so on for each skill in the selected range. You get up to 50 samples per page, newest first. Each sample includes the preceding and following call names when they share a session in that range. They show what happened nearby. They cannot tell you whether the skill caused a particular action. A missing error flag does not confirm success.
+
 To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
 
 If a saved watcher command still points to a versioned `/loadout-cli/` archive, copy a fresh command from **Usage** on the hostname your computer is paired with. You do not need to pair again.
