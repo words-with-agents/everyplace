@@ -1,0 +1,309 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { DatabaseSync } from "node:sqlite"
+import { PassThrough, Readable } from "node:stream"
+import { parse } from "valibot"
+// @ts-expect-error plain JavaScript package
+import { main, paths } from "../cli/src/main.mjs"
+import { claimPairing, createPairing, listWorkspaces, machineFromToken } from "../server/utils/everyplace.ts"
+import { UsageBody } from "../server/utils/everyplace-schemas.ts"
+import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
+import { testDb } from "./helpers.ts"
+import { usageShareCommand } from "../app/utils/action-prompt.ts"
+
+test("an unpaired Loadout installation retains its local usage after upgrading", t => {
+  const home = mkdtempSync(join(tmpdir(), "loadout-usage-upgrade-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
+  assert.equal(paths(env).data, join(home, "everyplace"))
+  mkdirSync(join(home, "loadout", "usage"), { recursive: true })
+  writeFileSync(join(home, "loadout", "usage", "usage.db"), "")
+  assert.equal(paths(env).data, join(home, "loadout"))
+  mkdirSync(join(home, "everyplace", "usage"), { recursive: true })
+  writeFileSync(join(home, "everyplace", "usage", "teleproxy.db"), "")
+  assert.equal(paths(env).data, join(home, "loadout"))
+  writeFileSync(join(home, "everyplace", "usage", "usage.db"), "")
+  assert.equal(paths(env).data, join(home, "everyplace"))
+  rmSync(join(home, "everyplace", "usage", "usage.db"))
+  writeFileSync(join(home, "everyplace", "config.json"), "{}")
+  assert.equal(paths(env).data, join(home, "everyplace"))
+})
+
+test("usage stays local until a paired sync explicitly shares it", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "loadout-cli-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const lines: string[] = []
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => lines.push(line) })
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "owner")
+  const pairing = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Studio")
+  const folder = join(home, ".claude", "projects", "private-project")
+  mkdirSync(folder, { recursive: true })
+  const sessionId = "private-session"
+  const ts = Date.now()
+  const events = [
+    { type: "assistant", sessionId, timestamp: ts - 1000, message: { content: [
+      { type: "tool_use", id: "x", name: "mcp__github__search", input: { password: "private-value" } },
+      { type: "tool_use", id: "y", name: "Skill", input: { skill: "plugin:check" } },
+    ] } },
+    { type: "user", sessionId, timestamp: ts, message: { content: [
+      { type: "tool_result", tool_use_id: "x", content: "private-output", is_error: true },
+    ] } },
+  ]
+  writeFileSync(join(folder, "session.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
+  let uploads = 0
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
+    assert.equal(url.pathname, "/api/device/usage")
+    assert.doesNotMatch(String(init.body), /private-|sessionId|token|password/)
+    const body = parse(UsageBody, JSON.parse(String(init.body)))
+    uploads++
+    if (uploads === 1) return Response.json({}, { status: 503 })
+    return Response.json(await saveUsage(db, machine.id, body))
+  })
+  mkdirSync(data)
+  writeFileSync(join(data, "config.json"), JSON.stringify({ ...pairing, server: "https://example.test" }))
+  assert.equal(await run("sync"), 0)
+  assert.ok(!existsSync(join(data, "usage")))
+  assert.equal(await run("usage", "--json"), 0)
+  assert.match(lines.at(-1)!, /search/)
+  assert.doesNotMatch(lines.join(" "), /private-/)
+  assert.equal(uploads, 0)
+  assert.equal(usageShareCommand("https://example.test", pairing.workspaceId, "versioned.tgz"),
+    `npx --yes --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --workspace '${pairing.workspaceId}' --server 'https://example.test'`)
+  const shareTo = (workspaceId: string, origin: string) => ["sync", "--share-usage", "--workspace", workspaceId, "--server", origin]
+  await assert.rejects(run(...shareTo("ws_other", "https://example.test")), /does not match/)
+  await assert.rejects(run(...shareTo(pairing.workspaceId, "https://other.example.test")), /does not match/)
+  await assert.rejects(run("sync", "--share-usage", "--workspace", pairing.workspaceId), /both/)
+  assert.equal(uploads, 0)
+  assert.equal(await run(...shareTo(pairing.workspaceId, "https://example.test")), 1)
+  assert.equal(await run(...shareTo(pairing.workspaceId, "https://example.test")), 0)
+  assert.equal(await run("sync", "--share-usage"), 0)
+  assert.equal(uploads, 2)
+  const { rows } = await workspaceUsage(db, "owner", ws!.id)
+  assert.equal(rows.length, 3)
+  assert.equal(rows.find(r => r.kind === "mcp")?.durationMs, 1000)
+  assert.equal(rows.find(r => r.kind === "mcp")?.errors, 1)
+})
+
+test("the local MCP only exposes Teleproxy totals when enabled at startup", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-metrics-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  mkdirSync(join(home, "usage"))
+  const db = new DatabaseSync(join(home, "usage", "teleproxy.db"))
+  db.exec(`CREATE TABLE requests(day, endpoint, route, requests, errors, bytes, durationMs);
+    INSERT INTO requests VALUES (date('now'), '/v1/messages', 'native', 5, 1, 1500, 620),
+      ('2020-01-01', '/v1/messages', 'native', 1, 0, 200, 80)`)
+  db.close()
+  const run = async (args?: { promptSignals: boolean }, ...flags: string[]) => {
+    const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+      params: { name: "get_teleproxy_usage", arguments: args } }) + "\n"])
+    const output = new PassThrough()
+    await main(["mcp", ...flags], { env, input, output })
+    return JSON.parse(output.read().toString())
+  }
+  assert.equal((await run()).error.code, -32602)
+  const { result } = await run(undefined, "--teleproxy-usage")
+  const rows = JSON.parse(result.content[0].text)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].requests, 5)
+  assert.equal(rows[0].bytes, 1500)
+  const signals = async () => {
+    const reply = await run({ promptSignals: true }, "--teleproxy-usage")
+    assert.ok(reply.result)
+    return JSON.parse(reply.result.content[0].text)
+  }
+  assert.deepEqual(await signals(), [])
+  const metrics = new DatabaseSync(join(home, "usage", "teleproxy.db"))
+  metrics.exec(`CREATE TABLE prompt_signals(day, signal, hits);
+    INSERT INTO prompt_signals VALUES (date('now'), 'request', 2), ('2020-01-01', 'idea', 5)`)
+  metrics.close()
+  assert.deepEqual((await signals()).map((r: { signal: string; hits: number }) => [r.signal, r.hits]), [["request", 2]])
+  assert.ok(!existsSync(join(home, "usage", "usage.db")))
+})
+
+test("stdio and CLI page through the same local dates, and only the startup flag enables sharing", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "loadout-mcp-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const folder = join(data, "usage", "inbox")
+  mkdirSync(folder, { recursive: true })
+  const archive = Array.from({ length: 51 }, (_, i) => ({
+    v: 1, id: "old-" + i, ts: "2020-06-01T22:00:00Z", kind: "tool", name: "old_" + i,
+  }))
+  const current = { v: 1, id: "new", ts: Date.now(), kind: "skill", name: "today" }
+  writeFileSync(join(folder, "proxy.jsonl"), [...archive, current].map(r => JSON.stringify(r)).join("\n") + "\n")
+  writeFileSync(join(data, "config.json"), JSON.stringify({ token: "secret", machineId: "mc_1", server: "https://example.test" }))
+  const bodies: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, "https://example.test/api/device/usage")
+    bodies.push(String(init.body))
+    return Response.json({ stored: true })
+  })
+  const send = async (requests: object[], ...flags: string[]) => {
+    const input = Readable.from(requests.map(r => JSON.stringify({ jsonrpc: "2.0", ...r }) + "\n"))
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    assert.equal(await main(["mcp", ...flags], { env, input, output }), 0)
+    assert.doesNotMatch(text, /secret|example.test|proxy.jsonl/)
+    return text.trim().split("\n").map(line => JSON.parse(line))
+  }
+  const date = "2020-06-01"
+  const call = (id: number, args: object) => ({ id, method: "tools/call", params: { name: "get_local_usage", arguments: args } })
+  const share = { id: 8, method: "tools/call", params: { name: "share_usage" } }
+  const replies = await send([
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
+    { method: "notifications/initialized" }, { id: 2, method: "tools/list" },
+    call(3, { from: date, to: date }), call(4, { from: date, to: date, page: 2 }),
+    call(5, { from: "2020-02-31" }), call(6, { page: 0 }), call(7, { path: home }), share,
+  ])
+  assert.equal(replies.length, 8)
+  assert.equal(replies[0].result.protocolVersion, "2025-11-25")
+  const [legacy] = await send([{ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }])
+  assert.equal(legacy.result.protocolVersion, "2025-06-18")
+  assert.deepEqual(replies[1].result.tools.map((tool: any) => tool.name), ["get_local_usage"])
+  const first = JSON.parse(replies[2].result.content[0].text)
+  const second = JSON.parse(replies[3].result.content[0].text)
+  assert.equal(first.nextPage, 2)
+  assert.equal(second.nextPage, null)
+  for (const key of ["days", "recent"]) {
+    assert.equal(new Set([...first[key], ...second[key]].map(r => r.name)).size, 51)
+    assert.equal(second[key].length, 1)
+  }
+  assert.equal(replies[4].result.isError, true)
+  assert.equal(replies[5].result.isError, true)
+  assert.equal(replies[6].error.code, -32602)
+  assert.equal(replies[7].error.code, -32602)
+  const logs: string[] = []
+  await main(["usage", "--json", "--from", date, "--to", date, "--page", "2"], { env, log: (s: string) => logs.push(s) })
+  assert.deepEqual(JSON.parse(logs[0]!), second)
+  assert.equal(bodies.length, 0)
+  const [shared] = await send([share], "--share-usage")
+  assert.equal(JSON.parse(shared.result.content[0].text).synced, true)
+  assert.equal(bodies.length, 1)
+  assert.match(bodies[0]!, /today/)
+  assert.doesNotMatch(bodies[0]!, /old_|2020|secret/)
+})
+
+test("sample one call per three for each skill, keeping adjacent tools in the same local session", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-review-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const folder = join(env.EVERYPLACE_HOME, "usage", "inbox")
+  mkdirSync(folder, { recursive: true })
+  const day = "2026-01-03"
+  const events = [
+    { name: "Read", kind: "tool" },
+    { name: "review", error: true },
+    { name: "unrelated", kind: "tool", session: "elsewhere" },
+    { name: "Edit", kind: "tool" },
+    { name: "review" }, { name: "review" }, { name: "review" },
+    { name: "notes", session: undefined },
+  ].map((event, i) => ({ v: 1, id: String(i), session: "private-id", ts: Date.parse(day) + i, kind: "skill", ...event }))
+  writeFileSync(join(folder, "calls.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
+  const logs: string[] = []
+  await main(["usage", "--sample-skills", "--json", "--from", day], { env, log: (s: string) => logs.push(s) })
+  const report = JSON.parse(logs[0]!)
+  assert.deepEqual(report.samples.map((r: { at: string }) => r.at), [7, 6, 1].map(i => new Date(Date.parse(day) + i).toISOString()))
+  assert.deepEqual(report.samples.map((row: { assessment: string }) => row.assessment), ["unconfirmed", "repeated", "failed"])
+  assert.equal(report.samples[2].error, true)
+  assert.equal(report.samples[2].previous, "Read")
+  assert.equal(report.samples[2].next, "Edit")
+  assert.equal(report.samples[0].previous, null)
+  assert.doesNotMatch(logs[0]!, /private-id|elsewhere|unrelated/)
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+    params: { name: "get_local_usage", arguments: { sampleSkills: true, from: day } } }) + "\n"])
+  const output = new PassThrough()
+  await main(["mcp"], { env, input, output })
+  assert.deepEqual(JSON.parse(JSON.parse(output.read().toString()).result.content[0].text), report)
+})
+
+test("the optional auditor summarizes current sampled skills without exposing their text", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-audit-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const plugin = join(home, "audit.mjs")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home, EVERYPLACE_SKILL_AUDITOR: plugin }
+  const folder = join(home, "usage", "inbox")
+  const skill = join(home, "workspace", "skills", "notes")
+  mkdirSync(folder, { recursive: true })
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, "SKILL.md"), "private instructions")
+  writeFileSync(plugin, `export function audit([{ text }]) {
+    return { clauses: 2, review: { total: 1 }, diagnostics: [{ code: "logic.conflict", message: text }] }
+  }`)
+  const events = ["notes", "missing"].map(name => ({ v: 1, id: name, ts: Date.now(), durationMs: 20, kind: "skill", name }))
+  writeFileSync(join(folder, "calls.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
+  const logs: string[] = []
+  await main(["usage", "--sample-skills", "--json"], { env, log: (s: string) => logs.push(s) })
+  const report = JSON.parse(logs[0]!)
+  assert.deepEqual(report.currentSkills, [{ name: "notes", clauses: 2, conflicts: 1, review: 1 }])
+  assert.equal(report.samples[0].assessment, "completed")
+  assert.doesNotMatch(logs[0]!, /private instructions|audit.mjs|SKILL.md/)
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+    params: { name: "get_local_usage", arguments: { sampleSkills: true } } }) + "\n"])
+  const output = new PassThrough()
+  await main(["mcp"], { env, input, output })
+  assert.deepEqual(JSON.parse(JSON.parse(output.read().toString()).result.content[0].text), report)
+})
+
+test("Codex skill samples skip their own tool call, not separate calls at the same time", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-codex-review-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const folder = join(home, ".codex", "sessions")
+  mkdirSync(folder, { recursive: true })
+  const timestamp = "2026-01-03T12:00:00.000Z"
+  const call = (call_id: string, name: string, args = "{}") => ({
+    timestamp, type: "response_item", payload: { type: "function_call", call_id, name, arguments: args },
+  })
+  const result = (call_id: string, output: string) => ({
+    timestamp, type: "response_item", payload: { type: "function_call_output", call_id, output },
+  })
+  const events = [
+    { timestamp, type: "session_meta", payload: { id: "local-session" } },
+    call("a", "list_files"),
+    call("b", "exec_command", '{"cmd":"cat skills/review/SKILL.md"}'),
+    result("b", "Chunk ID: abc\nWall time: 0.1 seconds\nProcess exited with code 1\nOriginal token count: 2\nOutput:\nnot found"),
+    call("c", "exec_command", '{"cmd":"cat skills/notes/SKILL.md"}'),
+    result("c", "Chunk ID: def\nWall time: 0.1 seconds\nOutput:\nExit code: 1\nProcess exited with code 1"),
+    call("d", "run_checks"),
+  ]
+  writeFileSync(join(folder, "rollout-review.jsonl"), events.map(event => JSON.stringify(event)).join("\n") + "\n")
+  const samples = async () => {
+    const logs: string[] = []
+    await main(["usage", "--sample-skills", "--json"], { env, log: (line: string) => logs.push(line) })
+    assert.equal(JSON.parse(logs[0]!).samples[1].assessment, "read-failed")
+    const report = JSON.parse(logs[0]!)
+    assert.equal(report.samples[0].assessment, "inferred")
+    return report.samples.map(({ name, previous, next }: { name: string, previous: string | null, next: string | null }) => [name, previous, next])
+  }
+  const expected = [
+    ["notes", "review", "run_checks"],
+    ["review", "list_files", "notes"],
+  ]
+  assert.deepEqual(await samples(), expected)
+  const { DatabaseSync } = await import("node:sqlite")
+  const database = join(env.EVERYPLACE_HOME, "usage", "usage.db")
+  const db = new DatabaseSync(database)
+  db.exec("UPDATE events SET error = 0; UPDATE files SET cursor = json_remove(cursor, '$.parserVersion')")
+  db.close()
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+    params: { name: "get_local_usage", arguments: { sampleSkills: true } } }) + "\n"])
+  const output = new PassThrough()
+  await main(["mcp"], { env, input, output })
+  const report = JSON.parse(JSON.parse(output.read().toString()).result.content[0].text)
+  assert.deepEqual(report.samples.map((row: { assessment: string }) => row.assessment), ["inferred", "read-failed"])
+  const legacyDb = new DatabaseSync(database)
+  legacyDb.exec("ALTER TABLE events DROP COLUMN invocation_id; PRAGMA user_version = 1")
+  legacyDb.close()
+  assert.deepEqual(await samples(), expected)
+})

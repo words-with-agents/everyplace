@@ -14,8 +14,9 @@ const status = {
     self: { ...peer, PublicKey: "here", DNSName: "self." },
     asleep: { ...peer, ID: "offline", Online: false, DNSName: "asleep." },
     invalid: { ...peer, ID: "invalid", TailscaleIPs: ["-oInvalid"], DNSName: "invalid." },
-    laptop: { ...peer, ID: "lap", DNSName: "laptop.", TailscaleIPs: ["100.64.0.1"] },
+    laptop: { ID: "lap", HostName: "MacBook Air", TailscaleIPs: ["100.64.0.1"], Online: true },
     desk: peer,
+    unnamed: { ID: "unnamed", HostName: "100.64.0.3", TailscaleIPs: ["100.64.0.3"], Online: true },
   },
 }
 
@@ -65,7 +66,7 @@ test("lists online Tailscale peers and pairs only the selected one over trusted 
   const { cwd, run } = fixture(t)
   const { stdout, stderr, status } = run("2\nABCD-EFGH\n")
   assert.equal(status, 0, stderr)
-  assert.match(stdout, /1\. laptop\n +2\. desk/)
+  assert.match(stdout, /1\. MacBook Air\n +2\. desk/)
   assert.doesNotMatch(stdout + stderr, /self|asleep|invalid|ABCD-EFGH|peer-token|100\.64/)
   const args: string[] = JSON.parse(readFileSync(join(cwd, "args"), "utf8"))
   assert.ok(args.includes("StrictHostKeyChecking=yes") && args.includes("BatchMode=yes"))
@@ -79,6 +80,15 @@ test("lists online Tailscale peers and pairs only the selected one over trusted 
   assert.equal(readFileSync(join(cwd, "remote/workspace/instructions/notes.md"), "utf8"), "hello")
   assert.ok(!existsSync(join(cwd, "local")))
   assert.match(run("2\nABCD-EFGH\n").stderr, /already paired/)
+})
+
+test("existing Tailscale and SSH overrides still work with the new binary", t => {
+  const { run, env } = fixture(t)
+  const result = run("2\nABCD-EFGH\n", {
+    LOADOUT_SSH: env.EVERYPLACE_SSH, LOADOUT_TAILSCALE: env.EVERYPLACE_TAILSCALE,
+    EVERYPLACE_SSH: "", EVERYPLACE_TAILSCALE: "",
+  })
+  assert.equal(result.status, 0, result.stderr)
 })
 
 test("cancel, unknown selection and a reassigned IP never reach SSH", (t) => {
@@ -143,17 +153,17 @@ test("discovery requires both opt-ins and sends only bounded, anonymized peer re
   assert.doesNotMatch(report, /100\.64|example\.ts|self|invalid|local-token/)
   const { peers, discoveryId } = JSON.parse(report)
   assert.equal(discoveryId, "ts_abc")
-  assert.deepEqual(peers.map(({ name, online }: any) => [name, online]), [["laptop", true], ["desk", true], ["asleep", false]])
-  assert.match(peers[1].id, /^[a-f0-9]{32}$/)
+  assert.deepEqual(peers.map(({ name, online }: any) => [name, online]), [["MacBook Air", true], ["desk", true], ["asleep", false]])
+  assert.match(peers[0].id, /^[a-f0-9]{32}$/)
   assert.equal(JSON.parse(sync(true, true, { Peer: Object.fromEntries(Array.from({ length: 110 }, (_, i) => [i, { ...peer, ID: String(i) }])) })).peers.length, 100)
   assert.match(sync(true, true, { BackendState: "NeedsLogin" }), /"peers":null/)
-  const args = ["--peer", peers[1].id]
+  const args = ["--peer", peers[0].id]
   assert.equal(run("no\nABCD-EFGH\n", {}, args).status, 0)
   assert.equal(run("yes\nABCD-EFGH\n", {}, ["--peer", peers[2].id]).status, 1)
   assert.ok(!existsSync(join(cwd, "args")))
   const confirmed = run("yes\nABCD-EFGH\n", {}, args)
   assert.equal(confirmed.status, 0, confirmed.stderr)
-  assert.match(confirmed.stdout, /Trust desk/)
+  assert.match(confirmed.stdout, /Trust MacBook Air with this workspace/)
   assert.doesNotMatch(confirmed.stdout, /100\.64|ABCD-EFGH|local-token/)
-  assert.equal(JSON.parse(readFileSync(join(cwd, "args"), "utf8")).at(-2), "100.64.0.2")
+  assert.equal(JSON.parse(readFileSync(join(cwd, "args"), "utf8")).at(-2), "100.64.0.1")
 })

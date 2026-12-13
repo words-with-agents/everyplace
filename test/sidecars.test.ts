@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -33,6 +33,16 @@ function setup(t: TestContext) {
   return { root, home, from, store: join(data, "workspace"), dir: join(data, "sidecars") }
 }
 
+test("sync can still read an existing Loadout sidecar index", t => {
+  const { home, from, store, dir } = setup(t)
+  importSidecars({ from, dir, home, store })
+  renameSync(join(dir, "pdf", ".everyplace-sidecars.json"), join(dir, "pdf", ".loadout-sidecars.json"))
+  assert.deepEqual(importSidecars({ from, dir, home, store }).refused, [])
+  const report = apply({ items: [skill()], store, home, sidecars: dir })
+  assert.deepEqual(report.conflicts, [])
+  assert.deepEqual(readFileSync(join(store, "skills/pdf/assets/logo.png")), PNG)
+})
+
 test("keeps a skill's full folder beside a matching published SKILL.md, without following links", (t) => {
   const { root, home, from, store, dir } = setup(t)
   const imported = importSidecars({ from, dir, home, store })
@@ -55,6 +65,164 @@ test("keeps a skill's full folder beside a matching published SKILL.md, without 
   assert.deepEqual(importSidecars({ from, dir, home, store }).imported, [])
   const again = apply({ items: [skill()], store, home, sidecars: dir })
   assert.deepEqual([again.written, again.kept, again.conflicts], [[], [], []])
+})
+
+function loadoutInstall(t: TestContext, withDependencies = false) {
+  const paths = setup(t)
+  const { home, from, store, dir } = paths
+  if (withDependencies) writeFileSync(join(from, "pdf/scripts/package.json"), "{}")
+  importSidecars(paths)
+  apply({ items: [skill()], store, home, sidecars: dir })
+  // Loadout recorded only file hashes and links, even for skills with required attachments.
+  const current = join(store, ".everyplace-manifest.json")
+  const { files, links } = JSON.parse(readFileSync(current, "utf8"))
+  const index = join(dir, "pdf/.everyplace-sidecars.json")
+  if (withDependencies) {
+    const dependency = "scripts/node_modules/dep.json"
+    const kept = JSON.parse(readFileSync(index, "utf8"))
+    for (const tree of [join(from, "pdf"), join(dir, "pdf"), join(store, "skills/pdf")]) {
+      mkdirSync(join(tree, "scripts/node_modules"))
+      writeFileSync(join(tree, dependency), "{}")
+    }
+    kept.files[dependency] = kept.files["scripts/package.json"]
+    files[`skills/pdf/${dependency}`] = kept.files[dependency].hash
+    writeFileSync(index, JSON.stringify(kept))
+  }
+  const manifest = join(store, ".loadout-manifest.json")
+  writeFileSync(manifest, JSON.stringify({ files, links }))
+  rmSync(current)
+  renameSync(index, join(dir, "pdf/.loadout-sidecars.json"))
+  const sync = (source: string) => apply({ items: [{ ...skill(), source }], store, home, sidecars: dir })
+  return { paths, sync, manifest }
+}
+
+test("the filtered digest keeps working Loadout Node skill links until refresh", t => {
+  const { paths, sync, manifest } = loadoutInstall(t, true)
+  const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/package.json"])
+  const links = [".agents", ".claude"].map(agent => join(paths.home, agent, "skills/pdf"))
+  const dependency = "scripts/node_modules/dep.json"
+  assert.deepEqual(sync("file:skillrc-local").removed, [])
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const report = sync(source)
+    assert.match(report.conflicts[0], /refresh-sidecars/)
+    assert.deepEqual([report.written, report.linked, report.removed], [[], [], []])
+    for (const link of links) assert.equal(readFileSync(join(link, dependency), "utf8"), "{}")
+  }
+
+  assert.deepEqual(importSidecars({ ...paths, refresh: true }).imported, ["pdf"])
+  const report = sync(source)
+  assert.deepEqual([report.conflicts, report.linked, report.removed], [[], [], []])
+  const updated = JSON.parse(readFileSync(manifest, "utf8"))
+  assert.equal(updated.sidecarRequirements.pdf, source.split(":").at(-1))
+  assert.ok(!Object.hasOwn(updated.files, `skills/pdf/${dependency}`))
+  for (const link of links) assert.equal(readFileSync(join(link, dependency), "utf8"), "{}")
+})
+
+test("the filtered digest neither recreates missing links nor keeps incomplete Node skill links", t => {
+  const { paths, sync } = loadoutInstall(t, true)
+  const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/package.json"])
+  const missing = join(paths.home, ".claude/skills/pdf")
+  const remaining = join(paths.home, ".agents/skills/pdf")
+  rmSync(join(remaining, "scripts/node_modules/dep.json"))
+  assert.deepEqual(sync(source).removed, [])
+  rmSync(missing)
+  assert.deepEqual(sync(source).linked, [])
+  rmSync(join(remaining, "scripts/fill.sh"))
+  assert.deepEqual(sync(source).removed, [remaining])
+  assert.ok(!existsSync(missing))
+  assert.ok(!existsSync(remaining))
+})
+
+test("a pending Loadout re-export preserves both existing links across retries", t => {
+  const { paths, sync } = loadoutInstall(t)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const report = sync("file:skillrc-local")
+    assert.match(report.conflicts[0], /re-export/)
+    assert.deepEqual([report.written, report.linked, report.removed], [[], [], []])
+    for (const agent of [".agents", ".claude"]) {
+      const link = join(paths.home, agent, "skills/pdf")
+      assert.ok(lstatSync(link).isSymbolicLink())
+      assert.deepEqual(readFileSync(join(link, "assets/logo.png")), PNG)
+    }
+  }
+})
+
+test("a re-export validates the Loadout index and adopts its digest without reinstalling", t => {
+  const { paths, sync, manifest } = loadoutInstall(t)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const report = sync(required())
+    assert.deepEqual([report.conflicts, report.written, report.linked, report.removed], [[], [], [], []])
+    assert.equal(JSON.parse(readFileSync(manifest, "utf8")).sidecarRequirements.pdf, required().split(":").at(-1))
+    const again = importSidecars(paths)
+    assert.deepEqual([again.refused, again.imported], [[], []])
+  }
+  assert.ok(!existsSync(join(paths.store, ".everyplace-manifest.json")))
+  assert.ok(!existsSync(join(paths.dir, "pdf/.everyplace-sidecars.json")))
+})
+
+test("a conflict never recreates missing links or exposes an incomplete Loadout installation", t => {
+  const { paths, sync } = loadoutInstall(t)
+  const removed = join(paths.home, ".claude/skills/pdf")
+  const remaining = join(paths.home, ".agents/skills/pdf")
+  rmSync(removed)
+  renameSync(paths.dir, `${paths.dir}.unavailable`)
+  const report = sync(required())
+  assert.match(report.conflicts[0], /import local files/)
+  assert.ok(!existsSync(removed))
+  assert.ok(existsSync(remaining))
+  rmSync(join(remaining, "scripts/fill.sh"))
+  assert.deepEqual(sync("file:skillrc-local").removed, [remaining])
+  assert.ok(!existsSync(remaining))
+})
+
+test("a newly required attachment that was never installed removes existing skill links", t => {
+  const paths = setup(t)
+  const { home, from, store, dir } = paths
+  const logo = join(from, "pdf/assets/logo.png")
+  const target = join(home, ".agents/skills/pdf")
+  rmSync(logo)
+  importSidecars(paths)
+  assert.deepEqual(apply({ items: [skill()], store, home, sidecars: dir }).conflicts, [])
+  assert.ok(lstatSync(target).isSymbolicLink())
+
+  const sync = () => apply({ items: [{ ...skill(), source: required() }], store, home, sidecars: dir })
+  const report = sync()
+  assert.match(report.conflicts[0], /required file list/)
+  assert.ok(!lstatSync(target, { throwIfNoEntry: false }))
+  assert.ok(!lstatSync(join(home, ".claude/skills/pdf"), { throwIfNoEntry: false }))
+  assert.deepEqual(report.written, [])
+  assert.ok(existsSync(join(store, "skills/pdf/scripts/fill.sh")))
+
+  writeFileSync(logo, PNG)
+  importSidecars({ ...paths, refresh: true })
+  assert.deepEqual(sync().conflicts, [])
+  assert.deepEqual(readFileSync(join(target, "assets/logo.png")), PNG)
+})
+
+test("a blocked update retains links to the previously validated file list", t => {
+  const { paths, sync } = loadoutInstall(t)
+  assert.deepEqual(sync(required()).conflicts, [])
+  const report = sync(required(["other.sh"]))
+  assert.match(report.conflicts[0], /required file list/)
+  assert.deepEqual(report.removed, [])
+  assert.ok(lstatSync(join(paths.home, ".agents/skills/pdf")).isSymbolicLink())
+})
+
+test("a broken Everyplace index cannot fall back to Loadout or follow an index link", t => {
+  const { paths, sync } = loadoutInstall(t)
+  const current = join(paths.dir, "pdf/.everyplace-sidecars.json")
+  writeFileSync(current, "{")
+  assert.match(sync(required()).conflicts[0], /unreadable/)
+  rmSync(current)
+  symlinkSync(".loadout-sidecars.json", current)
+  assert.match(sync(required()).conflicts[0], /unreadable/)
+  assert.equal(importSidecars(paths).refused.length, 1)
+})
+
+test("a source skill cannot supply its own Loadout index", t => {
+  const paths = setup(t)
+  writeFileSync(join(paths.from, "pdf/.loadout-sidecars.json"), "{}")
+  assert.match(importSidecars(paths).refused[0].reason, /reserved/)
 })
 
 test("default sync without an import writes SKILL.md only", (t) => {
@@ -136,6 +304,23 @@ test("a missing or damaged local copy blocks only its skill and a refresh keeps 
   assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "new notes")
   assert.deepEqual(refresh().imported, ["pdf"])
   assert.deepEqual(sync().conflicts, [])
+})
+
+test("an inaccessible sidecar index refuses just that skill", { skip: process.platform === "win32" || process.getuid?.() === 0 }, t => {
+  const paths = setup(t)
+  mkdirSync(join(paths.from, "notes"))
+  writeFileSync(join(paths.from, "notes", "SKILL.md"), "notes")
+  const inaccessible = join(paths.dir, "notes")
+  mkdirSync(inaccessible, { recursive: true })
+  chmodSync(inaccessible, 0o600)
+  try {
+    const report = importSidecars(paths)
+    assert.deepEqual(report.imported, ["pdf"])
+    assert.equal(report.refused[0]?.name, "notes")
+    assert.match(report.refused[0].reason, /EACCES/)
+  } finally {
+    chmodSync(inaccessible, 0o700)
+  }
 })
 
 test("an imported text-only skill still takes published updates without a local refresh", t => {
@@ -239,4 +424,127 @@ test("Python cache files do not change which attachments a paired computer needs
   assert.deepEqual(apply({ items, store, home, sidecars: dir }).conflicts, [])
   assert.ok(!existsSync(join(dir, "pdf", "scripts", "__pycache__")))
   assert.ok(existsSync(join(cache, "fill.cpython-314.pyc")))
+})
+
+test("sync skips installed dependencies and preserves a computer's own copy across refresh", t => {
+  const { home, from, store, dir } = setup(t)
+  const scripts = join(from, "pdf/scripts")
+  const modules = join(scripts, "node_modules")
+  writeFileSync(join(scripts, "package.json"), "{}")
+  writeFileSync(join(scripts, "package-lock.json"), "{}")
+  mkdirSync(modules)
+  writeFileSync(join(modules, "dep.js"), "source only")
+  symlinkSync("dep.js", join(modules, "bin"))
+  const refresh = () => importSidecars({ from, home, store, dir, refresh: true })
+  const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/package.json", "scripts/package-lock.json"])
+  const sync = () => apply({ items: [{ ...skill(), source }], store, home, sidecars: dir })
+  assert.deepEqual(refresh().links.sort(), ["pdf/assets/outside.txt", "pdf/up"])
+  assert.ok(!existsSync(join(dir, "pdf/scripts/node_modules")))
+  assert.deepEqual(sync().conflicts, [])
+  const installed = join(home, ".agents/skills/pdf/scripts")
+  assert.ok(!existsSync(join(installed, "node_modules")))
+  mkdirSync(join(installed, "node_modules"))
+  writeFileSync(join(installed, "node_modules/dep.js"), "this computer")
+  symlinkSync("dep.js", join(installed, "node_modules/bin"))
+  writeFileSync(join(scripts, "fill.sh"), "updated")
+  refresh()
+  assert.deepEqual(sync().conflicts, [])
+  assert.equal(readFileSync(join(installed, "fill.sh"), "utf8"), "updated")
+  assert.deepEqual(sync().written, [])
+  assert.equal(readFileSync(join(installed, "node_modules/dep.js"), "utf8"), "this computer")
+  assert.ok(lstatSync(join(installed, "node_modules/bin")).isSymbolicLink())
+  assert.equal(readFileSync(join(modules, "dep.js"), "utf8"), "source only")
+})
+
+test("turning both destinations off and Codex back on preserves installed dependencies", t => {
+  const { home, from, store, dir } = setup(t)
+  writeFileSync(join(from, "pdf/scripts/package.json"), "{}")
+  importSidecars({ from, home, store, dir })
+  const codex = join(home, ".agents/skills/pdf")
+  const claude = join(home, ".claude/skills/pdf")
+  const installed = join(store, "skills/pdf/scripts")
+  const modules = join(installed, "node_modules")
+  const sync = (disabledAgents: string[]) => apply({ items: [{ ...skill(), disabledAgents }], store, home, sidecars: dir })
+
+  assert.deepEqual(sync([]).conflicts, [])
+  assert.ok(existsSync(codex) && existsSync(claude))
+  mkdirSync(modules)
+  writeFileSync(join(modules, "dep.js"), "local dependency")
+
+  assert.deepEqual(sync(["codex", "claude"]).conflicts, [])
+  assert.ok(!existsSync(codex) && !existsSync(claude))
+  assert.equal(readFileSync(join(installed, "package.json"), "utf8"), "{}")
+
+  assert.deepEqual(sync(["claude"]).conflicts, [])
+  assert.equal(readFileSync(join(codex, "scripts/node_modules/dep.js"), "utf8"), "local dependency")
+  assert.ok(!existsSync(claude))
+})
+
+test("an older local index containing installed dependencies needs a fresh import", t => {
+  const { home, from, store, dir } = setup(t)
+  const scripts = join(from, "pdf/scripts")
+  writeFileSync(join(scripts, "package.json"), "{}")
+  importSidecars({ from, home, store, dir })
+  const folder = join(dir, "pdf")
+  const index = join(folder, readdirSync(folder).find(name => name.endsWith("-sidecars.json"))!)
+  const kept = JSON.parse(readFileSync(index, "utf8"))
+  mkdirSync(join(folder, "scripts/node_modules"))
+  writeFileSync(join(folder, "scripts/node_modules/dep.json"), "{}")
+  kept.files["scripts/node_modules/dep.json"] = kept.files["scripts/package.json"]
+  writeFileSync(index, JSON.stringify(kept))
+  const source = required(Object.keys(kept.files))
+  const report = apply({ items: [{ ...skill(), source }], store, home, sidecars: dir })
+  assert.match(report.conflicts[0], /refresh-sidecars/)
+  assert.ok(!existsSync(join(store, "skills/pdf/scripts/node_modules")))
+})
+
+test("refresh cannot replace a folder containing installed dependencies with a file", t => {
+  const { home, from, store, dir } = setup(t)
+  const scripts = join(from, "pdf/scripts")
+  writeFileSync(join(scripts, "package.json"), "{}")
+  importSidecars({ from, home, store, dir })
+  apply({ items: [skill()], store, home, sidecars: dir })
+  const modules = join(store, "skills/pdf/scripts/node_modules")
+  mkdirSync(modules)
+  writeFileSync(join(modules, "local"), "keep")
+  rmSync(scripts, { recursive: true })
+  writeFileSync(scripts, "replacement")
+  importSidecars({ from, home, store, dir, refresh: true })
+  const report = apply({ items: [skill()], store, home, sidecars: dir })
+  assert.equal(report.conflicts.length, 1)
+  assert.deepEqual(report.removed, [])
+  assert.equal(readFileSync(join(modules, "local"), "utf8"), "keep")
+  assert.ok(existsSync(join(store, "skills/pdf/scripts/package.json")))
+})
+
+test("refresh cannot remove the manifest beside installed dependencies", t => {
+  const { home, from, store, dir } = setup(t)
+  const scripts = join(from, "pdf/scripts")
+  writeFileSync(join(scripts, "package.json"), "{}")
+  const refresh = () => importSidecars({ from, home, store, dir, refresh: true })
+  const sync = (paths: string[]) => apply({ items: [{ ...skill(), source: required(paths) }], store, home, sidecars: dir })
+  const paths = ["assets/logo.png", "scripts/fill.sh"]
+  refresh()
+  assert.deepEqual(sync([...paths, "scripts/package.json"]).conflicts, [])
+  const installed = join(home, ".agents/skills/pdf/scripts")
+  const modules = join(installed, "node_modules")
+  mkdirSync(modules)
+  writeFileSync(join(modules, "dep.js"), "keep")
+  symlinkSync("dep.js", join(modules, "bin"))
+
+  rmSync(join(scripts, "package.json"))
+  writeFileSync(join(scripts, "fill.sh"), "updated")
+  refresh()
+  const blocked = sync(paths)
+  assert.equal(blocked.conflicts.length, 1, "the first refresh must leave the previous version intact")
+  assert.deepEqual(blocked.written, [])
+  assert.deepEqual(blocked.removed, [])
+  assert.equal(readFileSync(join(installed, "package.json"), "utf8"), "{}")
+  assert.equal(readFileSync(join(modules, "bin"), "utf8"), "keep")
+
+  rmSync(modules, { recursive: true })
+  assert.deepEqual(sync(paths).conflicts, [])
+  assert.ok(!existsSync(join(installed, "package.json")))
+  assert.equal(readFileSync(join(installed, "fill.sh"), "utf8"), "updated")
+  assert.deepEqual(sync(paths).conflicts, [])
 })

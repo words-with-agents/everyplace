@@ -2,6 +2,7 @@
   "name": "everyplace",
   "type": "module",
   "private": true,
+  "license": "BUSL-1.1",
   "packageManager": "pnpm@11.18.0",
   "engines": {
     "node": ">=24.15"
@@ -9,11 +10,13 @@
   "scripts": {
     "dev": "nuxt dev",
     "build": "pnpm cli:pack && pnpm plugins:pack && nuxt build",
-    "plugins:pack": "cd plugins/everyplace && zip -q -FS -r ../../public/everyplace-claude.zip .claude-plugin .mcp.json skills && zip -q -FS -r ../../public/everyplace-openai.zip .codex-plugin .mcp.json skills",
-    "lint": "oxlint",
+    "plugins:pack": "node scripts/pack-plugins.mjs",
+    "lint": "pnpm lint:terms && oxlint",
+    "lint:terms": "glosslint doctor && glosslint check --ext vue,ts app",
     "test": "node --test test/*.test.*",
     "typecheck": "nuxt typecheck",
     "postinstall": "nuxt prepare",
+    "smoke:mcp": "node scripts/smoke-mcp.mjs --local",
     "cli:pack": "node scripts/pack-cli.mjs",
     "db:generate": "vitehub database generate"
   },
@@ -45,6 +48,7 @@
     "@vite-hub/auth": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/auth@aa2b620c0e7b3bc038b1b639be46bf4441936865",
     "@vite-hub/comments": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/comments@aa2b620c0e7b3bc038b1b639be46bf4441936865",
     "@vite-hub/database": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@aa2b620c0e7b3bc038b1b639be46bf4441936865",
+    "@vite-hub/forge": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/forge@aa2b620c0e7b3bc038b1b639be46bf4441936865",
     "@vite-hub/rate-limit": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@aa2b620c0e7b3bc038b1b639be46bf4441936865",
     "@vite-hub/ui": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/ui@aa2b620c0e7b3bc038b1b639be46bf4441936865",
     "@vueuse/core": "^15.1.0",
@@ -72,6 +76,8 @@
   "devDependencies": {
     "@types/node": "^26.6.10",
     "drizzle-kit": "1.0.0-rc.6",
+    "esbuild": "0.28.2",
+    "glosslint": "0.3.0",
     "nitro": "3.0.261103-rc",
     "oxlint": "^1.60.0",
     "sharp": "0.35.5",

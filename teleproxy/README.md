@@ -1,0 +1,118 @@
+# Teleproxy pilot
+
+A loopback proxy in TypeScript, for testing a replacement for the CLIProxyAPI server behind **Library → Teleproxy**. It accepts Anthropic Messages and OpenAI Responses requests from local agents and forwards them to a single upstream with one credential. It can also route Messages clients to a Responses upstream, or Responses clients to a Messages upstream, using [ai-protocols](https://github.com/onmax/ai-protocols).
+
+This pilot does not replace the Loadout sign-in flow, the OAuth panel or the account files. It reads its settings from its own environment and writes nothing to disk by default.
+
+## Install
+
+Use Node.js 24 and pnpm 11. From the `teleproxy` directory, run the following commands.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+The development dependency pins the [ai-protocols preview](https://github.com/onmax/ai-protocols/pull/2) by commit on pkg.pr.new. To update it, copy the new commit URL into `package.json`, run `pnpm install` and commit the updated lockfile. The offline archive packs the installed copy. Its runner only needs Node.js and npm.
+
+## Run
+
+```sh
+export TELEPROXY_CLIENT_TOKEN="$(openssl rand -hex 32)"
+export TELEPROXY_UPSTREAM_URL=https://api.example.com
+export TELEPROXY_UPSTREAM_KEY=...      # from your own secret store, never the synced library
+node dist/src/cli.js
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TELEPROXY_CLIENT_TOKEN` | required | Token clients send as `Authorization: Bearer` or `x-api-key`. At least 32 characters. |
+| `TELEPROXY_UPSTREAM_URL` | required | Where the pilot sends requests, not the client base URL. The pilot appends `/v1/...` to this URL, so omit a trailing `/v1`. Use HTTPS, or HTTP on a loopback host, with no credentials, query or fragment. |
+| `TELEPROXY_UPSTREAM_KEY` | required | Credential sent upstream. Must differ from the client token. |
+| `TELEPROXY_UPSTREAM_AUTH` | `bearer` | `bearer` or `x-api-key`. |
+| `TELEPROXY_ROUTE` | `native` | `native`, `messages-via-responses` or `responses-via-messages`. |
+| `TELEPROXY_HOST` | `127.0.0.1` | `127.0.0.1` or `::1` only. |
+| `TELEPROXY_PORT` | `8318` | Next to CLIProxyAPI's 8317. `0` picks a free port. |
+| `TELEPROXY_MAX_TOKENS` | `4096` | `max_tokens` for Responses requests routed to Messages without one. |
+| `TELEPROXY_TIMEOUT_MS` | `120000` | Time allowed for upstream response headers. Streams can run longer. |
+
+Use the client token as the API key and choose the base URL for your SDK:
+
+- **OpenAI-compatible SDKs:** `http://127.0.0.1:8318/v1`. The SDK appends paths such as `/responses`.
+- **Anthropic SDKs:** `http://127.0.0.1:8318`. The SDK includes `/v1` in paths such as `/v1/messages`.
+
+The pilot accepts:
+
+- `GET /v1/models`, forwarding `limit`, `after_id` and `before_id`.
+- `POST /v1/messages`, forwarding `beta`.
+- `POST /v1/responses`.
+- `POST /v1/messages/count_tokens`, forwarding `beta` to an upstream that supports token counting.
+- `POST /v1/chat/completions`, including native SSE and its `[DONE]` marker.
+
+The last two routes always use the native upstream format. Keep clients on their existing provider until they pass a live test.
+
+Any other path returns 404 and never reaches the upstream. Other query parameters are dropped.
+
+### Responses over WebSocket
+
+Connect a local agent to `ws://127.0.0.1:8318/v1/responses` with the same client token as HTTP. The pilot opens one [Responses WebSocket](https://developers.openai.com/api/docs/guides/websocket-mode) per client, using TLS for an HTTPS upstream. Both `native` and `messages-via-responses` support this. With `responses-via-messages`, the upgrade returns 501. Use HTTP for that translation.
+
+The pilot forwards frames unchanged, so `response.create`, `previous_response_id`, error events and close frames stay on the same connection. Closing the client disconnects its upstream. The pilot never reconnects, replays a turn or retries over HTTP. It negotiates no extensions or subprotocols.
+
+`TELEPROXY_TIMEOUT_MS` applies to the handshake only. An upstream refusal returns the HTTP error status with an empty body. Redirects and invalid handshakes return 502. An `upgrade` log entry records the handshake result. A 101 means the socket opened, and says nothing about whether a turn completed or a tool ran.
+
+### What the pilot forwards over HTTP
+
+- Only the configured upstream credential. The client's `Authorization`, `x-api-key`, cookies and any other headers stay local. It forwards `accept`, `content-type`, `anthropic-version` and `anthropic-beta` on native routes.
+- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. Only `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id` come back.
+- Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
+- An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.
+
+With `TELEPROXY_ROUTE` set, the matching path is translated in both directions, streaming included. The other path stays native. Messages translated to Responses requests use `store: false`; native Responses requests keep the client's setting. A request using a feature the other API cannot express, such as `stop_sequences` sent to Responses, returns 400 naming the field and is not forwarded. A translated stream cut off upstream ends with an error event in the client's format.
+
+The pilot writes JSON lines to standard error. Each request logs its id, method, allowed path or `-`, route, status, duration and whether it completed. Bodies, headers, tokens and output are never logged. The same id is returned in `x-teleproxy-request-id`.
+
+## Review request totals locally
+
+To record daily totals, set `TELEPROXY_USAGE_DIR` to the `usage` directory under the Everyplace data directory before starting the pilot. For a new installation with default paths, use `export TELEPROXY_USAGE_DIR="$HOME/.local/share/everyplace/usage"`. If your installation still uses the legacy `loadout` directory or overrides the data root, point the pilot at that root's `usage` directory instead. On Node.js 22.12, launch the pilot with `node --experimental-sqlite dist/src/cli.js` when recording is enabled. Unset the variable and restart to stop recording. Delete `teleproxy.db` and any `teleproxy.db-wal` and `teleproxy.db-shm` files there with the pilot and usage MCP server stopped to clear the history.
+
+Start a trusted local MCP client with `everyplace mcp --teleproxy-usage`. Its read-only `get_teleproxy_usage` tool returns the last 30 UTC days by endpoint and route. The client can send the results to its model provider. Workspace sharing excludes this database.
+
+Each row holds request count, total request bytes before translation, elapsed milliseconds and the number of HTTP errors or interrupted transfers. Bytes include history and tool definitions. Model lists, token counting and WebSocket traffic are excluded. The pilot stores no prompt text or response content. Use the agent’s local history to check whether a tool ran.
+
+When embedding the pilot, pass a synchronous callback as the third argument to `createTeleproxy` to receive the same measurements per request. A callback failure logs `usage_error` after the response closes.
+
+### Analyze user instructions
+
+With local totals enabled, set `TELEPROXY_PROMPT_PLUGINS` to an absolute path to a trusted analyzer module. Separate multiple paths with the system path delimiter. Unset the variable and restart to disable analysis. **Plugins run inside the pilot with its permissions and can read sensitive text.** Use only code you trust. A slow plugin can delay other requests.
+
+Each module exports `analyzeTurns(turns)`. The pilot ignores trailing system and developer instructions when checking whether a request ends in user text. It passes user text from up to 32 entries ending at that user message, in order, as `{ thread: "request", role: "user", text }`. It skips bodies larger than 1 MiB, tool results, assistant and provider messages, and requests without final user text. Roles describe input from the client and do not establish authorship.
+
+Return `{ signals: [{ turn, kind }], diagnostics: [{ turn, code }] }` or a promise of that object. Number turns from one. The pilot counts each category once for the final turn after the response finishes. Retries can count again. It accepts `request`, `idea`, `correction`, `constraint`, `condition`, `permission`, `order`, `verification`, `reference`, `turn.reference`, `turn.revision` and `turn.permission`. A thrown error or rejected promise logs only `prompt_analysis_error`.
+
+Pass `{ "promptSignals": true }` to `get_teleproxy_usage` to read daily counts for the last 30 UTC days. The pilot persists only dates, categories and counts for this analysis. A permission cue can be a question. Never use these counts to authorize an action.
+
+## Roll back
+
+Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediately, gives open streams two seconds, then closes them and frees the port. Point clients back at their previous base URL, or restart with `TELEPROXY_ROUTE=native`. The pilot changes no client or Loadout settings, so stopping it reverts everything.
+
+## Test
+
+```sh
+pnpm lint
+pnpm test
+```
+
+The smoke test is synthetic. It starts a mock upstream and several pilot processes on loopback with random throwaway tokens. It covers native Responses WebSocket turns, cancellation, early disconnects, both formats as JSON and streams, both routing directions, rejected requests, header and credential isolation, upstream errors, redirects, timeouts, an unreachable upstream, log contents and a rollback with an open stream.
+
+### Offline archive
+
+To run the same test on another computer without network access:
+
+```sh
+pnpm archive                       # writes teleproxy-pilot-offline.tgz
+scp teleproxy-pilot-offline.tgz host:/tmp/
+ssh host 'cd /tmp && tar xzf teleproxy-pilot-offline.tgz && sh teleproxy-pilot/run-smoke.sh'
+```
+
+The archive contains the two package tarballs and `run-smoke.sh`. The script installs them offline into a temporary directory with its own npm cache, runs the test and deletes the directory. The host needs Node.js 22.12 or newer and npm.

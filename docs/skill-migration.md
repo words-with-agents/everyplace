@@ -11,7 +11,7 @@ npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace migrate
 - Skill folders in `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, including links to folders elsewhere.
 - The link records and state that skillrc-based tools, such as fleetrc, keep beside those folders and under `$XDG_STATE_HOME` (default `~/.local/state`). A skill they manage shows its tool and source. A skill with an unresolved merge in that tool is blocked.
 - Everyplace's own links. Skills Everyplace already syncs are blocked, so nothing is imported twice.
-- MCP servers in `~/.claude.json`, for the user and for each project, and in `~/.codex/config.toml`.
+- MCP servers in `~/.claude.json`, for the user and for each project, in `~/.codex/config.toml` and in Antigravity CLI’s `~/.gemini/config/mcp_config.json`.
 
 ## What each skill needs
 
@@ -32,6 +32,34 @@ For each server, the report shows the agent, the scope (`user` or the project), 
 
 Nothing from MCP config goes into the import file. Add each server in **Connections** of the target workspace, then sign in again in each agent. The existing config stays as it is until you have checked the new connection.
 
+### Register a local server with Antigravity CLI
+
+Run `everyplace antigravity add` separately on each computer. Use a unique name and an absolute executable path that will still exist when Antigravity starts. Put all arguments for that executable after `--`. Never include credentials in those arguments.
+
+```sh
+everyplace antigravity add --name usage --dry-run -- /opt/bin/everyplace mcp
+everyplace antigravity add --name usage -- /opt/bin/everyplace mcp
+antigravity mcp list
+```
+
+This example registers the local usage tools. The command edits only the named server in `~/.gemini/config/mcp_config.json` and never starts it. Antigravity can run it on the next launch. Existing servers, including Executor, stay in place. The command refuses linked configs and names already in use.
+
+To undo this change, run `everyplace antigravity remove --name usage --dry-run` and repeat without `--dry-run`. Use the same data directory as for registration. It stores a local record of the file, name and entry hash. Removal keeps entries created elsewhere or edited since registration. Unpairing a workspace leaves this separate registration in place.
+
+If you registered with Loadout and Everyplace cannot find the record, set `EVERYPLACE_HOME` to the old data directory for both removal commands. The old default is `${XDG_DATA_HOME:-$HOME/.local/share}/loadout`; use your original `LOADOUT_HOME` instead if you set one.
+
+### Check the selected Codex profile
+
+Run `everyplace connections check` in the trusted project where you use Codex. Set `EVERYPLACE_HOME` to the paired workspace's data directory and `CODEX_HOME` to the matching Codex profile if you use separate profiles. Add `--json` for scripts.
+
+Use a Codex release that reports the full HTTP endpoint (`httpUrl`) in its app-server status. Older versions that report only the origin can show a working connection as `unavailable` and exit 2. Upgrade Codex before relying on the check to confirm discovery.
+
+The command compares the synced `connections.json` with `codex mcp list --json` and an ephemeral Codex app-server thread. It matches the full URL, including its path and query, and lists extra registrations as `local`. Codex starts configured MCP servers and can contact them. Everyplace reports names, sign-in state and tool counts. It never opens the credential store, starts a model turn, approves requests or calls tools.
+
+`discovered` means Codex reports a connected server and a nonempty catalog, which can be cached. The check briefly retries servers that are still starting. If Codex does not report a full runtime URL, the configured URL alone cannot confirm discovery of the workspace connection. Before removing Executor, verify an authorized read from the intended account in Codex. The check flags the hosted Executor endpoint, URLs shaped like `/mcp?connection=…` and the `executor` executable. A custom wrapper can hide that dependency.
+
+Exit code 2 means a possible Executor dependency or a server that needs attention, including `missing`, `disabled`, `login-required`, `failed`, `unavailable` and `no-tools`. Code 1 means the check could not run. Otherwise it exits 0.
+
 ## Write the import file
 
 Choose skills by name, or take every ready one with `--all`. The file must not exist yet. It is written with mode 0600.
@@ -50,7 +78,7 @@ To undo, delete the imported skills in Everyplace. Local folders, links and agen
 
 ## Split skills between profiles
 
-Save a local `profiles.json` with a list of skill folder names for each destination. Use the exact profile name when you run the command.
+Save a local `profiles.json` with a list of skill folder names for each destination. Use the exact **Executor profile** shown in the destination workspace’s import dialog, both as the key in `profiles.json` and as the `--profile` argument. Renaming a workspace does not change its Executor profile.
 
 ```json
 {
@@ -67,4 +95,6 @@ everyplace migrate --profiles profiles.json --profile Personal --skill travel-no
 
 The report still lists every local skill and MCP server. Skills outside the selected profile and skills missing from the file appear as blocked. `--all` takes only ready skills in the selected profile. Naming a blocked skill stops the entire export, including with `--with-sidecars`. Each skill can appear only once in the file.
 
-Use both flags on every export. Omitting both restores the unfiltered behavior. The profile only selects skills locally. Check the destination workspace before importing each file, since the bundle carries no profile information. Keep separate home directories and `EVERYPLACE_HOME` values when syncing both profiles on one computer.
+Use both flags on every export. The CLI writes the selected Executor profile in each skill’s `profile` field. **Import from Executor** shows that profile and checks the whole file before you select skills. Open the matching workspace to continue. A file that mixes profiles or combines tagged and untagged entries must be split at export. The server checks the destination again for each selected skill.
+
+Omitting both flags keeps the original unfiltered format. Older files without a destination still work in any workspace. To guard against importing into the wrong workspace, regenerate an earlier export with both flags and use a version of Everyplace that understands `profile`. Keep separate home directories and `EVERYPLACE_HOME` values when syncing both profiles on one computer.

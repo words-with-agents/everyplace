@@ -12,7 +12,11 @@ const entry = v.variant("kind", [
     id: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,64}$/)),
     access: v.pipe(v.record(slug, v.picklist(["readOnly", "selected", "all"])), v.minEntries(1)),
   }),
-  v.strictObject({ kind: v.literal("skill"), name: v.pipe(name, v.regex(SKILL_NAME)), body, localFiles: v.optional(v.union([v.literal(true), v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/))])) }),
+  v.strictObject({
+    kind: v.literal("skill"), name: v.pipe(name, v.regex(SKILL_NAME)), body,
+    profile: v.optional(ImportProfile),
+    localFiles: v.optional(v.union([v.literal(true), v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/))])),
+  }),
   v.strictObject({
     kind: v.literal("instruction"), name: v.pipe(name, v.regex(FILE_NAME), v.check(s => !s.includes(".."))), body,
   }),
@@ -36,7 +40,7 @@ function preview(item: v.InferOutput<typeof entry>, origin: string) {
   const connection = { kind: "connection" as const, name, recent: item.recent }
   if (item.kind === "app") {
     const body = directServers.get(item.slug) ?? ""
-    return { ...connection, body, detail: body ? "Direct MCP · Sign in again" : "Create a scoped connection in Executor" }
+    return { ...connection, body, detail: body ? "Direct connection · Sign in again" : "Create a scoped connection in Executor" }
   }
   const access = Object.entries(item.access).map(([app, permission]) => `${app} (${permission})`).join(", ")
   const host = item.selfHosted ? executorOrigin(origin) : "https://mcp.executor.sh"
@@ -50,6 +54,16 @@ type LibraryItem = { kind: string; name: string; body: string; source?: string }
 
 export function importSource(row: { localFiles?: true | string }) {
   return typeof row.localFiles === "string" ? `${sourcePrefix}:${row.localFiles}` : row.localFiles ? sourcePrefix : undefined
+}
+
+export function legacySkillUpdate(
+  row: LibraryItem & { localFiles?: true | string },
+  items: (LibraryItem & { id: string; version: number })[],
+  profile?: string,
+) {
+  if (!profile || row.kind !== "skill" || typeof row.localFiles !== "string") return
+  const old = items.find(item => item.kind === "skill" && item.source === sourcePrefix && item.name === row.name && item.body === row.body)
+  if (old) return { id: old.id, version: old.version }
 }
 
 export function importStatus(row: LibraryItem & { localFiles?: true | string }, items: LibraryItem[]) {
@@ -68,7 +82,7 @@ export class ImportProfileError extends Error {}
 
 const inventory = v.strictObject({
   profile: ImportProfile,
-  apps: v.pipe(v.array(v.strictObject(accountFields)), v.minLength(1), v.maxLength(200)),
+  apps: v.pipe(v.array(v.strictObject(accountFields)), v.maxLength(200)),
 })
 
 export function reviewInventory(input: unknown, workspaceName: string, items: LibraryItem[]) {
@@ -84,8 +98,14 @@ export function reviewInventory(input: unknown, workspaceName: string, items: Li
   return { apps, accounts: accounts.length, attention: accounts.filter(state => state !== "saved").length }
 }
 
-export function reviewImport(input: unknown, origin = "") {
+export function reviewImport(input: unknown, origin = "", workspaceName?: string) {
   const values = v.parse(v.pipe(v.array(v.unknown()), v.minLength(1), v.maxLength(200)), input)
+  const destinations = new Set(values.map(value =>
+    value && typeof value === "object" && "profile" in value ? value.profile : undefined))
+  if (destinations.size > 1) throw new ImportProfileError("This file mixes destinations. Export one workspace at a time.")
+  const [destination] = destinations
+  const profile = v.parse(v.optional(ImportProfile), destination)
+  if (profile && profile !== workspaceName) throw new ImportProfileError(`Open the workspace with Executor profile ${profile} and choose this file again.`)
   const skipped: number[] = []
   const rows = []
   let selfHosted = false
@@ -108,11 +128,11 @@ export function reviewImport(input: unknown, origin = "") {
     if (row.kind === "connection" && row.body) addresses.add(row.body)
   }
   rows.sort((a, b) => Number(b.recent) - Number(a.recent))
-  return { rows, skipped, selfHosted }
+  return { rows, skipped, selfHosted, profile }
 }
 
-export function executorImport(input: unknown, origin = "") {
-  const { rows, skipped } = reviewImport(input, origin)
+export function executorImport(input: unknown, origin = "", workspaceName?: string) {
+  const { rows, skipped } = reviewImport(input, origin, workspaceName)
   if (skipped.length) throw new Error("Invalid import entry")
   return rows
 }

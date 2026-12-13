@@ -3,9 +3,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync 
 import { dirname, join } from "node:path"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
+export { MAX_BODY } from "./skill-files.mjs"
 
 /** Where agents look for user skills. Everyplace links its copy into each one that has no skill by that name. */
-export const agentSkillDirs = (home) => [join(home, ".claude", "skills"), join(home, ".agents", "skills")]
+export const skillDestinations = (home) => ({ claude: join(home, ".claude", "skills"), codex: join(home, ".agents", "skills") })
+export const agentSkillDirs = (home) => Object.values(skillDestinations(home))
 
 export function manifestFile(store) {
   const legacy = join(store, ".loadout-manifest.json")
@@ -20,6 +22,17 @@ export const lexists = (path) => {
   } catch {
     return false
   }
+}
+
+export function regularFile(store, rel) {
+  let path = store
+  const parts = rel.split("/")
+  const file = parts.pop()
+  for (const part of parts) {
+    path = join(path, part)
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return false
+  }
+  return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
 }
 
 export function writeFile(path, text, mode = 0o600) {

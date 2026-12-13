@@ -1,27 +1,26 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
-import { agentSkillDirs, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
-import { sidecarFiles } from "./sidecars.mjs"
+import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { releaseFiles } from "./skill-files.mjs"
+import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
 const SIDECAR_SOURCE = "file:skillrc-local"
 
+function installedAttachments(paths, previousRequirement, requirement) {
+  const expected = previousRequirement || requirement
+  if (!expected || attachmentDigest(paths) === expected) return paths
+  if (previousRequirement) return
+  const tracked = new Set(paths)
+  const portable = paths.filter(rel => !isTrackedDependency(rel, tracked))
+  if (portable.length > 0 && attachmentDigest(portable) === expected) return portable
+}
+
 function sidecarRequirement(source) {
   if (source === SIDECAR_SOURCE) return ""
   if (source?.startsWith(`${SIDECAR_SOURCE}:`)) return source.slice(SIDECAR_SOURCE.length + 1)
-}
-
-function regularFile(store, rel) {
-  let path = store
-  const parts = rel.split("/")
-  const file = parts.pop()
-  for (const part of parts) {
-    path = join(path, part)
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return false
-  }
-  return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
 }
 
 function pruneSkillDirs(store, file) {
@@ -41,6 +40,12 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
     const stat = lstatSync(path)
     const wanted = desired.get(rel)
     if (stat.isDirectory()) {
+      if (isDependencyDirectory(path)) {
+        // Never replace a local installation or write through one of its links.
+        const manifest = `${posix.dirname(rel)}/package.json`
+        if (replacingDirectory || !desired.has(manifest) || wanted || [...desired.keys()].some(file => file.startsWith(rel + "/"))) return path
+        return
+      }
       for (const entry of readdirSync(path)) {
         const conflict = inspect(`${rel}/${entry}`, replacingDirectory || !!wanted)
         if (conflict) return conflict
@@ -77,14 +82,16 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
 }
 
 /** The files and links a workspace's items become, relative to the store. Unsafe names are skipped. */
-export function plan(items) {
+export function plan(items, enabled = () => true) {
   const files = new Map()
   const skills = []
+  const published = new Map()
   const skipped = []
   const connections = []
   for (const item of items) {
     if (item.kind === "skill" && SKILL_NAME.test(item.name)) {
       files.set(`skills/${item.name}/SKILL.md`, item.body)
+      if (item.files && enabled(item.name)) published.set(item.name, releaseFiles(item).map(([file, text]) => [`skills/${item.name}/${file}`, text, 0o600]))
       skills.push(item.name)
     } else if ((item.kind === "script" || item.kind === "instruction") && FILE_NAME.test(item.name) && !item.name.includes("..")) {
       files.set(`${item.kind}s/${item.name}`, item.body)
@@ -95,7 +102,7 @@ export function plan(items) {
     }
   }
   files.set("connections.json", JSON.stringify(connections, null, 2) + "\n")
-  return { files, skills, skipped }
+  return { files, skills, skipped, published }
 }
 
 /**
@@ -105,7 +112,10 @@ export function plan(items) {
 export function apply({ items, store, home, project, sidecars }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
-  const { files, skills, skipped } = plan(items)
+  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  const destinations = Object.entries(skillDestinations(home))
+  const enabled = name => destinations.some(([agent]) => !disabled.get(name)?.includes(agent))
+  const { files, skills, skipped, published } = plan(items, enabled)
   const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
@@ -118,14 +128,30 @@ export function apply({ items, store, home, project, sidecars }) {
   const oldModes = manifest.modes ?? {}
   const oldRequirements = manifest.sidecarRequirements ?? {}
   const oldFiles = Object.keys(manifest.files)
+  const preserveSkill = (name, previous) => {
+    for (const rel of previous) {
+      nextFiles[rel] = manifest.files[rel]
+      if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
+    }
+    if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
+  }
   for (const name of skills) {
     const prefix = `skills/${name}/`
     const skillPath = `${prefix}SKILL.md`
+    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
+    if (!enabled(name)) {
+      managedSkills.add(name)
+      files.delete(skillPath)
+      preserveSkill(name, previous)
+      continue
+    }
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
-    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
-    const { files: extra, conflict: importConflict } = sidecarFiles(sidecars, name, body, requirement)
-    if (!importConflict && !extra.length && !requirement && !previous.some(rel => rel !== skillPath)) {
+    const attachments = previous.filter(rel => rel !== skillPath)
+    const { files: extra, conflict: importConflict } = published.has(name)
+      ? { files: published.get(name) }
+      : sidecarFiles(sidecars, name, body, requirement)
+    if (!published.has(name) && !importConflict && !extra.length && !requirement && !attachments.length) {
       linkable.add(name)
       continue
     }
@@ -137,12 +163,12 @@ export function apply({ items, store, home, project, sidecars }) {
     if (conflict) {
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
-      for (const rel of previous) {
-        nextFiles[rel] = manifest.files[rel]
-        if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
-      }
-      if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
-      if (requirement === undefined || (oldRequirements[name] && previous.every(rel => regularFile(store, rel)))) keepLinks.add(name)
+      preserveSkill(name, previous)
+      // Loadout tracked the installed files before manifests recorded sidecar requirements.
+      const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
+      const installed = requiredFiles?.length && previous.includes(skillPath) && regularFile(store, skillPath)
+        && requiredFiles.every(rel => regularFile(store, prefix + rel))
+      if (requirement === undefined || installed) keepLinks.add(name)
     } else {
       linkable.add(name)
       if (requirement) nextRequirements[name] = requirement
@@ -152,8 +178,9 @@ export function apply({ items, store, home, project, sidecars }) {
       }
     }
   }
-  const links = agentSkillDirs(home).flatMap(dir =>
+  const links = destinations.flatMap(([agent, dir]) =>
     skills.flatMap(name => {
+      if (disabled.get(name)?.includes(agent)) return []
       const link = join(dir, name)
       const target = join(store, "skills", name)
       if (linkable.has(name)) return [[link, target]]
@@ -165,7 +192,7 @@ export function apply({ items, store, home, project, sidecars }) {
     const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
     const servers = items.filter(item => item.kind === "connection").map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: `everyplace_${id}`, url: new URL(body.trim()).href,
+      name: `loadout_${id}`, url: new URL(body.trim()).href,
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)

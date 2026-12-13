@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+import type { AddressInfo } from "node:net"
+import { createTeleproxy, loadConfig } from "./server.ts"
+
+const drainMs = 2000
+
+let config
+try {
+  config = loadConfig(process.env)
+} catch (error) {
+  process.stderr.write(`${JSON.stringify({ event: "config_error", message: (error as Error).message })}\n`)
+  process.exit(78)
+}
+
+const directory = process.env.TELEPROXY_USAGE_DIR
+const plugins = process.env.TELEPROXY_PROMPT_PLUGINS
+if (plugins && !directory) throw new Error("Set TELEPROXY_USAGE_DIR before enabling prompt plugins.")
+const usage = directory ? (await import("./usage.ts")).recordUsage(directory, !!plugins) : undefined
+const analyze = plugins && usage?.signals ? await (await import("./prompts.ts")).promptPlugins(plugins, usage.signals) : undefined
+const pending = new Set<Promise<void>>()
+const server = createTeleproxy(config, undefined, usage?.request, analyze && (async body => {
+  const task = analyze(body)
+  pending.add(task)
+  try {
+    await task
+  } finally {
+    pending.delete(task)
+  }
+}))
+server.on("error", (error: NodeJS.ErrnoException) => {
+  process.stderr.write(`${JSON.stringify({ event: "listen_error", code: error.code })}\n`)
+  process.exit(1)
+})
+server.listen(config.port, config.host, () => {
+  const { port } = server.address() as AddressInfo
+  const host = config.host === "::1" ? "[::1]" : config.host
+  process.stderr.write(`${JSON.stringify({ event: "listening", url: `http://${host}:${port}`, route: config.route, upstream: config.upstream.origin })}\n`)
+})
+
+// Rollback: stop accepting at once, give open streams a short drain, then cut them so the port frees quickly.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    process.stderr.write(`${JSON.stringify({ event: "stopping", signal })}\n`)
+    server.close(() => void Promise.allSettled(pending).then(() => process.exit(0)))
+    server.closeIdleConnections()
+    setTimeout(() => {
+      server.closeAllConnections()
+      process.exit(0)
+    }, drainMs)
+  })
+}

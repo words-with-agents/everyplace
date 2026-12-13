@@ -4,29 +4,14 @@ import { parseMcpFile } from "skillrc/definitions"
 import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, manifestFile, SKILL_NAME } from "./files.mjs"
-import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
+import { agentSkillDirs, hash, manifestFile, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
+import { antigravityFile } from "./antigravity.mjs"
+import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
-const MAX_BODY = 256 * 1024
 const MAX_ENTRIES = 200
 const MANIFEST = /^\.(.+)-manifest\.json$/
 const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|AUTH/i
-const SENSITIVE_FILE = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.+\.(pem|key|p12|pfx|jks|keystore|kdbx))$|secret|token|password/i
-// Patterns for values a SKILL.md must not carry into a shared library. A match blocks the skill; it is never printed.
-const SECRET_TEXT = [
-  /\bacc_[a-z0-9_-]{8,}/i,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(sk|rk|pk)-[A-Za-z0-9_-]{20,}/,
-  /\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}/,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /\bAIza[0-9A-Za-z_-]{35}\b/,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-  /\bbearer\s+[A-Za-z0-9._~+/-]{20,}/i,
-  /\b(api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["']?[^\s"'$<{]{8,}/i,
-  /[?&](token|key|secret|access_token|api_key|connection)=[^&\s"'${]{6,}/i,
-  /\baccount[_-]?id\b["']?\s*[:=]\s*["']?[\w-]{6,}/i,
-]
 
 function readProfiles(file, profile) {
   const text = withoutBom(readText(file) ?? "")
@@ -43,8 +28,8 @@ function readProfiles(file, profile) {
   }
   const owners = new Map()
   for (const [owner, names] of Object.entries(root)) {
-    if (!owner.trim() || owner.trim() !== owner || !isStringList(names) || names.some(name => name.length > 64 || !SKILL_NAME.test(name))) {
-      throw new Error("Each profile must have a name and a list of skill names in --profiles.")
+    if (!owner.trim() || owner.trim() !== owner || owner.length > 60 || !isStringList(names) || names.some(name => name.length > 64 || !SKILL_NAME.test(name))) {
+      throw new Error("Use workspace names of 1–60 characters and lists of skill names in --profiles.")
     }
     for (const name of names) {
       if (owners.has(name)) throw new Error(`${name} is listed more than once in --profiles.`)
@@ -55,7 +40,7 @@ function readProfiles(file, profile) {
   return owners
 }
 
-/** Reads the skills in the agents' user folders and the MCP servers in Claude Code's and Codex's user config. Writes nothing. */
+/** Lists local skills and configured MCP servers without changing agent files. */
 export function inventory({ home, store, env = {}, withSidecars = false, profile, profiles }) {
   const owners = profiles && readProfiles(profiles, profile)
   const show = (path) => (path === home || path.startsWith(home + sep) ? join("~", relative(home, path)) : path)
@@ -106,7 +91,7 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
     return skill
   }).sort((a, b) => a.name.localeCompare(b.name))
 
-  const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems)]
+  const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems), ...antigravityServers(home, show, problems)]
   return { skills, mcp, problems, profile }
 }
 
@@ -132,7 +117,7 @@ function readSkill(path, name, at, state) {
   try {
     inspectSidecars(dir, (file, stat) => {
       if (file === "SKILL.md") return
-      if (file === ".everyplace-sidecars.json" || (!stat.isDirectory() && !isAttachment(file, stat))) {
+      if (isSidecarIndex(file) || (!stat.isDirectory() && !isAttachment(file, stat))) {
         at.problems.push("has links, special files or reserved names that cannot be imported")
       }
       if (stat.isDirectory()) return
@@ -149,7 +134,7 @@ function readSkill(path, name, at, state) {
   else if (doc.get("name") !== name || name.length > 64 || !SKILL_NAME.test(name)) at.problems.push("its frontmatter name must match a lowercase folder name")
   if (/<!--\s*private\b/i.test(body)) at.problems.push("SKILL.md is marked private")
   if (/^<{7}( |$)/m.test(body)) at.problems.push("has conflict markers")
-  if (SECRET_TEXT.some((pattern) => pattern.test(body))) at.problems.push("SKILL.md may hold a secret or account id")
+  if (containsSecret(body)) at.problems.push("SKILL.md may hold a secret or account id")
   if (at.sensitive.length) at.problems.push("has a file that may hold a secret")
 }
 
@@ -164,6 +149,24 @@ function claudeServers(home, show, problems) {
   return scopes.flatMap(([scope, servers]) =>
     Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server)),
   )
+}
+
+function antigravityServers(home, show, problems) {
+  const file = antigravityFile(home)
+  const { root, error } = readConfigFile(file)
+  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push(`${show(file)} could not be read`)
+  if (!isRecord(root?.mcpServers)) return []
+  return Object.entries(root.mcpServers).flatMap(([name, server]) => {
+    if (!isRecord(server)) {
+      problems.push(`${show(file)} has an invalid MCP server`)
+      return []
+    }
+    const { serverUrl, disabled, ...entry } = server
+    if (serverUrl !== undefined) entry.url = serverUrl
+    const report = describeServer("antigravity", "user", name, entry)
+    if (disabled) report.disabled = true
+    return [report]
+  })
 }
 
 /** Servers from `~/.codex/config.toml`, turned into the definition shape skillrc reads. */
@@ -222,7 +225,11 @@ export function writeBundle(report, selected, out) {
     const skill = report.skills.find((skill) => skill.name === name)
     if (!skill) throw new Error(`No skill named ${name} in ~/.claude/skills, ~/.agents/skills or ~/.codex/skills.`)
     if (skill.problems.length) throw new Error(`${name} can't be bundled: ${skill.problems.join("; ")}.`)
-    return { kind: "skill", name, body: skill.body, ...(skill.sidecars.length && { localFiles: attachmentDigest(skill.sidecars) }) }
+    return {
+      kind: "skill", name, body: skill.body,
+      ...(report.profile && { profile: report.profile }),
+      ...(skill.sidecars.length && { localFiles: attachmentDigest(skill.sidecars) }),
+    }
   })
   if (rows.length === 0) throw new Error("No skill is ready to bundle.")
   if (rows.length > MAX_ENTRIES) throw new Error(`Everyplace imports up to ${MAX_ENTRIES} entries per file. Choose fewer skills.`)
@@ -244,9 +251,10 @@ export function describeInventory(report) {
   }
   lines.push(`MCP servers (${report.mcp.length}). Everyplace saves only an HTTPS address; sign in again in each agent.`)
   for (const server of report.mcp) {
+    const state = server.disabled ? " (disabled)" : ""
     const where = server.host ? ` ${server.host}` : ""
     const auth = server.auth.length ? `: ${server.auth.join(", ")}` : ""
-    lines.push(`  ${server.agent} ${server.scope} ${server.name} (${server.transport}${where})${auth}`)
+    lines.push(`  ${server.agent} ${server.scope} ${server.name}${state} (${server.transport}${where})${auth}`)
   }
   for (const problem of report.problems) lines.push(problem)
   lines.push(report.profile

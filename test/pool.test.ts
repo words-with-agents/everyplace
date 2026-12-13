@@ -43,13 +43,15 @@ function pool(t: TestContext) {
   return { home, env, run, output, lines }
 }
 
-test("Teleproxy stays hidden by default and only starts sign-in in a terminal", async (t) => {
+test("Teleproxy sign-in stays hidden by default and requires a terminal", async (t) => {
   const { run, output, env, lines } = pool(t)
   const log = (line: string) => lines.push(line)
   const { request } = localService(t)
   await main(["--help"], { env: {}, log })
   assert.equal(await main(["pool", "login", "claude"], { env: {}, log }), 1)
-  assert.doesNotMatch(lines.join(""), /pool|teleproxy/i)
+  assert.doesNotMatch(lines.join(""), /\beveryplace (?:pool|teleproxy) login\b/)
+  assert.match(lines.join(""), /\beveryplace mcp --teleproxy-usage\b/)
+  lines.length = 0
   await main(["--help"], { env, log })
   assert.match(lines.join(""), /pool login/)
   assert.match(lines.join(""), /teleproxy login/)

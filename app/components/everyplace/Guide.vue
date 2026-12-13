@@ -1,18 +1,24 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue"
 import guide from "~~/docs/guide.md?raw"
+import { HOSTED_ORIGIN, isHostedOrigin } from "~~/shared/origin"
 
 useHead({ title: "Documentation · Everyplace" })
-const sections = guide.trim().split(/^## /m).filter(Boolean).map(section => {
+// A self-hosted Everyplace shows its own address in commands and links.
+const origin = useRequestURL().origin
+const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => {
   const [title, ...body] = section.split("\n")
-  return { title, id: title!.toLowerCase().replaceAll(" ", "-"), body: body.join("\n") }
+  const migration = title === "Moving from Loadout"
+  if (migration && !isHostedOrigin(origin)) return []
+  const markdown = body.join("\n")
+  return [{ title, id: title!.toLowerCase().replaceAll(" ", "-"), body: migration ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }]
 })
 </script>
 
 <template>
   <div class="mx-auto max-w-5xl px-5 pb-24">
     <header class="mb-9 flex items-center justify-between border-b border-default py-5">
-      <a href="/" class="flex items-center gap-2 font-semibold"><UiIcon name="i-lucide-layers" /> Everyplace</a>
+      <a href="/" class="flex items-center gap-2 font-semibold"><span aria-hidden="true" class="everyplace-mark size-5" /> Everyplace</a>
       <a href="/dashboard" class="text-sm">Open Everyplace ↗</a>
     </header>
     <div class="grid gap-8 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">

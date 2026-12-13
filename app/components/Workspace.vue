@@ -1,42 +1,40 @@
 <script lang="ts">
 import type { Inventory } from "../../shared/connection-inventory"
-import type { Machine } from "../../server/utils/everyplace"
+import type { Item, Machine } from "../../server/utils/everyplace"
 
-export type Kind = "skill" | "connection" | "script" | "instruction"
-export interface Item {
-  id: string
-  kind: Kind
-  name: string
-  body: string
-  source: string
-  version: number
-  updatedAt: number
-}
+export type Kind = Item["kind"]
 export interface TailscalePeer {
   id: string
   name: string
   online: boolean
 }
-export type { Machine }
+export type { Item, Machine }
 export interface WorkspaceDetail {
   id: string
   name: string
+  importProfile: string
   revision: number
   agentAccess: "off" | "read" | "publish"
+  agentUsageAccess: boolean
   inventory?: Inventory
   items: Item[]
   primaryMachineId: string | null
   machines: Machine[]
 }
-export type View = "home" | "skills" | "add-skill" | "connections" | "scripts" | "instructions" | "computers" | "teleproxy" | "doctor" | "feedback"
+export type { View } from "../../shared/workspace-routes"
 </script>
 
 <script setup lang="ts">
 // The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
 // view, since each workspace owns its own skills, connections, scripts, instructions and computers.
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
+import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
+import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
+import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
+import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
 import Changelog from "./everyplace/Changelog.vue"
 import CopyPrompt from "./everyplace/CopyPrompt.vue"
@@ -44,16 +42,18 @@ import UpdateReady from "./everyplace/UpdateReady.vue"
 import HomeView from "./everyplace/HomeView.vue"
 import SkillsView from "./everyplace/SkillsView.vue"
 import ItemsView from "./everyplace/ItemsView.vue"
-import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
-import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
 import ConnectionsView from "./everyplace/ConnectionsView.vue"
 import TeleproxyView from "./everyplace/TeleproxyView.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
+import UsageView from "./everyplace/UsageView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const props = defineProps<{ user: SessionUser }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
+const skillsView = ref<InstanceType<typeof SkillsView>>()
+const finishEditing = () => skillsView.value?.finishEditing() ?? Promise.resolve(true)
+defineExpose({ finishEditing })
 
 const requestFetch = useRequestFetch()
 const toast = useToast()
@@ -77,15 +77,14 @@ watch(changelogOpen, markRead)
 const versionButton = ref<HTMLButtonElement>()
 
 const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
-  requestFetch<{ workspaces: { id: string; name: string }[] }>("/api/workspaces"),
+  requestFetch<{ workspaces: { id: string; name: string; logo: string | null }[] }>("/api/workspaces"),
 )
 const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("everyplace-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
-watch(() => route.query.workspace, (id) => {
-  if (typeof id === "string" && workspaces.value.some((w) => w.id === id)) savedId.value = id
-}, { immediate: true })
+const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
+watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
 const workspaceId = computed(
-  () => workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
+  () => linkedId.value ?? workspaces.value.find((w) => w.id === savedId.value)?.id ?? workspaces.value[0]?.id ?? null,
 )
 const current = computed(() => workspaces.value.find((w) => w.id === workspaceId.value))
 
@@ -101,12 +100,7 @@ const {
 
 const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
 
-const VIEWS: View[] = ["home", "skills", "add-skill", "connections", "scripts", "instructions", "computers", "doctor", "feedback"]
-const view = computed<View>(() => {
-  const value = String(route.query.view ?? "")
-  if (value === "teleproxy" && props.user.teleproxy) return value
-  return VIEWS.includes(value as View) ? (value as View) : "home"
-})
+const view = computed(() => workspaceView(route.path, props.user.teleproxy))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item]))
 const main = ref<HTMLElement>()
@@ -122,22 +116,30 @@ watch(sidebarOpen, async (open) => {
   if (open) sidebar.value?.querySelector("button")?.focus()
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
-function go(next: View) {
-  const query = {
-    ...route.query,
-    workspace: route.query.workspace ? workspaceId.value : undefined,
-    view: next === "home" ? undefined : next,
-    item: undefined,
-  }
-  const target = { path: route.path, query }
+function href(next: View) {
+  return router.resolve(workspaceDestination(route, next, workspaceId.value)).href
+}
+
+function go(next: View, targetWorkspace?: string) {
   sidebarOpen.value = false
-  return next === "add-skill" ? router.push(target) : router.replace(target)
+  return navigateWorkspace(router, window, next, workspaceId.value, targetWorkspace)
+}
+
+function skillCreated(itemId: string) {
+  if (view.value === "add-skill" && workspaceId.value)
+    return replaceWithCreatedSkill(router, workspaceId.value, itemId)
 }
 
 async function followBreadcrumb(next: "home" | "skills") {
-  if (await go(next)) return
-  await nextTick()
-  main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  const focusHeading = () => {
+    if (route.path === viewPath(next)) main.value?.querySelector("h1")?.focus({ preventScroll: true })
+  }
+  if (await go(next) === "back") {
+    watch(() => route.path, focusHeading, { once: true, flush: "post" })
+  } else {
+    await nextTick()
+    focusHeading()
+  }
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
@@ -179,10 +181,9 @@ async function createWorkspace() {
   try {
     const created = await $fetch<{ id: string; name: string }>("/api/workspaces", { method: "POST", body: { name } })
     await refreshList()
-    savedId.value = created.id
     newOpen.value = false
     newName.value = ""
-    go("home")
+    go("home", created.id)
   } catch {
     toast.add({ title: "Couldn't create the workspace", description: "Try again in a moment.", color: "error" })
   } finally {
@@ -190,21 +191,27 @@ async function createWorkspace() {
   }
 }
 
-const userItems = computed(() => [
+const editingWorkspace = ref(false)
+async function workspaceSaved() {
+  editingWorkspace.value = false
+  await Promise.all([refreshList(), refresh()])
+}
+
+const workspaceItems = computed(() => [
   [
     { label: "Workspaces", type: "label" as const },
     ...workspaces.value.map((w) => ({
       label: w.name,
+      image: w.logo,
       icon: w.name === "Personal" ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
       checked: w.id === workspaceId.value,
       type: "checkbox" as const,
-      onSelect: () => {
-        savedId.value = w.id
-        go("home")
-      },
+      onSelect: () => go("home", w.id),
     })),
     { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
   ],
+])
+const userItems = computed(() => [
   [
     { label: props.user.email, type: "label" as const },
     { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") },
@@ -233,7 +240,7 @@ const userItems = computed(() => [
     >
       <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="everyplace-mark size-5" />
-        <span class="font-semibold tracking-tight">Everyplace</span>
+        <span class="text-[17px] font-semibold tracking-[-0.05em]">Everyplace</span>
         <UiTooltip text="What's new">
           <button
             ref="versionButton"
@@ -257,52 +264,66 @@ const userItems = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <button type="button" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click="go('home')">
+        <a :href="href('home')" class="everyplace-nav" :aria-current="view === 'home' ? 'page' : undefined" @click.exact.prevent="go('home')">
           <UiIcon name="i-mingcute-home-3-line" /> <span>Home</span>
-        </button>
-        <button
-          type="button"
+        </a>
+        <a
+          :href="href('computers')"
           class="everyplace-nav"
           :aria-current="view === 'computers' ? 'page' : undefined"
-          @click="go('computers')"
+          @click.exact.prevent="go('computers')"
         >
           <UiIcon name="i-mingcute-computer-line" /> <span>Computers</span>
           <span v-if="machineCount" class="everyplace-count">{{ machineCount }}</span>
-        </button>
+        </a>
+
+        <a :href="href('usage')" class="everyplace-nav" :aria-current="view === 'usage' ? 'page' : undefined" @click.exact.prevent="go('usage')">
+          <UiIcon name="i-mingcute-chart-line-line" /> <span>Usage</span>
+        </a>
 
         <p class="everyplace-section">Library</p>
-        <button
+        <a
           v-for="link in library"
           :key="link.view"
-          type="button"
+          :href="href(link.view)"
           class="everyplace-nav"
           :aria-current="(view === 'add-skill' ? 'skills' : view) === link.view ? 'page' : undefined"
-          @click="go(link.view)"
+          @click.exact.prevent="go(link.view)"
         >
           <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
           <span v-if="link.count" class="everyplace-count">{{ link.count }}</span>
-        </button>
+        </a>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
+          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
+            <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
+              <button type="button" class="everyplace-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
+                <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
+                <span class="font-medium text-default">{{ current.name }}</span>
+                <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+              </button>
+            </UiDropdownMenu>
+            <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
+          </div>
           <a href="/docs" class="everyplace-nav">
             <UiIcon name="i-lucide-book-open-text" class="size-4" /> <span>Documentation</span>
           </a>
-          <button
-            type="button"
+          <a
+            :href="href('doctor')"
             class="everyplace-nav"
             :aria-current="view === 'doctor' ? 'page' : undefined"
-            @click="go('doctor')"
+            @click.exact.prevent="go('doctor')"
           >
             <UiIcon name="i-mingcute-stethoscope-line" /> <span>Doctor</span>
-          </button>
-          <button
-            type="button"
+          </a>
+          <a
+            :href="href('feedback')"
             class="everyplace-nav"
             :aria-current="view === 'feedback' ? 'page' : undefined"
-            @click="go('feedback')"
+            @click.exact.prevent="go('feedback')"
           >
             <UiIcon name="i-mingcute-comment-line" /> <span>Feedback</span>
-          </button>
+          </a>
         </div>
       </nav>
 
@@ -330,7 +351,7 @@ const userItems = computed(() => [
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-medium">{{ user.name }}</span>
                 <span class="block truncate text-xs text-muted">
-                  <span class="sr-only">Workspace </span>{{ current?.name ?? "No workspace" }}
+                  {{ user.email }}
                 </span>
               </span>
               <UiIcon name="i-mingcute-selector-vertical-line" class="text-dimmed" />
@@ -394,10 +415,12 @@ const userItems = computed(() => [
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
             :key="`s-${workspace.id}-${itemTargetKey}`"
+            ref="skillsView"
             :workspace="workspace"
             :item-id="itemId"
             :adding="view === 'add-skill'"
             @go="go"
+            @created="skillCreated"
             @refresh="refresh"
           />
           <ConnectionsView
@@ -422,12 +445,14 @@ const userItems = computed(() => [
           />
           <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <ComputersView v-else-if="view === 'computers'" :key="`m-${workspace.id}`" :workspace="workspace" :refresh="refresh" />
+          <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
         </template>
       </div>
     </main>
 
+    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" @close="editingWorkspace = false" @saved="workspaceSaved" />
     <Changelog v-model:open="changelogOpen" />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>

@@ -1,3 +1,6 @@
+import { isHostedOrigin } from "../../shared/origin.ts"
+import { viewPath } from "../../shared/workspace-routes.ts"
+
 const tasks = {
   home: ["home", "show", "Summarize which computers are up to date and what remains to set up."],
   "create-workspace": ["home", "create-workspace", "Ask me for a workspace name. Check everyplace.workspaces for duplicates before creating it."],
@@ -16,6 +19,7 @@ const tasks = {
   config: ["connections", "config", "Prepare the MCP configuration for my agent. Ask which client I use and show the proposed change before writing any file. Keep private URLs out of chat."],
   edit: ["home", "save", "Ask what to change in the published item. Do not assume you can see an unsaved draft."],
   remove: ["home", "remove", "Review the selected entry and remove it from this workspace and its paired computers."],
+  usage: ["usage", "usage", "Review shared daily totals. Follow nextPage, report frequent skills, slow MCP calls and errors by computer. Leave sharing settings unchanged."],
   doctor: ["doctor", "run-doctor", "Request a read-only check of every paired computer. Read everyplace.doctor for this request, identify pending computers and suggest fixes. Do not edit any files."],
   feedback: ["feedback", "feedback", "Ask what happened and draft a short message to the Everyplace team. Leave out personal data and secrets."],
 } as const
@@ -30,7 +34,7 @@ export interface PromptContext {
   peerId?: string
 }
 
-const pages = { skill: "skills", script: "scripts", instruction: "instructions", connection: "connections" }
+const pages = { skill: "skills", script: "scripts", instruction: "instructions", connection: "connections" } as const
 
 export function resolvePromptItemId(
   workspace: { id: string; items: readonly Pick<NonNullable<PromptContext["item"]>, "id" | "kind">[] } | null,
@@ -46,21 +50,27 @@ export function resolvePromptItemId(
 }
 
 export function supportsTailscalePairing(origin: string) {
-  return origin === "https://everyplace.dev"
+  return isHostedOrigin(origin)
+}
+
+export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`
+
+export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+  return `${cliPrefix(origin, archive)} sync --watch --share-usage --workspace ${quote(workspaceId)} --server ${quote(origin)}`
 }
 
 export function pairingCommand(origin: string, tailscale?: boolean, peerId?: string) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)
     ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
     : `--server ${origin}`
-  return `npx --yes --package=${origin}/everyplace.tgz everyplace pair ${args}`
+  return `${cliPrefix(origin)} pair ${args}`
 }
 
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
 export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string) {
   const [page, command, task] = tasks[action]
-  const link = new URL("/", origin)
-  link.searchParams.set("view", item?.id ? pages[item.kind] : page)
+  const link = new URL(viewPath(item?.id ? pages[item.kind] : page), origin)
   if (workspace) link.searchParams.set("workspace", workspace.id)
   if (workspace && item?.id) link.searchParams.set("item", item.id)
   const target = { id: workspace?.id, itemId: item?.id || undefined, machineId, appId }
@@ -73,7 +83,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   ]
   if (item?.id) lines.push(`Read everyplace.item first. Stop if version ${item.version} has changed. Preserve the source and version when editing.`)
   if (command === "save") lines.push(`Use kind "${item?.kind ?? action}". Show the proposed changes before publishing to every paired computer.`)
-  const cli = `npx --yes --package=${origin}/everyplace.tgz everyplace`
+  const cli = cliPrefix(origin)
   if (action === "pair") {
     lines.push(
       "Only issue the code if you can pass it privately. Otherwise ask me to enter one from Pair computer.",

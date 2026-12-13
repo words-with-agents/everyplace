@@ -8,7 +8,9 @@ import { useServerEnv } from "vite-hub/env"
 import { isMember } from "../utils/access"
 import { agentLibrary } from "../utils/agent-library"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules"
-import { ItemParams, WorkspaceParams } from "../utils/everyplace-schemas"
+import { ProposalBody } from "../utils/skill-actions"
+import { usagePage } from "../utils/usage"
+import { ItemParams, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,
@@ -19,6 +21,7 @@ const skill = {
   name: v.pipe(v.string(), v.maxLength(64), v.regex(SKILL_NAME)),
   body: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_BODY)),
 }
+const proposal = v.strictObject({ ...WorkspaceParams.entries, ...ProposalBody.entries })
 const create = v.object(skill)
 const edit = v.object({ ...skill, ...ItemParams.entries, version: v.pipe(v.number(), v.integer(), v.minValue(1)) })
 
@@ -58,7 +61,7 @@ export default defineHandler(async event => {
         handler: async ({ id, query }) => result((await library.list(id, "content")).filter(item => item.name.toLowerCase().includes(query?.toLowerCase() ?? ""))),
       }),
       defineTool({
-        name: "get_skill", description: "Read a current skill or instruction by workspace id and itemId.",
+        name: "get_skill", description: "Read an installed skill or instruction by workspace id and itemId. For proposals, use get_skill_proposal_base instead.",
         annotations: read, inputSchema: toStandardJsonSchema(ItemParams),
         async handler({ id, itemId }) {
           const item = await library.read(id, itemId)
@@ -71,12 +74,52 @@ export default defineHandler(async event => {
         handler: async ({ id }) => result(await library.list(id, "connections")),
       }),
       defineTool({
+        name: "get_usage", description: "Read shared daily totals for a workspace that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass nextPage as page for more.",
+        annotations: read, inputSchema: toStandardJsonSchema(UsageQuery),
+        async handler(args) {
+          const query = v.safeParse(UsageQuery, args)
+          if (!query.success) return result("Invalid usage filters.", true)
+          try {
+            return result(await usagePage(db, user.id, query.output, "oauth"))
+          } catch (error) {
+            if (error instanceof HTTPError && error.status === 404) return result("Workspace unavailable.", true)
+            throw error
+          }
+        },
+      }),
+      defineTool({
+        name: "get_skill_proposal_base", description: "Read the latest upstream skill version, body and files for a proposal without changing the installed revision.",
+        annotations: read, inputSchema: toStandardJsonSchema(ItemParams),
+        async handler({ id, itemId }) {
+          try {
+            return result(await library.proposalBase(id, itemId))
+          } catch (error) {
+            if (error instanceof HTTPError) return result(error.message, true)
+            throw error
+          }
+        },
+      }),
+      defineTool({
+        name: "propose_skill", description: "Submit a complete skill for review. Read get_skill_proposal_base first and use its version. Preserve all supporting files. This does not publish.",
+        annotations: { destructiveHint: false, readOnlyHint: false, openWorldHint: false },
+        inputSchema: toStandardJsonSchema(proposal),
+        async handler(args) {
+          const { id, ...input } = v.parse(proposal, args)
+          try {
+            return result(await library.propose(id, input))
+          } catch (error) {
+            if (error instanceof HTTPError) return result(error.message, true)
+            throw error
+          }
+        },
+      }),
+      defineTool({
         name: "create_skill", description: "After explicit approval, publish a new SKILL.md to all paired computers in workspace id.",
         annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
         inputSchema: toStandardJsonSchema(create), handler: publish,
       }),
       defineTool({
-        name: "update_skill", description: "After explicit approval, replace a skill on all paired computers. Pass its current version from get_skill.",
+        name: "update_skill", description: "After explicit approval, replace an unmanaged skill. For shared or versioned skills use propose_skill. Pass its current version from get_skill.",
         annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
         inputSchema: toStandardJsonSchema(edit), handler: publish,
       }),

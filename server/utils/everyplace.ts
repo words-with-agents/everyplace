@@ -1,10 +1,10 @@
 import { and, asc, eq, exists, gt, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { SyncBody, TailscaleBody } from "./everyplace-schemas.ts"
+import type { SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { canUseTeleproxy } from "./access.ts"
-import { everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import { everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
 // conditional statement (`WHERE version = ?`, `WHERE used_at IS NULL`).
@@ -14,6 +14,10 @@ export type ItemKind = "skill" | "connection" | "script" | "instruction"
 export interface Item {
   id: string
   kind: ItemKind
+  files?: Record<string, string>
+  managed?: boolean
+  shared?: boolean
+  optIn?: boolean
   name: string
   body: string
   source: string
@@ -25,6 +29,9 @@ export interface Machine {
   name: string
   lastSeen: number
   revision: number
+  skillFiles: boolean
+  skillTargets: boolean
+  exclusions: Pick<typeof skillExclusions.$inferSelect, "itemId" | "agent">[]
   conflict: boolean
   diskFree: number | null
   memoryFree: number | null
@@ -38,6 +45,7 @@ export interface ItemInput {
   name: string
   body: string
   source?: string
+  profile?: string
   version?: number
 }
 export type DeviceReport = InferOutput<typeof SyncBody>
@@ -63,13 +71,13 @@ export function normalizeCode(code: string): string {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "")
 }
 
-const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
+export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
 
 /** Lists the user's workspaces, creating Personal and Work the first time. */
-export async function listWorkspaces(db: Db, userId: string) {
+export async function listWorkspaces(db: Db, userId: string, includeLogos = false) {
   const find = () =>
     db
-      .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name })
+      .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && { logo: everyplaceWorkspaces.logo }) })
       .from(everyplaceWorkspaces)
       .where(eq(everyplaceWorkspaces.userId, userId))
       .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
@@ -78,7 +86,7 @@ export async function listWorkspaces(db: Db, userId: string) {
   const now = Date.now()
   await db
     .insert(everyplaceWorkspaces)
-    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, createdAt: now + i })))
+    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, importProfile: name, createdAt: now + i })))
     .onConflictDoNothing()
   return find()
 }
@@ -86,12 +94,29 @@ export async function listWorkspaces(db: Db, userId: string) {
 export async function createWorkspace(db: Db, userId: string, name: string) {
   const row = { id: newId("ws_"), userId, name, createdAt: Date.now() }
   try {
-    await db.insert(everyplaceWorkspaces).values(row)
+    const [created] = await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: name })
+      .onConflictDoNothing({ target: [everyplaceWorkspaces.userId, everyplaceWorkspaces.importProfile] })
+      .returning({ id: everyplaceWorkspaces.id })
+    if (!created) await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: row.id })
   } catch (error) {
     if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
     throw error
   }
   return { id: row.id, name: row.name }
+}
+
+export async function updateWorkspace(db: Db, userId: string, workspaceId: string, settings: InferOutput<typeof WorkspaceSettings>) {
+  try {
+    const [updated] = await db.update(everyplaceWorkspaces)
+      .set(settings)
+      .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+      .returning({ id: everyplaceWorkspaces.id })
+    if (!updated) throw notFound()
+    return updated
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
+    throw error
+  }
 }
 
 /** Every read and write goes through this, so another user's workspace id is a 404, never a 403. */
@@ -105,32 +130,50 @@ export async function ownWorkspace(db: Db, userId: string, workspaceId: string) 
 }
 
 async function itemsOf(db: Db, workspaceId: string): Promise<Item[]> {
-  return db
-    .select({
-      id: everyplaceItems.id,
-      kind: everyplaceItems.kind,
-      name: everyplaceItems.name,
-      body: everyplaceItems.body,
-      source: everyplaceItems.source,
-      version: everyplaceItems.version,
-      updatedAt: everyplaceItems.updatedAt,
-    })
+  const rows = await db.select()
     .from(everyplaceItems)
     .where(eq(everyplaceItems.workspaceId, workspaceId))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
+  return rows.map(toItem)
+}
+
+const targetColumns = { itemId: skillExclusions.itemId, agent: skillExclusions.agent }
+
+export async function setSkillTarget(db: Db, userId: string, workspaceId: string, machineId: string, target: InferOutput<typeof SkillTargetBody>) {
+  await ownWorkspace(db, userId, workspaceId)
+  const { itemId, agent, enabled } = target
+  const [machine] = await db.select({ supported: everyplaceMachines.skillTargets, skillFiles: everyplaceMachines.skillFiles, files: everyplaceItems.files }).from(everyplaceMachines)
+    .innerJoin(everyplaceItems, eq(everyplaceItems.workspaceId, everyplaceMachines.workspaceId))
+    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, machineId),
+      eq(everyplaceItems.kind, "skill"), eq(everyplaceItems.id, itemId)))
+  if (!machine) throw new HTTPError({ status: 404, message: "No matching skill and computer." })
+  if (!machine.supported || (enabled && !machine.skillFiles && machine.files && Object.keys(machine.files).length)) throw new HTTPError({ status: 409, message: "Update the CLI on this computer first." })
+  if (enabled) {
+    await db.delete(skillExclusions).where(and(eq(skillExclusions.machineId, machineId),
+      eq(skillExclusions.itemId, itemId), eq(skillExclusions.agent, agent)))
+  } else {
+    await db.insert(skillExclusions).values({ machineId, itemId, agent }).onConflictDoNothing()
+  }
+  const { revision } = await ownWorkspace(db, userId, workspaceId)
+  return { revision }
 }
 
 export async function getWorkspace(db: Db, userId: string, workspaceId: string) {
   const workspace = await ownWorkspace(db, userId, workspaceId)
-  const [items, machines] = await Promise.all([
+  const [items, machines, exclusions] = await Promise.all([
     itemsOf(db, workspaceId),
     db.select().from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
+    db.select({ ...targetColumns, machineId: skillExclusions.machineId }).from(skillExclusions)
+      .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, skillExclusions.machineId))
+      .where(eq(everyplaceMachines.workspaceId, workspaceId)),
   ])
   return {
     id: workspace.id,
     name: workspace.name,
+    importProfile: workspace.importProfile,
     revision: workspace.revision,
     agentAccess: workspace.agentAccess,
+    agentUsageAccess: workspace.agentUsageAccess,
     primaryMachineId: workspace.primaryMachineId,
     items,
     machines: machines.map(
@@ -139,6 +182,9 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
         name: m.name,
         lastSeen: m.lastSeen,
         revision: m.revision,
+        skillFiles: m.skillFiles,
+        skillTargets: m.skillTargets,
+        exclusions: exclusions.filter(e => e.machineId === m.id).map(({ itemId, agent }) => ({ itemId, agent })),
         conflict: m.conflict,
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
@@ -162,7 +208,10 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
 
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
-  await ownWorkspace(db, userId, workspaceId)
+  const workspace = await ownWorkspace(db, userId, workspaceId)
+  if (input.profile !== undefined && input.profile !== workspace.importProfile) {
+    throw new HTTPError({ status: 409, message: "This import targets a different workspace." })
+  }
   const now = Date.now()
   const source = input.source ?? ""
   let saved: Item | undefined
@@ -176,7 +225,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
       const [row] = await db
         .update(everyplaceItems)
         .set({ kind: input.kind, name: input.name, body: input.body, source, version: input.version + 1, updatedAt: now })
-        .where(and(eq(everyplaceItems.id, input.id), eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.version, input.version)))
+        .where(and(eq(everyplaceItems.id, input.id), eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.version, input.version), isNull(everyplaceItems.digest)))
         .returning()
       if (!row) {
         const [current] = await db
@@ -184,6 +233,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
           .from(everyplaceItems)
           .where(and(eq(everyplaceItems.id, input.id), eq(everyplaceItems.workspaceId, workspaceId)))
         if (!current) throw new HTTPError({ status: 404, message: "No item with that id." })
+        if (current.digest) throw new HTTPError({ status: 409, message: "Use the skill release editor to publish a change." })
         throw new HTTPError({
           status: 409,
           message: "Someone saved this item after you opened it.",
@@ -200,7 +250,12 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
 }
 
 function toItem(row: typeof everyplaceItems.$inferSelect): Item {
-  return { id: row.id, kind: row.kind, name: row.name, body: row.body, source: row.source, version: row.version, updatedAt: row.updatedAt }
+  const { id, kind, name, body, source, version, updatedAt } = row
+  return { id, kind, name, body, source, version, updatedAt,
+    ...(row.files && { files: row.files, managed: true }),
+    ...(row.grantId && { shared: true }),
+    ...(row.optIn && { optIn: true }),
+  }
 }
 
 export async function deleteItem(db: Db, userId: string, workspaceId: string, itemId: string) {
@@ -313,6 +368,8 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
     .update(everyplaceMachines)
     .set({
       lastSeen: Date.now(),
+      skillFiles: report.skillFiles ?? false,
+      skillTargets: report.skillTargets ?? false,
       revision: Math.min(report.applied, revision),
       conflict: report.conflict,
       diskFree: report.diskFree ?? null,
@@ -320,7 +377,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       jobs: JSON.stringify(report.jobs ?? []),
     })
     .where(eq(everyplaceMachines.id, machine.id))
-  const items = report.since === revision ? null : await itemsOf(db, machine.workspaceId)
+  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report.skillTargets, report.skillFiles)
   const response = machine.discoveryId ? { revision, items, discoveryId: machine.discoveryId } : { revision, items }
   const check = machine.doctor
   if (!check || check.result) return response
@@ -331,6 +388,22 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
     .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed } } })
     .where(and(eq(everyplaceMachines.id, machine.id), eq(everyplaceMachines.doctor, check)))
   return response
+}
+
+async function deviceItems(db: Db, machineId: string, workspaceId: string, supported = false, skillFiles = false) {
+  const [items, exclusions] = await Promise.all([
+    itemsOf(db, workspaceId),
+    db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
+  ])
+  return items.flatMap(item => {
+    if (item.kind !== "skill") return [item]
+    if (item.files && !skillFiles && Object.keys(item.files).length) return []
+    const disabledAgents = exclusions.filter(e => e.itemId === item.id).map(e => e.agent)
+    if (!disabledAgents.length) return [item]
+    // A downgraded client links every skill to both agents. Withhold restricted skills until it upgrades.
+    if (!supported || (item.optIn && disabledAgents.length === 2)) return []
+    return [{ ...item, disabledAgents }]
+  })
 }
 
 export async function setDiscovery(db: Db, userId: string, workspaceId: string, machineId: string, enabled: boolean) {

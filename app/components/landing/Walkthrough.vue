@@ -1,72 +1,84 @@
 <script setup lang="ts">
 import { ref } from "vue"
 
-const steps = [
-  ["ChatGPT", "Start in ChatGPT", "Ask for a checklist covering double clicks and retries. Leave out customer details."],
-  ["Everyplace", "Save it in Everyplace", "Save the checklist as a skill. Add pnpm test to Instructions and Linear to Connections."],
-  ["Claude Code", "Review in Claude Code", "Pair your computer, link the project and sign in to Linear. Ask Claude Code to review the issue against your checklist and run the tests."],
+const synced = ref(true)
+const setup = [
+  ["journals.webp", "Weekly update", "Skill", "Ready", "Add the skill again", "Skill synced"],
+  ["puzzle.webp", "Notion", "Connection", "Connected", "Find and enter the address", "Address synced"],
 ]
-const step = ref(0)
 </script>
 
 <template>
   <section id="how-it-works" class="walk">
     <h2>From ChatGPT to Claude Code</h2>
-    <p>Two clicks could place two orders. Turn that bug into a check for every code review.</p>
-    <div class="steps">
-      <button v-for="([name], i) in steps" :key="name" :aria-pressed="step === i" @click="step = i">{{ name }}</button>
-    </div>
-    <div class="scene" :class="{ night: step === 2 }" aria-live="polite">
-      <article :key="step">
-        <div>
-          <small>0{{ step + 1 }} / 03</small>
-          <h3>{{ steps[step]![1] }}</h3>
-          <p>{{ steps[step]![2] }}</p>
-        </div>
-        <div v-if="step === 0" class="sample">
-          <img width="26" src="/horizon/chatgpt.svg" alt="">
-          <p class="prompt">Turn this checkout review into a checklist I can reuse.</p>
-          <b>Checkout review</b>
-          <p>✓ Two clicks create one order.<br>✓ A retry never charges twice.</p>
-        </div>
-        <div v-else-if="step === 1" class="sample">
-          <b>Everyplace / Work</b>
-          <p class="entry">Skills <strong>Checkout review</strong></p>
-          <p class="entry">Instructions <code>pnpm test</code></p>
-          <p class="entry">Connections <strong>Linear</strong></p>
-        </div>
-        <div v-else class="sample terminal">
-          <img width="26" src="/horizon/claude.svg" alt="">
-          <code>› Review SHOP-42 using my checkout checklist.</code>
-          <p>✓ Read SHOP-42 in Linear<br>✓ Applied Checkout review<br>✓ Ran pnpm test</p>
-          <b>Missing test for a second click.</b>
-        </div>
-      </article>
+    <p>You already use Notion and a weekly update skill in ChatGPT. Why set them up twice?</p>
+    <div class="scene">
+      <div class="choices" role="group" aria-label="Compare agent setup">
+        <button type="button" :aria-pressed="!synced" @click="synced = false">Without Everyplace</button>
+        <button type="button" :aria-pressed="synced" @click="synced = true">With Everyplace</button>
+      </div>
+      <div class="comparison" aria-live="polite">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Your setup</th>
+              <th scope="col"><span><img src="/horizon/chatgpt.svg" alt="" width="22" height="22">ChatGPT</span></th>
+              <th scope="col"><span><img src="/horizon/claude.svg" alt="" width="22" height="22">Claude Code</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="[icon, name, type, current, manual, automatic] in setup" :key="name">
+              <th scope="row">
+                <span><img :src="'/horizon/' + icon" alt="" width="44" height="44"><span>{{ name }}<small>{{ type }}</small></span></span>
+              </th>
+              <td>{{ current }}</td>
+              <td :class="{ synced }">{{ synced ? automatic : manual }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="synced">Save both in Everyplace once. Sync them to your project, then sign in to Notion in Claude Code.</p>
+        <p v-else>Each agent needs its own setup. Add the skill, set up the connection and sign in to Notion again.</p>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .walk { scroll-margin-top: 40px; }
-.walk > p { max-width: 46ch; margin: 22px auto 28px; color: #565047; text-wrap: balance; }
-.steps { display: inline-flex; background: var(--honey); padding: 4px; border-radius: 30px; }
-.steps button { padding: 9px 18px; border-radius: 24px; font-size: 15px; font-weight: 550; }
-.steps button[aria-pressed=true] { background: white; }
-.scene { padding: clamp(24px,5vw,80px); border-radius: 20px; margin-top: 40px; background: url('/horizon/park.webp') center / cover; }
-.scene.night { background-image: url('/horizon/lake.webp'); }
-article { background: white; border-radius: 14px; display: grid; align-items: center; grid-template-columns: 39% 55%; gap: 6%; padding: 5%; text-align: left; }
-small { font: 13px monospace; color: #81512b; }
-h3 { font-size: clamp(24px,2.4vw,36px); letter-spacing: -.05em; font-weight: 550; line-height: 1.1; margin: 18px 0; }
-.sample { background: #f8f6f1; padding: 28px; border-radius: 13px; font-size: 15px; min-height: 272px; display: grid; align-content: center; gap: 13px; }
-.prompt { background: #ebe6da; margin-left: 12%; padding: 12px 18px; border-radius: 18px; }
-.entry { display: flex; justify-content: space-between; border-top: 1px solid var(--edge); padding-top: 12px; }
-.terminal { background: #202127; color: white; font: 14px/1.65 monospace; }
-@media (max-width: 820px) {
-  article { grid-template-columns: 1fr; gap: 18px; padding: 22px; }
-  .sample { padding: 18px; min-height: 230px; }
-  .steps button { padding: 8px 11px; font-size: clamp(11px,3.2vw,14px); }
-  .scene { padding: 24px 12px; margin-top: 24px; }
-  .entry { flex-direction: column; }
-  .sample { font-size: 14px; }
+.walk > p { max-width: 57ch; margin: 16px auto 34px; color: var(--muted); text-wrap: balance; transition: color var(--text-fade); }
+.scene { padding: clamp(24px,4vw,48px); border-radius: 24px; background: linear-gradient(#1b293322,#141a2955),var(--scene) center 25% / cover; }
+.choices,.comparison { background: var(--surface); box-shadow: 0 12px 32px #101c3424; transition: background-color var(--fade); }
+.choices,th > span { display: flex; align-items: center; }
+.choices { width: fit-content; max-width: 100%; padding: 4px; gap: 3px; margin: auto; border-radius: 30px; }
+button { padding: 10px 18px; border-radius: inherit; font-size: 14px; font-weight: 600; }
+button:hover { background: var(--soft); }
+button[aria-pressed="true"] { background: var(--ink); color: var(--sand); }
+.comparison { max-width: 790px; margin: 24px auto 0; border-radius: 18px; overflow: hidden; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
+th,td { padding: 20px 24px; line-height: 1.3; }
+th { font-weight: 610; }
+th > span { gap: 10px; }
+th img { flex: none; object-fit: contain; }
+thead th:nth-child(2) img { filter: var(--mono); transition: filter var(--text-fade); }
+thead th:first-child,small { font-size: 14px; color: var(--muted); font-weight: 480; }
+small { display: block; margin-top: 2px; }
+tbody tr,.comparison p { border-top: 1px solid var(--edge); }
+td:last-child { color: var(--accent); font-weight: 600; }
+td.synced { color: #236049; }
+.personal td.synced { color: #a7e4c7; }
+.comparison p { padding: 19px 12%; background: var(--paper); text-wrap: balance; transition: background-color var(--fade); }
+@media (max-width: 900px) {
+  th,td { padding: 16px 10px; }
+  .scene { padding: 22px 14px; }
+  .comparison { font-size: 15px; }
+}
+@media (max-width: 700px) {
+  button { padding: 10px 8px; font-size: 13px; }
+  .comparison { font-size: 13px; margin-top: 16px; }
+  th,td { padding: 14px 5px; text-align: center; text-wrap: balance; }
+  th > span { flex-direction: column; gap: 5px; }
+  tbody img { width: 32px; height: 32px; }
+  thead th:first-child,small { font-size: 12px; }
+  .comparison p { padding: 14px; font-size: 14px; }
 }
 </style>
