@@ -123,11 +123,11 @@ Use the optional project flag to link `AGENTS.md`, `CLAUDE.md` and MCP server ad
 
 ### What syncs automatically between computers?
 
-Published updates sync only to paired computers running the CLI watcher. If the watcher stops, start it again to resume. An offline computer catches up when it reconnects, and web chats never refresh on their own.
+Run `everyplace sync` on a paired computer to fetch published updates now, or `everyplace sync --watch` for automatic polling. A paired computer can catch up when it reconnects. Web chats never refresh on their own.
 
 ### What can Claude, ChatGPT and Microsoft Copilot see?
 
-Only what you paste or authorize. Microsoft Copilot is manual copy and paste only, so it sees a one-time text snapshot. Claude, ChatGPT and other compatible MCP clients can read your current library live only after you authorize the Everyplace connector and turn agent access on. Connections share app names only.
+Only what you paste or authorize. Microsoft Copilot is manual copy and paste only, so it sees a one-time text snapshot. Claude, ChatGPT and other compatible MCP clients can read your current library live only after you authorize the Everyplace connector. Each authorized connector gets access to every workspace where you turn agent access on, including workspaces you enable later. Connections share app names only.
 
 ### Can an authorized agent edit my skills?
 

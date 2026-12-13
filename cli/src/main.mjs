@@ -11,12 +11,15 @@ import { describeImport, importSidecars } from "./sidecars.mjs"
 const DEFAULT_SERVER = "https://everyplace.dev"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
+  everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
+  everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
+  everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
@@ -39,8 +42,9 @@ export function paths(env = process.env) {
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
   // Keep the original data directory so existing skill links still point at the synced files.
+  const legacyUsage = existsSync(join(legacy, "usage")) && !["config.json", "usage/usage.db", "usage/inbox"].some(path => existsSync(join(current, path)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME ||
-    (existsSync(join(legacy, "config.json")) || (!existsSync(current) && existsSync(join(legacy, "usage"))) ? legacy : current)
+    (existsSync(join(legacy, "config.json")) || legacyUsage ? legacy : current)
   return { home, data, config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
@@ -133,6 +137,10 @@ async function uploadUsage(where, config) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
+  if (argv[0] === "antigravity") {
+    const { antigravity } = await import("./antigravity.mjs")
+    return antigravity(argv.slice(1), paths(env), log)
+  }
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -144,6 +152,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
       login: { type: "string" },
       repo: { type: "string" },
       file: { type: "string", multiple: true },
+      allow: { type: "string", multiple: true },
+      "codex-home": { type: "string" },
+      "skills-from": { type: "string" },
       server: { type: "string" },
       workspace: { type: "string" },
       tailscale: { type: "boolean" },
@@ -198,6 +209,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     const { login } = await import("./pool.mjs")
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
+  }
+
+  if (command !== "gateway" && (values.allow || values["codex-home"] !== undefined || values["skills-from"] !== undefined)) {
+    throw new Error("--allow, --codex-home and --skills-from apply only to everyplace gateway.")
+  }
+  if (command === "gateway") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "codex-home", "skills-from"].includes(key))) {
+      throw new Error("Run everyplace gateway --codex-home <dir> --allow <server.tool>.")
+    }
+    const { serveGateway } = await import("./gateway.mjs")
+    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, manifest: values["skills-from"], input, output })
   }
 
   if (command === "github") {

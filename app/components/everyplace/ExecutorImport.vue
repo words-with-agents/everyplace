@@ -1,11 +1,21 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
-import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport } from "~/utils/executor-import"
+import { executorOrigin, ImportProfileError, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "~/utils/executor-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
-const emit = defineEmits<{ refresh: [] }>()
+const emit = defineEmits<{ refresh: []; find: [slug: string] }>()
+const inventory = shallowRef<ReturnType<typeof reviewInventory>>()
+const accountLabels = {
+  saved: "Saved in Executor",
+  reconnect: "Sign in again",
+  unavailable: "Account unavailable",
+  credentials_rejected: "Sign-in rejected",
+  forbidden: "Check permissions",
+  upstream_unavailable: "Service unavailable",
+  check_failed: "Check failed",
+}
 const open = ref(false)
 const { open: choose, onChange } = useFileDialog({ accept: ".json,application/json", multiple: false, reset: true })
 const failure = ref("")
@@ -18,6 +28,10 @@ const pending = shallowRef<unknown>()
 const origin = ref("")
 
 function review(value: unknown, server = "") {
+  if (!Array.isArray(value)) {
+    inventory.value = reviewInventory(value, props.workspace.name, props.workspace.items)
+    return
+  }
   const result = reviewImport(value, server, props.workspace.name)
   if (result.selfHosted && !server) {
     pending.value = value
@@ -73,6 +87,7 @@ function close() {
 function reset() {
   failure.value = ""
   profile.value = undefined
+  inventory.value = undefined
   skipped.value = []
   pending.value = undefined
   origin.value = ""
@@ -128,12 +143,40 @@ async function save() {
   <UiModal
     :open="open"
     @update:open="close"
-    title="Import from Executor"
-    :description="`Choose what to sync to every computer in ${workspace.name}. Your Executor setup stays connected.`"
+    :title="inventory ? 'Executor accounts' : 'Import from Executor'"
+    :description="inventory
+      ? `Local report for ${workspace.name}. Nothing will sync. Check each account in your agent before switching.`
+      : `Choose what to sync to every computer in ${workspace.name}. Your Executor setup stays connected.`"
   >
     <template #body>
       <div class="space-y-4 text-sm">
-        <template v-if="pending">
+        <template v-if="inventory">
+          <p role="status" class="font-medium tabular-nums">
+            {{ inventory.apps.length }} {{ inventory.apps.length === 1 ? 'app' : 'apps' }} ·
+            {{ inventory.accounts }} {{ inventory.accounts === 1 ? 'account' : 'accounts' }} ·
+            {{ inventory.attention }} to review
+          </p>
+          <ul class="divide-y divide-default">
+            <li v-for="app in inventory.apps" :key="app.slug" class="flex items-start gap-3 py-3">
+              <div class="min-w-0 flex-1 wrap-anywhere">
+                <p class="font-medium">{{ app.slug }}</p>
+                <p class="text-xs text-muted">{{ app.setup }}</p>
+                <details v-if="app.accounts.length > 1" class="mt-1">
+                  <summary class="cursor-pointer" :class="{ 'text-warning': app.accounts.some(state => state !== 'saved') }">
+                    {{ app.accounts.length }} accounts
+                  </summary>
+                  <ol class="list-inside list-decimal">
+                    <li v-for="(state, index) in app.accounts" :key="index">{{ accountLabels[state] }}</li>
+                  </ol>
+                </details>
+                <p v-else-if="app.accounts[0]" :class="{ 'text-warning': app.accounts[0] !== 'saved' }">{{ accountLabels[app.accounts[0]] }}</p>
+                <p v-else class="text-muted">No linked account</p>
+              </div>
+              <UiButton variant="ghost" size="sm" label="Find app" :aria-label="`Find ${app.slug} in Connections`" @click="emit('find', app.slug)" />
+            </li>
+          </ul>
+        </template>
+        <template v-else-if="pending">
           <label for="executor-origin" class="block font-medium">Self-hosted Executor address</label>
           <p>Enter the HTTPS origin for this batch. Use a separate file for each installation.</p>
           <UiInput id="executor-origin" v-model="origin" type="url" placeholder="https://executor.example.com" />
@@ -152,7 +195,7 @@ async function save() {
           </div>
           <div class="space-y-2 border-t border-default pt-4">
             <h3 class="font-medium">2. Review the file here</h3>
-            <p class="text-muted">Choose everyplace-executor.json. The file stays in this browser. Only the items you select will sync.</p>
+            <p class="text-muted">Choose an account inventory to review locally or an import file such as everyplace-executor.json. The file stays in this browser. Only the items you select for import will sync.</p>
           </div>
         </template>
         <template v-else>
@@ -186,7 +229,7 @@ async function save() {
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.
         </p>
         <p v-if="failure && !rows.length" role="alert" class="text-error">{{ failure }}</p>
-        <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length ? 'Choose another file' : 'Choose file'" @click="choose()" />
+        <UiButton variant="outline" icon="i-lucide-file-up" :disabled="busy" :label="rows.length || inventory ? 'Choose another file' : 'Choose file'" @click="choose()" />
       </div>
     </template>
     <template v-if="rows.length" #footer>

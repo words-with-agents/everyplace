@@ -11,7 +11,7 @@ npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace migrate
 - Skill folders in `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, including links to folders elsewhere.
 - The link records and state that skillrc-based tools, such as fleetrc, keep beside those folders and under `$XDG_STATE_HOME` (default `~/.local/state`). A skill they manage shows its tool and source. A skill with an unresolved merge in that tool is blocked.
 - Everyplace's own links. Skills Everyplace already syncs are blocked, so nothing is imported twice.
-- MCP servers in `~/.claude.json`, for the user and for each project, and in `~/.codex/config.toml`.
+- MCP servers in `~/.claude.json`, for the user and for each project, in `~/.codex/config.toml` and in Antigravity CLI’s `~/.gemini/config/mcp_config.json`.
 
 ## What each skill needs
 
@@ -31,6 +31,20 @@ The report names the problem. It never prints file contents or matched values.
 For each server, the report shows the agent, the scope (`user` or the project), the transport, the host and what sign-in it relies on: headers or environment values by name, a header helper, OAuth client settings, an Executor connection or a URL query. It never prints values, full URLs, commands, header helper paths or account details. `portable` says whether skillrc could write the server for other agents as is. Literal headers and secrets in `env` are not portable.
 
 Nothing from MCP config goes into the import file. Add each server in **Connections** of the target workspace, then sign in again in each agent. The existing config stays as it is until you have checked the new connection.
+
+### Register a local server with Antigravity CLI
+
+Run `everyplace antigravity add` separately on each computer. Use a unique name and an absolute executable path that will still exist when Antigravity starts. Put all arguments for that executable after `--`. Never include credentials in those arguments.
+
+```sh
+everyplace antigravity add --name usage --dry-run -- /opt/bin/everyplace mcp
+everyplace antigravity add --name usage -- /opt/bin/everyplace mcp
+antigravity mcp list
+```
+
+This example registers the local usage tools. The command edits only the named server in `~/.gemini/config/mcp_config.json` and never starts it. Antigravity can run it on the next launch. Existing servers, including Executor, stay in place. The command refuses linked configs and names already in use.
+
+To undo this change, run `everyplace antigravity remove --name usage --dry-run` and repeat without `--dry-run`. Use the same data directory as for registration. It stores a local record of the file, name and entry hash. Removal keeps entries created elsewhere or edited since registration. Unpairing a workspace leaves this separate registration in place.
 
 ### Check the selected Codex profile
 

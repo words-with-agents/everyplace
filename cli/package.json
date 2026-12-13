@@ -9,5 +9,5 @@
   "engines": { "node": ">=22.20.0" },
   "dependencies": { "evlog": "2.37.1", "fleethosts": "0.4.0", "skillrc": "0.2.0", "yaml": "2.9.1" },
   "bundledDependencies": ["evlog", "fleethosts", "skillrc", "yaml"],
-  "scripts": { "test": "node --test ../test/cli.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts" }
+  "scripts": { "test": "node --test ../test/antigravity.test.ts ../test/cli.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts ../test/gateway.test.ts" }
 }

@@ -113,6 +113,8 @@ test("the filtered digest neither recreates missing links nor keeps incomplete N
   const source = required(["assets/logo.png", "scripts/fill.sh", "scripts/package.json"])
   const missing = join(paths.home, ".claude/skills/pdf")
   const remaining = join(paths.home, ".agents/skills/pdf")
+  rmSync(join(remaining, "scripts/node_modules/dep.json"))
+  assert.deepEqual(sync(source).removed, [])
   rmSync(missing)
   assert.deepEqual(sync(source).linked, [])
   rmSync(join(remaining, "scripts/fill.sh"))

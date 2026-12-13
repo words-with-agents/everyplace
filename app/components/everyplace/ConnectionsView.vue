@@ -217,7 +217,7 @@ const actions = (item: Item) => [
       <details>
         <summary class="cursor-pointer font-medium">More ways to add and set up</summary>
         <div class="mt-3 flex flex-wrap items-center gap-2">
-          <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
+          <ExecutorImport :workspace="workspace" @find="query = $event" @refresh="emit('refresh')" />
           <CopyPrompt action="connection" :workspace="workspace" />
           <CopyPrompt v-if="connections.length" action="config" :workspace="workspace" />
         </div>

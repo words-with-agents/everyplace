@@ -1,3 +1,5 @@
+import { isHostedOrigin } from "../../shared/origin.ts"
+
 const tasks = {
   home: ["home", "show", "Summarize which computers are up to date and what remains to set up."],
   "create-workspace": ["home", "create-workspace", "Ask me for a workspace name. Check everyplace.workspaces for duplicates before creating it."],
@@ -47,7 +49,7 @@ export function resolvePromptItemId(
 }
 
 export function supportsTailscalePairing(origin: string) {
-  return origin === "https://everyplace.dev"
+  return isHostedOrigin(origin)
 }
 
 export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`

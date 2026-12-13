@@ -56,7 +56,7 @@
     }
     small { display: block; color: var(--muted); font: 400 12px/1.5 var(--sans); }
     code { font: 500 13px/1.5 var(--mono); }
-    .routes { width: 100%; height: 232px; fill: none; stroke: color-mix(in srgb, var(--active) 23%, var(--line)); }
+    .routes { width: 100%; height: 232px; fill: none; stroke: var(--muted); }
     .outgoing { height: 272px; }
     .routes path { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
     .routes .active { stroke: var(--active); stroke-width: 2; }
@@ -154,6 +154,9 @@
           <div class="row"><img class="mcp" src="logos/mcp.svg" alt="">MCP clients</div>
         </div>
       </div>
+      <figcaption style="padding: var(--md); color: var(--muted);">
+        Pair a computer to sync skills, instructions and app settings to Codex or Claude Code. Share skills and instructions by pasting them into ChatGPT or Copilot, or by authorizing Everyplace in a compatible MCP client. The connector lists app names; connect to each app separately.
+      </figcaption>
     </figure>
   </main>
 </body>

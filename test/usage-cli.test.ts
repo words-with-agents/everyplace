@@ -20,6 +20,13 @@ test("an unpaired Loadout installation retains its local usage after upgrading",
   assert.equal(paths(env).data, join(home, "everyplace"))
   mkdirSync(join(home, "loadout", "usage"), { recursive: true })
   assert.equal(paths(env).data, join(home, "loadout"))
+  mkdirSync(join(home, "everyplace", "usage"), { recursive: true })
+  assert.equal(paths(env).data, join(home, "loadout"))
+  writeFileSync(join(home, "everyplace", "usage", "usage.db"), "")
+  assert.equal(paths(env).data, join(home, "everyplace"))
+  rmSync(join(home, "everyplace", "usage", "usage.db"))
+  writeFileSync(join(home, "everyplace", "config.json"), "{}")
+  assert.equal(paths(env).data, join(home, "everyplace"))
 })
 
 test("usage stays local until a paired sync explicitly shares it", async (t) => {

@@ -8,13 +8,13 @@ const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null)
 const SIDECAR_SOURCE = "file:skillrc-local"
 
-function matchesInstalledAttachments(paths, previousRequirement, requirement) {
+function installedAttachments(paths, previousRequirement, requirement) {
   const expected = previousRequirement || requirement
-  if (!expected || attachmentDigest(paths) === expected) return true
-  if (previousRequirement) return false
+  if (!expected || attachmentDigest(paths) === expected) return paths
+  if (previousRequirement) return
   const tracked = new Set(paths)
   const portable = paths.filter(rel => !isTrackedDependency(rel, tracked))
-  return portable.length > 0 && attachmentDigest(portable) === expected
+  if (portable.length > 0 && attachmentDigest(portable) === expected) return portable
 }
 
 function sidecarRequirement(source) {
@@ -159,8 +159,9 @@ export function apply({ items, store, home, project, sidecars }) {
       }
       if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
       // Loadout tracked the installed files before manifests recorded sidecar requirements.
-      const installed = attachments.length && previous.includes(skillPath) && previous.every(rel => regularFile(store, rel))
-        && matchesInstalledAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
+      const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
+      const installed = requiredFiles?.length && previous.includes(skillPath) && regularFile(store, skillPath)
+        && requiredFiles.every(rel => regularFile(store, prefix + rel))
       if (requirement === undefined || installed) keepLinks.add(name)
     } else {
       linkable.add(name)
