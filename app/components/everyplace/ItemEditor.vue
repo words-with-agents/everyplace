@@ -230,7 +230,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <div class="min-w-0 flex-1">
         <input
           v-model="name"
-          :readonly="item.managed || (isSkill && !fields.editable)"
+          :readonly="item.managed || (isSkill && !fields.editable.name)"
           class="w-full truncate rounded-sm bg-transparent text-[15px] font-semibold placeholder:text-dimmed"
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
@@ -306,14 +306,14 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
               :id="`desc-${item.id || 'new'}`"
               v-model="description"
               :rows="2"
-              :disabled="!fields.editable"
+              :disabled="!fields.editable.description"
               placeholder="Use this when you turn meeting notes into decisions and owners"
             />
           </div>
           <BlockEditor v-model="content" />
         </div>
-        <p v-if="isSkill && !fields.editable" class="mt-3 text-xs text-warning">
-          Fix the YAML header in Markdown before editing its fields.
+        <p v-if="isSkill && (!fields.editable.name || !fields.editable.description)" class="mt-3 text-xs text-warning">
+          Use Markdown to edit the YAML header.
         </p>
         <p v-else-if="missingFields" class="mt-3 text-xs text-warning">
           To share this skill, start SKILL.md with YAML frontmatter. In Markdown, put <code>name: {{ name }}</code>

@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { defineSkill } from "vite-hub/skills"
 import { startupCost } from "../shared/doctor.ts"
 import { skillName } from "../shared/skill-import.ts"
-import { withField } from "../shared/skill-fields.ts"
+import { skillFields, withField } from "../shared/skill-fields.ts"
 
 const notes = "---\nname: notes # team\ndescription: >-\n  Summarize the conversation\n  and highlight pending decisions.\n---\n\nBody"
 
@@ -40,4 +40,20 @@ test("drafts can gain fields one at a time without rewriting malformed YAML", ()
   assert.equal(defineSkill({ "SKILL.md": trailing }).description, "New instructions\n\n")
   const broken = "---\nname: [notes\n---\nBody"
   assert.equal(withField(broken, "description", "Notes"), broken)
+})
+
+test("an anchored field remains readable but is edited in Markdown to preserve references", () => {
+  const body = "---\nname: notes\ndescription: &usage Original instructions\nmetadata:\n  usage: *usage\n---\nBody"
+  const updated = withField(body, "description", "New instructions")
+  assert.deepEqual(defineSkill({ "SKILL.md": updated }).frontmatter.metadata, { usage: "Original instructions" })
+  assert.equal(skillFields(body).description, "Original instructions")
+  assert.deepEqual(skillFields(body).editable, { name: true, description: false })
+  assert.equal(updated, body)
+  assert.equal(skillFields(withField(body, "name", "summary")).name, "summary")
+})
+
+test("a non-string tag requires Markdown rather than discarding visual edits", () => {
+  const body = "---\nname: notes\ndescription: !!int 4\n---\nBody"
+  assert.equal(withField(body, "description", "New instructions"), body)
+  assert.equal(skillFields(body).editable.description, false)
 })

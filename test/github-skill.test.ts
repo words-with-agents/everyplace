@@ -8,7 +8,7 @@ import { testDb } from "./helpers.ts"
 test("the editor publishes the reviewed skill directly or on a separate pull request branch", async t => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
-  const skill = { kind: "skill" as const, name: "notes", body: "---\nname: summarize\ndescription: Summarize notes\n---\nAñade un resumen.\n", source: "github:team/tools/skills/notes#dev/notes" }
+  const skill = { kind: "skill" as const, name: "workspace-notes", body: "---\nname: notes\ndescription: Summarize notes\n---\nAñade un resumen.\n", source: "github:team/tools/skills/notes#dev/notes" }
   const item = await saveItem(db, "owner", id, skill)
   const root = "https://api.github.com/repos/team/tools"
   const file = "/contents/skills/notes/SKILL.md"
@@ -18,7 +18,7 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   let permissions: { push: boolean } | undefined = { push: true }
   const commitUrl = "https://github.com/team/tools/commit/abc"
   const pullUrl = "https://github.com/team/tools/pull/42"
-  const message = "feat(skills): update notes"
+  const message = "feat(skills): update workspace-notes"
   let rejectPull = false
   const updates: unknown[] = []
   const branches: string[] = []
@@ -27,7 +27,7 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer example")
     if (url === root) return Response.json({ default_branch: "main", private: false, permissions }, { headers: { "x-oauth-scopes": scope } })
     if (url === root + "/branches/dev%2Fnotes") return Response.json({ name: branch, commit: { sha } })
-    if (url === root + file + "?ref=" + sha)
+    if ([file, "/contents/SKILL.md"].some(path => url === root + path + "?ref=" + sha))
       return Response.json({ type: "file", size: 3, encoding: "base64", content: "b2xk" })
     assert.equal(init.method, "POST")
     const data = JSON.parse(String(init.body))
@@ -66,16 +66,16 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   await assert.rejects(compare({ ...pull, sha: "b".repeat(40) }), /GitHub changed/)
   await assert.rejects(githubSkill(db, "other", id, item.id, { version: 1 }, "example"), /No workspace/)
   assert.deepEqual(updates, [])
-  const commit = (branchName: string) => ({
+  const commit = (branchName: string, path = review.path) => ({
     branch: { repositoryNameWithOwner: "team/tools", branchName },
     expectedHeadOid: sha, message: { headline: message },
-    fileChanges: { additions: [{ path: review.path, contents: Buffer.from(skill.body).toString("base64") }], deletions: [] },
+    fileChanges: { additions: [{ path, contents: Buffer.from(skill.body).toString("base64") }], deletions: [] },
   })
   assert.deepEqual(await compare(direct), { state: "pushed", url: commitUrl })
   assert.deepEqual(updates.splice(0), [commit(branch)])
   assert.deepEqual(await compare(pull), { state: "pull-request", url: pullUrl })
   const head = branches[0]!
-  assert.match(head, /^everyplace\/notes-/)
+  assert.match(head, /^everyplace\/workspace-notes-/)
   assert.deepEqual(updates.splice(0), [{ ref: "refs/heads/" + head, sha }, commit(head), { title: message, head, base: branch }])
 
   rejectPull = true
@@ -94,6 +94,20 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   const sync = (push?: typeof direct | typeof pull) => githubSkill(db, "owner", id, item.id, { version: draft.version, push }, "example")
   assert.equal((await sync()).state, "review")
   for (const push of [direct, pull]) await assert.rejects(sync(push), { status: 422, message: /frontmatter/ })
+
+  const renamedBody = skill.body.replace("name: notes", `name: ${skill.name}`)
+  const renamed = await saveItem(db, "owner", id, { ...skill, id: item.id, version: draft.version, body: renamedBody })
+  const publish = (version: number, push?: typeof direct | typeof pull) =>
+    githubSkill(db, "owner", id, item.id, { version, push }, "example")
+  assert.deepEqual(await publish(renamed.version), { ...review, access: "write" })
+  for (const push of [direct, pull])
+    await assert.rejects(publish(renamed.version, push), { status: 422, message: /folder and SKILL.md must have the same name/ })
   assert.deepEqual(updates, [])
   assert.deepEqual(branches, [head, retry])
+
+  const rootSkill = await saveItem(db, "owner", id, {
+    ...skill, id: item.id, version: renamed.version, source: "github:team/tools#dev/notes",
+  })
+  assert.deepEqual(await publish(rootSkill.version, direct), { state: "pushed", url: commitUrl })
+  assert.deepEqual(updates, [commit(branch, "SKILL.md")])
 })
