@@ -1,3 +1,4 @@
+import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
 import { FILE_NAME, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 
@@ -33,7 +34,7 @@ export const ItemBody = v.pipe(
 function isHttps(value: string) {
   try {
     const url = new URL(value.trim())
-    return url.protocol === "https:" && !url.username && !url.password
+    return !connectionUrlError(url)
   } catch {
     return false
   }

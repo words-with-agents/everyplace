@@ -1,3 +1,4 @@
+import type { Inventory } from "../../../shared/connection-inventory.ts"
 import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
@@ -14,6 +15,12 @@ export const everyplaceWorkspaces = sqliteTable(
   },
   (table) => [uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name)],
 )
+
+export const connectionInventory = sqliteTable("connection_inventory", {
+  workspaceId: text("workspace_id").primaryKey().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  apps: text("apps", { mode: "json" }).$type<Inventory["apps"]>().notNull(),
+})
 
 /** Skills, connections, scripts and instructions. `version` goes up on each edit; a stale edit gets a 409. */
 export const everyplaceItems = sqliteTable(

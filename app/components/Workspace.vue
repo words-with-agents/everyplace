@@ -1,4 +1,5 @@
 <script lang="ts">
+import type { Inventory } from "../../shared/connection-inventory"
 import type { Machine } from "../../server/utils/everyplace"
 
 export type Kind = "skill" | "connection" | "script" | "instruction"
@@ -22,6 +23,7 @@ export interface WorkspaceDetail {
   name: string
   revision: number
   agentAccess: "off" | "read" | "publish"
+  inventory?: Inventory
   items: Item[]
   primaryMachineId: string | null
   machines: Machine[]
@@ -42,6 +44,7 @@ import UpdateReady from "./everyplace/UpdateReady.vue"
 import HomeView from "./everyplace/HomeView.vue"
 import SkillsView from "./everyplace/SkillsView.vue"
 import ItemsView from "./everyplace/ItemsView.vue"
+import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
 import ConnectionsView from "./everyplace/ConnectionsView.vue"
 import TeleproxyView from "./everyplace/TeleproxyView.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
@@ -137,9 +140,11 @@ async function followBreadcrumb(next: "home" | "skills") {
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
+const connections = computed(() => workspace.value?.items.filter(item => item.kind === "connection") ?? [])
+const inventory = computed(() => inventoryDisplay(workspace.value?.inventory, connections.value))
 const library = computed(() => [
   { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },
-  { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: count("connection") },
+  { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: connectionRows(connections.value, inventory.value, []).length },
   ...(props.user.teleproxy ? [{ view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 }] : []),
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
@@ -385,6 +390,7 @@ const userItems = computed(() => [
             @refresh="refresh"
           />
           <ConnectionsView
+            :inventory="inventory"
             v-else-if="view === 'connections'"
             :key="`c-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"

@@ -1,8 +1,7 @@
 import * as v from "valibot"
-import { FILE_NAME, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
+import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { directServers } from "./connection-catalog.ts"
-
-const slug = v.pipe(v.string(), v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/))
+import { appSlug as slug, accountFields } from "../../shared/connection-inventory.ts"
 const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64))
 const recent = v.optional(v.boolean(), false)
 const body = v.pipe(v.string(), v.maxLength(MAX_BODY), v.check(text => !!text.trim()))
@@ -63,6 +62,26 @@ export function importStatus(row: LibraryItem & { localFiles?: true | string }, 
   }
   if (items.some(item => item.kind === row.kind && item.name.toLowerCase() === row.name.toLowerCase())) return "Name in use"
   return "Available"
+}
+
+export class ImportProfileError extends Error {}
+
+const inventory = v.strictObject({
+  profile: ImportProfile,
+  apps: v.pipe(v.array(v.strictObject(accountFields)), v.minLength(1), v.maxLength(200)),
+})
+
+export function reviewInventory(input: unknown, workspaceName: string, items: LibraryItem[]) {
+  const report = v.parse(inventory, input)
+  if (report.profile !== workspaceName) throw new ImportProfileError("Choose the inventory for this workspace.")
+  if (new Set(report.apps.map(app => app.slug)).size !== report.apps.length) throw new Error("Duplicate app")
+  const apps = report.apps.map(app => {
+    const body = directServers.get(app.slug)
+    const saved = body && importStatus({ kind: "connection", name: app.slug, body }, items) === "Saved"
+    return { ...app, setup: saved ? "Saved direct server matches slug" : body ? "Direct server option matches slug" : "Choose a server" }
+  })
+  const accounts = apps.flatMap(app => app.accounts)
+  return { apps, accounts: accounts.length, attention: accounts.filter(state => state !== "saved").length }
 }
 
 export function reviewImport(input: unknown, origin = "") {

@@ -3,7 +3,7 @@ import { defineOperation, type OperationContext } from "vite-hub/operations"
 import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
 import { diagnose, startupCost } from "../../shared/doctor.ts"
-import { directServers, searchCatalog } from "../../app/utils/connection-catalog.ts"
+import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/everyplace.ts"
 import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, WorkspaceBody, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { operationUser } from "../utils/operation-user.ts"
@@ -145,8 +145,8 @@ export default [
     async run({ query, category, page = 1 }, context) {
       await session(context)
       const { default: catalog } = await import("../../public/executor-catalog.json")
-      const matches = searchCatalog(catalog, query ?? "", category ?? "All categories")
-      return { page, total: matches.length, apps: matches.slice((page - 1) * 48, page * 48).map(({ id, name, category }) => ({ id, name, category, endpoint: directServers.get(id) })) }
+      const matches = searchCatalog(connectionCatalog(catalog), query ?? "", category ?? "All categories")
+      return { page, total: matches.length, apps: matches.slice((page - 1) * 48, page * 48).map(({ id, name, category, url }) => ({ id, name, category, endpoint: url })) }
     },
   }),
   defineOperation({
