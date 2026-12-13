@@ -2,13 +2,15 @@ import { and, eq } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import type { InventoryBody, Inventory } from "../../shared/connection-inventory.ts"
-import { connectionInventory as table, everyplaceItems } from "../databases/default/everyplace.ts"
+import { connectionInventory as table, everyplaceItems, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
 import { ownWorkspace, type Db } from "./everyplace.ts"
 
 export async function readInventory(db: Db, userId: string, workspaceId: string): Promise<Inventory> {
-  await ownWorkspace(db, userId, workspaceId)
-  const [report] = await db.select({ version: table.version, apps: table.apps }).from(table).where(eq(table.workspaceId, workspaceId))
-  return report ?? { version: 0, apps: [] }
+  const [row] = await db.select({ report: { version: table.version, apps: table.apps } }).from(spaces)
+    .leftJoin(table, eq(table.workspaceId, spaces.id))
+    .where(and(eq(spaces.id, workspaceId), eq(spaces.userId, userId)))
+  if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  return row.report ?? { version: 0, apps: [] }
 }
 
 export async function saveInventory(db: Db, userId: string, workspaceId: string, input: InferOutput<typeof InventoryBody>) {
