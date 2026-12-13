@@ -1,7 +1,7 @@
 import { and, asc, eq, exists, gt, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { SkillTargetBody, SyncBody, TailscaleBody } from "./everyplace-schemas.ts"
+import type { SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { canUseTeleproxy } from "./access.ts"
 import { everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
@@ -74,10 +74,10 @@ export function normalizeCode(code: string): string {
 export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
 
 /** Lists the user's workspaces, creating Personal and Work the first time. */
-export async function listWorkspaces(db: Db, userId: string) {
+export async function listWorkspaces(db: Db, userId: string, includeLogos = false) {
   const find = () =>
     db
-      .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name })
+      .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && { logo: everyplaceWorkspaces.logo }) })
       .from(everyplaceWorkspaces)
       .where(eq(everyplaceWorkspaces.userId, userId))
       .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
@@ -86,7 +86,7 @@ export async function listWorkspaces(db: Db, userId: string) {
   const now = Date.now()
   await db
     .insert(everyplaceWorkspaces)
-    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, createdAt: now + i })))
+    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, importProfile: name, createdAt: now + i })))
     .onConflictDoNothing()
   return find()
 }
@@ -94,12 +94,29 @@ export async function listWorkspaces(db: Db, userId: string) {
 export async function createWorkspace(db: Db, userId: string, name: string) {
   const row = { id: newId("ws_"), userId, name, createdAt: Date.now() }
   try {
-    await db.insert(everyplaceWorkspaces).values(row)
+    const [created] = await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: name })
+      .onConflictDoNothing({ target: [everyplaceWorkspaces.userId, everyplaceWorkspaces.importProfile] })
+      .returning({ id: everyplaceWorkspaces.id })
+    if (!created) await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: row.id })
   } catch (error) {
     if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
     throw error
   }
   return { id: row.id, name: row.name }
+}
+
+export async function updateWorkspace(db: Db, userId: string, workspaceId: string, settings: InferOutput<typeof WorkspaceSettings>) {
+  try {
+    const [updated] = await db.update(everyplaceWorkspaces)
+      .set(settings)
+      .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+      .returning({ id: everyplaceWorkspaces.id })
+    if (!updated) throw notFound()
+    return updated
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
+    throw error
+  }
 }
 
 /** Every read and write goes through this, so another user's workspace id is a 404, never a 403. */
@@ -153,6 +170,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
   return {
     id: workspace.id,
     name: workspace.name,
+    importProfile: workspace.importProfile,
     revision: workspace.revision,
     agentAccess: workspace.agentAccess,
     agentUsageAccess: workspace.agentUsageAccess,
@@ -191,7 +209,7 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
   const workspace = await ownWorkspace(db, userId, workspaceId)
-  if (input.profile !== undefined && input.profile !== workspace.name) {
+  if (input.profile !== undefined && input.profile !== workspace.importProfile) {
     throw new HTTPError({ status: 409, message: "This import targets a different workspace." })
   }
   const now = Date.now()

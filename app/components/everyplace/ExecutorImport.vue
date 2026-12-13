@@ -31,11 +31,11 @@ const origin = ref("")
 
 function review(value: unknown, server = "") {
   if (!Array.isArray(value)) {
-    const { name, items, inventory: previous } = props.workspace
-    inventory.value = { ...reviewInventory(value, name, items), profile: name, version: previous?.version ?? 0 }
+    const { importProfile, items, inventory: previous } = props.workspace
+    inventory.value = { ...reviewInventory(value, importProfile, items), profile: importProfile, version: previous?.version ?? 0 }
     return
   }
-  const result = reviewImport(value, server, props.workspace.name)
+  const result = reviewImport(value, server, props.workspace.importProfile)
   if (result.selfHosted && !server) {
     pending.value = value
     return
@@ -143,7 +143,7 @@ async function saveInventory() {
   } finally {
     busy.value = false
   }
-  toast.add({ title: `Inventory saved in ${report.profile}` })
+  toast.add({ title: `Inventory saved in ${props.workspace.name}` })
   emit("refresh")
   close()
 }
@@ -224,7 +224,8 @@ async function save() {
           <div class="space-y-2">
             <h3 class="font-medium">1. Ask your agent to prepare the import</h3>
             <p class="text-muted">Paste the prompt into an agent with Executor access. It can check recent use with your permission and suggest changes to your skills.</p>
-            <CopyPrompt action="migrate-from-executor" />
+            <p>Executor profile · <strong>{{ workspace.importProfile }}</strong></p>
+            <CopyPrompt action="migrate-from-executor" :import-profile="workspace.importProfile" />
           </div>
           <div class="space-y-2 border-t border-default pt-4">
             <h3 class="font-medium">2. Review the file here</h3>
@@ -233,7 +234,7 @@ async function save() {
         </template>
         <template v-else>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
-          <p v-if="profile" class="text-muted">Destination workspace · <strong>{{ profile }}</strong></p>
+          <p v-if="profile" class="text-muted">Destination workspace · <strong>{{ workspace.name }}</strong></p>
           <p v-else class="text-muted">Everyplace cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
           <p v-if="rows.some(row => row.status === 'Update file list')" class="text-muted">
             Select “Update file list” to record which local files an existing skill needs. Its text stays the same.

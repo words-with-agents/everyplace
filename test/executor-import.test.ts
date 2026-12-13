@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import * as v from "valibot"
 import { ItemBody } from "../server/utils/everyplace-schemas.ts"
-import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport } from "../app/utils/executor-import.ts"
-import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
+import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "../app/utils/executor-import.ts"
+import { createWorkspace, listWorkspaces, saveItem, getWorkspace, updateWorkspace } from "../server/utils/everyplace.ts"
+import { saveInventory } from "../server/utils/connection-inventory.ts"
 import { testDb } from "./helpers.ts"
 
 const app = { kind: "app", name: "GitHub", slug: "github" }
@@ -131,6 +132,32 @@ test("the entire file must target the current workspace before selecting any row
   assert.equal(rows.length, 2)
   assert.ok(rows[1]?.kind === "skill")
   assert.equal(importSource(rows[1]), "file:skillrc-local:" + second.localFiles)
+})
+
+test("renaming and reusing a workspace name cannot retarget Executor files", async () => {
+  const db = testDb()
+  const [personal, work] = await listWorkspaces(db, "user")
+  assert.ok(personal && work)
+  const skill = { kind: "skill" as const, name: "notes", body: "Read.", profile: "Work" }
+  const report = { profile: "Work", apps: [{ slug: "github", accounts: [] }] }
+  await updateWorkspace(db, "user", work.id, { name: "Studio", logo: null })
+  await updateWorkspace(db, "user", personal.id, { name: "Work", logo: null })
+  const studio = await getWorkspace(db, "user", work.id)
+  assert.equal(reviewImport([skill], "", studio.importProfile).profile, "Work")
+  reviewInventory(report, studio.importProfile, [])
+  await saveItem(db, "user", studio.id, skill)
+  await saveInventory(db, "user", studio.id, { ...report, version: 0 })
+
+  async function rejectReuse(id: string) {
+    const other = await getWorkspace(db, "user", id)
+    assert.throws(() => reviewImport([skill], "", other.importProfile), /Work/)
+    assert.throws(() => reviewInventory(report, other.importProfile, []), /workspace/)
+    await assert.rejects(saveItem(db, "user", id, skill), { status: 409 })
+    await assert.rejects(saveInventory(db, "user", id, { ...report, version: 0 }), { status: 409 })
+  }
+  await rejectReuse(personal.id)
+  await updateWorkspace(db, "user", personal.id, { name: "Personal", logo: null })
+  await rejectReuse((await createWorkspace(db, "user", "Work")).id)
 })
 
 test("every selected skill checks its profile against the owned workspace before saving", async () => {

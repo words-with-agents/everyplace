@@ -29,7 +29,7 @@ export default defineNuxtConfig({
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],
   app: {
     head: {
-      title: "Everyplace",
+      title: "Everyplace · Words With Agents",
       link: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
       htmlAttrs: { lang: "en" },
       meta: [{ name: "robots", content: "noindex,nofollow" }],
