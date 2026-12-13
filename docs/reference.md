@@ -133,9 +133,9 @@ Choose **Copy prompt** beside a workspace action to prepare instructions for an 
 
 Everyplace workspace operations require access to the project in ViteHub Console and a Console request that carries a verified email. If that email matches a verified Everyplace account, no link is needed. For a passkey-only account, connect a provider with the same email in Account, then sign out and back in through that provider to verify it.
 
-If your verified addresses differ, open **Account → ViteHub Console** in Everyplace and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP. This grants MCP access to all your workspaces. The link does not grant CLI access: Console does not currently forward email verification for CLI requests. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. If the Console email matches a verified Everyplace account, MCP uses that account rather than a linked one.
+If your verified addresses differ, open **Account → ViteHub Console** in Everyplace and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP. The link gives the Console account access to all your workspaces through requests that carry its verified email. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. A matching verified Everyplace account takes precedence over a link.
 
-From this checkout, sign in and inspect the CLI commands. Workspace commands such as `workspaces` and `show` require a verified email claim and return 403 without it; use MCP or the signed-in browser in that case.
+From this checkout, sign in to the ViteHub CLI and inspect the commands. Workspace commands such as `workspaces` and `show` require a Console version that [forwards email verification for CLI requests](https://github.com/vite-hub/vitehub/pull/7007). Older versions omit the verification status, so Everyplace returns 403 even for a linked account. In that case, use ViteHub MCP or the signed-in browser. The standalone `everyplace` CLI uses its own pairing and skill tokens.
 
 ```sh
 pnpm vitehub login

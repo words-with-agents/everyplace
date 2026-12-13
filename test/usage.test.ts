@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm"
 import type { WideEvent } from "evlog"
 import { safeParse, type InferOutput } from "valibot"
 import { everyplaceMachines, everyplaceUsage } from "../server/databases/default/everyplace.ts"
-import { claimPairing, createPairing, listWorkspaces, machineFromToken, removeMachine, type Db } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, initializeWorkspaces, machineFromToken, removeMachine, type Db } from "../server/utils/everyplace.ts"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
@@ -54,7 +54,7 @@ test("the request schema accepts only names and counts", () => {
 
 test("a retry or stale snapshot changes nothing and a newer one replaces the whole day", async () => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "owner")
+  const [ws] = await initializeWorkspaces(db, "owner")
   const machine = await pair(db, "owner", ws!.id, "Laptop")
   assert.deepEqual(await saveUsage(db, machine.id, day([tool], now - 1000), now), { stored: true })
   assert.deepEqual(await saveUsage(db, machine.id, day([tool], now - 1000), now), { stored: false })
@@ -66,7 +66,7 @@ test("a retry or stale snapshot changes nothing and a newer one replaces the who
 
 test("only the last 30 UTC days are accepted, returned and kept", async () => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "owner")
+  const [ws] = await initializeWorkspaces(db, "owner")
   const machine = await pair(db, "owner", ws!.id, "Laptop")
   const first = Date.parse("2026-11-13")
   await saveUsage(db, machine.id, day([tool], first, "2026-11-13"), now)
@@ -85,8 +85,8 @@ test("only the last 30 UTC days are accepted, returned and kept", async () => {
 
 test("usage stays with its own user, workspace and computer, and leaves with the computer", async () => {
   const db = testDb()
-  const [ws, work] = await listWorkspaces(db, "owner")
-  const [strangerWs] = await listWorkspaces(db, "stranger")
+  const [ws, work] = await initializeWorkspaces(db, "owner")
+  const [strangerWs] = await initializeWorkspaces(db, "stranger")
   const laptop = await pair(db, "owner", ws!.id, "Laptop")
   const office = await pair(db, "owner", ws!.id, "Office")
   const elsewhere = await pair(db, "owner", work!.id, "Work")
@@ -126,7 +126,7 @@ test("logs keep the usage route and row count, never names", () => {
 
 test("Console and OAuth page through shared summaries under their own permissions", async () => {
   const db = testDb()
-  const [ws] = await listWorkspaces(db, "owner")
+  const [ws] = await initializeWorkspaces(db, "owner")
   const id = ws!.id
   const machine = await pair(db, "owner", id, "Studio")
   await saveUsage(db, machine.id, day([tool], now, "2026-12-11"), now)

@@ -7,7 +7,7 @@ import { parse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 import { user } from "../server/databases/default/auth.ts"
-import { listWorkspaces } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces } from "../server/utils/everyplace.ts"
 import { OrganizationActionBody } from "../server/utils/organization-actions.ts"
 import { organizationRequest } from "../server/utils/organizations.ts"
 import { organizationCliUser } from "../server/utils/skill-access.ts"
@@ -50,7 +50,7 @@ function accounts(t: TestContext) {
   })
   return async (id: string) => {
     await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })
-    const [workspace] = await listWorkspaces(db, id)
+    const [workspace] = await initializeWorkspaces(db, id)
     const issued = await organizationRequest(db, id, workspace!.id, { action: "cli-token" })
     assert.ok("token" in issued)
     const env = { EVERYPLACE_WORKSPACE: workspace!.id, EVERYPLACE_SERVER: "https://test.example.org", EVERYPLACE_ORG_TOKEN: issued.token }

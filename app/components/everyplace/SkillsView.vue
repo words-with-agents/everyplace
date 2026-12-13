@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { availableUpdates } from "../../utils/skill-review"
 import { estimateTokens } from "@loadsheet/core"
+import { skillFields } from "../../../shared/skill-fields"
 import { summarize, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
@@ -13,7 +14,10 @@ import PageHeader from "./PageHeader.vue"
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
-const skills = computed(() => props.workspace.items.filter(item => item.kind === "skill").sort((a, b) => a.name.localeCompare(b.name)))
+const skills = computed(() => props.workspace.items
+  .filter(item => item.kind === "skill")
+  .map(item => ({ ...item, description: skillFields(item.body).description }))
+  .sort((a, b) => a.name.localeCompare(b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
 const selected = computed(() => skills.value.find(skill => skill.id === selectedId.value))
@@ -46,13 +50,10 @@ function origin(skill: Item) {
   const prefix = skill.source.split(":")[0]
   return prefix === "github" || prefix === "npm" || prefix === "index" ? prefix : "file"
 }
-function description(skill: Item) {
-  return skill.body.match(/^description:\s*(.*)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "") ?? ""
-}
 const query = ref("")
 const visible = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return skills.value.filter(skill => !q || [skill.name, skill.source, description(skill)].some(value => value.toLowerCase().includes(q)))
+  return skills.value.filter(skill => !q || [skill.name, skill.source, skill.description].some(value => value.toLowerCase().includes(q)))
 })
 const groups = computed(() => origins.map(group => ({
   ...group, items: visible.value.filter(skill => origin(skill) === group.id),
@@ -168,7 +169,7 @@ function deleted() {
               <button type="button" class="block w-full cursor-pointer py-3 text-left" @click="select(row.skill.id)">
                 <span class="block truncate font-mono text-[13px] font-medium">{{ row.skill.name }}</span>
                 <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
-                <span class="block truncate text-xs text-muted">{{ description(row.skill) || row.skill.source }}</span>
+                <span class="block truncate text-xs text-muted">{{ row.skill.description || row.skill.source }}</span>
               </button>
             </th>
             <td class="text-right tabular-nums">

@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { sql } from "drizzle-orm"
 import { chatPrompt, chats, claudeConnector } from "../shared/chat.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
-import { listWorkspaces, saveItem } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces, saveItem } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 test("chat prompts include only selected text and connection names, never launch data", () => {
@@ -26,7 +26,7 @@ test("chat prompts include only selected text and connection names, never launch
 
 test("OAuth agents only see enabled libraries and cannot fetch private connection URLs or scripts", async () => {
   const db = testDb()
-  const [space] = await listWorkspaces(db, "owner")
+  const [space] = await initializeWorkspaces(db, "owner")
   const id = space!.id
   const owner = agentLibrary(db, "owner")
   const other = agentLibrary(db, "other")

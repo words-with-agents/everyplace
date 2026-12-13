@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
-import { listWorkspaces, getWorkspace, saveItem } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces, getWorkspace, saveItem } from "../server/utils/everyplace.ts"
 import { saveInventory, readInventory } from "../server/utils/connection-inventory.ts"
 import { InventoryBody } from "../shared/connection-inventory.ts"
 import { testDb } from "./helpers.ts"
@@ -11,7 +11,7 @@ const input = { profile: "Work", version: 0, apps: [app] }
 
 test("the web inventory persists separately from agent and device data", async () => {
   const db = testDb()
-  const [personal, work] = await listWorkspaces(db, "owner")
+  const [personal, work] = await initializeWorkspaces(db, "owner")
   const id = work!.id
   const report = v.parse(InventoryBody, input)
   await assert.rejects(saveInventory(db, "other", id, report), { status: 404 })
@@ -29,7 +29,7 @@ test("the web inventory persists separately from agent and device data", async (
 
 test("a reported read belongs to one connection version and cannot carry credentials", async () => {
   const db = testDb()
-  const [, work] = await listWorkspaces(db, "owner")
+  const [, work] = await initializeWorkspaces(db, "owner")
   const id = work!.id
   const item = await saveItem(db, "owner", id, { kind: "connection", name: "Notes", body: "https://example.test/mcp" })
   const connection = { itemId: item.id, readVersion: item.version }
@@ -46,7 +46,7 @@ test("a reported read belongs to one connection version and cannot carry credent
 
 test("inventory associations reject scopes and connections from another workspace", async () => {
   const db = testDb()
-  const [personal, work] = await listWorkspaces(db, "owner")
+  const [personal, work] = await initializeWorkspaces(db, "owner")
   const item = { kind: "connection" as const, name: "Notes", body: "https://example.test/mcp" }
   const other = await saveItem(db, "owner", personal!.id, item)
   const scope = await saveItem(db, "owner", work!.id, { ...item, body: item.body + "?connection=scope" })

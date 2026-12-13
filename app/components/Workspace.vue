@@ -1,6 +1,6 @@
 <script lang="ts">
 import type { Inventory } from "../../shared/connection-inventory"
-import type { Item, Machine } from "../../server/utils/everyplace"
+import type { Item, Machine, WorkspaceUpdate } from "../../server/utils/everyplace"
 
 export type Kind = Item["kind"]
 export interface TailscalePeer {
@@ -9,17 +9,9 @@ export interface TailscalePeer {
   online: boolean
 }
 export type { Item, Machine }
-export interface WorkspaceDetail {
-  id: string
-  name: string
-  importProfile: string
-  revision: number
-  agentAccess: "off" | "read" | "publish"
-  agentUsageAccess: boolean
-  inventory?: Inventory
+export interface WorkspaceDetail extends WorkspaceUpdate {
   items: Item[]
-  primaryMachineId: string | null
-  machines: Machine[]
+  inventory?: Inventory
 }
 export type { View } from "../../shared/workspace-routes"
 </script>
@@ -88,13 +80,23 @@ const workspaceId = computed(
 )
 const current = computed(() => workspaces.value.find((w) => w.id === workspaceId.value))
 
+const detailKey = `everyplace-workspace-${props.user.id}`
+const { data: cached } = useNuxtData<WorkspaceDetail>(detailKey)
 const {
   data: detail,
   refresh,
   error,
 } = await useAsyncData(
-  `everyplace-workspace-${props.user.id}`,
-  () => (workspaceId.value ? requestFetch<WorkspaceDetail>(`/api/workspaces/${workspaceId.value}`) : Promise.resolve(null)),
+  detailKey,
+  async (_, { signal }) => {
+    const id = workspaceId.value
+    if (!id) return null
+    const path = `/api/workspaces/${id}`
+    const previous = cached.value
+    if (previous?.id !== id) return requestFetch<WorkspaceDetail>(path, { signal })
+    const update = await requestFetch<WorkspaceUpdate & { inventory: Inventory }>(path, { signal, query: { since: previous.revision } })
+    return { ...update, items: update.items ?? previous.items }
+  },
   { watch: [workspaceId] },
 )
 

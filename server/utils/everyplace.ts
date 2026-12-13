@@ -40,6 +40,13 @@ export interface Machine {
   jobs: string[]
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
+export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
+  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "primaryMachineId"
+> & {
+  items: Item[] | null
+  machines: Machine[]
+}
+
 export interface ItemInput {
   id?: string
   kind: ItemKind
@@ -74,22 +81,23 @@ export function normalizeCode(code: string): string {
 
 export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i.test(String(error instanceof Error ? error.cause ?? error : error))
 
-/** Lists the user's workspaces, creating Personal and Work the first time. */
-export async function listWorkspaces(db: Db, userId: string, includeLogos = false) {
-  const find = () =>
-    db
-      .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && { logo: everyplaceWorkspaces.logo }) })
-      .from(everyplaceWorkspaces)
-      .where(eq(everyplaceWorkspaces.userId, userId))
-      .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
-  const found = await find()
+export function listWorkspaces(db: Db, userId: string, includeLogos = false) {
+  return db
+    .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && { logo: everyplaceWorkspaces.logo }) })
+    .from(everyplaceWorkspaces)
+    .where(eq(everyplaceWorkspaces.userId, userId))
+    .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
+}
+
+export async function initializeWorkspaces(db: Db, userId: string) {
+  const found = await listWorkspaces(db, userId, true)
   if (found.length) return found
   const now = Date.now()
   await db
     .insert(everyplaceWorkspaces)
     .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, importProfile: name, createdAt: now + i })))
     .onConflictDoNothing()
-  return find()
+  return listWorkspaces(db, userId, true)
 }
 
 export async function createWorkspace(db: Db, userId: string, name: string) {
@@ -159,10 +167,12 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
   return { revision }
 }
 
-export async function getWorkspace(db: Db, userId: string, workspaceId: string) {
+export function getWorkspace(db: Db, userId: string, workspaceId: string): Promise<WorkspaceUpdate & { items: Item[] }>
+export function getWorkspace(db: Db, userId: string, workspaceId: string, since: string | null): Promise<WorkspaceUpdate>
+export async function getWorkspace(db: Db, userId: string, workspaceId: string, since?: string | null) {
   const workspace = await ownWorkspace(db, userId, workspaceId)
   const [items, machines, exclusions] = await Promise.all([
-    itemsOf(db, workspaceId),
+    since === String(workspace.revision) ? null : itemsOf(db, workspaceId),
     db.select().from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
     db.select({ ...targetColumns, machineId: skillExclusions.machineId }).from(skillExclusions)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, skillExclusions.machineId))
