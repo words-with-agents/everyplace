@@ -1,4 +1,4 @@
-import type { UsageBody } from "../server/utils/loadout-schemas"
+import type { UsageBody } from "../server/utils/everyplace-schemas"
 import type { InferOutput } from "valibot"
 
 export type UsageRow = InferOutput<typeof UsageBody>["rows"][number] & { day: string; machineId: string }

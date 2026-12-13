@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import type Workspace from "./components/Workspace.vue"
 
-useHead({ htmlAttrs: { lang: "en" }, title: "Loadout" })
+useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
 
 const path = useRequestURL().pathname
 const router = useRouter()
 const $auth = useAuthClient()
-const { data: session, refresh } = await useLoadoutSession()
+const { data: session, refresh } = await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
 const providers = computed(() => session.value?.providers ?? null)
 
@@ -19,7 +19,7 @@ onMounted(() => {
   if (!url.searchParams.has("account") && !url.searchParams.has("auth_error")) return
   if (user.value && url.searchParams.has("account")) accountOpen.value = true
   if (url.searchParams.has("auth_error") && user.value)
-    useToast().add({ title: "That account didn't connect. It may belong to another Loadout user.", color: "error" })
+    useToast().add({ title: "That account didn't connect. It may belong to another Everyplace user.", color: "error" })
   url.searchParams.delete("account")
   if (user.value) url.searchParams.delete("auth_error")
   void router.replace(url.pathname + url.search + url.hash)
@@ -35,7 +35,7 @@ async function logout() {
 
 <template>
   <UiApp>
-    <LoadoutGuide v-if="path === '/docs'" />
+    <EveryplaceGuide v-if="path === '/docs'" />
     <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
       <Workspace ref="workspace" :user="user" @account="accountOpen = true" @logout="logout" />

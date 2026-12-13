@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
-import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, reportTailscale, setDiscovery } from "../server/utils/loadout.ts"
-import { TailscaleBody } from "../server/utils/loadout-schemas.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, reportTailscale, setDiscovery } from "../server/utils/everyplace.ts"
+import { TailscaleBody } from "../server/utils/everyplace-schemas.ts"
 import { testDb } from "./helpers.ts"
 
 const peer = { id: "a".repeat(32), name: "desktop", online: true }

@@ -29,10 +29,18 @@ test("reports name one exact workspace, and never accept extra data or unknown a
   const app = report.apps[0]!
   for (const invalid of [
     {}, { ...report, profile: "" }, { ...report, email: "private@example.test" },
-    ...[[], [app, app], Array(201).fill(app), [{ ...app, id: "acc_private" }], [{ ...app, url: "https://private.test" }],
+    ...[[app, app], Array(201).fill(app), [{ ...app, id: "acc_private" }], [{ ...app, url: "https://private.test" }],
       [{ ...app, slug: "someone@example.test" }], [{ ...app, accounts: ["token"] }], [{ ...app, accounts: [{ id: "acc_1" }] }],
     ].map(apps => ({ ...report, apps })),
   ]) assert.throws(() => reviewInventory(invalid, "Work", []))
+})
+
+test("an explicit empty account snapshot can replace the inventory in its own workspace", () => {
+  const empty = { profile: "Work", apps: [] }
+  const items = [{ kind: "connection", name: "GitHub", body: "https://api.githubcopilot.com/mcp/" }]
+  assert.deepEqual(reviewInventory(empty, "Work", items), { apps: [], accounts: 0, attention: 0 })
+  assert.throws(() => reviewInventory(empty, "Personal", items), ImportProfileError)
+  assert.throws(() => reviewInventory([], "Work", items))
 })
 
 test("every reported sign-in problem contributes to the attention count, including stale health checks", () => {

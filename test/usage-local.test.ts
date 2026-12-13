@@ -74,7 +74,7 @@ test("records Claude, Codex and proxy calls with timing, outcome and daily total
   assert.equal(row(rows, "tool", "other").calls, 1)
   assert.equal(row(rows, "tool", "other").timed, 0)
   assert.deepEqual(row(rows, "tool", "shell"), { day, kind: "tool", name: "shell", server: "", calls: 1, errors: 1, timed: 1, durationMs: 2500 })
-  assert.equal(row(rows, "skill", "deploy").calls, 1)
+  assert.deepEqual(row(rows, "skill", "deploy"), { day, kind: "skill", name: "deploy", server: "", calls: 1, errors: 0, timed: 0, durationMs: 0 })
   assert.deepEqual(row(rows, "mcp", "list_issues", "linear"), { day, kind: "mcp", name: "list_issues", server: "linear", calls: 1, errors: 1, timed: 1, durationMs: 1500 })
   assert.deepEqual(row(rows, "mcp", "publish", "drop"), { day, kind: "mcp", name: "publish", server: "drop", calls: 2, errors: 1, timed: 2, durationMs: 2000 })
   assert.equal(rows.filter((r: any) => r.kind !== "session").reduce((n: number, r: any) => n + r.calls, 0), 9)

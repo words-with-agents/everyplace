@@ -1,10 +1,10 @@
 {
-  "name": "loadout",
+  "name": "everyplace",
   "owner": { "name": "Words With Agents" },
   "plugins": [{
-    "name": "loadout",
-    "source": "./plugins/loadout",
-    "description": "Use your Loadout library in Claude.",
+    "name": "everyplace",
+    "source": "./plugins/everyplace",
+    "description": "Use your Everyplace library in Claude.",
     "category": "productivity"
   }]
 }

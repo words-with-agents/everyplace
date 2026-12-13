@@ -1,9 +1,9 @@
 import { and, asc, eq, gte, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
-import { loadoutMachines, loadoutUsage, loadoutWorkspaces } from "../databases/default/loadout.ts"
-import type { UsageBody, UsageQuery } from "./loadout-schemas.ts"
-import { ownWorkspace, type Db } from "./loadout.ts"
+import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
+import type { UsageBody, UsageQuery } from "./everyplace-schemas.ts"
+import { ownWorkspace, type Db } from "./everyplace.ts"
 
 const USAGE_DAYS = 30
 const DAY_MS = 86_400_000
@@ -22,31 +22,31 @@ export async function saveUsage(db: Db, machineId: string, body: InferOutput<typ
   if (body.updatedAt < Date.parse(body.day) || body.updatedAt > now + CLOCK_SKEW_MS) {
     throw new HTTPError({ status: 422, message: "updatedAt is before that day or in the future." })
   }
-  const stored = await db.insert(loadoutUsage)
+  const stored = await db.insert(everyplaceUsage)
     .values({ machineId, day: body.day, updatedAt: body.updatedAt, rows: body.rows })
     .onConflictDoUpdate({
-      target: [loadoutUsage.machineId, loadoutUsage.day],
+      target: [everyplaceUsage.machineId, everyplaceUsage.day],
       set: { updatedAt: sql`excluded.updated_at`, rows: sql`excluded.rows` },
-      setWhere: sql`excluded.updated_at > ${loadoutUsage.updatedAt}`,
+      setWhere: sql`excluded.updated_at > ${everyplaceUsage.updatedAt}`,
     })
-    .returning({ day: loadoutUsage.day })
-  await db.run(sql`DELETE FROM ${loadoutUsage} WHERE rowid IN (SELECT rowid FROM ${loadoutUsage} WHERE ${loadoutUsage.day} < ${first} LIMIT ${CLEANUP_BATCH})`)
+    .returning({ day: everyplaceUsage.day })
+  await db.run(sql`DELETE FROM ${everyplaceUsage} WHERE rowid IN (SELECT rowid FROM ${everyplaceUsage} WHERE ${everyplaceUsage.day} < ${first} LIMIT ${CLEANUP_BATCH})`)
   return { stored: stored.length > 0 }
 }
 
 type Query = InferOutput<typeof UsageQuery>
 
 function snapshots(db: Db, { id, machineId, day }: Query, now: number) {
-  return db.select({ machineId: loadoutUsage.machineId, day: loadoutUsage.day, rows: loadoutUsage.rows })
-    .from(loadoutUsage)
-    .innerJoin(loadoutMachines, eq(loadoutMachines.id, loadoutUsage.machineId))
+  return db.select({ machineId: everyplaceUsage.machineId, day: everyplaceUsage.day, rows: everyplaceUsage.rows })
+    .from(everyplaceUsage)
+    .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceUsage.machineId))
     .where(and(
-      eq(loadoutMachines.workspaceId, id),
-      gte(loadoutUsage.day, usageWindow(now).first),
-      machineId ? eq(loadoutUsage.machineId, machineId) : undefined,
-      day ? eq(loadoutUsage.day, day) : undefined,
+      eq(everyplaceMachines.workspaceId, id),
+      gte(everyplaceUsage.day, usageWindow(now).first),
+      machineId ? eq(everyplaceUsage.machineId, machineId) : undefined,
+      day ? eq(everyplaceUsage.day, day) : undefined,
     ))
-    .orderBy(asc(loadoutUsage.day), asc(loadoutUsage.machineId))
+    .orderBy(asc(everyplaceUsage.day), asc(everyplaceUsage.machineId))
 }
 
 export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now()) {
@@ -56,9 +56,9 @@ export async function workspaceUsage(db: Db, userId: string, workspaceId: string
 }
 
 export async function setAgentUsageAccess(db: Db, userId: string, id: string, enabled: boolean) {
-  const [updated] = await db.update(loadoutWorkspaces).set({ agentUsageAccess: enabled })
-    .where(and(eq(loadoutWorkspaces.id, id), eq(loadoutWorkspaces.userId, userId)))
-    .returning({ enabled: loadoutWorkspaces.agentUsageAccess })
+  const [updated] = await db.update(everyplaceWorkspaces).set({ agentUsageAccess: enabled })
+    .where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId)))
+    .returning({ enabled: everyplaceWorkspaces.agentUsageAccess })
   if (!updated) throw new HTTPError({ status: 404, message: "No workspace with that id." })
   return updated
 }

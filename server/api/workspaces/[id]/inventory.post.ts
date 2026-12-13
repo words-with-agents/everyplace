@@ -2,7 +2,7 @@ import { defineValidatedHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { InventoryBody } from "../../../../shared/connection-inventory"
 import { saveInventory } from "../../../utils/connection-inventory"
-import { WorkspaceParams } from "../../../utils/loadout-schemas"
+import { WorkspaceParams } from "../../../utils/everyplace-schemas"
 import { requireUser } from "../../../utils/user"
 
 export default defineValidatedHandler({

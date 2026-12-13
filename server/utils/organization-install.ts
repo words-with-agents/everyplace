@@ -3,8 +3,8 @@ import { alias } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { member, organization } from "../databases/default/auth.ts"
-import { loadoutItems as items, skillGrants as grants } from "../databases/default/loadout.ts"
-import { type Db, newId } from "./loadout.ts"
+import { everyplaceItems as items, skillGrants as grants } from "../databases/default/everyplace.ts"
+import { type Db, newId } from "./everyplace.ts"
 import { skillRelease } from "./skill-library.ts"
 
 export async function installOrganizationSkill(db: Db, workspaceId: string, self: { id: string; orgId: string },

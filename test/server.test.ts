@@ -15,8 +15,8 @@ import {
   saveItem,
   setPrimary,
   teleproxyServer,
-} from "../server/utils/loadout.ts"
-import { ItemBody, SyncBody } from "../server/utils/loadout-schemas.ts"
+} from "../server/utils/everyplace.ts"
+import { ItemBody, SyncBody } from "../server/utils/everyplace-schemas.ts"
 import { testDb } from "./helpers.ts"
 
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }

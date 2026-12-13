@@ -3,9 +3,9 @@ import { test } from "node:test"
 import { eq } from "drizzle-orm"
 import type { WideEvent } from "evlog"
 import { safeParse, type InferOutput } from "valibot"
-import { loadoutMachines, loadoutUsage } from "../server/databases/default/loadout.ts"
-import { claimPairing, createPairing, listWorkspaces, machineFromToken, removeMachine, type Db } from "../server/utils/loadout.ts"
-import { UsageBody } from "../server/utils/loadout-schemas.ts"
+import { everyplaceMachines, everyplaceUsage } from "../server/databases/default/everyplace.ts"
+import { claimPairing, createPairing, listWorkspaces, machineFromToken, removeMachine, type Db } from "../server/utils/everyplace.ts"
+import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage } from "../server/utils/usage.ts"
@@ -80,7 +80,7 @@ test("only the last 30 UTC days are accepted, returned and kept", async () => {
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, later)).rows, [])
   const other = await pair(db, "owner", ws!.id, "Office")
   await saveUsage(db, other.id, day([tool], later, "2026-12-13"), later)
-  assert.deepEqual((await db.select({ day: loadoutUsage.day }).from(loadoutUsage)).map(r => r.day), ["2026-12-13"])
+  assert.deepEqual((await db.select({ day: everyplaceUsage.day }).from(everyplaceUsage)).map(r => r.day), ["2026-12-13"])
 })
 
 test("usage stays with its own user, workspace and computer, and leaves with the computer", async () => {
@@ -101,10 +101,10 @@ test("usage stays with its own user, workspace and computer, and leaves with the
   await assert.rejects(workspaceUsage(db, "owner", strangerWs!.id, now), { status: 404 })
 
   // Unpairing (the computer's own request) and removal from the web both cascade to its usage.
-  await db.delete(loadoutMachines).where(eq(loadoutMachines.id, laptop.id))
+  await db.delete(everyplaceMachines).where(eq(everyplaceMachines.id, laptop.id))
   await removeMachine(db, "owner", ws!.id, office.id)
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows, [])
-  assert.equal((await db.select().from(loadoutUsage)).length, 2)
+  assert.equal((await db.select().from(everyplaceUsage)).length, 2)
 })
 
 test("logs keep the usage route and row count, never names", () => {

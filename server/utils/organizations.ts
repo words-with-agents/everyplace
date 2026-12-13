@@ -5,8 +5,8 @@ import { and, eq, exists, gt, inArray, isNull, lte, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { invitation, member, organization, user } from "../databases/default/auth.ts"
-import { loadoutItems as items, organizationTokens as tokens } from "../databases/default/loadout.ts"
-import { type Db, isUniqueViolation, newId, ownWorkspace, sha256 } from "./loadout.ts"
+import { everyplaceItems as items, organizationTokens as tokens } from "../databases/default/everyplace.ts"
+import { type Db, isUniqueViolation, newId, ownWorkspace, sha256 } from "./everyplace.ts"
 
 const forbidden = () => new HTTPError({ status: 403, message: "You cannot perform this organization action." })
 const unavailable = () => new HTTPError({ status: 404, message: "Organization, member or invitation unavailable." })

@@ -2,11 +2,12 @@ import { globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
+import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 
 const workspacePaths = workspaceViews.map(viewPath)
 
-const hosted = process.env.LOADOUT_HOST === "cloudflare"
+const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const provider = (name: string) => ({
   clientId: env({ secret: true, source: env.source(name + "_CLIENT_ID"), default: "" }),
   clientSecret: env({ secret: true, source: env.source(name + "_CLIENT_SECRET"), default: "" }),
@@ -16,8 +17,9 @@ export default defineNuxtConfig({
   modules: ["@nuxt/icon", "@nuxtjs/color-mode", "@vueuse/nuxt", "vite-hub/nuxt"],
   compatibilityDate: "2026-07-17",
   devtools: { enabled: false },
-  buildId: process.env.LOADOUT_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
+  buildId: process.env.EVERYPLACE_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
   runtimeConfig: {
+    everyplaceHosted: hosted,
     public: { everyplaceCliArchive: globSync("everyplace-cli/*.tgz", { cwd: "public" })[0] ?? "" },
   },
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
@@ -27,7 +29,7 @@ export default defineNuxtConfig({
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],
   app: {
     head: {
-      title: "Loadout · Words With Agents",
+      title: "Everyplace",
       link: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
       htmlAttrs: { lang: "en" },
       meta: [{ name: "robots", content: "noindex,nofollow" }],
@@ -35,10 +37,7 @@ export default defineNuxtConfig({
   },
   vitehub: {
     host: hosted ? "cloudflare" : "node",
-    // A self-hosted build reads its origin from VITEHUB_PUBLIC_URL when it starts.
-    publicUrl: hosted ? "https://loadout.wordswithagents.com" : undefined,
-    // The generated .output/Dockerfile runs in /app, where the database below is /app/.data/loadout.db. dataDir makes
-    // that folder a volume the node user owns. Loadout keeps no KV or Blob, so dev and other paths are unaffected.
+    // Mount the SQLite directory as a persistent volume in the generated Docker image.
     dataDir: hosted ? undefined : "/app/.data",
     health: !hosted,
     database: hosted ? {
@@ -54,7 +53,7 @@ export default defineNuxtConfig({
     console: true,
     comments: { overlay: { presence: false } },
     rateLimit: true,
-    sameOriginWrites: { exclude: ["/mcp", "/api/device/pair", "/api/device/sync", "/api/device/unpair", "/api/device/tailscale", "/api/device/usage"] },
+    sameOriginWrites: { exclude: NON_BROWSER_WRITE_ROUTES },
     env: {
       server: {
         auth: {
@@ -62,16 +61,16 @@ export default defineNuxtConfig({
           github: provider("GITHUB"),
           google: provider("GOOGLE"),
         },
-        loadout: {
-          teleproxyUsers: env({ secret: true, source: env.source("LOADOUT_TELEPROXY_USERS"), default: "" }),
-          members: env({ secret: true, source: env.source("LOADOUT_MEMBERS"), default: "" }),
+        everyplace: {
+          teleproxyUsers: env({ secret: true, source: env.source(["EVERYPLACE_TELEPROXY_USERS", "LOADOUT_TELEPROXY_USERS"]), default: "" }),
+          members: env({ secret: true, source: env.source(["EVERYPLACE_MEMBERS", "LOADOUT_MEMBERS"]), default: "" }),
         },
       },
     },
   },
   nitro: {
     modules: [evlog({
-      env: { service: "loadout" },
+      env: { service: "everyplace" },
       include: [...workspacePaths, "/api/**"],
       pretty: false,
       errorHandler: false,
@@ -82,7 +81,10 @@ export default defineNuxtConfig({
         workers_dev: false,
         observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
         preview_urls: false,
-        routes: [{ pattern: "loadout.wordswithagents.com", custom_domain: true }],
+        routes: [
+          { pattern: new URL(HOSTED_ORIGIN).hostname, custom_domain: true },
+          { pattern: new URL(LEGACY_HOSTED_ORIGIN).hostname, custom_domain: true },
+        ],
       },
     },
   },

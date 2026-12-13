@@ -1,8 +1,8 @@
 #!/bin/sh
 # Check the generated Node image and a second boot with the same SQLite volume.
 set -eu
-image="loadout-smoke:$$"
-volume="loadout-data-$$"
+image="everyplace-smoke:$$"
+volume="everyplace-data-$$"
 container=""
 cleanup() {
   if [ -n "$container" ]; then docker rm -fv "$container" >/dev/null; fi
@@ -20,7 +20,7 @@ start() {
     fi
     sleep 1
   done
-  echo "Loadout did not become healthy" >&2
+  echo "Everyplace did not become healthy" >&2
   exit 1
 }
 start

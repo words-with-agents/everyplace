@@ -3,7 +3,7 @@
 `everyplace migrate` lists the skills and MCP servers on this computer and writes an import file for the skills you choose. It needs no pairing and leaves agent files, links and settings untouched.
 
 ```sh
-npx --yes --package=https://loadout.wordswithagents.com/everyplace.tgz everyplace migrate
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace migrate
 ```
 
 ## What it reads
@@ -44,11 +44,15 @@ antigravity mcp list
 
 This example registers the local usage tools. The command edits only the named server in `~/.gemini/config/mcp_config.json` and never starts it. Antigravity can run it on the next launch. Existing servers, including Executor, stay in place. The command refuses linked configs and names already in use.
 
-To undo this change, run `everyplace antigravity remove --name usage --dry-run` and repeat without `--dry-run`. Use the same Everyplace data directory as for registration. It stores a local record of the file, name and entry hash. Removal keeps entries created elsewhere or edited since registration. Unpairing a workspace leaves this separate registration in place.
+To undo this change, run `everyplace antigravity remove --name usage --dry-run` and repeat without `--dry-run`. Use the same data directory as for registration. It stores a local record of the file, name and entry hash. Removal keeps entries created elsewhere or edited since registration. Unpairing a workspace leaves this separate registration in place.
+
+If you registered with Loadout and Everyplace cannot find the record, set `EVERYPLACE_HOME` to the old data directory for both removal commands. The old default is `${XDG_DATA_HOME:-$HOME/.local/share}/loadout`; use your original `LOADOUT_HOME` instead if you set one.
 
 ### Check the selected Codex profile
 
 Run `everyplace connections check` in the trusted project where you use Codex. Set `EVERYPLACE_HOME` to the paired workspace's data directory and `CODEX_HOME` to the matching Codex profile if you use separate profiles. Add `--json` for scripts.
+
+Use a Codex release that reports the full HTTP endpoint (`httpUrl`) in its app-server status. Older versions that report only the origin can show a working connection as `unavailable` and exit 2. Upgrade Codex before relying on the check to confirm discovery.
 
 The command compares the synced `connections.json` with `codex mcp list --json` and an ephemeral Codex app-server thread. It matches the full URL, including its path and query, and lists extra registrations as `local`. Codex starts configured MCP servers and can contact them. Everyplace reports names, sign-in state and tool counts. It never opens the credential store, starts a model turn, approves requests or calls tools.
 

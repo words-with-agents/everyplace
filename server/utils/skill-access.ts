@@ -3,8 +3,8 @@ import { HTTPError, getRouterParam, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { organization, user } from "../databases/default/auth.ts"
-import { loadoutItems, loadoutWorkspaces, organizationTokens, skillTokens } from "../databases/default/loadout.ts"
-import { type Db, sha256 } from "./loadout.ts"
+import { everyplaceItems, everyplaceWorkspaces, organizationTokens, skillTokens } from "../databases/default/everyplace.ts"
+import { type Db, sha256 } from "./everyplace.ts"
 import { isMember } from "./access.ts"
 import { skillLibrary, skillRelease } from "./skill-library.ts"
 
@@ -19,8 +19,8 @@ function bearerHash(authorization: string | null) {
 export async function organizationCliUser(db: Db, authorization: string | null, workspaceId: string, input: OrganizationAction) {
   const [person] = await db.select({ userId: user.id, email: user.email, emailVerified: user.emailVerified })
     .from(organizationTokens)
-    .innerJoin(loadoutWorkspaces, eq(loadoutWorkspaces.id, organizationTokens.workspaceId))
-    .innerJoin(user, eq(user.id, loadoutWorkspaces.userId))
+    .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, organizationTokens.workspaceId))
+    .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
     .where(and(eq(organizationTokens.tokenHash, await bearerHash(authorization)),
       eq(organizationTokens.workspaceId, workspaceId), isNull(organizationTokens.itemIds)))
   if (!person) throw unauthorized()
@@ -31,12 +31,12 @@ export async function organizationCliUser(db: Db, authorization: string | null, 
 
 export async function readAgentRelease(db: Db, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {
   if (!ref || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const match = typeof ref === "string" ? eq(loadoutItems.id, ref)
-    : and(eq(organization.slug, ref.slug), eq(loadoutItems.name, ref.name))
-  const [token] = await db.select({ itemId: loadoutItems.id, itemIds: organizationTokens.itemIds }).from(organizationTokens)
+  const match = typeof ref === "string" ? eq(everyplaceItems.id, ref)
+    : and(eq(organization.slug, ref.slug), eq(everyplaceItems.name, ref.name))
+  const [token] = await db.select({ itemId: everyplaceItems.id, itemIds: organizationTokens.itemIds }).from(organizationTokens)
     .innerJoin(organization, eq(organization.id, organizationTokens.workspaceId))
-    .innerJoin(loadoutItems, eq(loadoutItems.workspaceId, organization.id))
-    .where(and(eq(organizationTokens.tokenHash, await bearerHash(authorization)), eq(loadoutItems.kind, "skill"), match))
+    .innerJoin(everyplaceItems, eq(everyplaceItems.workspaceId, organization.id))
+    .where(and(eq(organizationTokens.tokenHash, await bearerHash(authorization)), eq(everyplaceItems.kind, "skill"), match))
   if (!token?.itemIds?.includes(token.itemId)) throw unauthorized()
   return skillRelease(db, token.itemId, version)
 }
@@ -46,8 +46,8 @@ async function personalToken(db: Db, authorization: string | null) {
     workspaceId: skillTokens.workspaceId, itemId: skillTokens.itemId, userId: user.id,
     email: user.email, emailVerified: user.emailVerified,
   }).from(skillTokens)
-    .innerJoin(loadoutWorkspaces, eq(loadoutWorkspaces.id, skillTokens.workspaceId))
-    .innerJoin(user, eq(user.id, loadoutWorkspaces.userId))
+    .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, skillTokens.workspaceId))
+    .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
     .where(eq(skillTokens.tokenHash, await bearerHash(authorization)))
   return token
 }

@@ -3,8 +3,8 @@ import { serveSkills } from "vite-hub/skills"
 import { HTTPError } from "h3"
 import { validateSkillFolder } from "../../cli/src/skill-folder.mjs"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
-import { publicSkills, skillReleases as releases } from "../databases/default/loadout.ts"
-import type { Db } from "./loadout.ts"
+import { publicSkills, skillReleases as releases } from "../databases/default/everyplace.ts"
+import type { Db } from "./everyplace.ts"
 
 export function folderSkill(folder: SkillFolder) {
   try {
