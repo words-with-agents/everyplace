@@ -2,7 +2,7 @@
 
 **Status: draft**
 **Lead:** product-led
-**Added:** Problems, after Hero.
+**Added:** Problems, after Hero. Team sharing, after Problems.
 **Left out:** Trust line, promise strip, showcase, numbers, comparison, testimonials, pricing and footer.
 
 ## 01. Nav
@@ -24,13 +24,14 @@ Keep your skills, instructions and app connections in one place. Take them with 
 
 **CTA:** [See how it works](https://everyplace.dev/docs)
 
-> **Visual:** Everyplace routing skills, instructions and connections to five clients.
+> **Visual:** Work and Personal show different computers and connections.
 
 <!-- Hero diagram detail: centered jade Rutas hub, with no checkmarks or checkboxes on any item, no client sublabels, and no bottom caption or status bar.
-Left (3 sources):
+Switch between Work and Personal. Show the selected workspace’s computers and apps.
+Left (3 groups):
 - Skills: GitHub, npm, SKILL.md, Web
-- Instructions: pnpm test, pnpm lint
-- Connections: GitHub, Linear, Notion, Slack, Figma, Google Drive
+- Computers: MacBook Pro and Mac Studio, or MacBook Air and iMac
+- Connections: 300+ in the Executor catalog. Show grayscale app icons in color on hover, focus or selection.
 Right (5 clients, names only, no sublabels):
 - Claude Code
 - Codex
@@ -61,6 +62,17 @@ Edit a skill on your laptop and your desktop still runs the old version. To upda
 When you set up a second AI client, you dig through scattered config files to see your settings, then register individual MCP servers all over again.
 
 > **Visual:** Scattered config files and multiple MCPs across clients.
+
+## 18. Team sharing
+<!-- Layout: hero · split -->
+
+**Planned**
+
+## Share skills with your team
+
+One coworker improves the checkout review skill, while colleagues across the company use different agents or work from old copies in Slack. Direct sharing is planned so teammates can reuse that skill in their own agents.
+
+> **Visual:** Same Checkout review skill branching to coworkers with different agents.
 
 ## 06. How it works
 <!-- Layout: cards -->
@@ -139,7 +151,7 @@ Yes. Everyplace stores each app’s MCP server address so it travels with your w
 
 ### Can I share skills or a workspace with teammates?
 
-Not yet. Each workspace belongs to one account for your own agents and computers. Direct skill sharing with other people is planned, and the sharing method and permissions are still open.
+Not yet. Today, each workspace belongs to one account for your own agents and computers. Direct skill sharing with coworkers is still planned.
 
 ## 15. Final CTA
 <!-- Layout: banner -->
