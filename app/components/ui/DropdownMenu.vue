@@ -8,6 +8,7 @@ interface Item {
   label: string
   type?: "label" | "checkbox"
   icon?: string
+  image?: string | null
   checked?: boolean
   color?: "error"
   onSelect?: () => void
@@ -37,7 +38,8 @@ function select(item: Item) {
               :class="{ 'text-error': item.color === 'error' }"
               @select="select(item)"
             >
-              <UiIcon v-if="item.icon" :name="item.icon" />
+              <img v-if="item.image" :src="item.image" alt="" class="size-5 rounded object-contain" />
+              <UiIcon v-else-if="item.icon" :name="item.icon" />
               <span class="truncate">{{ item.label }}</span>
               <UiIcon v-if="item.checked" name="i-mingcute-check-line" class="ms-auto" />
             </component>

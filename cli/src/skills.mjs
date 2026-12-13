@@ -24,7 +24,8 @@ const HELP = `Manage Everyplace skills with everyplace skills <command> --worksp
   pin <item> --version N                    update to this revision and stay on it (alias: update)
   follow <item> --version N                 update to this revision and take future updates
   publish <folder> [<item> --version N]     publish a folder or replace a skill based on version N
-  publish <folder> --github <owner/repo> --login <user>   create a GitHub branch without a workspace
+  publish <folder> --github <owner/repo> --login <user> [--pr | --direct]
+    Create a branch, add --pr to open a pull request, or use --direct to update the default branch.
   propose <folder> <item> --version N       submit a change for review
   approve <item> <proposal>                 publish a proposal
   reject <item> <proposal>                  dismiss a proposal
@@ -175,7 +176,10 @@ export async function skills(argv, { command, env, log, post }) {
     allowPositionals: true,
     options: {
       org: { type: "string" }, server: { type: "string" }, workspace: { type: "string" },
-      ...(membership ? {} : { version: { type: "string" }, out: { type: "string" }, github: { type: "string" }, login: { type: "string" } }),
+      ...(membership ? {} : {
+        version: { type: "string" }, out: { type: "string" }, github: { type: "string" }, login: { type: "string" },
+        pr: { type: "boolean" }, direct: { type: "boolean" },
+      }),
       yes: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     },
   })
@@ -183,8 +187,8 @@ export async function skills(argv, { command, env, log, post }) {
     log(membership ? ORG_HELP : HELP)
     return 0
   }
-  if (values.github !== undefined || values.login !== undefined) {
-    if (positionals[0] !== "publish" || positionals.length !== 2 ||
+  if (values.github !== undefined || values.login !== undefined || values.pr || values.direct) {
+    if (positionals[0] !== "publish" || positionals.length !== 2 || !values.github || !values.login ||
       ["org", "version", "out", "workspace", "server"].some(key => values[key] !== undefined)) {
       throw new Error("Use skills publish <folder> --github <owner/repo> --login <user> separately from workspace publishing.")
     }
@@ -194,8 +198,15 @@ export async function skills(argv, { command, env, log, post }) {
     else if (result.preview) {
       log(`Preview · github.com/${result.repo} · ${result.login}`)
       for (const path of result.paths) log(stripVTControlCharacters(path))
-      log("Check the repository visibility. Repeat with --yes to write these files to a new branch.")
+      const action = {
+        branch: "write these files to a new branch",
+        pr: "open a pull request from a new branch",
+        direct: "update the default branch directly",
+      }[result.mode]
+      log(`Check the repository visibility. Repeat with --yes to ${action}.`)
     } else if (result.unchanged) log("These files already match the default branch.")
+    else if (result.mode === "direct") log(`Updated the default branch at ${result.url}`)
+    else if (result.mode === "pr") log(`Opened a pull request at ${result.url}`)
     else log(`Review the branch at ${result.url}`)
     return 0
   }

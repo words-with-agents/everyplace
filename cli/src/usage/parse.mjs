@@ -60,9 +60,10 @@ function codexOutput(output) {
       if (meta) return { error: Number.isInteger(meta.exit_code) ? meta.exit_code !== 0 : undefined, durationMs: duration(meta.duration_seconds * 1000) }
     } catch {}
   }
-  const code = /^Exit code: (-?\d+)$/m.exec(output.slice(0, 4096))
-  const wall = /^Wall time: ([\d.]+) seconds$/m.exec(output.slice(0, 4096))
-  return { error: code ? code[1] !== "0" : undefined, durationMs: wall ? duration(Number(wall[1]) * 1000) : null }
+  const [header] = output.slice(0, 4096).split(/^(?:Final output|Output):/m, 1)
+  const code = /^(?:Exit code:|Process exited with code) (-?\d+)\r?$/m.exec(header)
+  const wall = /^Wall time: ([\d.]+) seconds\r?$/m.exec(header)
+  return { error: code ? Number(code[1]) !== 0 : undefined, durationMs: wall ? duration(Number(wall[1]) * 1000) : null }
 }
 
 const mcpError = (result) => !!result && typeof result === "object" && ("Err" in result || result.Ok?.isError === true || result.Ok?.is_error === true)

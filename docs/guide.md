@@ -1,6 +1,6 @@
 ## Getting started
 
-An Everyplace workspace keeps the skills, instructions and app connections you use together. Start in **Personal** or switch to **Work** at the bottom of the sidebar. Each has its own library, permissions and computers.
+An Everyplace workspace keeps the skills, instructions and app connections you use together. Start in **Personal** or switch to **Work** at the bottom of the sidebar. Choose the pencil beside the workspace name to rename it or upload a logo. Each workspace has its own library, permissions and computers.
 
 Suppose you turn meeting transcripts into action lists. Open [Skills → Add skill](/skills/new), enter “Meeting notes” as the task and “When I paste a transcript” as the trigger. In **Steps**, ask for decisions first, an owner and deadline for each action, and a flag for missing dates. Choose **Create skill**. You’ll see `meeting-notes` in your library. You can try it in a web chat without pairing a computer.
 
@@ -91,7 +91,7 @@ The agent uses the local `gh` login. Its permissions outside these tools stay th
 
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `EVERYPLACE_POOL_KEY_FILE` set, run `everyplace pool login claude` or `everyplace pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
-In [Connections](/connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Use **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
+In [Connections](/connections), save an HTTPS MCP address for each app. For Executor, choose the account and tools there and copy the scoped connection address. Select the app in the list to check its accounts or choose **Copy configuration** to set up a client manually. After confirmation, **Add to Claude** sends that server address to Claude’s setup form. Only use it with an address you’re willing to share. **More ways to add and set up** holds the Executor import and the agent prompts.
 
 Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
 
@@ -107,7 +107,7 @@ Copy the configuration into your agent, authenticate as required by the server, 
 
 ### Review Executor accounts
 
-Choose **More ways to add and set up → Import from Executor → Copy prompt**. Ask your agent for an account inventory for the current workspace. Open it with **Choose file**. An inventory looks like this.
+Choose **More ways to add and set up → Import from Executor → Copy prompt**. Ask your agent for an account inventory for the current workspace. Use the Executor profile shown in the import dialog, which stays the same when you rename the workspace. Open the inventory with **Choose file**. An inventory looks like this.
 
 ```json
 {
@@ -121,7 +121,7 @@ Choose **More ways to add and set up → Import from Executor → Copy prompt**.
 
 Open an app’s account count to see the last reported sign-in states in Executor order. The same account can be linked to multiple apps. The inventory counts each link. **Find app** closes the report and searches Connections. For custom apps, check the server address yourself. A saved address cannot confirm who is signed in or what the client can do.
 
-The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this workspace. **Replace inventory** replaces that snapshot without changing saved servers. To clear a snapshot, import one with the same workspace name and an empty `apps` list. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
+The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this workspace. **Replace inventory** replaces that snapshot without changing saved servers. To clear a snapshot, import one with the **Executor profile** shown in the import dialog as `profile` and an empty `apps` list. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
 
 ### Check an MCP server
 

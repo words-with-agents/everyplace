@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ConnectionInventoryApp } from "~/utils/connection-migration"
 
-const props = defineProps<{ app: ConnectionInventoryApp; saved: boolean }>()
+const props = defineProps<{ app: ConnectionInventoryApp; saved: boolean; compact?: boolean }>()
 const states = {
   direct: { label: "Direct read verified", color: "success" },
   executor: { label: "Via Executor", color: "neutral" },
@@ -21,11 +21,8 @@ const accountLabels = new Map([
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-    <h3 class="text-sm font-medium wrap-anywhere">{{ app.name }}</h3>
-    <UiBadge :label="status.label" :color="status.color" :variant="app.status === 'pending' ? 'outline' : 'subtle'" size="sm" class="rounded-full" />
-  </div>
-  <div class="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-muted">
+  <UiBadge :label="status.label" :color="status.color" :variant="app.status === 'pending' ? 'outline' : 'subtle'" size="sm" class="rounded-full" />
+  <div v-if="!compact" class="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-muted">
     <details v-if="app.accounts.length > 1">
       <summary class="cursor-pointer">{{ app.accounts.length }} accounts</summary>
       <ol class="mt-1 list-inside list-decimal">
