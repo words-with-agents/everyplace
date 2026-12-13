@@ -24,11 +24,11 @@ export function inventoryDisplay(inventory: Inventory | undefined, items: (Conne
     const fallback = slug.split("-").map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ")
     const name = item?.name ?? items.find(entry => entry.name.toLowerCase() === fallback.toLowerCase())?.name ?? fallback
     const url = item && new URL(item.body)
-    const direct = url && !url.search && !url.hash && !url.username && !url.password
+    const direct = url && !url.searchParams.has("connection") && !url.username && !url.password
     const verified = direct && item.version === connection?.readVersion
     const status = verified ? "direct" : accounts.some(state => state !== "saved") ? "attention"
       : direct || !accounts.length ? "pending" : "executor"
-    return { slug, accounts, name, status, url: direct ? item.body : undefined }
+    return { slug, accounts, name, status, url: direct && !url.search && !url.hash ? item.body : undefined }
   })
 }
 
