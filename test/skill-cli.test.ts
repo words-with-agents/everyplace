@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -295,4 +296,43 @@ test("publishing refuses hidden files, links, likely credentials and non-text co
   rmSync(bad)
   writeFileSync(join(dir, ".env"), "")
   await assert.rejects(preview(), /private file/)
+})
+
+test("GitHub publishing previews offline and commits the folder on a new branch as the expected user", t => {
+  const { home } = setup(t)
+  const dir = folder(home)
+  const calls = join(home, "requests")
+  writeFileSync(join(home, "gh"), `#!/usr/bin/env node
+const fs = require("node:fs")
+const path = process.argv.at(-1)
+const body = process.argv.includes("--input") ? JSON.parse(fs.readFileSync(0, "utf8")) : null
+fs.appendFileSync("requests", JSON.stringify({path, body}) + "\\n")
+const response = {
+  user: { login: "octo" },
+  "repos/acme/tools/commits?per_page=1": [{ sha: "a".repeat(40), html_url: "https://github.com/acme/tools/commit/abc", commit: { tree: { sha: "b".repeat(40) } } }],
+  "repos/acme/tools/git/trees": { sha: "c".repeat(40) },
+  "repos/acme/tools/git/commits": { sha: "d".repeat(40) },
+  "repos/acme/tools/git/refs": { ref: body?.ref, object: { sha: body?.sha } },
+}
+console.log(JSON.stringify(response[path]))
+`, { mode: 0o755 })
+  const run = (login: string, ...flags: string[]) => spawnSync(process.execPath, [
+    new URL("../cli/bin/everyplace.mjs", import.meta.url).pathname, "skills", "publish", dir,
+    "--github", "acme/tools", "--login", login, "--json", ...flags,
+  ], { cwd: home, env: { HOME: home, PATH: home + ":" + process.env.PATH }, encoding: "utf8" })
+  const preview = run("octo")
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.deepEqual(JSON.parse(preview.stdout).paths, ["skills/review/SKILL.md", "skills/review/references/list.md"])
+  assert.equal(existsSync(calls), false)
+  assert.match(run("wrong", "--yes").stderr, /expected one/)
+  const published = run("octo", "--yes")
+  assert.equal(published.status, 0, published.stderr)
+  const writes = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(call => call.body)
+  assert.deepEqual(writes.map(r => r.path), ["trees", "commits", "refs"].map(kind => "repos/acme/tools/git/" + kind))
+  assert.equal(writes[0].body.base_tree, "b".repeat(40))
+  assert.deepEqual(writes[0].body.tree.map((file: { content: string }) => file.content), [body, "revision one"])
+  assert.deepEqual(writes[1].body.parents, ["a".repeat(40)])
+  assert.equal(writes[1].body.tree, "c".repeat(40))
+  assert.match(writes[2].body.ref, /^refs\/heads\/everyplace\/review-/)
+  assert.equal(writes[2].body.sha, "d".repeat(40))
 })

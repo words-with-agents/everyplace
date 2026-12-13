@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { promisify } from "node:util"
 import { createInterface } from "node:readline"
 
@@ -57,10 +57,14 @@ function parseGithubTarget({ login, repo }) {
 }
 
 const runFile = promisify(execFile)
-async function runGh(args) {
+function ghEnvironment() {
   const env = { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" }
   for (const name of ["GH_HOST", "GH_REPO", "GH_DEBUG", "DEBUG", "GH_PAGER", "PAGER", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) delete env[name]
-  const { stdout } = await runFile("gh", args, { env, timeout: 15_000 })
+  return env
+}
+
+async function runGh(args) {
+  const { stdout } = await runFile("gh", args, { env: ghEnvironment(), timeout: 15_000 })
   return stdout
 }
 
@@ -68,9 +72,7 @@ const api = (path, filter) => ["api", "--hostname", "github.com", "--method", "G
 const text = (value, max = 500) => (typeof value === "string" ? value.slice(0, max) : null)
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 
-export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
-  const target = parseGithubTarget({ login, repo })
-  const paths = parseFiles(files)
+function githubReader(target, run) {
   const read = async (args) => {
     try {
       return JSON.parse(await run(args))
@@ -102,6 +104,37 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     checkRepositoryLink(commit.html_url, "github.com")
     return commit
   }
+  return { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit }
+}
+
+export async function publishGithubSkill(folder, { login, github: repo, yes }) {
+  const target = parseGithubTarget({ login, repo })
+  const tree = Object.entries({ "SKILL.md": folder.body, ...folder.files }).map(([file, content]) => ({
+    path: `skills/${folder.name}/${file}`, type: "blob", mode: "100644", content,
+  }))
+  const paths = tree.map(entry => entry.path)
+  if (!yes) return { preview: true, repo, login, paths }
+  const { verified, latestCommit } = githubReader(target, runGh)
+  await verified()
+  const base = await latestCommit()
+  const post = (kind, body) => {
+    const args = ["api", "--hostname", "github.com", "--method", "POST", "--input", "-", `repos/${repo}/git/${kind}`]
+    const result = spawnSync("gh", args, { env: ghEnvironment(), input: JSON.stringify(body), encoding: "utf8", timeout: 30_000 })
+    if (result.status !== 0) throw new Error(`GitHub could not create ${kind} in ${repo}. Check the repository and your write access.`)
+    return JSON.parse(result.stdout)
+  }
+  const snapshot = post("trees", { base_tree: base.commit.tree.sha, tree })
+  if (snapshot.sha === base.commit.tree.sha) return { repo, paths, unchanged: true }
+  const commit = post("commits", { tree: snapshot.sha, parents: [base.sha], message: `feat(skills): publish ${folder.name}` })
+  const branch = `everyplace/${folder.name}-${commit.sha.slice(0, 12)}`
+  post("refs", { ref: `refs/heads/${branch}`, sha: commit.sha })
+  return { repo, branch, sha: commit.sha, paths, url: `https://github.com/${repo}/compare/${base.sha}...${branch}` }
+}
+
+export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
+  const target = parseGithubTarget({ login, repo })
+  const paths = parseFiles(files)
+  const { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit } = githubReader(target, run)
   const gitObject = async (kind, sha) => {
     if (!gitSha(sha)) throw new Refusal("GitHub returned an unexpected Git object.")
     const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
