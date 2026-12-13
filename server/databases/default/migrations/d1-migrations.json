@@ -7,5 +7,6 @@
   "20261212165826_usage": "0005_usage.sql",
   "20261212181957_agent_usage_access": "0006_agent_usage_access.sql",
   "20261212234210_console_links": "0007_console_links.sql",
-  "20261213111941_skill_targets": "0008_skill_targets.sql"
+  "20261213105354_connection_inventory": "0008_connection_inventory.sql",
+  "20261213111941_skill_targets": "0009_skill_targets.sql"
 }

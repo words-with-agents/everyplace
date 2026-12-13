@@ -39,6 +39,14 @@ test("custom apps with names from the hosted catalog still need a server choice"
   assert.deepEqual(rows.map(row => importStatus(row, [])), ["Needs setup", "Needs setup", "Needs setup"])
 })
 
+test("Google Workspace apps need setup rather than a URL-only import", () => {
+  const rows = executorImport([
+    { kind: "app", name: "Gmail", slug: "gmail" },
+    { kind: "app", name: "Google Calendar", slug: "google-calendar" },
+  ])
+  assert.deepEqual(rows.map(row => importStatus(row, [])), ["Needs setup", "Needs setup"])
+})
+
 test("rejects extra credentials, arbitrary endpoints, conflicting names and invalid files", () => {
   for (const bad of [
     [], [{ ...scope, token: "secret" }], [{ ...scope, id: "id&key=secret" }], [{ ...scope, access: {} }],

@@ -3,11 +3,15 @@
   "dialect": "sqlite",
   "id": "96349253-082b-4a67-b602-8ebc8f05c37c",
   "prevIds": [
-    "d9687542-891f-4d42-a8e6-7e378e130cb5"
+    "db30bb59-f063-4581-ab32-3e1b29ededca"
   ],
   "ddl": [
     {
       "name": "account",
+      "entityType": "tables"
+    },
+    {
+      "name": "connection_inventory",
       "entityType": "tables"
     },
     {
@@ -226,6 +230,36 @@
       "table": "account",
       "name": "updated_at",
       "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "connection_inventory",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "connection_inventory",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "connection_inventory",
+      "name": "apps",
+      "type": "text",
       "notNull": true,
       "autoincrement": false,
       "default": null,
@@ -3046,6 +3080,21 @@
       "entityType": "fks"
     },
     {
+      "table": "connection_inventory",
+      "name": "fk_connection_inventory_workspace_id_loadout_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "loadout_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "console_links",
       "name": "fk_console_links_user_id_user_id_fk",
       "columns": [
@@ -3401,6 +3450,15 @@
       "name": "account_pk",
       "columns": [
         "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "connection_inventory",
+      "name": "connection_inventory_pk",
+      "columns": [
+        "workspace_id"
       ],
       "nameExplicit": false,
       "entityType": "pks"
