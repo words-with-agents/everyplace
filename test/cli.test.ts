@@ -63,7 +63,14 @@ test("existing pairings keep their data directory and managed files after the re
   assert.equal(existsSync(join(store, ".everyplace-manifest.json")), false)
 })
 
-test("unpairing a legacy pairing keeps its data directory when both have local state", async (t) => {
+test("legacy test homes still isolate skill links unless the new override is set", t => {
+  const { home } = temp(t)
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: join(home, "data") }
+  assert.equal(paths(env).home, home)
+  assert.equal(paths({ ...env, EVERYPLACE_TEST_HOME: env.LOADOUT_HOME }).home, env.LOADOUT_HOME)
+})
+
+test("unpair keeps the most recently paired directory when both have local state", async (t) => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
   const legacy = join(home, "loadout")
@@ -80,7 +87,9 @@ test("unpairing a legacy pairing keeps its data directory when both have local s
   assert.equal(existsSync(pairing), false)
   assert.equal(paths(env).data, legacy)
   assert.equal(paths({ ...env, EVERYPLACE_HOME: current }).data, current)
-  writeFileSync(join(current, "config.json"), "{}")
+  writeFileSync(join(current, "config.json"), JSON.stringify({ server: "https://example.test", token: "revoked", workspaceName: "Current" }))
+  assert.equal(paths(env).data, current)
+  assert.equal(await main(["unpair"], { env, log() {} }), 0)
   assert.equal(paths(env).data, current)
 })
 

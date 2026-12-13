@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -39,7 +39,7 @@ beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
-  const home = env.EVERYPLACE_TEST_HOME || homedir()
+  const home = env.EVERYPLACE_TEST_HOME || env.LOADOUT_TEST_HOME || homedir()
   const base = env.XDG_DATA_HOME || join(home, ".local", "share")
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
@@ -48,7 +48,9 @@ export function paths(env = process.env) {
   const useLegacy = !existsSync(join(current, "config.json")) &&
     (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
-  return { home, data, legacy: resolve(data) === resolve(legacy), config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
+  const legacyMarker = join(legacy, UNPAIRED)
+  return { home, data, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
+    config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
@@ -312,6 +314,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log(`Local skill files kept in ${backup}`)
     }
     if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
+    if (where.staleMarker && existsSync(where.staleMarker)) rmdirSync(where.staleMarker)
     unlinkSync(where.config)
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
