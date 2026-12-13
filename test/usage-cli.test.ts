@@ -137,3 +137,35 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   assert.match(bodies[0]!, /today/)
   assert.doesNotMatch(bodies[0]!, /old_|2020|secret/)
 })
+
+test("sample one call per three for each skill, keeping adjacent tools in the same local session", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-review-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const folder = join(env.EVERYPLACE_HOME, "usage", "inbox")
+  mkdirSync(folder, { recursive: true })
+  const day = "2026-01-03"
+  const events = [
+    { name: "Read", kind: "tool" },
+    { name: "review", error: true },
+    { name: "unrelated", kind: "tool", session: "elsewhere" },
+    { name: "Edit", kind: "tool" },
+    { name: "review" }, { name: "review" }, { name: "review" },
+    { name: "notes", session: undefined },
+  ].map((event, i) => ({ v: 1, id: String(i), session: "private-id", ts: Date.parse(day) + i, kind: "skill", ...event }))
+  writeFileSync(join(folder, "calls.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
+  const logs: string[] = []
+  await main(["usage", "--sample-skills", "--json", "--from", day], { env, log: (s: string) => logs.push(s) })
+  const report = JSON.parse(logs[0]!)
+  assert.deepEqual(report.samples.map((r: { at: string }) => r.at), [7, 6, 1].map(i => new Date(Date.parse(day) + i).toISOString()))
+  assert.equal(report.samples[2].error, true)
+  assert.equal(report.samples[2].previous, "Read")
+  assert.equal(report.samples[2].next, "Edit")
+  assert.equal(report.samples[0].previous, null)
+  assert.doesNotMatch(logs[0]!, /private-id|elsewhere|unrelated/)
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+    params: { name: "get_local_usage", arguments: { sampleSkills: true, from: day } } }) + "\n"])
+  const output = new PassThrough()
+  await main(["mcp"], { env, input, output })
+  assert.deepEqual(JSON.parse(JSON.parse(output.read().toString()).result.content[0].text), report)
+})

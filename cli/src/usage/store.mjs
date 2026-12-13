@@ -76,3 +76,17 @@ export const summaryQuery = `
   GROUP BY day, kind, name, server ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
 
 export const recentQuery = `SELECT * FROM (${ROWS}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
+
+export const skillSamplesQuery = `
+  WITH activity AS (
+    SELECT *, CASE WHEN server != '' THEN server || '/' || name ELSE name END AS label
+    FROM (${ROWS}) WHERE at >= ? AND at < ? AND kind != 'session'
+  ), context AS (
+    SELECT *, CASE WHEN session IS NOT NULL THEN lag(label) OVER history END AS previous,
+              CASE WHEN session IS NOT NULL THEN lead(label) OVER history END AS next
+    FROM activity WINDOW history AS (PARTITION BY source, session ORDER BY at, rowid)
+  ), skills AS (
+    SELECT *, row_number() OVER (PARTITION BY name ORDER BY at, rowid) AS occurrence
+    FROM context WHERE kind = 'skill'
+  )
+  SELECT * FROM skills WHERE occurrence % 3 = 1 ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`
