@@ -1,7 +1,7 @@
 import { defineHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { workspaceActivity } from "../../../utils/computer-activity"
-import { WorkspaceParams } from "../../../utils/loadout-schemas"
+import { WorkspaceParams } from "../../../utils/everyplace-schemas"
 import { requireUser } from "../../../utils/user"
 
 export default defineHandler(async (event) => {

@@ -1,3 +1,4 @@
+import { isHostedOrigin } from "../../shared/origin.ts"
 import { viewPath } from "../../shared/workspace-routes.ts"
 
 const tasks = {
@@ -49,7 +50,7 @@ export function resolvePromptItemId(
 }
 
 export function supportsTailscalePairing(origin: string) {
-  return origin === "https://loadout.wordswithagents.com"
+  return isHostedOrigin(origin)
 }
 
 export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`

@@ -30,7 +30,7 @@ export function scrubEvent(event: WideEvent) {
     timestamp, environment, durationMs, status, path,
     ...(typeof method === "string" && /^(GET|HEAD|POST|DELETE|PUT|PATCH|OPTIONS)$/.test(method) ? { method } : {}),
     ...(typeof requestId === "string" && /^(?:[0-9a-f]{16,32}(?:-[A-Z]{3})?|[0-9a-f-]{36})$/i.test(requestId) ? { requestId } : {}),
-    service: browser ? "loadout-browser" : "loadout",
+    service: browser ? "everyplace-browser" : "everyplace",
     level: failed || Number(status) >= 500 ? "error" : Number(status) >= 400 ? "warn" : "info",
     ...(typeof visit === "string" && /^[0-9a-f-]{36}$/.test(visit) ? { visit } : {}),
     ...(browser ? { ...browser } : {}),

@@ -1,8 +1,8 @@
 import { defineValidatedHandler } from "h3"
 import { db } from "vite-hub/database"
 import { deviceAnswer } from "../../utils/computer-activity"
-import { machineFromToken } from "../../utils/loadout"
-import { AnswerQuery } from "../../utils/loadout-schemas"
+import { machineFromToken } from "../../utils/everyplace"
+import { AnswerQuery } from "../../utils/everyplace-schemas"
 
 export default defineValidatedHandler({
   validate: { body: AnswerQuery },

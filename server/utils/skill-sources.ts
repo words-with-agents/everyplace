@@ -8,7 +8,7 @@ const CODELOAD = "https://codeload.github.com/"
 async function get(url: string, what: string, accept: string) {
   let response: Response
   try {
-    response = await fetch(url, { redirect: "manual", headers: { accept, "user-agent": "loadout-import" } })
+    response = await fetch(url, { redirect: "manual", headers: { accept, "user-agent": "everyplace-import" } })
   } catch {
     throw new ImportError(`Couldn't reach ${what}. Try again in a minute.`, 502)
   }
@@ -25,7 +25,7 @@ export async function importNpm(source: Extract<Source, { kind: "npm" }>): Promi
   const tarball = typeof dist?.tarball === "string" ? dist.tarball : ""
   // The tarball URL comes from the registry, so it must stay on the registry and name this package.
   if (!tarball.startsWith(`${REGISTRY}${source.name}/-/`))
-    throw new ImportError(`${what} has a download Loadout won't follow.`, 422)
+    throw new ImportError(`${what} has a download Everyplace won't follow.`, 422)
   if (typeof dist?.unpackedSize === "number" && dist.unpackedSize > LIMITS.unpacked) throw new ImportError(`${what} is too large to import.`, 413)
   const archive = await readLimited((await get(tarball, what, "application/octet-stream")).body, LIMITS.download, what)
   return skillsInArchive(archive, { base: source.path, stripTop: true, source: (dir) => formatSource(source, dir) })

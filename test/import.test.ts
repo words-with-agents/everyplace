@@ -10,7 +10,7 @@ import { importGithub, importNpm } from "../server/utils/skill-sources.ts"
 const skill = (name: string, text = "Body") => `---\nname: ${name}\ndescription: Use for ${name}\n---\n\n${text}\n`
 const tar = (files: Record<string, string>) => createTar(Object.entries(files).map(([name, data]) => ({ name, data })))
 const sha = (data: Uint8Array) => `sha256:${createHash("sha256").update(data).digest("hex")}`
-const live = process.env.LOADOUT_LIVE === "1"
+const live = process.env.EVERYPLACE_LIVE === "1"
 
 test("parses npm, GitHub and index sources and refuses anything else", () => {
   assert.deepEqual(parseSource("npm:@arcjet/skills@1.2.0/skills/cli"), { kind: "npm", name: "@arcjet/skills", version: "1.2.0", path: "skills/cli" })
@@ -144,7 +144,7 @@ test("says CORS when the browser can't read an index", async () => {
   assert.deepEqual(indexCandidates("https://x.dev/skills.json"), ["https://x.dev/skills.json"])
 })
 
-test("live: real npm package, GitHub path and well-known index", { skip: !live && "set LOADOUT_LIVE=1" }, async () => {
+test("live: real npm package, GitHub path and well-known index", { skip: !live && "set EVERYPLACE_LIVE=1" }, async () => {
   const npm = await importNpm(parseSource("npm:@arcjet/skills") as never)
   assert.ok(npm.some((s) => s.name === "cli" && s.source === "npm:@arcjet/skills/skills/cli"), JSON.stringify(npm.map((s) => s.source)))
   const github = await importGithub(parseSource("github:anthropics/skills/skills/pdf") as never)

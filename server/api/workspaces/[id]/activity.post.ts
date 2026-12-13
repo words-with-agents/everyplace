@@ -1,7 +1,7 @@
 import { defineValidatedHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { answerQuestion } from "../../../utils/computer-activity"
-import { AnswerBody, WorkspaceParams } from "../../../utils/loadout-schemas"
+import { AnswerBody, WorkspaceParams } from "../../../utils/everyplace-schemas"
 import { requireUser } from "../../../utils/user"
 
 export default defineValidatedHandler({

@@ -1,6 +1,6 @@
 import * as v from "valibot"
 import { SKILL_NAME } from "../../shared/item-rules.ts"
-import { ItemParams } from "./loadout-schemas.ts"
+import { ItemParams } from "./everyplace-schemas.ts"
 import { SkillActionBody } from "./skill-actions.ts"
 
 const slug = v.pipe(v.string(), v.maxLength(63), v.regex(SKILL_NAME))

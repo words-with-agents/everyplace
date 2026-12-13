@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: loadout-${{ github.ref }}
+  group: everyplace-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -56,7 +56,7 @@ jobs:
           pnpm build
           pnpm smoke:mcp
         env:
-          LOADOUT_HOST: cloudflare
+          EVERYPLACE_HOST: cloudflare
           VITEHUB_HOST: cloudflare
       - name: Install the npm package without ViteHub
         run: |
@@ -69,7 +69,7 @@ jobs:
           node --input-type=module -e "import assert from 'node:assert/strict'; await assert.rejects(import('everyplace/vitehub'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })"
       - name: Check the self-hosted image, HTTPS discovery, and SQLite persistence
         env:
-          VITEHUB_PUBLIC_URL: https://loadout.example.test
+          VITEHUB_PUBLIC_URL: https://everyplace.example.test
           VITEHUB_TRUST_PROXY: "1"
         run: |
           pnpm build

@@ -1,11 +1,26 @@
 export const releases = [
   {
+    version: "0.1.7",
+    date: "2026-12-13",
+    title: "Explore Everyplace before signing in",
+    changes: ["Switch between day and night on the homepage. Open Dashboard to sign in to your own workspace."],
+  },
+  {
     version: "0.1.6",
     date: "2026-12-13",
     title: "Run the Everyplace CLI",
     changes: [
       "Use everyplace skills --help to share a skill or everyplace sync to update this computer.",
       "Existing pairings and loadout scripts keep working. Use pnpm vitehub everyplace for workspace operations.",
+    ],
+  },
+  {
+    version: "0.1.5",
+    date: "2026-12-13",
+    title: "Welcome to Everyplace",
+    changes: [
+      "Your workspaces and paired computers are now at everyplace.dev. Existing sync commands keep working.",
+      "Open Computers to copy the new everyplace command. You can keep using your existing pairing.",
     ],
   },
   {
@@ -23,7 +38,7 @@ export const releases = [
     date: "2026-12-12",
     title: "Import from Executor",
     changes: [
-      "Use your agent to bring connections, skills and instructions into Loadout. Review the file in Connections and choose what to sync.",
+      "Use your agent to bring connections, skills and instructions into Everyplace. Review the file in Connections and choose what to sync.",
       "Keep scoped Executor connections while you try direct servers. Open the same file later to see what’s left.",
     ],
   },
@@ -40,7 +55,7 @@ export const releases = [
   {
     version: "0.1.1",
     date: "2026-12-12",
-    title: "Check your computers from Loadout",
+    title: "Check your computers from Everyplace",
     changes: [
       "Choose Run checks in Doctor to check disk space, memory and synced files. Offline computers respond when they reconnect. If you already have sync running, restart it with the latest CLI.",
       "Switch between light and dark beside your avatar, or follow your system in Settings → Appearance.",

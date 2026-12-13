@@ -17,6 +17,45 @@ Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or
 
 [Use the CLI](skill-releases.md) to publish a folder, invite a coworker, review changes and select a revision for each installation. The public catalog only includes releases you explicitly make public.
 
+## From ChatGPT to Claude Code
+
+Suppose ChatGPT helps you spot a bug in your checkout flow. Clicking twice could place two orders. Here’s how to make that check part of the next review in Claude Code.
+
+### 1. Start in ChatGPT
+
+In the conversation where you found the bug, ask for a reusable checklist.
+
+> Turn this review into a short checklist for future checkout changes. Include double clicks and retries after a timeout. Leave out customer data and code from this conversation.
+
+### 2. Save it in Everyplace
+
+Sign in to [Everyplace](https://everyplace.dev) and choose **Work**. Each workspace has its own library and paired computers.
+
+1. **Save a skill.** Open [Skills → Add skill](https://everyplace.dev/?view=add-skill). Enter **Checkout review** as the task and **When I review a checkout change** as the trigger. Review the checklist from ChatGPT and paste the steps you want to keep. You can also use this example and choose **Create skill**.
+
+   ```text
+   Check that clicking Place order twice creates only one order.
+   Check that retrying after a timeout doesn’t charge the customer twice.
+   Flag missing tests for either case.
+   ```
+
+2. **Add instructions.** In [Instructions](https://everyplace.dev/?view=instructions), choose **New instructions**. Write “Run `pnpm test` before you finish a review.” Substitute your project’s test command and publish the instructions.
+3. **Connect an app.** In [Connections](https://everyplace.dev/?view=connections), search for **Linear**. Verify the server address (`https://mcp.linear.app/mcp`) and save it.
+
+### 3. Review in Claude Code
+
+[Pair your computer](#pair-a-computer) and run sync with `--project .` in your trusted checkout. Open Claude Code there, approve the project MCP server and sign in to Linear. In Codex, run `codex mcp list` from the checkout to find the generated server name, then run `codex mcp login <server-name>`. Replace `SHOP-42` with your issue ID and try this prompt.
+
+> Read SHOP-42 in Linear. Use the Checkout review skill to review the current diff against the issue, then run the project tests. Tell me which cases still need coverage.
+
+## Choose what to share
+
+| Where you work | What the agent gets | How to use it |
+| --- | --- | --- |
+| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, choose **Use in Claude** or **Use in ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
+| An agent connected over MCP | The current published skills, instructions and app names in an authorized workspace. | [Connect the agent](https://everyplace.dev/docs#connect-an-agent) and ask it to read the latest version. |
+| Claude Code or Codex on a paired computer | Published skills on disk, plus instructions and MCP server addresses when you link a project. | [Pair the computer](#pair-a-computer) and run sync in your project. |
+
 ## Publish a skill
 
 Open **Skills → Add skill**. Write a task, paste a SKILL.md, upload files or preview a public source. Try `npm:@arcjet/skills` or `github:anthropics/skills/skills/pdf`. A website can share a skill index over HTTPS if it allows the browser to read it. Imports bring in the SKILL.md instructions only. Check the Source tab to review later changes.
@@ -27,7 +66,7 @@ Review a skill before publishing it. The editor offers visual and Markdown views
 
 ## Import from Executor
 
-Choose **Import from Executor** during setup or in **Connections**. Copy the prompt into an agent that already has Executor access. The [migration skill](../skills/migrate-from-executor/SKILL.md) asks before checking the last 30 days of activity or reviewing skills and instructions. It writes a local `loadout-executor.json` file.
+Choose **Import from Executor** during setup or in **Connections**. Copy the prompt into an agent that already has Executor access. The [migration skill](../skills/migrate-from-executor/SKILL.md) asks before checking the last 30 days of activity or reviewing skills and instructions. It writes a local `everyplace-executor.json` file.
 
 Open that file in the import dialog. Check the permissions and text for each item before you select it. Everyplace builds the addresses from its direct server list and Executor connection IDs. For scopes marked `"selfHosted": true`, enter the installation’s HTTPS origin in the dialog. Use a separate file for each installation. If you use Executor’s default Docker address (`http://localhost:4400`), configure a reachable HTTPS origin for Executor and regenerate the import file. Everyplace cannot import or manually save HTTP connection addresses.
 
@@ -39,9 +78,9 @@ For each new server, copy its configuration from **Connections** into your agent
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions, app names and shared daily usage totals. Publishing also lets authorized agents create and edit skills. Access is off by default. Disconnect clients in Settings → Account. Workspace access here applies to the OAuth connector. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](../plugins/loadout/skills/loadout/SKILL.md) describes the approval and version checks agents should use.
+For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions, app names and shared daily usage totals when separately enabled. Publishing also lets authorized agents create and edit skills. Each authorized connector can read every workspace you enable, including workspaces enabled later. Access is off by default. Disconnect clients in Settings → Account. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](../plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
 
-The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/loadout`. The plugin targets the hosted Everyplace server. Web clients may require administrator approval or restrict plugin installation.
+The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/everyplace`. The plugin targets the hosted Everyplace server. Web clients may require administrator approval or restrict plugin installation.
 
 ## Pair a computer
 
@@ -143,6 +182,8 @@ Use `everyplace usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals
 
 To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** lets you filter by computer and compare 7 or 30 days. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
 
+If a saved watcher command still points to a versioned `/loadout-cli/` archive, copy a fresh command from **Usage** on the hostname your computer is paired with. You do not need to pair again.
+
 - The CLI selects names, times and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `usage/usage.db` (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
 - The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows the last 30 UTC days. Uploads clean up expired server rows in batches.
 - Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
@@ -164,7 +205,7 @@ Use a stable call ID and start time in ISO 8601 or Unix milliseconds. Kinds are 
 
 ## See activity
 
-In Cloudflare Workers Logs for `wwa-loadout`, filter for `loadout` (server requests) or `loadout-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
+In Cloudflare Workers Logs for `wwa-loadout`, filter for `everyplace` (server requests) or `everyplace-browser` (page views and browser error categories). Match a request to its `x-request-id` response header. The browser reports the view and error type, with up to ten errors per page load. A random visit cookie expires after 30 minutes and changes on sign-out.
 
 Set `POSTHOG_HOST` to the regional ingestion URL and `POSTHOG_PROJECT_TOKEN` to the project token on the server to forward these events to PostHog Logs over OTLP. Anonymous page views also appear in Product Analytics. The log filter removes request bodies, raw URLs, headers, error messages and stacks before logging or forwarding. Keep PostHog unset for local development.
 
@@ -212,7 +253,18 @@ Show one example only when trying a control explains the change. The Usage entry
 
 ## Deploy
 
-Deploy from a pushed revision with the D1 binding and custom domain in nuxt.config.ts. Supply the auth secrets and ViteHub Console verification key through the deployment environment. Keep secrets out of Git and build artifacts. Check the signed-out API, OAuth callbacks and the Console connection after deployment.
+Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `wwa-loadout` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so each custom domain keeps its own auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
+
+**Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in workspace reads and paired-device sync depend on the new schema, including `0009_skill_targets.sql` and `0010_skill_releases.sql`. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
+
+```sh
+pnpm exec wrangler d1 migrations apply wwa-loadout --remote --config .output/server/wrangler.json
+pnpm exec wrangler d1 migrations list wwa-loadout --remote --config .output/server/wrangler.json
+```
+
+Continue to the Worker deploy only if both commands succeed and the list shows no pending migrations. Keep secrets out of Git and build artifacts. After deployment, check the signed-out API, OAuth callbacks and Console connection on the hosted domains.
+
+For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Register both the `everyplace.dev` and `loadout.wordswithagents.com` URLs if the provider supports both on one client. A GitHub OAuth App accepts only one callback URL; register the new hosted domain for that app and use the original hostname for existing Loadout passkeys. Verify interactive sign-in on each hostname where the provider is configured to work.
 
 ## Self-host
 
@@ -228,12 +280,12 @@ docker compose up -d --build
 curl -s localhost:3000/_vitehub/health
 ```
 
-In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://loadout.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `LOADOUT_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `LOADOUT_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
+In `.env`, set `BETTER_AUTH_SECRET` (`openssl rand -base64 42`) and `VITEHUB_PUBLIC_URL`, such as `https://everyplace.example.com`. The build writes that origin into the Claude and OpenAI plugin archives, so build again after changing it. Put the company's emails in `EVERYPLACE_MEMBERS` to make it invite only, and leave `VITEHUB_MEMBERS` unset. For invite-only signup, configure at least one of GitHub or Google with callbacks on that origin. Members must first sign in with a configured provider before adding a passkey. If `EVERYPLACE_MEMBERS` is empty, people can sign up with a passkey without using either provider. PostHog and Teleproxy stay off until their variables are set.
 
-Compose builds `.output` into `loadout:local`, binds port 3000 to localhost (`LOADOUT_PORT` changes it) and keeps the database in the `loadout-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
+Compose builds `.output` into `everyplace:local`, binds port 3000 to localhost (`EVERYPLACE_PORT` changes it; `LOADOUT_PORT` remains supported) and keeps the database in the `loadout-data` volume at `/app/.data`. With the loopback-only Caddy setup below, set `VITEHUB_TRUST_PROXY=1` in `.env` so Everyplace uses the HTTPS scheme for MCP discovery and guide URLs. The proxy must preserve the public `Host` and set `X-Forwarded-Proto` itself. Only enable proxy trust when the backend is reachable solely through trusted paths; don't publish its port directly to the network.
 
 ```caddy
-loadout.example.com {
+everyplace.example.com {
   reverse_proxy 127.0.0.1:3000
 }
 ```

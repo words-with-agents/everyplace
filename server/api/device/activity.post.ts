@@ -1,8 +1,8 @@
 import { assertBodySize, defineHandler, readValidatedBody } from "h3"
 import { db } from "vite-hub/database"
 import { saveActivity } from "../../utils/computer-activity"
-import { machineFromToken } from "../../utils/loadout"
-import { ActivityBody } from "../../utils/loadout-schemas"
+import { machineFromToken } from "../../utils/everyplace"
+import { ActivityBody } from "../../utils/everyplace-schemas"
 
 export default defineHandler(async (event) => {
   const machine = await machineFromToken(db, event.req.headers.get("authorization"))

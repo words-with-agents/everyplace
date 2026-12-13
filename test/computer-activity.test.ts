@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { parse, safeParse } from "valibot"
-import { computerSessions } from "../server/databases/default/loadout.ts"
+import { computerSessions } from "../server/databases/default/everyplace.ts"
 import { answerQuestion, deviceAnswer, saveActivity, workspaceActivity } from "../server/utils/computer-activity.ts"
-import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, removeMachine, updateMachine } from "../server/utils/loadout.ts"
-import { ActivityBody, MachineBody } from "../server/utils/loadout-schemas.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, removeMachine, updateMachine } from "../server/utils/everyplace.ts"
+import { ActivityBody, MachineBody } from "../server/utils/everyplace-schemas.ts"
 import { testDb } from "./helpers.ts"
 
 async function setup() {

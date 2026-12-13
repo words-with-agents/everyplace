@@ -1,0 +1,236 @@
+/* Everyplace's shell: Geist, Drop's neutral sidebar rows, mono counts, and the few shapes Tailwind classes can't say. */
+.everyplace {
+  font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+.everyplace :is(button, a, input, textarea, select) {
+  touch-action: manipulation;
+}
+
+.everyplace-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex-shrink: 0;
+  height: 2.25rem;
+  width: 100%;
+  padding: 0 0.625rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--ui-text-muted);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 120ms, color 120ms;
+}
+.everyplace-nav > span:not([aria-hidden], .everyplace-count) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) and (pointer: fine) {
+  .everyplace-nav:hover {
+    background: color-mix(in oklch, var(--ui-bg-accented) 60%, transparent);
+    color: var(--ui-text-highlighted);
+  }
+}
+.everyplace-nav:focus-visible {
+  outline: 2px solid var(--ui-border-inverted);
+  outline-offset: -2px;
+}
+.everyplace-nav:active,
+.everyplace-nav[aria-current="page"] {
+  background: var(--ui-bg-accented);
+  color: var(--ui-text-highlighted);
+}
+.everyplace-nav[aria-current="page"] {
+  font-weight: 500;
+}
+.everyplace-count {
+  margin-left: auto;
+  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-dimmed);
+}
+.everyplace-section {
+  margin: 1.25rem 0 0.375rem;
+  padding: 0 0.625rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ui-text-dimmed);
+}
+
+.everyplace-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.everyplace-empty > :last-child {
+  margin-top: 0.5rem;
+}
+
+/* Pill segments: Drop's tab pill without a sliding indicator. */
+.everyplace-segment {
+  display: inline-flex;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border-radius: 999px;
+  background: var(--ui-bg-elevated);
+}
+.everyplace-segment > button {
+  height: 1.875rem;
+  padding: 0 0.875rem;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  outline: none;
+}
+.everyplace-segment > button[aria-pressed="true"] {
+  background: var(--ui-bg);
+  color: var(--ui-text-highlighted);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 0 0 1px rgb(0 0 0 / 0.04);
+}
+.everyplace-segment > button:focus-visible {
+  outline: 2px solid var(--ui-border-inverted);
+}
+
+.everyplace-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  outline: none;
+}
+.everyplace-chip[aria-pressed="true"] {
+  border-color: var(--ui-border-inverted);
+  background: var(--ui-bg-inverted);
+  color: var(--ui-text-inverted);
+}
+.everyplace-chip:focus-visible {
+  outline: 2px solid var(--ui-border-inverted);
+  outline-offset: 2px;
+}
+
+/* The visual editor's fields grow with their text. */
+.everyplace-grow {
+  field-sizing: content;
+  width: 100%;
+  resize: none;
+  background: var(--ui-bg-muted);
+  overflow: hidden;
+}
+.everyplace-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.everyplace-dot[data-state="online"] {
+  background: oklch(0.72 0.17 150);
+  box-shadow: 0 0 0 3px oklch(0.72 0.17 150 / 0.18);
+}
+.everyplace-dot[data-state="offline"] {
+  background: var(--ui-text-dimmed);
+}
+
+/* Job map: computers on the left, a hairline into each job they run. */
+.everyplace-jobs {
+  display: grid;
+  grid-template-columns: min(40%, 14rem) clamp(1rem, 6vw, 2.5rem) minmax(0, 1fr);
+  row-gap: 0.75rem;
+  align-items: center;
+}
+.everyplace-jobs-wire {
+  position: relative;
+  align-self: stretch;
+}
+.everyplace-jobs-wire::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px dashed var(--ui-border-accented);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .everyplace *,
+  .everyplace *::before {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.everyplace-rail {
+  position: static;
+  width: 56px;
+  translate: none;
+}
+.everyplace-rail > nav {
+  padding-inline: 0;
+  align-items: center;
+  gap: 4px;
+  scrollbar-width: thin;
+}
+.everyplace-rail .everyplace-nav {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  justify-content: center;
+}
+.everyplace-rail .everyplace-nav > span:not(:first-child) {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+}
+.everyplace-rail .everyplace-section {
+  margin: 4px 0;
+  width: 20px;
+  height: 1px;
+  background: var(--ui-border);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+@media (max-width: 1020px) {
+  .everyplace-rail { width: 48px; }
+}
+@media (max-width: 830px) {
+  .everyplace-rail { width: 44px; }
+}
+
+.computer-heading {
+  font-size: 28px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  color: var(--ui-text-highlighted);
+}
+.computer-fact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  overflow-wrap: anywhere;
+}
+.computer-fact + .computer-fact { border-top: 1px solid var(--ui-border); }
+.computer-fact dt { color: var(--ui-text-muted); font-size: 13px; }
+.computer-fact dd { font-weight: 500; text-align: right; }
+@media (max-width: 660px) {
+  .computer-heading { font-size: 23px; }
+}

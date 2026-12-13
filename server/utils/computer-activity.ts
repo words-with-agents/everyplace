@@ -2,9 +2,9 @@ import { and, desc, eq, exists, gte, isNull, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import type { ComputerSession } from "../../shared/computer-activity.ts"
-import { computerSessions as sessions, loadoutMachines } from "../databases/default/loadout.ts"
-import type { ActivityBody, AnswerBody } from "./loadout-schemas.ts"
-import { type Db, ownWorkspace } from "./loadout.ts"
+import { computerSessions as sessions, everyplaceMachines } from "../databases/default/everyplace.ts"
+import type { ActivityBody, AnswerBody } from "./everyplace-schemas.ts"
+import { type Db, ownWorkspace } from "./everyplace.ts"
 
 const RETENTION = 30 * 86_400_000
 const STALE_AFTER = 120_000
@@ -41,8 +41,8 @@ export async function saveActivity(db: Db, machineId: string, body: InferOutput<
 export async function workspaceActivity(db: Db, userId: string, workspaceId: string, now = Date.now()) {
   await ownWorkspace(db, userId, workspaceId)
   const rows = await db.select({ session: sessions }).from(sessions)
-    .innerJoin(loadoutMachines, eq(loadoutMachines.id, sessions.machineId))
-    .where(and(eq(loadoutMachines.workspaceId, workspaceId), gte(sessions.updatedAt, now - RETENTION)))
+    .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, sessions.machineId))
+    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), gte(sessions.updatedAt, now - RETENTION)))
     .orderBy(desc(sessions.updatedAt))
   return {
     sessions: rows.map(({ session: { machineId, id, updatedAt, details, answer } }): ComputerSession => {
@@ -66,8 +66,8 @@ export async function answerQuestion(db: Db, userId: string, workspaceId: string
   const [saved] = await db.update(sessions).set({ answer }).where(and(
     openQuestion(machineId, id, now),
     isNull(sessions.answer),
-    exists(db.select({ id: loadoutMachines.id }).from(loadoutMachines)
-      .where(and(eq(loadoutMachines.workspaceId, workspaceId), eq(loadoutMachines.id, machineId)))),
+    exists(db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
+      .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, machineId)))),
     sql`EXISTS (SELECT 1 FROM json_each(${sessions.details}, '$.question.choices') WHERE value = ${answer})`,
   )).returning({ id: sessions.id })
   if (!saved) throw new HTTPError({ status: 409, message: "This choice is no longer available." })

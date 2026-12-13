@@ -1,7 +1,7 @@
 import { useLogger } from "evlog/nitro/v3"
 import { defineHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
-import { WorkspaceParams } from "../../../utils/loadout-schemas"
+import { WorkspaceParams } from "../../../utils/everyplace-schemas"
 import { workspaceUsage } from "../../../utils/usage"
 import { requireUser } from "../../../utils/user"
 

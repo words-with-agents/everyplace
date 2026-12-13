@@ -1,8 +1,8 @@
 import { defineValidatedHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { requireUser } from "../../../../utils/user"
-import { updateMachine } from "../../../../utils/loadout"
-import { MachineBody, MachineParams } from "../../../../utils/loadout-schemas"
+import { updateMachine } from "../../../../utils/everyplace"
+import { MachineBody, MachineParams } from "../../../../utils/everyplace-schemas"
 
 export default defineValidatedHandler({
   validate: { body: MachineBody },

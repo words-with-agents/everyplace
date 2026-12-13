@@ -29,6 +29,7 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 
 ## More guides
 
+- [Bring a ChatGPT review to Claude Code](docs/reference.md#from-chatgpt-to-claude-code)
 - [Create an organization](docs/organization-skills.md) and preview a team library with `everyplace skills import ./skills --org quiver`. Review the preview before adding `--yes` to publish.
 - [Share a skill with your team](docs/skill-releases.md)
 - [Set up project instructions and MCP connections](https://everyplace.dev/docs#computers)
@@ -37,4 +38,4 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 
 ## License
 
-The [Business Source License 1.1](LICENSE) allows production use by up to two people across all your installations. Offering Everyplace as a hosted or managed service requires a separate license. Each version becomes Apache 2.0 four years after publication.
+The [Business Source License 1.1](LICENSE) allows production use by up to two people across all your installations. Offering Everyplace as a hosted or managed service requires a separate license. Each version becomes Apache 2.0 four years after publication. For other terms, write to hello@onmax.me.
