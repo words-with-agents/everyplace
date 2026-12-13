@@ -66,10 +66,7 @@ useHead({
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
         <p>Keep your skills and instructions in one place. Use them across agents and computers.</p>
-        <div class="actions">
-          <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
-          <button type="button" class="pill motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
-        </div>
+        <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
       </div>
     </div>
 
@@ -123,10 +120,11 @@ useHead({
             </span>
           </span>
         </button>
+        <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
+          <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
+        </ul>
       </div>
-      <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
-        <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'MCP clients' }" alt="" width="26" height="26">{{ name }}</li>
-      </ul>
+      <button type="button" class="motion" @click="paused = !paused">{{ paused ? "Resume pulses" : "Pause pulses" }}</button>
       <section class="problems">
         <h2>What breaks when you switch agents</h2>
         <div class="cards">
@@ -224,17 +222,16 @@ nav a:not(.pill):hover { text-decoration: underline; text-underline-offset: 4px;
 .pill:hover { transform: translateY(-2px); }
 .intro { margin: clamp(28px,3.8vw,64px) auto 0; }
 .intro p { width: min(85%,440px); margin: 18px auto 20px; font-size: clamp(16px,1.3vw,19px); font-weight: 500; line-height: 1.4; text-wrap: balance; text-shadow: 0 1px 5px #00325c99; }
-.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-inline: 12px; }
 .intro .pill { min-height: 44px; padding: 10px 18px; font-size: 14px; gap: 9px; }
-.intro .motion { background: #19273c; color: white; }
 h1,h2,.landing :deep(.walk h2) { font-family: Horizon,Georgia,serif; font-weight: 400; line-height: .99; letter-spacing: -.068em; text-wrap: balance; }
 h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .wrap { width: min(86%,1100px); margin: auto; text-align: center; }
 .agents,.cards { display: grid; grid-template-columns: repeat(5,1fr); }
-.routes { --overlap: clamp(64px,7vw,120px); position: relative; margin: calc(-1 * var(--overlap)) 0 12px; }
+.routes { --source-height: clamp(180px,16vw,270px); --overlap: clamp(64px,7vw,120px); position: relative; margin-top: calc(-1 * var(--overlap)); }
 .routes > svg { width: 100%; height: calc(var(--overlap) + clamp(32px,3vw,52px)); fill: none; stroke: var(--accent); stroke-width: 1.4; transition: stroke var(--fade); }
 .routes g path:first-child { opacity: .72; }
-.sources { position: absolute; bottom: 100%; left: 50%; translate: -50%; width: min(94%,900px); height: clamp(180px,16vw,270px); }
+.sources { position: absolute; bottom: 100%; left: 50%; translate: -50%; width: min(94%,900px); height: var(--source-height); }
+.routes::before { content: ''; position: absolute; inset: auto 0 100%; height: calc(var(--source-height) + 22px); }
 .branches { width: 100%; height: 100%; fill: none; stroke: #fff5d8; stroke-width: 1.5; filter: drop-shadow(0 1px 2px #39260d99); }
 .sources li { position: absolute; top: 0; left: 31%; width: max-content; translate: -50% -50%; display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 12px; background: #101f2ed9; color: white; font-size: 15px; font-weight: 550; white-space: nowrap; border: 1px solid #ffffff59; box-shadow: 0 3px 14px #061b3433; backdrop-filter: blur(10px); }
 .sources li:nth-child(2) { left: 69%; }
@@ -279,7 +276,7 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 }
 .personal .switch-tab svg { color: inherit; }
 @media (hover: hover) {
-  .switch:not(:hover,:focus-visible) .switch-tab {
+  .routes:not(:hover) .switch:not(:focus-visible) .switch-tab {
     pointer-events: none; visibility: hidden; transform: translateX(var(--hide));
   }
 }
@@ -311,8 +308,8 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .switch-tab { transition: transform .36s cubic-bezier(.2,.8,.24,1); }
-  .switch:not(:hover,:focus-visible) .switch-tab { transition: transform .24s ease-in, visibility 0s .24s; }
-  .flipped:is(:hover,:focus-visible) .switch-tab { animation: reveal .36s 1.16s cubic-bezier(.2,.8,.24,1) backwards; }
+  .routes:not(:hover) .switch:not(:focus-visible) .switch-tab { transition: transform .24s ease-in, visibility 0s .24s; }
+  .flipped .switch-tab { animation: reveal .36s 1.16s cubic-bezier(.2,.8,.24,1) backwards; }
 }
 @keyframes reveal { from { transform: translateX(var(--hide)); } }
 @keyframes glint { to { background-position: -20% 0; } }
@@ -327,9 +324,14 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 @media (prefers-reduced-motion: reduce) {
   .motion { display: none; }
 }
+.agents { padding-top: 12px; }
 .agents .mono { filter: var(--mono); transition: filter var(--text-fade); }
 .agents li { flex-direction: column; gap: 9px; font-size: 16px; font-weight: 600; letter-spacing: -.04em; }
 .agents img { height: 26px; object-fit: contain; }
+.motion { position: absolute; left: 50%; translate: -50% 0; padding: 12px; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+  .wrap:not(:has(.routes:hover,.motion:hover,.motion:focus-visible)) .motion { opacity: 0; }
+}
 .wrap > section { margin-top: var(--gutter); }
 h2,.landing :deep(.walk h2) { font-size: clamp(43px,4.7vw,74px); }
 .problems h2 { max-width: 17ch; margin: auto; }
@@ -378,7 +380,8 @@ footer b { margin-right: auto; }
   nav { gap: 12px; font-size: 13px; }
   h1 { font-size: clamp(44px,13vw,68px); }
   .intro { margin-top: 44px; }
-  .sources { width: 100%; height: 150px; }
+  .routes { --source-height: 150px; }
+  .sources { width: 100%; }
   .sources li { font-size: 12px; gap: 5px; padding: 7px 9px; border-radius: 9px; }
   .sources li:nth-child(3) { left: max(13%,54px); }
   .sources li:nth-child(4) { left: min(87%,100% - 60px); }
