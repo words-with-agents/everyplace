@@ -14,6 +14,7 @@ const HELP = `loadout: your Loadout skills, scripts, instructions and connection
   loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
   loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  loadout github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   loadout unpair                                             disconnect and keep a local backup
   loadout status                                            show the workspace and where files go
   loadout migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
@@ -119,6 +120,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
       peer: { type: "string" },
       machine: { type: "string" },
       name: { type: "string" },
+      login: { type: "string" },
+      repo: { type: "string" },
+      file: { type: "string", multiple: true },
       server: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
@@ -167,6 +171,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     const { login } = await import("./pool.mjs")
     return login(positionals[2], command === "pool" ? env.LOADOUT_POOL_KEY_FILE : keyFile, output, command)
+  }
+
+  if (command === "github") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => key !== "login" && key !== "repo" && key !== "file")) {
+      throw new Error("Run loadout github --login <github login> --repo <owner/name>.")
+    }
+    const { serveGithub } = await import("./github.mjs")
+    return serveGithub({ login: values.login, repo: values.repo, files: values.file, input, output })
   }
 
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {

@@ -12,6 +12,7 @@ import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
 import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/loadout.ts"
 import { deviceServer, testDb } from "./helpers.ts"
+import "./github-cases.ts"
 
 const item = (kind: string, name: string, body: string) => ({ id: name, kind, name, body, source: "", version: 1, updatedAt: 0 })
 const temp = (t: TestContext) => {
