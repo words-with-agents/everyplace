@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
-import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { skillDestinations, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { isDependencyDirectory, sidecarFiles } from "./sidecars.mjs"
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -158,8 +158,10 @@ export function apply({ items, store, home, project, sidecars }) {
       }
     }
   }
-  const links = agentSkillDirs(home).flatMap(dir =>
+  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  const links = Object.entries(skillDestinations(home)).flatMap(([agent, dir]) =>
     skills.flatMap(name => {
+      if (disabled.get(name)?.includes(agent)) return []
       const link = join(dir, name)
       const target = join(store, "skills", name)
       if (linkable.has(name)) return [[link, target]]

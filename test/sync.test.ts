@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { claimPairing, createPairing, deviceSync, listWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/loadout.ts"
+import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, listWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/loadout.ts"
 import { testDb } from "./helpers.ts"
 
 test("sync requests reach every paired computer on its next poll, even without content edits", async () => {
@@ -24,4 +24,39 @@ test("sync requests reach every paired computer on its next poll, even without c
     assert.equal((await deviceSync(db, machine, { applied: 2, since: 2 })).items, null)
   }
   assert.equal((await deviceSync(db, isolated, { applied: 0, since: 0 })).items, null)
+})
+
+test("skill destinations are scoped to one workspace, computer and agent", async () => {
+  const db = testDb()
+  const [ws, other] = await listWorkspaces(db, "owner")
+  const pair = async (id: string) => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+    return machineFromToken(db, "Bearer " + token)
+  }
+  const first = await pair(ws!.id)
+  const second = await pair(ws!.id)
+  const outside = await pair(other!.id)
+  const skill = await saveItem(db, "owner", ws!.id, { kind: "skill", name: "notes", body: "Notes" })
+  const script = await saveItem(db, "owner", ws!.id, { kind: "script", name: "check", body: "ok" })
+  const poll = { since: -1, applied: -1, skillTargets: true }
+  const target = { itemId: skill.id, agent: "codex" as const, enabled: false }
+  const change = (enabled: boolean) => setSkillTarget(db, "owner", ws!.id, first.id, { ...target, enabled })
+  await assert.rejects(change(false), { status: 409 })
+  const before = await deviceSync(db, first, poll)
+  await assert.rejects(setSkillTarget(db, "other", ws!.id, first.id, target), { status: 404 })
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, outside.id, target), { status: 404 })
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, first.id, { ...target, itemId: script.id }), { status: 404 })
+  const revision = before.revision + 1
+  assert.deepEqual(await change(false), { revision })
+  assert.deepEqual(await change(false), { revision })
+  assert.deepEqual((await deviceSync(db, first, { ...poll, since: before.revision })).items, [script, { ...skill, disabledAgents: ["codex"] }])
+  assert.deepEqual((await deviceSync(db, second, poll)).items, [script, skill])
+  assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === first.id)?.exclusions, [{ itemId: skill.id, agent: "codex" }])
+  await setSkillTarget(db, "owner", ws!.id, first.id, { ...target, agent: "claude" })
+  assert.deepEqual((await deviceSync(db, first, poll)).items, [script])
+  assert.deepEqual(await change(true), { revision: revision + 2 })
+  assert.deepEqual((await deviceSync(db, first, poll)).items, [script, { ...skill, disabledAgents: ["claude"] }])
+  assert.deepEqual((await deviceSync(db, first, { since: -1, applied: -1 })).items, [script])
+  await deleteItem(db, "owner", ws!.id, skill.id)
+  assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === first.id)?.exclusions, [])
 })

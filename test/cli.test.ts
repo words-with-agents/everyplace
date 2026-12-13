@@ -243,3 +243,21 @@ test("sync imports local files and unpair backs them up outside the next workspa
     await server.close()
   }
 })
+
+test("toggling a skill only changes managed links for the selected agent", (t) => {
+  const { home, store } = temp(t)
+  const skill = item("skill", "notes", "Notes")
+  const claude = join(home, ".claude", "skills", skill.name)
+  const codex = join(home, ".agents", "skills", skill.name)
+  apply({ items: [skill], store, home })
+  apply({ items: [{ ...skill, disabledAgents: ["claude"] }], store, home })
+  assert.ok(!existsSync(claude))
+  assert.ok(existsSync(codex))
+  mkdirSync(claude)
+  writeFileSync(join(claude, "SKILL.md"), "mine")
+  apply({ items: [{ ...skill, disabledAgents: ["codex"] }], store, home })
+  assert.ok(!existsSync(codex))
+  assert.equal(readFileSync(join(claude, "SKILL.md"), "utf8"), "mine")
+  apply({ items: [skill], store, home })
+  assert.equal(readFileSync(join(codex, "SKILL.md"), "utf8"), "Notes")
+})

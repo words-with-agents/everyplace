@@ -49,6 +49,7 @@ export const loadoutMachines = sqliteTable(
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
+    skillTargets: integer("skill_targets", { mode: "boolean" }).notNull().default(false),
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
@@ -103,3 +104,14 @@ export const consoleLinks = sqliteTable("console_links", {
   consoleId: text("console_id").unique(),
   expiresAt: integer("expires_at").notNull(),
 })
+
+/** Skills go to both agent folders unless the owner turns a destination off. */
+export const skillExclusions = sqliteTable(
+  "skill_exclusions",
+  {
+    machineId: text("machine_id").notNull().references(() => loadoutMachines.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull().references(() => loadoutItems.id, { onDelete: "cascade" }),
+    agent: text("agent", { enum: ["codex", "claude"] }).notNull(),
+  },
+  table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
+)
