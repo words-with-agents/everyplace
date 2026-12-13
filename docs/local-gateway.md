@@ -2,7 +2,7 @@
 
 Give a client one stdio connection with a fixed set of tools. Each connection uses one dedicated Codex profile. It can serve Claude Code or another MCP client even when that client has no Codex model session.
 
-1. Choose a separate, trusted directory for each profile. Install the Codex CLI on the same machine and configure only the direct servers for that profile. Codex may start every server in the directory. Keep Executor and the gateway itself out of it.
+1. Choose a separate, trusted directory outside any project checkout for each profile. Install the Codex CLI on the same machine and configure only the direct servers for that profile. A separate Codex home does not isolate system MCP settings, and trusted project configuration can also apply if the home is inside a checkout. Review the effective server configuration, since Codex may start servers that the gateway does not expose. Keep Executor and the gateway itself out of that configuration.
 2. Check the account and permissions on each server. Use credentials with read access only. An MCP server declares its own tool annotations, so only select tools you trust.
 3. Register this command as a stdio server in the **client**, outside that directory. Use the actual absolute path on this machine. Add one `--allow` per exact `server.tool` name.
 

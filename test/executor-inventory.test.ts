@@ -18,7 +18,7 @@ test("all apps and individual account states stay visible without creating impor
   ])
   assert.equal(snapshot.accounts, 3)
   assert.equal(snapshot.attention, 1)
-  assert.deepEqual(snapshot.apps.map(a => a.setup), ["Direct server available", "Server address saved", "Choose a server"])
+  assert.deepEqual(snapshot.apps.map(a => a.setup), ["Direct server option matches slug", "Saved direct server matches slug", "Choose a server"])
   assert.deepEqual(snapshot.apps.map(a => a.accounts), report.apps.map(a => a.accounts))
   assert.doesNotMatch(JSON.stringify(snapshot), /https:|scope|"body"/)
   assert.throws(() => reviewImport(report, "", "Work"))

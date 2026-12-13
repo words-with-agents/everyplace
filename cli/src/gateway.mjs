@@ -130,7 +130,9 @@ export async function serveGateway({ env, home, allowed, manifest, input, output
           const { content, structuredContent, isError } = await invoke(target.server, target.name, call.input ?? {})
           if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
           const result = readResult(target.name, content, structuredContent)
-          if (containsSecret(JSON.stringify(result))) return failure("Stopped before returning potentially sensitive data.")
+          const sensitiveText = Array.isArray(result.content) && result.content.some(block =>
+            block?.type === "text" && typeof block.text === "string" && containsSecret(block.text))
+          if (sensitiveText || containsSecret(JSON.stringify(result))) return failure("Stopped before returning potentially sensitive data.")
           results.push(result)
         }
         return name === "call" ? { result: results[0] } : json(results)

@@ -57,6 +57,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
   const fail=page==="fail"
   result={content:[{type:"text",text:fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
+  if(page==="json-text"){
+   result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
+  }
   if(params.tool==="read_drop"){
    const doc={content:page,watch:{token:"private-watch-value"}}
    result={content:[{type:"text",text:JSON.stringify(doc)}],structuredContent:doc}
@@ -90,6 +93,19 @@ test("gateway advertises four MCP tools and filters the selected profile before 
   assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
   assert.deepEqual(calls(), [])
+})
+
+test("gateway withholds sensitive JSON text without structured content", async t => {
+  const { run, calls } = fixture(t)
+  const sensitive = { ...read, input: { page: "json-text" } }
+  const replies = await run([
+    request("call", sensitive),
+    request("execute", { calls: [read, sensitive, read] }),
+  ])
+  for (const { result } of replies) assert.deepEqual(result, {
+    isError: true, content: [{ type: "text", text: "Stopped before returning potentially sensitive data." }],
+  })
+  assert.deepEqual(calls(), ["json-text", "hello", "json-text"])
 })
 
 test("skills are opt-in and limited to intact profile instructions", async t => {

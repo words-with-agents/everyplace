@@ -96,7 +96,7 @@ export function reviewInventory(input: unknown, workspaceName: string, items: Li
   const apps = report.apps.map(app => {
     const body = directServers.get(app.slug)
     const saved = body && importStatus({ kind: "connection", name: app.slug, body }, items) === "Saved"
-    return { ...app, setup: saved ? "Server address saved" : body ? "Direct server available" : "Choose a server" }
+    return { ...app, setup: saved ? "Saved direct server matches slug" : body ? "Direct server option matches slug" : "Choose a server" }
   })
   const accounts = apps.flatMap(app => app.accounts)
   return { apps, accounts: accounts.length, attention: accounts.filter(state => state !== "saved").length }
