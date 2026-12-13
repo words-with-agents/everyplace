@@ -83,6 +83,8 @@ For read-only access to one GitHub repository, sign in with GitHub CLI on this c
 
 Use `github_open_pulls` to list up to 20 open pull requests, newest first. Pass `page` starting at 1 for more. Use `github_pull` with a pull request `number` to see its state, head SHA and check counts. Both verify the login and read only the configured repository, including for pull requests from forks. They omit descriptions and logs. The breakdown by conclusion covers up to 100 latest check runs. If `checks.truncated` is true, only the total covers all runs. Check counts exclude legacy commit statuses and do not determine merge readiness.
 
+Use `github_search_pulls` with `title` to find open, closed and merged pull requests in the configured repository. Enter up to 100 characters using letters, numbers, spaces and punctuation from `._()-:!,?'`. For example, `feat(cli): read one github repository over local mcp` is accepted. The tool sends the title as a quoted phrase, not as search syntax. It returns 20 results per `page` starting at 1. GitHub can return at most 50 pages. The result marks `incomplete` when GitHub reports a partial search or more than 1,000 matches.
+
 Add `--file <relative/path>` (repeatable) to also expose `github_read_file`. It reads regular files only at those exact paths in the latest commit on the default branch, as UTF-8 text up to 64 KiB. It refuses symlinks, submodules, directories, binaries and larger files, and stops returning data if the repository moves.
 
 The agent uses the local `gh` login. Its permissions outside these tools stay the same. Use separate operating system accounts if the agent also has shell access and you need to isolate profiles.
