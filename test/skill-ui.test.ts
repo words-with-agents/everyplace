@@ -40,9 +40,20 @@ test("the skill tree groups by repository, package or index, independent of path
     "npm:@studio/tools@2.0.0/skills/notes", "npm:demo/skills/review", "index:https://example.org/skills",
     "file:skillrc-local:abc", "", "org:design", "github:legacy",
   ]
-  deepStrictEqual(sources.map(source => skillSource({ source })), [
+  deepStrictEqual(sources.map(source => skillSource({ source }).label), [
     "team/tools", "team/tools", "other/tools", "@studio/tools", "demo", "example.org",
     "Imported files", "Written here", "design", "github:legacy",
   ])
-  deepStrictEqual(skillSource({ source: "", shared: true }), "Shared with me")
+  deepStrictEqual(skillSource({ source: "", shared: true }).label, "Shared with me")
+})
+
+test("the skill tree keeps same-host indexes and a same-named package separate", () => {
+  const sources = [
+    "index:https://example.org/skills", "index:https://example.org/other", "npm:example.org",
+    "index:https://EXAMPLE.ORG/skills", "npm:example.org@2/skills/demo",
+  ]
+  deepStrictEqual(sources.map(source => skillSource({ source }).key), [
+    "index:https://example.org/skills", "index:https://example.org/other", "npm:example.org",
+    "index:https://example.org/skills", "npm:example.org",
+  ])
 })

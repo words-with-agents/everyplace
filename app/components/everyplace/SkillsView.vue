@@ -35,7 +35,12 @@ watch(selectedId, async id => {
 })
 const file = ref("")
 const attachment = computed(() => selected.value?.files?.[file.value])
-const folders = computed(() => Map.groupBy(Object.keys(selected.value?.files ?? {}), path => path.slice(0, path.lastIndexOf("/") + 1)))
+const paths = computed(() => Object.keys(selected.value?.files ?? {}))
+const folders = computed(() => Map.groupBy(paths.value, path => path.slice(0, path.lastIndexOf("/") + 1)))
+const detail = useTemplateRef("detail")
+watch(file, () => {
+  if (detail.value) detail.value.scrollTop = 0
+}, { flush: "post" })
 const searchInput = useTemplateRef("searchInput")
 async function search() {
   await select()
@@ -56,11 +61,13 @@ async function accepted(itemId: string) {
   emit("refresh")
 }
 
-const groups = computed(() => Map.groupBy(skills.value, skill => skill.group))
+const groups = computed(() => Array.from(Map.groupBy(skills.value, skill => skill.group.key).values(), items => ({
+  ...items[0]!.group, items,
+})))
 const query = ref("")
 const visible = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return skills.value.filter(skill => !q || [skill.name, skill.source, skill.description, skill.group].some(value => value.toLowerCase().includes(q)))
+  return skills.value.filter(skill => !q || [skill.name, skill.source, skill.description, skill.group.label].some(value => value.toLowerCase().includes(q)))
 })
 const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
 const now = useClock(60_000)
@@ -125,9 +132,9 @@ function deleted() {
         <button type="button" class="everyplace-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
           <UiIcon name="i-lucide-list" />All skills<span class="everyplace-count">{{ skills.length }}</span>
         </button>
-        <details v-for="[source, items] in groups" :key="source" open>
+        <details v-for="{ key, label, title, items } in groups" :key="key" open>
           <summary>
-            <UiIcon name="i-lucide-chevron-right" /><span class="truncate" :title="source">{{ source }}</span>
+            <UiIcon name="i-lucide-chevron-right" /><span class="truncate" :title="title ?? label">{{ label }}</span>
             <span class="everyplace-count">{{ items.length }}</span>
           </summary>
           <div class="explorer-branch">
@@ -163,8 +170,15 @@ function deleted() {
         <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       </div>
     </aside>
-    <div v-if="selected" :key="selected.id" class="explorer-panel">
+    <div v-if="selected" :key="selected.id" ref="detail" class="explorer-panel">
       <UiButton class="lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All skills" @click="select()" />
+      <label v-if="paths.length" class="mb-3 block text-sm lg:hidden">
+        <span class="font-medium">Skill file</span>
+        <select v-model="file" class="mt-1 block w-full rounded-md border border-default bg-default px-2 py-2">
+          <option value="">SKILL.md</option>
+          <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
+        </select>
+      </label>
       <template v-if="attachment !== undefined">
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
         <pre class="mt-4 text-[13px] whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
@@ -205,7 +219,7 @@ function deleted() {
               <button type="button" :title="row.skill.description" class="block w-full cursor-pointer py-2 text-left" @click="select(row.skill.id)">
                 <span class="block truncate font-medium">{{ row.skill.name }}</span>
                 <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
-                <span class="block truncate text-xs text-muted">{{ row.skill.group }}</span>
+                <span class="block truncate text-xs text-muted" :title="row.skill.group.title">{{ row.skill.group.label }}</span>
               </button>
             </th>
             <td class="text-right tabular-nums">
