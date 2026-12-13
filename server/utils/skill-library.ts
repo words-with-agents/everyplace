@@ -80,6 +80,12 @@ export async function skillLibrary(db: Db, userId: string, workspaceId: string) 
     }
   }
 
+  async function proposalBase(itemId: string) {
+    const { original, role } = await resolve(itemId)
+    if (role === "read") throw forbidden()
+    return { itemId, version: original.version, name: original.name, body: original.body, files: original.files ?? {} }
+  }
+
   async function publish(access: Access, version: number, folder: SkillFolder) {
     const { item, original, role } = access
     if (role !== "owner" && role !== "publish") throw forbidden()
@@ -277,7 +283,7 @@ export async function skillLibrary(db: Db, userId: string, workspaceId: string) 
     }
   }
 
-  return { run, show, list, request, resolve, releaseAt }
+  return { run, show, list, request, resolve, releaseAt, proposalBase }
 }
 
 export async function skillRequest(db: Db, userId: string, workspaceId: string, input: SkillAction) {

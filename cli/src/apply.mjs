@@ -84,7 +84,7 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
 }
 
 /** The files and links a workspace's items become, relative to the store. Unsafe names are skipped. */
-export function plan(items) {
+export function plan(items, enabled = () => true) {
   const files = new Map()
   const skills = []
   const published = new Map()
@@ -93,7 +93,7 @@ export function plan(items) {
   for (const item of items) {
     if (item.kind === "skill" && SKILL_NAME.test(item.name)) {
       files.set(`skills/${item.name}/SKILL.md`, item.body)
-      if (item.files) published.set(item.name, releaseFiles(item).map(([file, text]) => [`skills/${item.name}/${file}`, text, 0o600]))
+      if (item.files && enabled(item.name)) published.set(item.name, releaseFiles(item).map(([file, text]) => [`skills/${item.name}/${file}`, text, 0o600]))
       skills.push(item.name)
     } else if ((item.kind === "script" || item.kind === "instruction") && FILE_NAME.test(item.name) && !item.name.includes("..")) {
       files.set(`${item.kind}s/${item.name}`, item.body)
@@ -114,7 +114,10 @@ export function plan(items) {
 export function apply({ items, store, home, project, sidecars }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
-  const { files, skills, skipped, published } = plan(items)
+  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  const destinations = Object.entries(skillDestinations(home))
+  const enabled = name => destinations.some(([agent]) => !disabled.get(name)?.includes(agent))
+  const { files, skills, skipped, published } = plan(items, enabled)
   const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
@@ -127,12 +130,25 @@ export function apply({ items, store, home, project, sidecars }) {
   const oldModes = manifest.modes ?? {}
   const oldRequirements = manifest.sidecarRequirements ?? {}
   const oldFiles = Object.keys(manifest.files)
+  const preserveSkill = (name, previous) => {
+    for (const rel of previous) {
+      nextFiles[rel] = manifest.files[rel]
+      if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
+    }
+    if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
+  }
   for (const name of skills) {
     const prefix = `skills/${name}/`
     const skillPath = `${prefix}SKILL.md`
+    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
+    if (!enabled(name)) {
+      managedSkills.add(name)
+      files.delete(skillPath)
+      preserveSkill(name, previous)
+      continue
+    }
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
-    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
     const { files: extra, conflict: importConflict } = published.has(name)
       ? { files: published.get(name) }
       : sidecarFiles(sidecars, name, body, requirement)
@@ -148,11 +164,7 @@ export function apply({ items, store, home, project, sidecars }) {
     if (conflict) {
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
-      for (const rel of previous) {
-        nextFiles[rel] = manifest.files[rel]
-        if (oldModes[rel] !== undefined) nextModes[rel] = oldModes[rel]
-      }
-      if (oldRequirements[name]) nextRequirements[name] = oldRequirements[name]
+      preserveSkill(name, previous)
       if (requirement === undefined || (oldRequirements[name] && previous.every(rel => regularFile(store, rel)))) keepLinks.add(name)
     } else {
       linkable.add(name)
@@ -163,8 +175,7 @@ export function apply({ items, store, home, project, sidecars }) {
       }
     }
   }
-  const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
-  const links = Object.entries(skillDestinations(home)).flatMap(([agent, dir]) =>
+  const links = destinations.flatMap(([agent, dir]) =>
     skills.flatMap(name => {
       if (disabled.get(name)?.includes(agent)) return []
       const link = join(dir, name)

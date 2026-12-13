@@ -314,8 +314,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log(`Local skill files kept in ${backup}`)
     }
     if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
-    if (where.staleMarker && existsSync(where.staleMarker)) rmdirSync(where.staleMarker)
     unlinkSync(where.config)
+    if (where.staleMarker && existsSync(where.staleMarker)) {
+      try {
+        rmdirSync(where.staleMarker)
+      } catch {
+        log("Warning: could not clear the legacy marker. The loadout directory may become the default again.")
+      }
+    }
     log(`Disconnected from ${config.workspaceName}.`)
     return 0
   }
