@@ -34,6 +34,8 @@ test("an address with a path stops the pack", (t) => {
 })
 
 test("page views carry the deployment origin", () => {
-  assert.equal(pageviewUrl("home", "https://loadout.acme.test/"), "https://loadout.acme.test/?view=home")
-  assert.equal(pageviewUrl("home", HOSTED_ORIGIN), HOSTED_ORIGIN + "/?view=home")
+  assert.equal(pageviewUrl("home", "https://loadout.acme.test/"), "https://loadout.acme.test/")
+  assert.equal(pageviewUrl("connections", HOSTED_ORIGIN), HOSTED_ORIGIN + "/connections")
+  assert.equal(pageviewUrl("add-skill", HOSTED_ORIGIN), HOSTED_ORIGIN + "/skills/new")
+  assert.equal(pageviewUrl("signin", HOSTED_ORIGIN), HOSTED_ORIGIN + "/")
 })

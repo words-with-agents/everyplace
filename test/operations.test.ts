@@ -70,7 +70,8 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
     if (action !== "pair") {
       assert.match(prompt, /it_xyz.*\n[\s\S]*version 3/)
       const link = new URL(prompt.match(/open (https:\/\/\S+) in my signed-in browser/)![1]!)
-      assert.equal(link.searchParams.get("view"), "connections")
+      assert.equal(link.pathname, "/connections")
+      assert.equal(link.searchParams.has("view"), false)
       assert.equal(link.searchParams.get("workspace"), workspace.id)
       assert.equal(link.searchParams.get("item"), item.id)
     }
