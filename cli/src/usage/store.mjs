@@ -27,10 +27,13 @@ export function open(data, { create = true } = {}) {
     CREATE INDEX IF NOT EXISTS session_end ON events (end_ts) WHERE kind = 'session';
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
   `)
-  // The original collector advanced cursors past events older than 30 days.
-  // Replay those files once. Event IDs are stable, including across upgrades.
-  if (!db.prepare("PRAGMA user_version").get().user_version) {
-    db.exec("BEGIN IMMEDIATE; DELETE FROM files; PRAGMA user_version = 1; COMMIT")
+  // Replay available logs once to recover full history (v0) and session state (v1).
+  // Event IDs are stable, including across upgrades.
+  const version = db.prepare("PRAGMA user_version")
+  if (version.get().user_version < 2) {
+    db.exec("BEGIN IMMEDIATE")
+    if (version.get().user_version < 2) db.exec("DELETE FROM files; PRAGMA user_version = 2")
+    db.exec("COMMIT")
   }
   return db
 }

@@ -56,7 +56,7 @@ export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --
 
 function shareCommand(kind: "usage" | "activity", origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-  return `${cliPrefix(origin, archive)} sync --watch --share-${kind} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
+  return `${cliPrefix(origin, archive)} sync${kind === "usage" ? " --watch" : ""} --share-${kind} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
 }
 
 export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {

@@ -68,7 +68,7 @@ Select a computer and open **Sync** to check its revision and skill assignments.
 
 Sharing is off by default. To opt in, select the computer, open **Settings → Share activity** and run the displayed `--share-activity` command there. It shares 30 days of activity across all projects in your computer account, including agent names, times, status and available Git project names. Chat transcripts and prompts stay local.
 
-Sharing continues on future syncs for this pairing. To stop and clear the shared history, replace `--share-activity` with `--no-share-activity` and run the command again.
+The command leaves library sync settings unchanged. Sharing continues on future syncs for this pairing. To stop and clear the shared history, replace `--share-activity` with `--no-share-activity` and run the command again.
 
 Choose **All computers → Overview** for the last 24 hours or **Capacity** to compare free memory and disk space. Select one computer to see the last 7 or 30 days of activity. Choose a day to open **Sessions**. When an agent runs `everyplace ask`, open **Needs input** and choose an answer. Only explicit questions and their choices appear there.
 

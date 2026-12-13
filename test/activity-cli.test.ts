@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -11,7 +11,7 @@ import { ask } from "../cli/src/share-activity.mjs"
 
 test("activity sharing targets the current workspace and server with the configured CLI archive", () => {
   assert.equal(activityShareCommand("https://preview.example.test", "ws_one", "everyplace-cli/abc.tgz"),
-    "npx --yes --package=https://preview.example.test/everyplace-cli/abc.tgz everyplace sync --watch --share-activity --workspace 'ws_one' --server 'https://preview.example.test'")
+    "npx --yes --package=https://preview.example.test/everyplace-cli/abc.tgz everyplace sync --share-activity --workspace 'ws_one' --server 'https://preview.example.test'")
   assert.match(activityShareCommand("https://example.test", "ws_two"), /example\.test\/everyplace\.tgz /)
 })
 
@@ -31,9 +31,18 @@ function setup(t: TestContext) {
   const answers: string[] = []
   const polls: string[] = []
   const usage: object[] = []
+  const syncs: object[] = []
+  const items = [
+    { id: "rules", kind: "instruction", name: "style.md", body: "Project rules", source: "", version: 1, updatedAt: 0 },
+    { id: "docs", kind: "connection", name: "docs", body: "https://example.org/mcp", source: "", version: 1, updatedAt: 0 },
+  ]
   let fail = false
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
-    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
+    if (url.pathname === "/api/device/sync") {
+      const body = JSON.parse(String(init.body))
+      syncs.push(body)
+      return Response.json({ revision: 1, items: body.since === -1 ? items : undefined })
+    }
     assert.equal(init.redirect, "error")
     assert.doesNotMatch(String(init.body), /private-|password|sessionId|prompt|output|arguments|ghp_|[/\\]/)
     const body = JSON.parse(String(init.body))
@@ -49,8 +58,26 @@ function setup(t: TestContext) {
     activity.push(body)
     return Response.json({ ok: !fail }, { status: fail ? 503 : 200 })
   })
-  return { home, run, pair, lines, activity, answers, polls, usage, offline: (value: boolean) => { fail = value } }
+  return { home, run, pair, lines, activity, answers, polls, usage, syncs, offline: (value: boolean) => { fail = value } }
 }
+
+test("standalone activity consent preserves managed project instructions and MCP settings", async t => {
+  const { home, run, activity, syncs } = setup(t)
+  const project = join(home, "project")
+  mkdirSync(project)
+  assert.equal(await run("sync", "--project", project), 0)
+  const links = ["AGENTS.md", ".mcp.json", ".codex/config.toml"].map(file => join(project, file))
+  const readLinks = () => links.map(file => readFileSync(file, "utf8"))
+  const contents = readLinks()
+  const bound = ["--workspace", "w1", "--server", "https://example.test"]
+  syncs.length = 0
+  assert.equal(await run("sync", "--share-activity", ...bound), 0)
+  assert.deepEqual(readLinks(), contents)
+  assert.equal(await run("sync", "--no-share-activity"), 0)
+  assert.deepEqual(readLinks(), contents)
+  assert.deepEqual(activity, [{ clear: true }])
+  assert.deepEqual(syncs, [])
+})
 
 test("ask sends only an explicit question to the opted-in pairing and prints its chosen answer", async t => {
   const { run, pair, lines, activity, polls, answers } = setup(t)

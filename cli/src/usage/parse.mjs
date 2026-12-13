@@ -50,7 +50,7 @@ export function claudeLine(o, ctx, emit) {
     if (o.isApiErrorMessage === true) status = "failed"
     else if (o.message?.stop_reason === "end_turn") status = "done"
     else if (Array.isArray(content) && content.some(c => c?.type === "tool_use")) status = "running"
-  }
+  } else if (o.type === "system" && o.subtype === "turn_duration") status = "done"
   if (o.cwd && ctx.project === undefined) ctx.project = project(o.cwd) ?? null
   emit({ source: "claude", session, key: `session:${session}`, kind: "session", name: "claude", server: "", ts, endTs: ts, status, project: ctx.project })
   if (!Array.isArray(content)) return

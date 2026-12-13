@@ -32,9 +32,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
-from all projects on this computer with the paired workspace. Add --share-activity to sync to enable session status,
+from all projects on this computer with the paired workspace. Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
-Use sync --no-share-activity to stop and delete shared activity. Questions expire after 300 seconds by default.
+Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
+to leave the library setup unchanged. Questions expire after 300 seconds by default.
 Use --workspace <id> and --server <url> together to require a specific pairing for usage or activity sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
@@ -443,6 +444,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const activity = activityClient(where, config)
+    const consentOnly = (enable || disable) && Object.keys(values).every(key =>
+      ["share-activity", "no-share-activity", "workspace", "server"].includes(key))
     if (enable || disable) activity.setEnabled(!!enable)
     if (disable) await activity.send("activity", { clear: true })
     let since = -1
@@ -450,7 +453,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let failures = 0
     while (true) {
       try {
-        applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale })
+        if (!consentOnly)
+          applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale })
         failures = 0
         try {
           const sharing = activity.enabled()
@@ -471,7 +475,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures++
         log(`Could not reach ${config.server}, retrying (${error.message})`)
       }
-      if (!values.watch) return applied < 0 ? 2 : 0
+      if (!values.watch) return !consentOnly && applied < 0 ? 2 : 0
       await sleep(Math.min(interval * 2 ** failures, 5 * 60 * 1000))
     }
   }

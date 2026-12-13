@@ -15,7 +15,7 @@ const { copy, copied } = useClipboard({ legacy: true })
     <summary class="w-fit cursor-pointer font-medium text-default">Share activity</summary>
     <p>
       Run this on the paired computer to share 30 days of session times, status and Git project names with {{ workspace.name }}.
-      Sharing continues on future syncs and lets agents send questions. Conversations stay on the computer.
+      This leaves library sync settings unchanged. Sharing continues on future syncs and lets agents send questions. Conversations stay on the computer.
     </p>
     <div class="flex items-center gap-2 rounded-md bg-muted p-2">
       <code class="min-w-0 flex-1 text-xs select-all">{{ command }}</code>

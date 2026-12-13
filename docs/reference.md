@@ -66,11 +66,13 @@ To list peers in the app, select a paired computer, choose **Settings → Link T
 
 ## Share agent activity
 
-Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the workspace and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity --watch` with the saved pairing. Keep existing sync options such as `--project .`.
+Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the workspace and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
 
 Sharing stays on for this pairing across future syncs. Run `everyplace sync --no-share-activity` to stop sharing and delete this computer’s shared sessions and questions. This leaves local logs and shared usage totals intact.
 
 Sharing covers sessions active in the last 30 days across all projects in the current OS account, including activity before pairing. The CLI sends a hashed session ID, agent, start and last activity times, status and available Git project names. Project names can reveal private work. Prompts, transcripts, tool arguments and full paths stay local.
+
+The 30-day window controls what you can see, not when rows are deleted. Later uploads clean up expired rows in batches. If uploads stop, expired sessions and questions may stay on the server until you clear sharing or remove the computer.
 
 Select a computer or **All computers** and open **Sessions** to search and filter by agent or status. The 7-day and 30-day views group sessions by the UTC date of their last activity. **Running** changes to **Idle** after two minutes without an update.
 
