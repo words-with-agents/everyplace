@@ -127,9 +127,11 @@ For each new server, copy its configuration from **Connections** into your agent
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.
 
-ViteHub CLI and ViteHub MCP use the same Everyplace operations. You need access to the project in ViteHub Console and the same verified email in Everyplace. With a passkey-only account, use the browser link in the prompt or link a provider with that verified email in Account, then sign out of Everyplace and sign back in through that provider before retrying. Confirm passkeys and provider consent yourself on your device.
+Everyplace workspace operations require access to the project in ViteHub Console and a Console request that carries a verified email. If that email matches a verified Everyplace account, no link is needed. With a passkey-only account, use the browser link in the prompt or connect a provider in Account, then sign out of Everyplace and sign back in through that provider to verify your email. Confirm passkeys and provider consent yourself on your device.
 
-From this checkout, sign in and inspect your workspaces.
+If your verified addresses differ, open **Account → ViteHub Console** in Everyplace and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP. This grants MCP access to all your workspaces. The link does not grant CLI access: Console does not currently forward email verification for CLI requests. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. If the Console email matches a verified Everyplace account, MCP uses that account rather than a linked one.
+
+From this checkout, sign in and inspect the CLI commands. Workspace commands such as `workspaces` and `show` require a verified email claim and return 403 without it; use MCP or the signed-in browser in that case.
 
 ```sh
 pnpm vitehub login
