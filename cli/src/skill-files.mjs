@@ -27,8 +27,10 @@ export function releaseFiles({ name, body, files }) {
   const paths = new Set(Object.keys(files).map(nameKey))
   if (paths.size !== entries.length) throw new Error("Invalid skill file: two paths have the same name.")
   for (const [path, text] of entries) {
-    if (Buffer.byteLength(path) > 256) throw new Error("Invalid skill file: the archive path exceeds 256 bytes.")
     const parts = path.split("/")
+    if (Buffer.byteLength(path) > 100 && !parts.some((_, index) => index > 0 &&
+      Buffer.byteLength(parts.slice(0, index).join("/")) <= 155 && Buffer.byteLength(parts.slice(index).join("/")) <= 100,
+    )) throw new Error(`Invalid skill file: ${path} does not fit the archive path limits.`)
     for (const part of parts) checkPublishedName(part)
     if (typeof text !== "string" || text.includes("\0") || !text.isWellFormed() || parts.some((part, i) =>
       segmentProblem(part) || ["node_modules", "skill.md"].includes(nameKey(part)) || (i && paths.has(nameKey(parts.slice(0, i).join("/")))),

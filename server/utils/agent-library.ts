@@ -21,6 +21,11 @@ export function agentLibrary(db: Db, userId: string) {
   const visible = and(eq(spaces.userId, userId), ne(spaces.agentAccess, "off"))
   const summary = { id: items.id, kind: items.kind, name: items.name, version: items.version }
   const inSpace = (id: string) => and(visible, eq(spaces.id, id))
+  async function proposalLibrary(id: string) {
+    const workspace = await ownWorkspace(db, userId, id)
+    if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })
+    return skillLibrary(db, userId, id)
+  }
   return {
     workspaces: () => db.select({ id: spaces.id, name: spaces.name, access: spaces.agentAccess })
       .from(spaces).where(visible),
@@ -34,11 +39,9 @@ export function agentLibrary(db: Db, userId: string) {
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
       return item
     },
-    async propose(id: string, proposal: SkillFolder & { itemId: string; version: number }) {
-      const workspace = await ownWorkspace(db, userId, id)
-      if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })
-      return (await skillLibrary(db, userId, id)).run({ ...proposal, action: "propose" })
-    },
+    proposalBase: async (id: string, itemId: string) => (await proposalLibrary(id)).proposalBase(itemId),
+    propose: async (id: string, proposal: SkillFolder & { itemId: string; version: number }) =>
+      (await proposalLibrary(id)).run({ ...proposal, action: "propose" }),
     async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }) {
       const workspace = await ownWorkspace(db, userId, id)
       if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })

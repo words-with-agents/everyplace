@@ -12,6 +12,7 @@ import { user } from "../server/databases/default/auth.ts"
 import { createPairing, listWorkspaces } from "../server/utils/loadout.ts"
 import { parse } from "valibot"
 import { skillToken } from "../server/utils/skill-access.ts"
+import { folderSkill } from "../server/utils/skill-catalog.ts"
 import { SkillActionBody } from "../server/utils/skill-actions.ts"
 import { skillRequest } from "../server/utils/skill-library.ts"
 import { deviceServer, testDb } from "./helpers.ts"
@@ -58,6 +59,17 @@ test("sync rejects invalid attachment paths before touching the installed revisi
     assert.throws(() => sync(files, 2), /Invalid skill file/)
   }
   assert.equal(readFileSync(join(home, ".agents/skills/review/SKILL.md"), "utf8"), body + "1")
+})
+
+test("sync preserves a published folder and defers validation while all destinations are disabled", t => {
+  const { home, store, sync } = setup(t)
+  sync({ "references/list.md": "old" })
+  const invalid = { kind: "skill", name: "review", body, files: { "../outside": "invalid" } }
+  apply({ home, store, items: [{ ...invalid, disabledAgents: ["codex", "claude"] }] })
+  assert.equal(existsSync(join(home, ".agents/skills/review")), false)
+  assert.equal(existsSync(join(home, ".claude/skills/review")), false)
+  assert.equal(readFileSync(join(store, "skills/review/references/list.md"), "utf8"), "old")
+  assert.throws(() => apply({ home, store, items: [{ ...invalid, disabledAgents: ["claude"] }] }), /Invalid skill file/)
 })
 
 async function cliUsers(t: TestContext) {
@@ -230,6 +242,40 @@ test("the shared release validator checks names, instructions and all attached t
   assert.throws(() => releaseFiles({ body, files: { "refs/keys.pem": "text" } }), /private file/)
   assert.throws(() => releaseFiles({ body, files: { "refs/file": "password=secret-example" } }), /private content/)
   assert.throws(() => releaseFiles({ body, files: { "refs/file": "<<<<<<< HEAD" } }), /conflict markers/)
+})
+
+test("offline preview and publication agree on frontmatter and archive path limits", async t => {
+  const { home } = setup(t)
+  const dir = join(home, "review")
+  mkdirSync(dir)
+  const lines: string[] = []
+  const preview = () => main(["skills", "publish", dir, "--workspace", "ws_test", "--json"], { env: {}, log: (line: string) => lines.push(line) })
+  const overlong = body.replace("Review a change", "a".repeat(1025))
+  writeFileSync(join(dir, "SKILL.md"), overlong)
+  assert.throws(() => folderSkill({ name: "review", body: overlong, files: {} }), /1024/)
+  await assert.rejects(preview(), /1024/)
+
+  const tagged = body.replace("\n---\nCheck", "\nmetadata: !!set { owner }\n---\nCheck")
+  writeFileSync(join(dir, "SKILL.md"), tagged)
+  assert.throws(() => folderSkill({ name: "review", body: tagged, files: {} }), /YAML does not parse/)
+  await assert.rejects(preview(), /YAML does not parse/)
+
+  const markdown = "\uFEFF" + body.replace("Review a change", "a".repeat(1024) + "\nmetadata: !!map { owner: team }")
+  writeFileSync(join(dir, "SKILL.md"), markdown)
+  const overlongPath = "é".repeat(51)
+  writeFileSync(join(dir, overlongPath), "text")
+  assert.throws(() => folderSkill({ name: "review", body: markdown, files: { [overlongPath]: "text" } }), /archive path/)
+  await assert.rejects(preview(), /archive path/)
+  rmSync(join(dir, overlongPath))
+
+  const prefix = "a".repeat(155)
+  const suffix = "é".repeat(50)
+  mkdirSync(join(dir, prefix))
+  writeFileSync(join(dir, prefix, suffix), "text")
+  const skill = { name: "review", body: markdown, files: { [`${prefix}/${suffix}`]: "text" } }
+  assert.equal(folderSkill(skill).name, "review")
+  assert.equal(await preview(), 0)
+  assert.deepEqual(JSON.parse(lines[0]!), { action: "publish", ...skill, preview: true, server: "https://everyplace.dev", workspace: "ws_test" })
 })
 
 test("publishing refuses hidden files, links, likely credentials and non-text content before upload", async t => {

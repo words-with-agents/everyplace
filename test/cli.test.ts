@@ -12,7 +12,7 @@ import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest } from "../cli/src/sidecars.mjs"
 import { executorImport, importSource } from "../app/utils/executor-import.ts"
-import { createPairing, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem } from "../server/utils/loadout.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, listWorkspaces, machineFromToken, removeMachine, requestDoctor, saveItem, setSkillTarget } from "../server/utils/loadout.ts"
 import { deviceServer, testDb } from "./helpers.ts"
 import "./github-cases.ts"
 
@@ -63,7 +63,14 @@ test("existing pairings keep their data directory and managed files after the re
   assert.equal(existsSync(join(store, ".everyplace-manifest.json")), false)
 })
 
-test("unpairing a legacy pairing keeps its data directory when both have local state", async (t) => {
+test("legacy test homes still isolate skill links unless the new override is set", t => {
+  const { home } = temp(t)
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: join(home, "data") }
+  assert.equal(paths(env).home, home)
+  assert.equal(paths({ ...env, EVERYPLACE_TEST_HOME: env.LOADOUT_HOME }).home, env.LOADOUT_HOME)
+})
+
+test("unpair keeps the most recently paired directory when both have local state", async (t) => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
   const legacy = join(home, "loadout")
@@ -80,8 +87,28 @@ test("unpairing a legacy pairing keeps its data directory when both have local s
   assert.equal(existsSync(pairing), false)
   assert.equal(paths(env).data, legacy)
   assert.equal(paths({ ...env, EVERYPLACE_HOME: current }).data, current)
-  writeFileSync(join(current, "config.json"), "{}")
+  writeFileSync(join(current, "config.json"), JSON.stringify({ server: "https://example.test", token: "revoked", workspaceName: "Current" }))
   assert.equal(paths(env).data, current)
+  assert.equal(await main(["unpair"], { env, log() {} }), 0)
+  assert.equal(paths(env).data, current)
+})
+
+test("unpair removes the revoked config even when the legacy marker cannot be removed", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, XDG_DATA_HOME: home }
+  const marker = join(home, "loadout", ".unpaired")
+  mkdirSync(marker, { recursive: true })
+  writeFileSync(join(marker, "keep"), "local data")
+  const current = join(home, "everyplace")
+  mkdirSync(current)
+  const pairing = join(current, "config.json")
+  writeFileSync(pairing, JSON.stringify({ server: "https://example.test", token: "revoked", workspaceName: "Current" }))
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }))
+  const messages: string[] = []
+  assert.equal(await main(["unpair"], { env, log: (message: string) => messages.push(message) }), 0)
+  assert.equal(existsSync(pairing), false)
+  assert.match(messages.join("\n"), /legacy.*default/i)
+  assert.equal(readFileSync(join(marker, "keep"), "utf8"), "local data")
 })
 
 test("writes skills and links them into each agent folder, never over an existing one", (t) => {
@@ -173,6 +200,46 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   } finally {
     await server.close()
   }
+})
+
+test("sync acknowledges a disabled skill without its required local files", async (t) => {
+  const db = testDb()
+  const [ws] = await listWorkspaces(db, "u1")
+  const id = ws!.id
+  const { home } = temp(t)
+  const env = { LOADOUT_TEST_HOME: home, LOADOUT_HOME: join(home, "data") }
+  const run = (...args: string[]) => main(args, { env, log() {} })
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    if (url.pathname === "/api/device/pair") return Response.json(await claimPairing(db, body.code, body.name))
+    assert.equal(url.pathname, "/api/device/sync")
+    const machine = await machineFromToken(db, new Headers(init.headers).get("authorization"))
+    return Response.json(await deviceSync(db, machine, body))
+  })
+  const { code } = await createPairing(db, "u1", id)
+  assert.equal(await run("pair", code, "--server", "https://loadout.test"), 0)
+  const pdf = await saveItem(db, "u1", id, { kind: "skill", name: "pdf", body: "Requires a helper", source: `file:skillrc-local:${attachmentDigest(["helper.txt"])}` })
+  const workspace = () => getWorkspace(db, "u1", id)
+  const machineId = (await workspace()).machines[0]!.id
+  const target = (agent: "codex" | "claude", enabled: boolean) => setSkillTarget(db, "u1", id, machineId, { itemId: pdf.id, agent, enabled })
+
+  assert.equal(await run("sync"), 2)
+  assert.equal((await workspace()).machines[0]!.conflict, true)
+  await target("codex", false)
+  await target("claude", false)
+  await saveItem(db, "u1", id, { kind: "skill", name: "notes", body: "Still enabled" })
+  assert.equal(await run("sync"), 0)
+  const view = await workspace()
+  assert.equal(view.machines[0]!.conflict, false)
+  assert.equal(view.machines[0]!.revision, view.revision)
+  assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "Still enabled")
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
+  assert.ok(!existsSync(join(home, ".claude/skills/pdf")))
+
+  await target("codex", true)
+  assert.equal(await run("sync"), 2)
+  assert.equal((await workspace()).machines[0]!.conflict, true)
+  assert.ok(!existsSync(join(home, ".agents/skills/pdf")))
 })
 
 test("a local file named like a temporary download survives sync", (t) => {

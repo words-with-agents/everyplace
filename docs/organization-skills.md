@@ -82,7 +82,7 @@ Use a version of ViteHub that exports `skillSource` from `vite-hub/skills` and i
 everyplace skills adapter > server/everyplace.ts
 ```
 
-Set `EVERYPLACE_SKILL_TOKEN` on the server to a read-only agent token for the selected skills. Use the reference printed by `everyplace skills import` in the Agent Definition.
+Set `EVERYPLACE_SKILL_TOKEN` on the server to a read-only agent token for the selected skills. The Agent Definition must declare an explicit Workspace with read access to the skill mount path (`skills/` by default). Use the reference printed by `everyplace skills import` in the Agent Definition.
 
 ```ts
 import { skills } from 'vite-hub/agent/capabilities'
