@@ -8,6 +8,7 @@ export function recordUsage(directory: string) {
   const file = join(directory, "teleproxy.db")
   const db = new DatabaseSync(file)
   chmodSync(file, 0o600)
+  db.exec("PRAGMA busy_timeout = 1000; PRAGMA journal_mode = WAL")
   db.exec(`CREATE TABLE IF NOT EXISTS requests (
     day TEXT, endpoint TEXT, route TEXT, requests INTEGER, errors INTEGER, bytes INTEGER, durationMs INTEGER,
     PRIMARY KEY (day, endpoint, route)

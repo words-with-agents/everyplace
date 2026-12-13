@@ -46,7 +46,7 @@ export function paths(env = process.env) {
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
   // Keep the original data directory so existing skill links still point at the synced files.
-  const hasLocalData = dir => ["usage/usage.db", "usage/teleproxy.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
+  const hasLocalData = dir => ["usage/usage.db", "usage/inbox", "antigravity"].some(path => existsSync(join(dir, path)))
   const useLegacy = !existsSync(join(current, "config.json")) &&
     (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)

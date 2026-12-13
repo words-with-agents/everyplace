@@ -74,7 +74,7 @@ The pilot writes JSON lines to standard error. Each request logs its id, method,
 
 ## Review request totals locally
 
-To record daily totals, set `TELEPROXY_USAGE_DIR` to the `usage` directory under the Everyplace data directory before starting the pilot. For a new installation with default paths, use `export TELEPROXY_USAGE_DIR="$HOME/.local/share/everyplace/usage"`. Unset it and restart to stop recording. Delete `teleproxy.db` there while the pilot is stopped to clear the history.
+To record daily totals, set `TELEPROXY_USAGE_DIR` to the `usage` directory under the Everyplace data directory before starting the pilot. For a new installation with default paths, use `export TELEPROXY_USAGE_DIR="$HOME/.local/share/everyplace/usage"`. If your installation still uses the legacy `loadout` directory or overrides the data root, point the pilot at that root's `usage` directory instead. On Node.js 22.12, launch the pilot with `node --experimental-sqlite dist/src/cli.js` when recording is enabled. Unset the variable and restart to stop recording. Delete `teleproxy.db` and any `teleproxy.db-wal` and `teleproxy.db-shm` files there with the pilot and usage MCP server stopped to clear the history.
 
 Start a trusted local MCP client with `everyplace mcp --teleproxy-usage`. Its read-only `get_teleproxy_usage` tool returns the last 30 UTC days by endpoint and route. The client can send the results to its model provider. Workspace sharing excludes this database.
 

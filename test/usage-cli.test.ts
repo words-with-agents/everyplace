@@ -23,6 +23,7 @@ test("an unpaired Loadout installation retains its local usage after upgrading",
   writeFileSync(join(home, "loadout", "usage", "usage.db"), "")
   assert.equal(paths(env).data, join(home, "loadout"))
   mkdirSync(join(home, "everyplace", "usage"), { recursive: true })
+  writeFileSync(join(home, "everyplace", "usage", "teleproxy.db"), "")
   assert.equal(paths(env).data, join(home, "loadout"))
   writeFileSync(join(home, "everyplace", "usage", "usage.db"), "")
   assert.equal(paths(env).data, join(home, "everyplace"))
