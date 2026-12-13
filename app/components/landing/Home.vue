@@ -18,8 +18,8 @@ const agents = [
   ["MCP clients", "mcp.svg", "M500 0C622 39 900 14 900 100"],
 ]
 function pulseTiming() {
-  const duration = 2.8 + Math.random() * 1.8
-  return { animationDuration: duration + "s", animationDelay: -Math.random() * duration + "s" }
+  const duration = 2.8 + Math.random() * 1.4
+  return { animationDuration: duration + "s", animationDelay: Math.random() * 0.6 + "s" }
 }
 const pulses = computed(() => routesVisible.value
   ? { incoming: sources.map(pulseTiming), outgoing: agents.map(pulseTiming) }
@@ -229,7 +229,7 @@ h1 { font-size: clamp(72px,6.6vw,112px); line-height: .91; }
 .sources li i { background: var(--honey); mask: url('/horizon/mcp.svg') center / contain no-repeat; }
 .pulse { display: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out infinite both; transition: stroke var(--fade); }
+  .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out 1 both; transition: stroke var(--fade); }
   .branches .pulse { stroke: #fff7cf; stroke-width: 2.6; stroke-dasharray: 3 110; }
   .personal .pulse { stroke: #fff3bb; filter: drop-shadow(0 0 3px #ffd08daa); }
 }
