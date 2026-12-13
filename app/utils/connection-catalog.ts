@@ -30,12 +30,17 @@ export const directServers = new Map([
   ["supabase", "https://mcp.supabase.com/mcp"],
 ])
 
-// Drop is a manual choice. An Executor app called "drop" may point to a private installation.
+// Custom Executor apps can use these same names for private installations. Keep them manual.
 export function connectionCatalog(snapshot: CatalogApp[]): CatalogApp[] {
   return [
     { id: "drop", name: "Drop", category: "Productivity", url: "https://drop.vitehub.dev/mcp" },
     { id: "superx", name: "SuperX", category: "Social media", url: SUPERX_MCP },
-    ...snapshot.map(app => ({ ...app, url: directServers.get(app.id) })),
+    { id: "openseo", name: "OpenSEO", category: "Marketing", url: "https://app.openseo.so/mcp" },
+    { id: "vitehub", name: "ViteHub Console", category: "Developer tools", url: "https://console.vitehub.dev/mcp/account" },
+    ...snapshot.map(app => ({
+      ...app,
+      url: app.id === "wispr-flow" ? "https://api.wisprflow.ai/connect/mcp" : directServers.get(app.id),
+    })),
   ]
 }
 
