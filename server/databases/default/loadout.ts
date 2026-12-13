@@ -37,6 +37,12 @@ export const loadoutItems = sqliteTable(
     kind: text("kind", { enum: ["skill", "connection", "script", "instruction"] }).notNull(),
     name: text("name").notNull(),
     body: text("body").notNull(),
+    files: text("files", { mode: "json" }).$type<Record<string, string>>(),
+    digest: text("digest"),
+    publisher: text("publisher"),
+    grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
+    following: integer("following", { mode: "boolean" }).notNull().default(false),
+    optIn: integer("opt_in", { mode: "boolean" }).notNull().default(false),
     source: text("source").notNull().default(""),
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
@@ -56,6 +62,7 @@ export const loadoutMachines = sqliteTable(
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
+    skillFiles: integer("skill_files", { mode: "boolean" }).notNull().default(false),
     skillTargets: integer("skill_targets", { mode: "boolean" }).notNull().default(false),
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
@@ -122,3 +129,49 @@ export const skillExclusions = sqliteTable(
   },
   table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
 )
+
+const folder = () => ({
+  name: text("name").notNull(),
+  version: integer("version").notNull(),
+  body: text("body").notNull(),
+  files: text("files", { mode: "json" }).$type<Record<string, string>>().notNull(),
+  createdAt: integer("created_at").notNull(),
+})
+
+const skillId = () => text("item_id").notNull().references(() => loadoutItems.id, { onDelete: "cascade" })
+
+export const skillReleases = sqliteTable("skill_releases", {
+  ...folder(),
+  itemId: skillId(),
+  digest: text("digest").notNull(),
+  publisher: text("publisher").notNull(),
+}, t => [primaryKey({ columns: [t.itemId, t.version] })])
+
+export const skillGrants = sqliteTable("skill_grants", {
+  id: text("id").primaryKey(),
+  itemId: skillId(),
+  email: text("email").notNull(),
+  role: text("role", { enum: ["read", "propose", "publish"] }).notNull(),
+}, t => [uniqueIndex("skill_recipient").on(t.itemId, t.email)])
+
+export const skillProposals = sqliteTable("skill_proposals", {
+  ...folder(),
+  id: text("id").primaryKey(),
+  itemId: skillId(),
+  author: text("author").notNull(),
+  grantId: text("grant_id").references(() => skillGrants.id, { onDelete: "cascade" }),
+})
+
+export const publicSkills = sqliteTable("public_skills", {
+  itemId: skillId().primaryKey(),
+  name: text("name").notNull().unique(),
+  version: integer("version").notNull(),
+})
+
+export const skillTokens = sqliteTable("skill_tokens", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => loadoutWorkspaces.id, { onDelete: "cascade" }),
+  itemId: text("item_id").references(() => loadoutItems.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: integer("created_at").notNull(),
+})

@@ -53,6 +53,7 @@ export const SkillTargetBody = v.strictObject({
   enabled: v.boolean(),
 })
 export const SyncBody = v.object({
+  skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),

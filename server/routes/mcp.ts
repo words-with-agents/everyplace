@@ -8,6 +8,7 @@ import { useServerEnv } from "vite-hub/env"
 import { isMember } from "../utils/access"
 import { agentLibrary } from "../utils/agent-library"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules"
+import { ProposalBody } from "../utils/skill-actions"
 import { usagePage } from "../utils/usage"
 import { ItemParams, UsageQuery, WorkspaceParams } from "../utils/loadout-schemas"
 
@@ -20,6 +21,7 @@ const skill = {
   name: v.pipe(v.string(), v.maxLength(64), v.regex(SKILL_NAME)),
   body: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_BODY)),
 }
+const proposal = v.strictObject({ ...WorkspaceParams.entries, ...ProposalBody.entries })
 const create = v.object(skill)
 const edit = v.object({ ...skill, ...ItemParams.entries, version: v.pipe(v.number(), v.integer(), v.minValue(1)) })
 
@@ -86,12 +88,26 @@ export default defineHandler(async event => {
         },
       }),
       defineTool({
+        name: "propose_skill", description: "Submit a complete skill for review. Read get_skill first. Preserve all supporting files. This does not publish.",
+        annotations: { destructiveHint: false, readOnlyHint: false, openWorldHint: false },
+        inputSchema: toStandardJsonSchema(proposal),
+        async handler(args) {
+          const { id, ...input } = v.parse(proposal, args)
+          try {
+            return result(await library.propose(id, input))
+          } catch (error) {
+            if (error instanceof HTTPError) return result(error.message, true)
+            throw error
+          }
+        },
+      }),
+      defineTool({
         name: "create_skill", description: "After explicit approval, publish a new SKILL.md to all paired computers in workspace id.",
         annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
         inputSchema: toStandardJsonSchema(create), handler: publish,
       }),
       defineTool({
-        name: "update_skill", description: "After explicit approval, replace a skill on all paired computers. Pass its current version from get_skill.",
+        name: "update_skill", description: "After explicit approval, replace an unmanaged skill. For shared or versioned skills use propose_skill. Pass its current version from get_skill.",
         annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
         inputSchema: toStandardJsonSchema(edit), handler: publish,
       }),

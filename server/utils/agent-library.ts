@@ -3,6 +3,8 @@ import { HTTPError } from "h3"
 import * as v from "valibot"
 import { loadoutItems as items, loadoutWorkspaces as spaces } from "../databases/default/loadout.ts"
 import { type Db, ownWorkspace, saveItem } from "./loadout.ts"
+import { skillLibrary } from "./skill-library.ts"
+import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { ItemBody } from "./loadout-schemas.ts"
 
 type Access = typeof spaces.$inferSelect.agentAccess
@@ -27,10 +29,15 @@ export function agentLibrary(db: Db, userId: string) {
       .where(and(inSpace(id), kind === "connections" ? eq(items.kind, "connection") : inArray(items.kind, ["skill", "instruction"])))
       .orderBy(items.name),
     async read(id: string, itemId: string) {
-      const [item] = await db.select({ ...summary, body: items.body }).from(items)
+      const [item] = await db.select({ ...summary, body: items.body, files: items.files }).from(items)
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
       return item
+    },
+    async propose(id: string, proposal: SkillFolder & { itemId: string; version: number }) {
+      const workspace = await ownWorkspace(db, userId, id)
+      if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })
+      return (await skillLibrary(db, userId, id)).run({ ...proposal, action: "propose" })
     },
     async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }) {
       const workspace = await ownWorkspace(db, userId, id)

@@ -1,5 +1,8 @@
+export const SENSITIVE_FILE = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.+\.(pem|key|p12|pfx|jks|keystore|kdbx))$|secret|token|password/i
+
 // Block likely secrets and account identifiers from skill exports and connection labels.
 const SECRET_TEXT = [
+  /\bep_[a-f0-9-]{72}\b/i,
   /\bacc_[a-z0-9_-]{8,}/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(sk|rk|pk)-[A-Za-z0-9_-]{20,}/,

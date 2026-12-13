@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { availableUpdates } from "../../utils/skill-review"
 import { estimateTokens } from "@loadsheet/core"
 import { summarize, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import ItemEditor from "./ItemEditor.vue"
+import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
@@ -21,7 +23,15 @@ async function select(id?: string) {
   selectedId.value = id
 }
 
+const updates = shallowRef(new Map<string, number>())
+async function accepted(itemId: string) {
+  query.value = ""
+  await select(itemId)
+  emit("refresh")
+}
+
 const origins = [
+  { id: "shared", label: "Shared with me", icon: "i-lucide-users" },
   { id: "written", label: "Written here", icon: "i-lucide-pencil-line" },
   { id: "github", label: "GitHub", icon: "i-simple-icons-github" },
   { id: "npm", label: "npm", icon: "i-simple-icons-npm" },
@@ -29,6 +39,7 @@ const origins = [
   { id: "file", label: "Imported files", icon: "i-lucide-files" },
 ]
 function origin(skill: Item) {
+  if (skill.shared) return "shared"
   if (!skill.source) return "written"
   const prefix = skill.source.split(":")[0]
   return prefix === "github" || prefix === "npm" || prefix === "index" ? prefix : "file"
@@ -83,6 +94,7 @@ function deleted() {
   <div v-else-if="!skills.length" class="my-auto py-8">
     <PageHeader title="Skills" :intro="intro">
       <CopyPrompt action="skill" :workspace="workspace" />
+      <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </PageHeader>
   </div>
@@ -94,6 +106,7 @@ function deleted() {
         <UiButton icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add skill" @click="emit('go', 'add-skill')" />
       </div>
       <UiInput v-model="query" icon="i-lucide-search" placeholder="Search skills or sources" aria-label="Search skills" />
+      <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       <nav class="hidden min-h-0 overflow-y-auto lg:block" aria-label="Skills">
         <button type="button" class="loadout-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
           <UiIcon name="i-lucide-layout-grid" />All skills<span class="loadout-count">{{ visible.length }}</span>
@@ -104,7 +117,8 @@ function deleted() {
             v-for="skill in group.items" :key="skill.id" type="button" class="loadout-nav"
             :aria-current="selectedId === skill.id ? 'page' : undefined" @click="select(skill.id)"
           >
-            <span class="font-mono text-[13px]">{{ skill.name }}</span>
+            <span class="truncate font-mono text-[13px]">{{ skill.name }}</span>
+            <span v-if="updates.has(skill.id)" class="shrink-0 text-xs text-muted">v{{ updates.get(skill.id) }} available</span>
           </button>
         </section>
         <p v-if="!visible.length" class="px-2 py-4 text-sm text-muted">No matching skills.</p>
@@ -112,7 +126,7 @@ function deleted() {
     </aside>
     <div v-if="selected" class="min-w-0">
       <UiButton class="lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All skills" @click="select()" />
-      <ItemEditor ref="editor" :key="selected.id" :item="selected" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
+      <ItemEditor ref="editor" :key="selected.id" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="min-w-0">
       <h2 class="mb-5 text-lg font-semibold">All skills <span class="text-sm font-normal text-muted">{{ rows.length }}</span></h2>
@@ -135,6 +149,7 @@ function deleted() {
             <th scope="row" class="pr-3 text-left font-normal">
               <button type="button" class="block w-full cursor-pointer py-3 text-left" @click="select(row.skill.id)">
                 <span class="block truncate font-mono text-[13px] font-medium">{{ row.skill.name }}</span>
+                <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
                 <span class="block truncate text-xs text-muted">{{ description(row.skill) || row.skill.source }}</span>
               </button>
             </th>

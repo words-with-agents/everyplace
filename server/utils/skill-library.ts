@@ -1,0 +1,285 @@
+import { alias } from "drizzle-orm/sqlite-core"
+import { and, desc, eq, isNull, sql } from "drizzle-orm"
+import { HTTPError } from "h3"
+import { skillDigest } from "vite-hub/skills"
+import { folderSkill, publicReleases } from "./skill-catalog.ts"
+import { user } from "../databases/default/auth.ts"
+import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
+import { loadoutItems as items, skillGrants as grants, skillReleases as releases, publicSkills, skillProposals as proposals, loadoutMachines, loadoutWorkspaces, skillTokens } from "../databases/default/loadout.ts"
+import { type Db, newId, ownWorkspace, setSkillTarget, sha256, isUniqueViolation } from "./loadout.ts"
+
+const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
+const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
+const forbidden = () => new HTTPError({ status: 403, message: "You do not have permission for this skill action." })
+
+export async function skillLibrary(db: Db, userId: string, workspaceId: string) {
+  await ownWorkspace(db, userId, workspaceId)
+  const [person] = await db.select().from(user).where(eq(user.id, userId))
+  if (!person) throw forbidden()
+  const email = person.email.toLowerCase()
+  const local = and(eq(items.workspaceId, workspaceId), eq(items.kind, "skill"))
+
+  async function publication({ name, files, body }: SkillFolder) {
+    const digest = await skillDigest(folderSkill({ name, files, body }))
+    return { name, files, body, digest, publisher: email, updatedAt: Date.now() }
+  }
+
+  async function resolve(itemId: string) {
+    const [item] = await db.select().from(items).where(and(local, eq(items.id, itemId)))
+    if (!item) throw missing()
+    if (!item.grantId) return { item, original: item, role: "owner" as const }
+    const [shared] = await db.select({ original: items, role: grants.role, from: user.email }).from(grants)
+      .innerJoin(items, eq(items.id, grants.itemId))
+      .innerJoin(loadoutWorkspaces, eq(loadoutWorkspaces.id, items.workspaceId))
+      .innerJoin(user, eq(user.id, loadoutWorkspaces.userId)).where(eq(grants.id, item.grantId))
+    if (!shared) throw missing()
+    return { item, ...shared }
+  }
+
+  type Access = Awaited<ReturnType<typeof resolve>>
+
+  async function summary({ item, original, role }: Access): Promise<SkillSummary> {
+    const [visible] = await db.select().from(publicSkills).where(eq(publicSkills.itemId, original.id))
+    return { itemId: item.id, name: item.name, version: item.version, latest: original.version,
+      following: item.following, role, public: Boolean(visible), publicVersion: visible?.version }
+  }
+
+  async function releaseAt(itemId: string, version: number) {
+    const [release] = await db.select({
+      itemId: releases.itemId, version: releases.version, name: releases.name, body: releases.body,
+      files: releases.files, digest: releases.digest, createdAt: releases.createdAt,
+    }).from(releases).where(and(eq(releases.itemId, itemId), eq(releases.version, version)))
+    if (!release) throw missing()
+    return release
+  }
+
+  async function show(itemId: string, version?: number): Promise<SkillDetails> {
+    const access = await resolve(itemId)
+    const { original, item } = access
+    const history = await db.select({ version: releases.version, createdAt: releases.createdAt, digest: releases.digest,
+      ...(access.role === "owner" && { publisher: releases.publisher }) })
+      .from(releases).where(eq(releases.itemId, original.id)).orderBy(desc(releases.version))
+    const release = original.digest ? await releaseAt(original.id, version ?? item.version)
+      : { version: item.version, name: item.name, body: item.body, files: {}, digest: "", createdAt: item.updatedAt }
+    const recipients = access.role === "owner" ? await db.select({ id: grants.id, email: grants.email, role: grants.role,
+      accepted: sql<boolean>`${items.id} is not null`.mapWith(Boolean) }).from(grants)
+      .leftJoin(items, eq(items.grantId, grants.id)).where(eq(grants.itemId, original.id)) : []
+    const pending = access.role === "owner" || access.role === "publish"
+      ? await db.select().from(proposals).where(eq(proposals.itemId, original.id)) : []
+    return { ...await summary(access), release, history, grants: recipients, proposals: pending,
+      ...("from" in access && { from: access.from, grantId: item.grantId ?? undefined }) }
+  }
+
+  async function validateEdit(original: Access["original"], folder: SkillFolder) {
+    if (folder.name !== original.name) throw new HTTPError({ status: 409, message: "Publish a new skill to use a different name." })
+    if (!original.digest && original.source.startsWith("file:skillrc-local")) {
+      const expected = original.source.split(":")[2]
+      const paths = Object.keys(folder.files).sort()
+      if (!paths.length || (expected && await sha256(JSON.stringify(paths)) !== expected))
+        throw new HTTPError({ status: 409, message: "Publish the complete local folder from the CLI first." })
+    }
+  }
+
+  async function publish(access: Access, version: number, folder: SkillFolder) {
+    const { item, original, role } = access
+    if (role !== "owner" && role !== "publish") throw forbidden()
+    if (original.version !== version) throw stale()
+    await validateEdit(original, folder)
+    const permission = item.grantId
+      ? sql`exists (select 1 from skill_grants where id = ${item.grantId} and role = 'publish' and item_id = ${original.id})`
+      : isNull(items.grantId)
+    const [updated] = await db.update(items).set({ ...await publication(folder), source: "", version: version + 1 })
+      .where(and(eq(items.id, original.id), eq(items.kind, "skill"), eq(items.version, version), permission)).returning({ id: items.id })
+    if (!updated) throw stale()
+  }
+
+  async function list(): Promise<SkillLibrary> {
+    const source = alias(items, "source")
+    const rows = await db.select({
+      itemId: items.id, name: items.name, version: items.version, following: items.following,
+      upstream: source.version, role: grants.role, visible: publicSkills.version,
+    }).from(items)
+      .leftJoin(grants, eq(grants.id, items.grantId)).leftJoin(source, eq(source.id, grants.itemId))
+      .leftJoin(publicSkills, eq(publicSkills.itemId, sql`coalesce(${source.id}, ${items.id})`))
+      .where(local).orderBy(items.name)
+    const invitations = person?.emailVerified ? await db.select({
+      id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
+    }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
+      .innerJoin(loadoutWorkspaces, eq(loadoutWorkspaces.id, source.workspaceId))
+      .innerJoin(user, eq(user.id, loadoutWorkspaces.userId))
+      .leftJoin(items, eq(items.grantId, grants.id))
+      .where(and(eq(grants.email, email), isNull(items.id))) : []
+    const machines = await db.select({ id: loadoutMachines.id, name: loadoutMachines.name }).from(loadoutMachines)
+      .where(eq(loadoutMachines.workspaceId, workspaceId))
+    const tokens = await db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: skillTokens.createdAt })
+      .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId))
+    return { invitations, machines, tokens, skills: rows.map(({ upstream, visible, role, ...row }) => ({
+      ...row, role: role ?? "owner", latest: upstream ?? row.version, public: Boolean(visible), publicVersion: visible ?? undefined,
+    })) }
+  }
+
+  async function manage(access: Access) {
+    const { original, role } = access
+    if (role !== "owner") throw forbidden()
+    if (original.digest) return
+    const folder = { ...original, files: {} }
+    await validateEdit(original, folder)
+    const [saved] = await db.update(items).set(await publication(folder))
+      .where(and(local, eq(items.id, original.id), eq(items.version, original.version), isNull(items.digest)))
+      .returning({ id: items.id })
+    if (!saved) throw stale()
+  }
+
+  function invitation(id: string) {
+    if (!person?.emailVerified) throw forbidden()
+    return and(eq(grants.id, id), eq(grants.email, email))
+  }
+
+  async function run(input: SkillAction) {
+    if (input.action === "accept") {
+      const match = invitation(input.invitationId)
+      const [grant] = await db.select({ id: grants.id }).from(grants).where(match)
+      if (!grant) throw missing()
+      const itemId = newId("it_")
+      const [saved] = await db.insert(items).select(db.select({
+        id: sql<string>`${itemId}`.as("id"), workspaceId: sql<string>`${workspaceId}`.as("workspace_id"),
+        kind: items.kind, grantId: grants.id, name: items.name, version: items.version, body: items.body,
+        files: items.files, digest: items.digest, updatedAt: sql<number>`${Date.now()}`.as("updated_at"),
+        optIn: sql<boolean>`1`.as("opt_in"),
+      }).from(grants).innerJoin(items, eq(items.id, grants.itemId))
+        .where(and(match, eq(items.version, input.version)))).returning({ id: items.id })
+      if (!saved) throw stale()
+      return { ok: true, itemId }
+    }
+    if (input.action === "install") {
+      const [entry] = await publicReleases(db, input.name)
+      if (!entry || entry.release.version !== input.version) throw missing()
+      const itemId = newId("it_")
+      await db.insert(items).values({ id: itemId, workspaceId, kind: "skill", optIn: true,
+        source: "public:" + input.name + "@" + input.version, ...await publication(entry.release) })
+      return { ok: true, itemId }
+    }
+    if (input.action === "publish") {
+      const itemId = "itemId" in input ? input.itemId : newId("it_")
+      if ("itemId" in input) await publish(await resolve(input.itemId), input.version, input)
+      else await db.insert(items).values({ id: itemId, kind: "skill", workspaceId, ...await publication(input) })
+      return { ok: true, itemId }
+    }
+    if (!("itemId" in input) || !input.itemId) throw forbidden()
+    const access = await resolve(input.itemId)
+    const { item, original, role } = access
+    switch (input.action) {
+      case "share":
+        if (!person?.emailVerified || input.email === email) throw forbidden()
+        await manage(access)
+        await db.insert(grants).values({ id: newId("gr_"), email: input.email, role: input.role, itemId: item.id })
+          .onConflictDoUpdate({ target: [grants.itemId, grants.email], set: { role: input.role } })
+        break
+      case "revoke":
+        if (role !== "owner") throw forbidden()
+        await db.delete(grants).where(and(eq(grants.id, input.grantId), eq(grants.itemId, item.id)))
+        break
+      case "update": {
+        if (!item.grantId) throw forbidden()
+        if (input.following && input.version !== original.version) throw stale()
+        const { name, version, body, files, digest } = await releaseAt(original.id, input.version)
+        const [updated] = await db.update(items).set({ name, version, body, files, digest, following: input.following, updatedAt: Date.now() })
+          .where(and(eq(items.id, item.id), eq(items.grantId, item.grantId),
+            input.following ? sql`exists (select 1 from loadout_items where id = ${original.id} and version = ${version})` : undefined))
+          .returning({ id: items.id })
+        if (!updated) throw stale()
+        break
+      }
+      case "propose":
+        if (role === "read") throw forbidden()
+        if (input.version !== original.version) throw stale()
+        await validateEdit(original, input)
+        folderSkill(input)
+        await db.insert(proposals).values({ id: newId("pr_"), itemId: original.id, version: input.version, grantId: item.grantId,
+          name: input.name, body: input.body, files: input.files, author: email, createdAt: Date.now() })
+        break
+      case "review": {
+        if (role !== "owner" && role !== "publish") throw forbidden()
+        const match = and(eq(proposals.itemId, original.id), eq(proposals.id, input.proposalId))
+        const [proposal] = await db.select().from(proposals).where(match)
+        if (!proposal) throw missing()
+        if (input.approve) await publish(access, proposal.version, proposal)
+        await db.delete(proposals).where(match)
+        break
+      }
+      case "rollback":
+        await publish(access, input.version, await releaseAt(original.id, input.restore))
+        break
+      case "visibility": {
+        if (role !== "owner") throw forbidden()
+        if (!input.public) {
+          await db.delete(publicSkills).where(eq(publicSkills.itemId, item.id))
+          break
+        }
+        if (!person?.emailVerified) throw forbidden()
+        await manage(access)
+        const { name, version } = await releaseAt(item.id, input.version)
+        await db.insert(publicSkills).values({ itemId: item.id, name, version })
+          .onConflictDoUpdate({ target: publicSkills.itemId, set: { name, version } })
+        break
+      }
+      case "target": {
+        const { machineId, itemId, agent, enabled } = input
+        await setSkillTarget(db, userId, workspaceId, machineId, { itemId, agent, enabled })
+        break
+      }
+      default: throw forbidden()
+    }
+    return { ok: true, itemId: item.id }
+  }
+
+  async function request(input: SkillAction) {
+    try {
+      if (input.action === "list") return list()
+      if (input.action === "show") return show(input.itemId, input.version)
+      if (input.action === "decline") {
+        const [removed] = await db.delete(grants).where(and(invitation(input.invitationId),
+          sql`not exists (select 1 from loadout_items where grant_id = ${input.invitationId} and workspace_id != ${workspaceId})`))
+          .returning({ id: grants.id })
+        if (!removed) throw missing()
+        return { ok: true }
+      }
+      if (input.action === "preview") {
+        const [preview] = await db.select({
+          name: items.name, version: items.version, body: items.body, files: items.files, digest: items.digest, createdAt: items.updatedAt,
+        }).from(grants).innerJoin(items, eq(items.id, grants.itemId)).where(invitation(input.invitationId))
+        if (!preview) throw missing()
+        return preview
+      }
+      if (input.action === "browse") {
+        return { skills: (await publicReleases(db)).map(({ release }) => ({
+          name: release.name, version: release.version, description: folderSkill(release).description, digest: release.digest,
+        })) }
+      }
+      if (input.action === "token") {
+        if (input.itemId) {
+          const access = await resolve(input.itemId)
+          if (!access.item.digest) await manage(access)
+        }
+        const id = newId("st_")
+        const token = "ep_" + crypto.randomUUID() + crypto.randomUUID()
+        await db.insert(skillTokens).values({ id, workspaceId, itemId: input.itemId, tokenHash: await sha256(token), createdAt: Date.now() })
+        return { id, token }
+      }
+      if (input.action === "revoke-token") {
+        await db.delete(skillTokens).where(and(eq(skillTokens.id, input.tokenId), eq(skillTokens.workspaceId, workspaceId)))
+        return { ok: true }
+      }
+      return await run(input)
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "This skill name or invitation is already in use." })
+      throw error
+    }
+  }
+
+  return { run, show, list, request, resolve, releaseAt }
+}
+
+export async function skillRequest(db: Db, userId: string, workspaceId: string, input: SkillAction) {
+  return (await skillLibrary(db, userId, workspaceId)).request(input)
+}

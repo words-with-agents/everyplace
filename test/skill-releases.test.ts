@@ -1,0 +1,188 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { user } from "../server/databases/default/auth.ts"
+import { listWorkspaces, saveItem, getWorkspace } from "../server/utils/loadout.ts"
+import { skillLibrary } from "../server/utils/skill-library.ts"
+import { testDb } from "./helpers.ts"
+
+const folder = (step: string) => ({
+  name: "checkout",
+  body: "---\nname: checkout\ndescription: Check orders\n---\n" + step,
+  files: { "references/test.md": "Test " + step },
+})
+
+async function setup() {
+  const db = testDb()
+  async function account(id: string, emailVerified = true) {
+    await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified })
+    const [space] = await listWorkspaces(db, id)
+    return { id: space!.id, library: await skillLibrary(db, id, space!.id) }
+  }
+  const owner = await account("ana")
+  const guest = await account("luis")
+  return { db, owner, guest, account }
+}
+
+test("a folder has immutable revisions and stale writers cannot overwrite it through either editor", async () => {
+  const { db, owner } = await setup()
+  const { library } = owner
+  const { itemId } = await library.run({ action: "publish", ...folder("one") })
+  await library.run({ action: "publish", itemId, version: 1, ...folder("two") })
+  await assert.rejects(library.run({ action: "publish", itemId, version: 1, ...folder("stale") }), { status: 409 })
+  await assert.rejects(saveItem(db, "ana", owner.id, { id: itemId, version: 2, kind: "skill", name: "checkout", body: "overwrite" }), { status: 409 })
+  const old = await library.show(itemId, 1)
+  assert.deepEqual(old.release.files, folder("one").files)
+  assert.equal(old.latest, 2)
+  assert.equal(old.history.length, 2)
+  assert.notEqual(old.history[0]!.digest, old.history[1]!.digest)
+  assert.deepEqual((await getWorkspace(db, "ana", owner.id)).items[0]?.files, folder("two").files)
+})
+
+test("the invited account sees only its skill and can propose, pin and follow complete revisions", async () => {
+  const { owner, guest, account, db } = await setup()
+  const { library } = owner
+  const { itemId } = await library.run({ action: "publish", ...folder("one") })
+  await library.run({ action: "share", itemId, email: "luis@example.org", role: "propose" })
+  const [invitation] = (await guest.library.list()).invitations
+  assert.ok(invitation)
+  const other = await account("other")
+  await assert.rejects(other.library.run({ action: "accept", version: 1, invitationId: invitation.id }), { status: 404 })
+  await assert.rejects(guest.library.show(itemId), { status: 404 })
+  const { itemId: local } = await guest.library.run({ action: "accept", version: 1, invitationId: invitation.id })
+  assert.notEqual(local, itemId)
+  assert.equal((await library.show(itemId)).grants[0]?.accepted, true)
+  assert.deepEqual((await guest.library.list()).invitations, [])
+  assert.equal((await guest.library.list()).skills[0]?.role, "propose")
+  await assert.rejects(guest.library.run({ action: "publish", itemId: local, version: 1, ...folder("two") }), { status: 403 })
+  await guest.library.run({ action: "propose", itemId: local, version: 1, ...folder("two") })
+  const [proposal] = (await library.show(itemId)).proposals
+  assert.ok(proposal)
+  await library.run({ action: "review", itemId, proposalId: proposal.id, approve: true })
+  assert.equal((await guest.library.show(local)).version, 1)
+  await guest.library.run({ action: "update", itemId: local, version: 2, following: true })
+  await library.run({ action: "rollback", itemId, version: 2, restore: 1 })
+  const details = await guest.library.show(local)
+  assert.equal(details.version, 3)
+  assert.deepEqual(details.release.files, folder("one").files)
+  await library.run({ action: "revoke", itemId, grantId: invitation.id })
+  await assert.rejects(guest.library.show(local), { status: 404 })
+  assert.deepEqual((await getWorkspace(db, "luis", guest.id)).items, [])
+})
+
+test("only the chosen public release is discoverable and makes a complete independent copy", async () => {
+  const { owner: { library }, guest, db } = await setup()
+  const { serveCatalog } = await import("../server/utils/skill-catalog.ts")
+  const read = async (path: string) => (await serveCatalog(db, new Request("https://example.test/.well-known/" + path)))!
+  const { itemId } = await library.run({ action: "publish", ...folder("one") })
+  assert.equal((await read("skills/checkout/SKILL.md")).status, 404)
+  await library.run({ action: "visibility", itemId, public: true, version: 1 })
+  await library.run({ action: "publish", itemId, version: 1, ...folder("two") })
+  const index = await (await read("agent-skills/index.json")).json()
+  assert.equal(index.skills[0].digest, (await library.show(itemId, 1)).release.digest)
+  assert.equal(await (await read("skills/checkout/references/test.md")).text(), "Test one")
+  await assert.rejects(guest.library.run({ action: "install", name: "checkout", version: 2 }), { status: 404 })
+  const copy = await guest.library.run({ action: "install", name: "checkout", version: 1 })
+  await library.run({ action: "visibility", itemId, public: false, version: 1 })
+  assert.equal((await read("agent-skills/checkout.tar.gz")).status, 404)
+  assert.equal((await guest.library.show(copy.itemId)).release.body, folder("one").body)
+})
+
+test("a read token is bound to the local item and follows revocation, including pinned history", async () => {
+  const { skillToken, readRelease } = await import("../server/utils/skill-access.ts")
+  const { db, owner: { library }, guest } = await setup()
+  const { itemId } = await library.run({ action: "publish", ...folder("one") })
+  await library.run({ action: "share", itemId, email: "luis@example.org", role: "read" })
+  const [invitation] = (await guest.library.list()).invitations
+  const { itemId: local } = await guest.library.run({ action: "accept", version: 1, invitationId: invitation!.id })
+  const issued = await guest.library.request({ action: "token", itemId: local })
+  assert.ok("token" in issued)
+  const auth = "Bearer " + issued.token
+  const token = await skillToken(db, auth)
+  await assert.rejects(readRelease(db, token, itemId, 1), { status: 401 })
+  await assert.rejects(guest.library.run({ action: "propose", itemId: local, version: 1, ...folder("edit") }), { status: 403 })
+  assert.deepEqual((await readRelease(db, token, local, 1)).files, folder("one").files)
+  await library.run({ action: "revoke", itemId, grantId: invitation!.id })
+  await assert.rejects(skillToken(db, auth), { status: 401 })
+  await assert.rejects(readRelease(db, token, local, 1), { status: 404 })
+})
+
+test("only verified recipients can accept and agents need publish access to propose", async () => {
+  const { agentLibrary, setAgentAccess } = await import("../server/utils/agent-library.ts")
+  const { db, owner, account } = await setup()
+  const unverified = await account("unverified", false)
+  const { itemId } = await owner.library.run({ action: "publish", ...folder("one") })
+  await owner.library.run({ action: "share", itemId, email: "unverified@example.org", role: "publish" })
+  const [grant] = (await owner.library.show(itemId)).grants
+  assert.deepEqual((await unverified.library.list()).invitations, [])
+  await assert.rejects(unverified.library.run({ action: "accept", version: 1, invitationId: grant!.id }), { status: 403 })
+  const agent = agentLibrary(db, "ana")
+  const edit = { itemId, version: 1, ...folder("edit") }
+  await setAgentAccess(db, "ana", owner.id, "read")
+  await assert.rejects(agent.propose(owner.id, edit), { status: 403 })
+  await setAgentAccess(db, "ana", owner.id, "publish")
+  await agent.propose(owner.id, edit)
+  const [proposal] = (await owner.library.show(itemId)).proposals
+  assert.equal((await agent.read(owner.id, itemId))?.body, folder("one").body)
+  await owner.library.run({ action: "publish", itemId, version: 1, ...folder("two") })
+  await assert.rejects(owner.library.run({ action: "review", itemId, proposalId: proposal!.id, approve: true }), { status: 409 })
+  await owner.library.run({ action: "review", itemId, proposalId: proposal!.id, approve: false })
+  assert.deepEqual((await owner.library.show(itemId)).proposals, [])
+})
+
+test("publishers can edit the original, but cannot rename it or change access", async () => {
+  const { owner, guest, db } = await setup()
+  const { itemId } = await owner.library.run({ action: "publish", ...folder("one") })
+  await owner.library.run({ action: "share", itemId, email: "luis@example.org", role: "publish" })
+  const invitationId = (await guest.library.list()).invitations[0]!.id
+  const { itemId: local } = await guest.library.run({ action: "accept", invitationId, version: 1 })
+  const edit = { action: "publish" as const, itemId: local, version: 1, ...folder("two") }
+  await assert.rejects(guest.library.run({ ...edit, name: "other" }), { status: 409 })
+  await assert.rejects(guest.library.run({ action: "visibility", itemId: local, public: true, version: 1 }), { status: 403 })
+  await guest.library.run(edit)
+  assert.equal((await owner.library.show(itemId)).history[0]?.publisher, "luis@example.org")
+  assert.equal((await guest.library.show(local)).history[0]?.publisher, undefined)
+  const otherSpace = (await listWorkspaces(db, "luis")).find(space => space.id !== guest.id)!
+  const other = await skillLibrary(db, "luis", otherSpace.id)
+  await assert.rejects(other.request({ action: "decline", invitationId }), { status: 404 })
+  await guest.library.request({ action: "decline", invitationId })
+  assert.deepEqual((await guest.library.list()).invitations, [])
+  assert.deepEqual((await owner.library.show(itemId)).grants, [])
+})
+
+test("sharing requires the original attachment list and checks every file on the server", async () => {
+  const { db, owner } = await setup()
+  const { sha256 } = await import("../server/utils/loadout.ts")
+  const input = folder("one")
+  const source = "file:skillrc-local:" + await sha256(JSON.stringify(Object.keys(input.files)))
+  const { id: itemId } = await saveItem(db, "ana", owner.id, { kind: "skill", name: input.name, body: input.body, source })
+  await assert.rejects(owner.library.run({ action: "share", itemId, role: "read", email: "luis@example.org" }), { status: 409 })
+  const edit = { action: "publish" as const, itemId, version: 1, ...input }
+  await assert.rejects(owner.library.run({ ...edit, files: {} }), { status: 409 })
+  await assert.rejects(owner.library.run({ ...edit, files: { "references/test.md": "<!-- private -->" } }), { status: 400 })
+  await owner.library.run(edit)
+  assert.equal((await owner.library.show(itemId)).latest, 2)
+})
+
+test("an accepted folder requires explicit destinations on existing and future computers with a current CLI", async () => {
+  const { db, owner, guest } = await setup()
+  const { claimPairing, createPairing, machineFromToken, deviceSync } = await import("../server/utils/loadout.ts")
+  async function pair(name: string) {
+    const { code } = await createPairing(db, "luis", guest.id)
+    const { token } = await claimPairing(db, code, name)
+    return machineFromToken(db, "Bearer " + token)
+  }
+  const first = await pair("Home")
+  const { itemId } = await owner.library.run({ action: "publish", ...folder("one") })
+  await owner.library.run({ action: "share", itemId, email: "luis@example.org", role: "read" })
+  const invitation = (await guest.library.list()).invitations[0]!
+  const { itemId: local } = await guest.library.run({ action: "accept", invitationId: invitation.id, version: 1 })
+  const second = await pair("Work")
+  const poll = { since: -1, applied: -1, skillTargets: true, skillFiles: true }
+  const target = { action: "target" as const, itemId: local, machineId: first.id, enabled: true, agent: "claude" as const }
+  assert.deepEqual((await deviceSync(db, first, { ...poll, skillFiles: false })).items, [])
+  await assert.rejects(guest.library.run(target), { status: 409 })
+  assert.deepEqual((await deviceSync(db, first, poll)).items, [])
+  await guest.library.run(target)
+  assert.deepEqual((await deviceSync(db, first, poll)).items?.[0]?.files, folder("one").files)
+  assert.deepEqual((await deviceSync(db, second, poll)).items, [])
+})
