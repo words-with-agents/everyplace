@@ -78,7 +78,7 @@ const stats = computed(() => {
   ]
 })
 const sections = computed(() => [
-  { title: "Connections", rows: summary.value.mcpServers },
+  { title: "Servers reported by agents", rows: summary.value.mcpServers },
   { title: "MCP tools", rows: summary.value.mcpTools },
   { title: "Built-in tools", rows: summary.value.builtins },
   { title: "Skills", rows: summary.value.skills },

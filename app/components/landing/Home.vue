@@ -13,7 +13,7 @@ const personal = computed(() => {
   const hour = now.value.getHours()
   return choice.value ?? (mounted.value && (hour < 7 || hour >= 19))
 })
-const routesVisible = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"))
+const routesEntered = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"), { once: true })
 const sources = [
   "M310 0C310 52 500 44 500 100", "M690 0C690 58 500 38 500 100",
   "M130 42C130 85 436 72 500 100", "M870 42C870 89 580 66 500 100",
@@ -27,9 +27,9 @@ const agents = [
 ]
 function pulseTiming() {
   const duration = 2.8 + Math.random() * 1.8
-  return { animationDuration: duration + "s", animationDelay: -Math.random() * duration + "s" }
+  return { animationDuration: duration + "s", animationDelay: Math.random() * 0.3 + "s" }
 }
-const pulses = computed(() => routesVisible.value
+const pulses = computed(() => routesEntered.value
   ? { incoming: sources.map(pulseTiming), outgoing: agents.map(pulseTiming) }
   : null)
 const problems = [
@@ -46,7 +46,7 @@ const features = [
 ]
 const questions = [
   ["What syncs automatically?", "Run everyplace sync --watch on each paired computer to fetch published changes. Offline machines catch up when they reconnect. Web chats don’t refresh automatically."],
-  ["What can my agents see?", "You choose which workspaces agents can read. In those workspaces, they can see published skills, instructions and the names of connected apps. Copilot sees only what you paste."],
+  ["What can my agents see?", "Every agent you authorize through the Everyplace connector can read published skills, instructions and connection names in every workspace you enable, including workspaces you enable later. Copilot sees only what you paste."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs connection details. You still decide which apps each agent can access."],
   ["How can my team use one source for a skill?", "Publish a skill once and invite your teammates. Each person can follow updates or keep a specific version on their computers."],
@@ -248,7 +248,7 @@ h1 { font-size: clamp(64px,6vw,98px); line-height: .91; }
 .sources li svg { width: 18px; height: 18px; stroke: var(--honey); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .pulse { display: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out infinite both; transition: stroke var(--fade); }
+  .pulse { display: block; stroke: #b3430a; stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out both; transition: stroke var(--fade); }
   .branches .pulse { stroke: #fff7cf; stroke-width: 2.6; stroke-dasharray: 3 110; }
   .personal .pulse { stroke: #fff3bb; filter: drop-shadow(0 0 3px #ffd08daa); }
 }

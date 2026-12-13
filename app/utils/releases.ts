@@ -29,7 +29,7 @@ export const releases = [
     title: "See how your agents use tools and skills",
     example: "usage",
     changes: [
-      "Open Usage to compare computers, review failed calls and see how long each connection takes. Your history stays local unless you opt in.",
+      "Open Usage to compare computers, review failed calls and see how long calls to each server reported by your agents take. Your history stays local unless you opt in.",
       "Review full local history with everyplace usage or everyplace mcp. Add --share-usage to sync to share 30 days of totals with this workspace.",
     ],
   },
