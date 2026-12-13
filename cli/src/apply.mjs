@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
-import { skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
@@ -21,17 +21,6 @@ function installedAttachments(paths, previousRequirement, requirement) {
 function sidecarRequirement(source) {
   if (source === SIDECAR_SOURCE) return ""
   if (source?.startsWith(`${SIDECAR_SOURCE}:`)) return source.slice(SIDECAR_SOURCE.length + 1)
-}
-
-function regularFile(store, rel) {
-  let path = store
-  const parts = rel.split("/")
-  const file = parts.pop()
-  for (const part of parts) {
-    path = join(path, part)
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return false
-  }
-  return lstatSync(join(path, file), { throwIfNoEntry: false })?.isFile()
 }
 
 function pruneSkillDirs(store, file) {

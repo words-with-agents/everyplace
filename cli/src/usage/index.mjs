@@ -1,5 +1,7 @@
-import { statSync } from "node:fs"
-import { join } from "node:path"
+import { readFileSync, statSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { MAX_BODY, regularFile, SKILL_NAME } from "../files.mjs"
 import { initLogger, log } from "evlog"
 import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { readNew, walk } from "./read.mjs"
@@ -148,6 +150,30 @@ function dayStart(value) {
   return ms
 }
 
+async function auditCurrentSkills({ store, skillAuditor }, samples) {
+  if (!isAbsolute(skillAuditor)) throw new Error("Use an absolute path for EVERYPLACE_SKILL_AUDITOR.")
+  const { audit } = await import(pathToFileURL(skillAuditor).href)
+  const results = []
+  for (const name of new Set(samples.map(row => row.name))) {
+    if (!SKILL_NAME.test(name) || name === "other") continue
+    const path = `skills/${name}/SKILL.md`
+    const file = join(store, path)
+    if (!regularFile(store, path) || statSync(file).size > MAX_BODY) continue
+    const { clauses, diagnostics, review } = audit([{ path, text: readFileSync(file, "utf8") }])
+    const conflicts = diagnostics.filter(d => d.code === "logic.conflict").length
+    results.push({ name, clauses, conflicts, review: review.total })
+  }
+  return results
+}
+
+function assess(row) {
+  if (row.error) return "failed"
+  if (row.read_error) return "read-failed"
+  if (row.previous_kind === "skill" && row.previous === row.name && row.name !== "other") return "repeated"
+  if (row.invocation_id) return "inferred"
+  return row.end_ts == null ? "unconfirmed" : "completed"
+}
+
 export async function localUsage(where, { from, to, page, sampleSkills = false } = {}) {
   const start = from === undefined ? 0 : dayStart(from)
   const end = to === undefined ? Math.floor(Date.now() / DAY) * DAY + DAY : dayStart(to) + DAY
@@ -160,10 +186,12 @@ export async function localUsage(where, { from, to, page, sampleSkills = false }
   const range = { start, end, offset: ((page ?? 1) - 1) * size }
   if (sampleSkills) {
     const samples = read(where.data, db => db.prepare(skillSamplesQuery).all(start, end, size + 1, range.offset))
+    const visible = samples.slice(0, size)
     return {
-      samples: samples.slice(0, size).map(r => ({
+      ...(where.skillAuditor && { currentSkills: await auditCurrentSkills(where, visible) }),
+      samples: visible.map(r => ({
         at: new Date(r.at).toISOString(), source: r.source, name: r.name, session: r.session,
-        error: r.error === 1, durationMs: r.dur, previous: r.previous, next: r.next,
+        assessment: assess(r), error: r.error === 1, durationMs: r.dur, previous: r.previous, next: r.next,
       })),
       nextPage: samples.length > size ? (page ?? 1) + 1 : null,
     }
