@@ -132,6 +132,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string) 
     name: workspace.name,
     revision: workspace.revision,
     agentAccess: workspace.agentAccess,
+    agentUsageAccess: workspace.agentUsageAccess,
     primaryMachineId: workspace.primaryMachineId,
     items,
     machines: machines.map(

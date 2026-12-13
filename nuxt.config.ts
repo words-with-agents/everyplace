@@ -2,7 +2,7 @@ import { globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
-import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin"
+import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 
 const hosted = process.env.EVERYPLACE_HOST === "cloudflare"
 const provider = (name: string) => ({

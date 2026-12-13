@@ -1,0 +1,78 @@
+import { createHash, randomBytes } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+
+export const DAY = 86_400_000
+
+const dbPath = (data) => join(data, "usage", "usage.db")
+
+export function open(data, { create = true } = {}) {
+  const file = dbPath(data)
+  const fresh = !existsSync(file)
+  if (!create && fresh) return null
+  mkdirSync(join(data, "usage"), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(file, create ? {} : { readOnly: true })
+  if (!create) return db
+  if (fresh) chmodSync(file, 0o600)
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, cursor TEXT NOT NULL, mtime INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY, source TEXT NOT NULL, session TEXT, kind TEXT, name TEXT, server TEXT,
+      ts INTEGER, end_ts INTEGER, duration_ms INTEGER, error INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
+  `)
+  // The original collector advanced cursors past events older than 30 days.
+  // Replay those files once. Event IDs are stable, including across upgrades.
+  if (!db.prepare("PRAGMA user_version").get().user_version) {
+    db.exec("BEGIN IMMEDIATE; DELETE FROM files; PRAGMA user_version = 1; COMMIT")
+  }
+  return db
+}
+
+export function hasher(db) {
+  let salt = db.prepare("SELECT value FROM meta WHERE key = 'salt'").get()?.value
+  if (!salt) {
+    salt = randomBytes(32).toString("hex")
+    db.prepare("INSERT INTO meta (key, value) VALUES ('salt', ?)").run(salt)
+  }
+  return (...parts) => createHash("sha256").update([salt, ...parts].join("\0")).digest("hex").slice(0, 24)
+}
+
+const UPSERT = `
+  INSERT INTO events (id, source, session, kind, name, server, ts, end_ts, duration_ms, error)
+  VALUES (:id, :source, :session, :kind, :name, :server, :ts, :endTs, :durationMs, :error)
+  ON CONFLICT (id) DO UPDATE SET
+    session = coalesce(events.session, excluded.session),
+    kind = coalesce(CASE WHEN :measured THEN excluded.kind END, events.kind, excluded.kind),
+    name = coalesce(CASE WHEN :measured THEN excluded.name END, events.name, excluded.name),
+    server = coalesce(CASE WHEN :measured THEN excluded.server END, events.server, excluded.server),
+    ts = coalesce(min(events.ts, excluded.ts), events.ts, excluded.ts),
+    end_ts = coalesce(max(events.end_ts, excluded.end_ts), events.end_ts, excluded.end_ts),
+    duration_ms = coalesce(CASE WHEN :measured THEN excluded.duration_ms END, events.duration_ms, excluded.duration_ms),
+    error = max(events.error, excluded.error)`
+
+export const writer = (db) => {
+  const stmt = db.prepare(UPSERT)
+  return (r) => stmt.run({
+    measured: r.measured ? 1 : 0, id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
+    ts: r.ts ?? null, endTs: r.endTs ?? null, durationMs: r.durationMs ?? null, error: r.error ? 1 : 0,
+  })
+}
+
+// A tool row's duration is the explicit one, or the gap between its call and its result.
+const ROWS = `
+  SELECT rowid, coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
+    CASE WHEN duration_ms IS NOT NULL THEN duration_ms WHEN end_ts > ts THEN end_ts - ts END AS dur
+  FROM events WHERE kind IS NOT NULL AND name IS NOT NULL`
+
+export const summaryQuery = `
+  SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
+    count(*) AS calls, sum(error) AS errors, count(dur) AS timed, coalesce(sum(dur), 0) AS durationMs
+  FROM (${ROWS}) WHERE at >= ? AND at < ?
+  GROUP BY day, kind, name, server ORDER BY day, kind, name, server LIMIT ? OFFSET ?`
+
+export const recentQuery = `SELECT * FROM (${ROWS}) WHERE at >= ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ? OFFSET ?`

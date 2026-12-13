@@ -1,8 +1,9 @@
 import { defineHandler, HTTPError } from "h3"
+import { useRuntimeConfig } from "nuxt/server"
 import { isHostedOrigin, NON_BROWSER_WRITE_ROUTES } from "../../shared/origin"
 
 export default defineHandler(event => {
-  if (!useRuntimeConfig(event).everyplaceHosted) return
+  if (!useRuntimeConfig().everyplaceHosted) return
   const { origin, pathname } = new URL(event.req.url)
   const { method, headers } = event.req
   if (method === "GET" || method === "HEAD" || method === "OPTIONS" || !headers.has("cookie")) return

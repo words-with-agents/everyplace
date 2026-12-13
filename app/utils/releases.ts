@@ -1,11 +1,20 @@
 export const releases = [
   {
-    version: "0.1.4",
+    version: "0.1.5",
     date: "2026-12-13",
     title: "Welcome to Everyplace",
     changes: [
       "Your workspaces and paired computers are now at everyplace.dev. Existing sync commands keep working.",
       "Open Computers to copy the new everyplace command. You can keep using your existing pairing.",
+    ],
+  },
+  {
+    version: "0.1.4",
+    date: "2026-12-12",
+    title: "See how your agents use tools and skills",
+    changes: [
+      "Review full local history with everyplace usage or everyplace mcp. Add --share-usage to sync to share 30 days of totals with this workspace.",
+      "Open Usage to compare computers, review failed calls and see how much time each MCP server takes.",
     ],
   },
   {

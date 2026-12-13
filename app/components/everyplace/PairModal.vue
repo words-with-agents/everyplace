@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
 import { useClipboard, useIntervalFn } from "@vueuse/core"
-import { pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
+import { cliPrefix, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -57,7 +57,7 @@ watch(joined, (machine) => {
   open.value = false
 })
 
-const prefix = `npx --yes --package=${origin}/everyplace.tgz everyplace`
+const prefix = cliPrefix(origin)
 const commands = computed(() => [
   props.target
     ? { label: `Pair ${props.target.peer.name} from ${props.target.source}`, command: pairingCommand(origin, true, props.target.peer.id) }
