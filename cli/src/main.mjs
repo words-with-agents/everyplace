@@ -11,6 +11,8 @@ import { describeImport, importSidecars } from "./sidecars.mjs"
 const DEFAULT_SERVER = "https://loadout.wordswithagents.com"
 const HELP = `loadout: your Loadout skills, scripts, instructions and connections on this computer
 
+  loadout antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
+  loadout antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
   loadout pair [--name <computer>] [--server <url>]          connect this computer using a code from Loadout
   loadout pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   loadout sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
@@ -128,6 +130,10 @@ async function uploadUsage(where, config) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
+  if (argv[0] === "antigravity") {
+    const { antigravity } = await import("./antigravity.mjs")
+    return antigravity(argv.slice(1), paths(env), log)
+  }
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,

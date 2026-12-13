@@ -6,6 +6,7 @@ import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment } from "./sidecars.mjs"
+import { antigravityFile } from "./antigravity.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 const MAX_BODY = 256 * 1024
@@ -41,7 +42,7 @@ function readProfiles(file, profile) {
   return owners
 }
 
-/** Reads the skills in the agents' user folders and the MCP servers in Claude Code's and Codex's user config. Writes nothing. */
+/** Lists local skills and configured MCP servers without changing agent files. */
 export function inventory({ home, store, env = {}, withSidecars = false, profile, profiles }) {
   const owners = profiles && readProfiles(profiles, profile)
   const show = (path) => (path === home || path.startsWith(home + sep) ? join("~", relative(home, path)) : path)
@@ -92,7 +93,7 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
     return skill
   }).sort((a, b) => a.name.localeCompare(b.name))
 
-  const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems)]
+  const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems), ...antigravityServers(home, show, problems)]
   return { skills, mcp, problems, profile }
 }
 
@@ -150,6 +151,24 @@ function claudeServers(home, show, problems) {
   return scopes.flatMap(([scope, servers]) =>
     Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server)),
   )
+}
+
+function antigravityServers(home, show, problems) {
+  const file = antigravityFile(home)
+  const { root, error } = readConfigFile(file)
+  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push(`${show(file)} could not be read`)
+  if (!isRecord(root?.mcpServers)) return []
+  return Object.entries(root.mcpServers).flatMap(([name, server]) => {
+    if (!isRecord(server)) {
+      problems.push(`${show(file)} has an invalid MCP server`)
+      return []
+    }
+    const { serverUrl, disabled, ...entry } = server
+    if (serverUrl !== undefined) entry.url = serverUrl
+    const report = describeServer("antigravity", "user", name, entry)
+    if (disabled) report.disabled = true
+    return [report]
+  })
 }
 
 /** Servers from `~/.codex/config.toml`, turned into the definition shape skillrc reads. */
@@ -234,9 +253,10 @@ export function describeInventory(report) {
   }
   lines.push(`MCP servers (${report.mcp.length}). Loadout saves only an HTTPS address; sign in again in each agent.`)
   for (const server of report.mcp) {
+    const state = server.disabled ? " (disabled)" : ""
     const where = server.host ? ` ${server.host}` : ""
     const auth = server.auth.length ? `: ${server.auth.join(", ")}` : ""
-    lines.push(`  ${server.agent} ${server.scope} ${server.name} (${server.transport}${where})${auth}`)
+    lines.push(`  ${server.agent} ${server.scope} ${server.name}${state} (${server.transport}${where})${auth}`)
   }
   for (const problem of report.problems) lines.push(problem)
   lines.push(report.profile
