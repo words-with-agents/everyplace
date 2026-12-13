@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Item } from "../Workspace.vue"
 import type { githubSkill } from "../../../server/utils/github-skill"
+import { signInTarget } from "../../../shared/workspace-routes"
 
 const props = defineProps<{ item: Item; workspaceId: string; disabled: boolean }>()
 const emit = defineEmits<{ pull: [body: string] }>()
@@ -35,12 +36,16 @@ async function compare(push = false) {
 
 async function connect() {
   pending.value = true
+  error.value = ""
   try {
+    const url = new URL(location.href)
     const response = await auth.linkSocial({
-      provider: "github", callbackURL: location.pathname + location.search,
+      provider: "github", callbackURL: signInTarget(url), errorCallbackURL: signInTarget(url, true),
       scopes: review.value ? [review.value.private ? "repo" : "public_repo"] : [],
     })
     if (response.error) error.value = response.error.message || "Couldn't connect GitHub."
+  } catch {
+    error.value = "Couldn't connect GitHub."
   } finally {
     pending.value = false
   }

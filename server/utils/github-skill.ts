@@ -5,6 +5,10 @@ import { getWorkspace, type Db } from "./everyplace.ts"
 
 type Review = { version: number; push?: { branch: string; sha: string } }
 
+function invalidSkillFile() {
+  return new HTTPError({ status: 422, message: "Choose a SKILL.md file up to 256 KB." })
+}
+
 export async function githubSkill(db: Db, userId: string, workspaceId: string, itemId: string, review: Review, token: string) {
   const workspace = await getWorkspace(db, userId, workspaceId)
   const item = workspace.items.find(i => i.id === itemId)
@@ -29,7 +33,7 @@ export async function githubSkill(db: Db, userId: string, workspaceId: string, i
     return response
   }
   const response = await request("")
-  const repository = await response.json() as { default_branch: string; permissions: { push: boolean }; private: boolean }
+  const repository = await response.json() as { default_branch: string; permissions?: { push?: boolean }; private: boolean }
   const scopes = response.headers.get("x-oauth-scopes")?.split(/,\s*/) ?? []
   const authorized = scopes.includes("repo") || (!repository.private && scopes.includes("public_repo"))
   const branch = source.ref ?? repository.default_branch
@@ -38,16 +42,17 @@ export async function githubSkill(db: Db, userId: string, workspaceId: string, i
   const file = await (await request(`${contents}?ref=${encodeURIComponent(branch)}`)).json() as {
     type: string; encoding: string; size: number; content: string; sha: string
   }
-  if (file.type !== "file" || file.encoding !== "base64" || file.size > LIMITS.skillFile)
-    throw new HTTPError({ status: 422, message: "Choose a SKILL.md file up to 256 KB." })
+  if (file.type !== "file" || file.encoding !== "base64" || file.size > LIMITS.skillFile) throw invalidSkillFile()
   const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(file.content, "base64"))
-  const access = !repository.permissions.push ? "read" : authorized ? "write" : "authorize"
+  const access = repository.permissions?.push !== true ? "read" : authorized ? "write" : "authorize"
   if (!review.push) return { state: "review", repo, path, branch, body, sha: file.sha, access, private: repository.private } as const
   if (access !== "write") throw new HTTPError({ status: 403, message: "You need write access to this repository." })
   if (file.sha !== review.push.sha || body === item.body)
     throw new HTTPError({ status: 409, message: "GitHub changed. Compare again before pushing." })
+  const content = Buffer.from(item.body, "utf8")
+  if (content.byteLength > LIMITS.skillFile) throw invalidSkillFile()
   const result = await (await request(contents, {
-    branch, sha: file.sha, message: `feat(skills): update ${item.name}`, content: Buffer.from(item.body).toString("base64"),
+    branch, sha: file.sha, message: `feat(skills): update ${item.name}`, content: content.toString("base64"),
   })).json() as { commit: { sha: string } }
   return { state: "pushed", url: `https://github.com/${repo}/commit/${result.commit.sha}` } as const
 }
