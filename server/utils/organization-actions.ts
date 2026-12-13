@@ -10,6 +10,10 @@ const email = v.pipe(v.string(), v.trim(), v.maxLength(254), v.email(), v.toLowe
 const name = v.pipe(v.string(), v.maxLength(64), v.regex(SKILL_NAME))
 const version = v.pipe(v.number(), v.integer(), v.minValue(1))
 
+export const OrganizationReleaseParams = v.object({
+  slug, name, version: v.pipe(v.string(), v.regex(/^[1-9]\d*$/), v.toNumber(), v.safeInteger()),
+})
+
 export const OrganizationActionBody = v.variant("action", [
   v.strictObject({ action: v.literal("list") }),
   v.strictObject({ action: v.literal("create"), slug }),

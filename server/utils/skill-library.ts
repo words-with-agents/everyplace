@@ -48,7 +48,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
   async function resolve(itemId: string) {
     const [item] = await db.select().from(items).where(and(local, eq(items.id, itemId)))
     if (!item) throw missing()
-    if (!item.grantId) return { item, original: item, role: localRole }
+    if (!item.grantId) return { item, original: item, role: localRole, memberId: null }
     const [shared] = await db.select({ original: items, role: grants.role, memberId: grants.memberId,
       from: sql<string>`coalesce(${organization.slug}, ${user.email})` }).from(grants)
       .innerJoin(items, eq(items.id, grants.itemId))

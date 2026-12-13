@@ -73,3 +73,35 @@ everyplace skills propose ./review it_source --org quiver --version 1 --yes
 An admin or owner runs `everyplace skills show it_source --org quiver` to inspect the proposed files. Use `everyplace skills approve it_source pr_example --org quiver --yes` to publish or replace `approve` with `reject` to dismiss the proposal.
 
 To publish directly, use `everyplace skills publish ./review it_source --org quiver --version 1 --yes`. To restore version 1 when version 2 is current, run `everyplace skills rollback it_source 1 --org quiver --version 2 --yes`. This creates version 3 and preserves earlier releases.
+
+## Load a release in a ViteHub Agent
+
+Use a version of ViteHub that exports `skillSource` from `vite-hub/skills` and install `valibot` in the app. The Everyplace CLI includes a TypeScript adapter for everyplace.dev. Save it in your app and commit it with the Agent Definition. The command works offline.
+
+```sh
+everyplace skills adapter > server/everyplace.ts
+```
+
+Set `EVERYPLACE_SKILL_TOKEN` on the server to a read-only agent token for the selected skills. Use the reference printed by `everyplace skills import` in the Agent Definition.
+
+```ts
+import { skills } from 'vite-hub/agent/capabilities'
+import { everyplace } from '../../everyplace'
+
+const capabilities = [
+  skills({ source: everyplace('design/review@2') }),
+]
+```
+
+This mounts `skills/SKILL.md` and its attachments. For several skills, give each capability a separate ID and path. Pass a callback as the second argument to read a token from your server's secret store.
+
+```ts
+const source = everyplace('design/review@2', readToken)
+const review = skills({
+  id: `skills.${source.skillName}`,
+  path: `.agents/skills/${source.skillName}`,
+  source,
+})
+```
+
+Everyplace checks the organization, skill and token on each download. ViteHub checks the returned revision and folder. Publishing version 3 leaves this Agent on version 2. Change the reference to adopt a release. Revoking the token stops new downloads. Existing Workspace snapshots can still contain files.

@@ -2,7 +2,7 @@ import { and, eq, isNull } from "drizzle-orm"
 import { HTTPError, getRouterParam, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 import type { OrganizationAction } from "../../shared/organizations.ts"
-import { user } from "../databases/default/auth.ts"
+import { organization, user } from "../databases/default/auth.ts"
 import { loadoutItems, loadoutWorkspaces, organizationTokens, skillTokens } from "../databases/default/loadout.ts"
 import { type Db, sha256 } from "./loadout.ts"
 import { isMember } from "./access.ts"
@@ -29,13 +29,16 @@ export async function organizationCliUser(db: Db, authorization: string | null, 
   return person
 }
 
-export async function readAgentRelease(db: Db, authorization: string | null, itemId: string, version: number) {
-  if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const [token] = await db.select({ itemIds: organizationTokens.itemIds }).from(organizationTokens)
-    .innerJoin(loadoutItems, eq(loadoutItems.workspaceId, organizationTokens.workspaceId))
-    .where(and(eq(organizationTokens.tokenHash, await bearerHash(authorization)), eq(loadoutItems.id, itemId)))
-  if (!token?.itemIds?.includes(itemId)) throw unauthorized()
-  return skillRelease(db, itemId, version)
+export async function readAgentRelease(db: Db, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {
+  if (!ref || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
+  const match = typeof ref === "string" ? eq(loadoutItems.id, ref)
+    : and(eq(organization.slug, ref.slug), eq(loadoutItems.name, ref.name))
+  const [token] = await db.select({ itemId: loadoutItems.id, itemIds: organizationTokens.itemIds }).from(organizationTokens)
+    .innerJoin(organization, eq(organization.id, organizationTokens.workspaceId))
+    .innerJoin(loadoutItems, eq(loadoutItems.workspaceId, organization.id))
+    .where(and(eq(organizationTokens.tokenHash, await bearerHash(authorization)), eq(loadoutItems.kind, "skill"), match))
+  if (!token?.itemIds?.includes(token.itemId)) throw unauthorized()
+  return skillRelease(db, token.itemId, version)
 }
 
 async function personalToken(db: Db, authorization: string | null) {
