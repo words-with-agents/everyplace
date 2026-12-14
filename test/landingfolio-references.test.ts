@@ -26,15 +26,22 @@ const WRITE_TOOLS = ["add_component", "delete_component"]
 const skill = readFileSync("plugins/everyplace/skills/landingfolio-references/SKILL.md", "utf8")
 const examples = [...skill.matchAll(/```json (\w+)\n([\s\S]*?)```/g)].map(([, tool, body]) => ({ tool: tool!, input: JSON.parse(body!) }))
 
+function verifiedScreenshot(value: unknown): value is string {
+  const url = typeof value === "string" ? URL.parse(value) : null
+  return url?.protocol === "https:" && url.hostname === "landingfoliocom.imgix.net"
+}
+
+function verifiedSource(value: unknown): value is string {
+  const url = typeof value === "string" ? URL.parse(value) : null
+  return url?.protocol === "https:" && url.hostname === "www.landingfolio.com" && /^\/inspiration\/post\/[\w-]+$/.test(url.pathname)
+}
+
 // The rule the skill gives for which results may be cited, applied to a tool result.
 function references(result: { results?: Array<Record<string, unknown>> }) {
   const cited = []
   let dropped = 0
   for (const item of result.results ?? []) {
-    const image = typeof item.image === "string" ? URL.parse(item.image) : null
-    const source = typeof item.source === "string" ? URL.parse(item.source) : null
-    const ok = image?.protocol === "https:" && image.hostname === "landingfoliocom.imgix.net"
-      && source?.protocol === "https:" && source.hostname === "www.landingfolio.com" && /^\/inspiration\/post\/[\w-]+$/.test(source.pathname)
+    const ok = verifiedScreenshot(item.image) && verifiedSource(item.source)
       && typeof item.id === "string" && typeof item.title === "string"
     if (ok) cited.push({ id: item.id, title: item.title, image: item.image, source: item.source })
     else dropped++
@@ -81,6 +88,35 @@ test("results without provenance are dropped, not cited", () => {
   assert.equal(cited.length, 1)
   assert.equal(dropped, 4)
   assert.match(skill, /Drop any other result and say so/)
+})
+
+test("full-page citations keep the page source and valid screenshot tiles in order without component fields", () => {
+  function pageReference(pageSource: unknown, screenshotTiles: unknown[], originalLink?: string) {
+    const source = pageSource ?? originalLink
+    const screenshots = screenshotTiles.filter(verifiedScreenshot)
+    return verifiedSource(source) && new URL(source).pathname === "/inspiration/post/example-page" && screenshots.length
+      ? { source, screenshots }
+      : null
+  }
+
+  const source = "https://www.landingfolio.com/inspiration/post/example-page"
+  const top = "https://landingfoliocom.imgix.net/screenshots/example-top.jpg"
+  const bottom = "https://landingfoliocom.imgix.net/screenshots/example-bottom.jpg"
+  assert.deepEqual(pageReference(source, [top, "https://unverified.example/middle.jpg", bottom]), { source, screenshots: [top, bottom] })
+  assert.deepEqual(pageReference(undefined, [top], source), { source, screenshots: [top] })
+  assert.equal(pageReference(undefined, [top, bottom]), null)
+  assert.equal(pageReference("https://www.landingfolio.com/inspiration/post/other-page", [top], source), null)
+  assert.equal(pageReference(source, ["http://landingfoliocom.imgix.net/screenshots/example-top.jpg"]), null)
+
+  const pageRule = skill.match(/^For `get_inspiration_page`,.*$/m)?.[0] ?? ""
+  assert.match(pageRule, /page-level source/)
+  assert.match(pageRule, /for the requested slug/)
+  assert.match(pageRule, /If the response omits the page link, use the original Landingfolio post link/)
+  assert.match(pageRule, /screenshot tiles in the order returned/)
+  assert.match(pageRule, /HTTPS.*landingfoliocom\.imgix\.net/)
+  assert.match(pageRule, /Skip invalid tiles and say so/)
+  assert.match(pageRule, /Do not require a component `id` or `image`/)
+  assert.match(pageRule, /If the page source is missing or invalid, or no valid tiles remain, do not cite the page/)
 })
 
 test("a missing result is reported, never filled from elsewhere", () => {
