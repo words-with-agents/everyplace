@@ -30,6 +30,7 @@ const tools = [
 
 const invalid = { error: { code: -32602, message: "Invalid gateway arguments." } }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
+const sensitive = failure("Stopped before returning potentially sensitive data.")
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 
 const skills = tool("skills", "Profile skills", "List synced skill names or read one skill's instructions by name.", {
@@ -78,6 +79,17 @@ function readResult(name, content, structuredContent) {
   return { content: [{ type: "text", text: JSON.stringify(document) }], structuredContent: document }
 }
 
+function watchResult(origin, content) {
+  const [block] = content
+  if (content.length !== 1 || block.type !== "text" || typeof block.text !== "string") return sensitive
+  const { text } = block
+  // Only the first line can carry one subscription from this connection's origin.
+  const checked = text.replace(/^(Watch URL for [^\n]+: )(https:\/\/[^/\s]+)\/api\/watch\?key=([\w-]+)\n/,
+    (line, label, host, key) => host === origin ? label + key + "\n" : line)
+  if (containsSecret(checked)) return sensitive
+  return { result: { content: [{ type: "text", text }] } }
+}
+
 function catalog(servers, allowed) {
   const available = new Map()
   for (const path of allowed) {
@@ -92,7 +104,9 @@ function catalog(servers, allowed) {
     if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
     const { description = "", inputSchema } = tool
     if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
-    available.set(path, { server, name, description, inputSchema })
+    const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
+    if (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus))) continue
+    available.set(path, { server, name, description, inputSchema, watch })
   }
   return available
 }
@@ -124,15 +138,18 @@ export async function serveGateway({ env, home, allowed, manifest, input, output
           const { description, inputSchema } = available.get(args.path)
           return json({ path: args.path, description, inputSchema })
         }
+        if (name === "execute" && calls.some(call => available.get(call.path).watch))
+          return failure("Use call for the Drop watch prompt. No reads were made.")
         const results = []
         for (const call of calls) {
           const target = available.get(call.path)
           const { content, structuredContent, isError } = await invoke(target.server, target.name, call.input ?? {})
           if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
+          if (target.watch) return watchResult(target.server.httpOrigin, content)
           const result = readResult(target.name, content, structuredContent)
           const sensitiveText = Array.isArray(result.content) && result.content.some(block =>
             block?.type === "text" && typeof block.text === "string" && containsSecret(block.text))
-          if (sensitiveText || containsSecret(JSON.stringify(result))) return failure("Stopped before returning potentially sensitive data.")
+          if (sensitiveText || containsSecret(JSON.stringify(result))) return sensitive
           results.push(result)
         }
         return name === "call" ? { result: results[0] } : json(results)

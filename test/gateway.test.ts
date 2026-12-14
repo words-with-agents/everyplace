@@ -10,6 +10,8 @@ import { main } from "../cli/src/main.mjs"
 
 const read = { path: "my-docs.get-page", input: { page: "hello" } }
 const request = (name: string, args: object = {}) => ({ method: "tools/call", params: { name, arguments: args } })
+const watch = { path: "reviews.get_watch_prompt", input: { drops: "fixture", from: "anyone" } }
+const watchUrl = "https://drop.example/api/watch?key=" + "a".repeat(90)
 
 function fixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
@@ -22,6 +24,11 @@ assert.deepEqual(process.argv.slice(2), ["app-server", "--stdio"])
 assert.equal(process.env.CODEX_HOME, ${JSON.stringify(home)})
 assert.equal(process.cwd(), require("node:fs").realpathSync(process.env.CODEX_HOME))
 const tool = {name:"get-page",inputSchema:{type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
+const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch prompt",inputSchema:{
+  type:"object",properties:Object.fromEntries(["drops","folder","events","from","harness"].map(field=>[field,{type:"string"}]))
+}}
+const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",runtimeStatus:"connected",
+  authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt}}
 const docs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",tools:{
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
@@ -42,11 +49,23 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   result={thread:{id:"ephemeral"}}
  }else if(method==="mcpServerStatus/list"){
   assert.equal(params.threadId,"ephemeral")
-  result=params.cursor ? {data:[docs]} : {data:[
+  result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
+   {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
    {...docs,name:"offline",runtimeStatus:"failed"},
    {...docs,name:"masked",httpUrl:"https://mcp.executor.sh/mcp?connection=private"},
    {...docs,name:"repeated"},{...docs,name:"repeated",environmentId:"other"},
   ],nextCursor:"second"}
+ }else if(method==="mcpServer/tool/call" && params.tool===prompt.name){
+  assert.equal(params.threadId,"ephemeral")
+  assert.equal(params.server,drop.name)
+  assert.equal(params.environmentId,"scope")
+  require("node:fs").appendFileSync("calls","prompt\\n")
+  const {drops,from,harness}=params.arguments
+  if(drops!=="fixture" || from!=="anyone")return console.log(JSON.stringify({id,error:{message:"private"}}))
+  const url=${JSON.stringify(watchUrl)}
+  const link=harness==="foreign"?url.replace("drop.example","other.example"):url
+  const extra=harness==="secret"?"token=private-document-value":harness==="duplicate"?url:"Keep safe."
+  result={content:[{type:"text",text:"Watch URL for what you named: "+link+"\\n"+extra,_meta:"private"}],_meta:"private",isError:harness==="fail"}
  }else if(method==="mcpServer/tool/call"){
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,"my-docs")
@@ -69,13 +88,13 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
 })
 `, { mode: 0o700 })
   const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "masked.get-page", "repeated.get-page"]
-  const run = async (requests: object[], flags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])]) => {
+  const run = async (requests: object[], flags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])], expectedUrl?: string) => {
     const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
     const output = new PassThrough()
     let text = ""
     output.on("data", chunk => text += chunk)
     assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
-    assert.doesNotMatch(text, /private|ephemeral|https?:/)
+    assert.ok(!/private|ephemeral|https?:/.test(expectedUrl ? text.replace(expectedUrl, "") : text))
     return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
   }
   return { run, home, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
@@ -158,6 +177,32 @@ test("Drop reads omit watch data in both representations and still screen the do
   assert.deepEqual(JSON.parse(direct.result.content[0].text), direct.result.structuredContent)
   assert.deepEqual(JSON.parse(batch.result.content[0].text), [direct.result])
   assert.equal(blocked.result.isError, true)
+})
+
+test("the selected Drop watch prompt is discoverable and keeps the requested audience on a single call", async t => {
+  const { run, home, calls } = fixture(t)
+  const servers = ["reviews", "signed-out", "unknown", "insecure"]
+  const flags = ["--codex-home", home, ...servers.flatMap(server => ["--allow", `${server}.get_watch_prompt`])]
+  const [search, describe, direct] = await run([
+    request("search", { query: "prompt" }), request("describe", { path: watch.path }), request("call", watch),
+  ], flags, watchUrl)
+  assert.deepEqual(JSON.parse(search.result.content[0].text).map((item: {path: string}) => item.path), [watch.path])
+  assert.deepEqual(Object.keys(JSON.parse(describe.result.content[0].text).inputSchema.properties), ["drops", "folder", "events", "from", "harness"])
+  assert.ok(direct.result.content[0].text === `Watch URL for what you named: ${watchUrl}\nKeep safe.`)
+  assert.deepEqual(calls(), ["prompt"])
+})
+
+test("watch access is separate from document reads and never runs in batches or forwards other secrets", async t => {
+  const { run, home, calls } = fixture(t)
+  const flags = ["--codex-home", home, "--allow", "my-docs.read_drop", "--allow", read.path]
+  const [denied] = await run([request("call", watch)], flags)
+  assert.equal(denied.result.isError, true)
+  const replies = await run([
+    request("execute", { calls: [read, watch] }),
+    ...["foreign", "secret", "duplicate", "fail"].map(harness => request("call", { ...watch, input: { ...watch.input, harness } })),
+  ], [...flags, "--allow", watch.path])
+  assert.ok(replies.every(reply => reply.result.isError))
+  assert.deepEqual(calls(), Array(4).fill("prompt"))
 })
 
 test("bad profile selection, hidden tools, code and invalid batches never dispatch", async t => {
