@@ -428,7 +428,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       jobs: JSON.stringify(report.jobs ?? []),
       // A poll without them means nothing changed since the last report.
       ...(report.agentFiles && { agentFiles: report.agentFiles }),
-      setup: report.setup ?? null,
+      setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure } : null,
     })
     .where(eq(everyplaceMachines.id, machine.id))
   const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report)

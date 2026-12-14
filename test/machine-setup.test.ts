@@ -137,7 +137,7 @@ test("a paired computer stores its latest setup for list_computers", async (t) =
   assert.equal(computer!.name, "box")
   assert.equal(computer!.online, true)
   assert.equal(computer!.primary, false)
-  assert.deepEqual(computer!.setup, {
+  assert.deepEqual({ skills: computer!.setup?.skills, routing: computer!.setup?.routing }, {
     skills: { claude: { everyplace: 1, elsewhere: 0 }, codex: { everyplace: 1, elsewhere: 0 } },
     routing: { claude: "teleproxy", codex: "default" },
   })

@@ -73,8 +73,11 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "watch", icon: "i-lucide-plug", title: `Couldn’t read MCP settings on ${m.name}`, detail: "Check the agent configuration on this computer and run Doctor again.", view: "connections", action: "Open connections" })
     if (m.diskFree != null && m.diskFree < 10 * GB)
       list.push({ level: m.diskFree < 2 * GB ? "act" : "watch", icon: "i-lucide-hard-drive", title: `${m.name} is low on disk`, detail: `${(m.diskFree / GB).toFixed(1)} GB free. Builds and caches start failing near zero.`, view: "computers", action: "Open computers" })
-    if (m.memoryFree != null && m.memoryFree < GB)
-      list.push({ level: "watch", icon: "i-lucide-memory-stick", title: `${m.name} is short on memory`, detail: `${Math.round(m.memoryFree / 1024 ** 2)} MB free when it last reported. Jobs there may wait or slow down.`, view: "computers", action: "Open computers" })
+    const pressure = m.setup?.memoryPressure
+    if (pressure ? pressure !== "normal" : m.memoryFree != null && m.memoryFree < GB) {
+      const reading = pressure ? `Memory pressure was ${pressure === "critical" ? "critical" : "elevated"}` : `${Math.round(m.memoryFree! / 1024 ** 2)} MB free`
+      list.push({ level: "watch", icon: "i-lucide-memory-stick", title: `${m.name} is short on memory`, detail: `${reading} when it last reported. Jobs there may wait or slow down.`, view: "computers", action: "Open computers" })
+    }
   }
   for (const item of workspace.items) {
     if (item.kind === "skill" && !skillFields(item.body).description.trim())

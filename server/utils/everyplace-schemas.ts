@@ -132,6 +132,7 @@ export const SyncBody = v.object({
   })),
   diskFree: v.optional(Bytes),
   memoryFree: v.optional(Bytes),
+  memoryPressure: v.optional(v.picklist(["normal", "warning", "critical"])),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
   agentFiles: v.optional(AgentFilesBody),
   setup: v.optional(MachineSetup),

@@ -115,13 +115,23 @@ function fleetJobs() {
   })
 }
 
+// macOS uses spare RAM for caches, so few free pages alone don't mean pressure.
+function macMemoryPressure() {
+  return new Promise(resolve => {
+    execFile("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"], { timeout: 1000 }, (error, stdout) => {
+      resolve(error ? undefined : ({ 1: "normal", 2: "warning", 4: "critical" })[stdout.trim()])
+    })
+  })
+}
+
 async function machineState(home, jobs) {
   let diskFree = null
   try {
     const stats = statfsSync(home)
     diskFree = stats.bavail * stats.bsize
   } catch {}
-  return { diskFree, memoryFree: freemem(), jobs: jobs ? await fleetJobs() : [] }
+  const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
+  return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs() : [] }
 }
 
 /** One poll. Returns the workspace revision now on disk. */

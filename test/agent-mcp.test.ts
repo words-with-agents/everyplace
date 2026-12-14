@@ -215,6 +215,21 @@ test("Doctor checks access on each call and never returns local file content", a
   assert.equal((await call("get_doctor")).isError, true)
 })
 
+test("Doctor prefers memory pressure to free bytes and falls back for older clients", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  await setAgentAccess(db, "owner", id, "read")
+  const setup = { skills: {}, routing: { claude: "default" as const, codex: "default" as const } }
+  for (const [memoryPressure, memoryFree, expected] of [
+    ["normal", 1024, false], ["warning", 2 ** 31, true], ["critical", 1024, true], [undefined, 1024, true],
+  ] as const) {
+    await deviceSync(db, await machineFromToken(db, `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
+    const response = await client(db)("tools/call", { name: "get_doctor", arguments: { id } })
+    assert.equal(JSON.parse(response.content[0].text).findings.length, Number(expected), memoryPressure)
+  }
+})
+
 const folder = (step: string) => ({
   name: "checkout",
   body: `---\nname: checkout\ndescription: Check orders\n---\n${step}`,
