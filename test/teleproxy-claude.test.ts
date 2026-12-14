@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -55,11 +55,13 @@ if (env.HOOK_INPUT) {
     for (const group of hooks?.[event.hook_event_name] ?? [])
       for (const hook of group.hooks) require("node:child_process").execSync(hook.command, { input: env.HOOK_INPUT })
 }
-const stdin = require("node:fs").readFileSync(0, "utf8")
-if (env.CLI_OUTPUT) {
+if (env.LIVE_SDK) {
+  process.stdin.on("data", chunk => process.stdout.write(chunk))
+} else if (env.CLI_OUTPUT) {
   process.stdout.write(env.CLI_OUTPUT)
   process.exitCode = 1
 } else {
+  const stdin = require("node:fs").readFileSync(0, "utf8")
   console.log(JSON.stringify({ args, home, stdin }))
   process.exitCode = 3
 }
@@ -91,8 +93,8 @@ async function rotation(t: TestContext, prepare?: (dir: string) => void) {
     return server
   }
   const server = await start()
-  const launch = async (args: string[], { event, fromCli, outputText, checkArgs }: {
-    event?: object, fromCli?: boolean, outputText?: string, checkArgs?: (actual: string[]) => void
+  const launch = async (args: string[], { event, fromCli, outputText, forwarded = args }: {
+    event?: object, fromCli?: boolean, outputText?: string, forwarded?: string[]
   } = {}) => {
     const child = spawn(fromCli ? process.execPath : launcher, fromCli ? [cli, "teleproxy", "claude", ...args] : args,
       { env: { ...env, HOOK_INPUT: JSON.stringify(event), CLI_OUTPUT: outputText }, cwd: dir })
@@ -109,11 +111,10 @@ async function rotation(t: TestContext, prepare?: (dir: string) => void) {
     if (exit !== 3) throw new Error(stderr)
     const output = JSON.parse(stdout)
     assert.equal(output.stdin, "private prompt")
-    if (checkArgs) checkArgs(output.args)
-    else assert.deepEqual(output.args, args)
+    assert.deepEqual(output.args, forwarded)
     return basename(output.home)
   }
-  return { dir, launch, auth, server, start }
+  return { dir, launch, auth, server, start, env, launcher }
 }
 
 test("linked Claude settings stay untouched while automatic launches report ownership and limits", { skip: process.platform !== "linux" }, async t => {
@@ -131,12 +132,12 @@ test("linked Claude settings stay untouched while automatic launches report owne
   const plugin = ["--plugin-dir", join(dir, "claude", "one", "rotation-plugin")]
   assert.equal(await launch(["--settings=" + override, "--", "prompt"], {
     event: { hook_event_name: "SessionStart", session_id: session, cwd: dir },
-    checkArgs: actual => assert.deepEqual(actual, ["--settings=" + override, ...plugin, "--", "prompt"]),
+    forwarded: ["--settings=" + override, ...plugin, "--", "prompt"],
   }), "one")
   const resume = ["--resume", session]
   assert.equal(await launch(resume, {
     event: { hook_event_name: "StopFailure", error: "rate_limit" },
-    checkArgs: actual => assert.deepEqual(actual, [...resume, ...plugin]),
+    forwarded: [...resume, ...plugin],
   }), "one")
   await assert.rejects(launch(resume), /no available quota/)
   assert.equal(await launch([]), "two")
@@ -168,6 +169,73 @@ test("one Claude launcher rotates fresh CLI and SDK work and keeps session owner
   for (const secret of [session, assigned, dir, "private prompt"]) assert.equal(readFileSync(file).includes(secret), false)
 })
 
+test("Claude resumes the same transcript on a second profile after a limit and stays there", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch, server, start } = await rotation(t)
+  const id = crypto.randomUUID()
+  const event = { hook_event_name: "SessionStart", session_id: id, cwd: dir }
+  const first = await launch(["--session-id", id], { event })
+  const folder = join(dir, "claude", first, "projects", "project")
+  mkdirSync(folder, { recursive: true })
+  const transcript = join(folder, id + ".jsonl")
+  writeFileSync(transcript, "private history", { mode: 0o600 })
+  const quota = join(dir, "claude", first, "everyplace-quota.json")
+  writeFileSync(quota, JSON.stringify({ checked: Date.now(), session: { left: 0, renews: Date.now() + 3600000 } }))
+  const forwarded = ["--resume", transcript]
+  const second = await launch(["--continue"], { event, forwarded })
+  assert.notEqual(first, second)
+  rmSync(quota)
+  await new Promise<void>(resolve => server.close(resolve))
+  await start()
+  assert.equal(await launch(["-p", "--resume=" + id, "next"], { forwarded: ["-p", ...forwarded, "next"], fromCli: true }), second)
+  assert.equal(await launch(["-r", id], { event: { hook_event_name: "StopFailure", error: "rate_limit" }, forwarded }), second)
+  assert.equal(await launch(["-p", "-c"], { forwarded: ["-p", ...forwarded] }), first)
+  assert.equal(readFileSync(transcript, "utf8"), "private history")
+  const data = readFileSync(join(dir, "claude-rotation.db"))
+  for (const secret of [id, dir, "private history"]) assert.equal(data.includes(secret), false)
+})
+
+test("Claude refuses a handoff without a unique local transcript", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch } = await rotation(t)
+  const id = crypto.randomUUID()
+  const first = await launch(["--session-id", id], { event: { hook_event_name: "StopFailure", error: "rate_limit" } })
+  const projects = join(dir, "claude", first, "projects")
+  const file = (name: string) => join(projects, name, id + ".jsonl")
+  for (const name of ["a", "b"]) mkdirSync(join(projects, name), { recursive: true })
+  symlinkSync(join(dir, "claude", first, "settings.json"), file("a"))
+  await assert.rejects(launch(["--resume", id]), /no available quota/)
+  rmSync(file("a"))
+  for (const name of ["a", "b"]) writeFileSync(file(name), "private history", { mode: 0o600 })
+  await assert.rejects(launch(["--resume", id]), /no available quota/)
+  rmSync(file("b"))
+  await assert.rejects(launch(["-p", "--no-session-persistence", "--resume", id]), /no available quota/)
+  assert.notEqual(await launch(["--resume", id], { forwarded: ["--resume", file("a")] }), first)
+})
+
+test("an open SDK stream releases a limited profile only after the terminal result", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch, launcher, env } = await rotation(t)
+  const id = crypto.randomUUID()
+  const first = await launch(["--session-id", id])
+  const folder = join(dir, "claude", first, "projects", "test")
+  mkdirSync(folder, { recursive: true })
+  const file = join(folder, id + ".jsonl")
+  writeFileSync(file, "private history", { mode: 0o600 })
+  const child = spawn(launcher, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--resume", id],
+    { env: { ...env, LIVE_SDK: "1" }, cwd: dir, timeout: 5000 })
+  const closed = once(child, "close")
+  t.after(() => child.kill())
+  const send = async (frame: object) => {
+    const line = JSON.stringify({ ...frame, session_id: id }) + "\n"
+    child.stdin.write(line)
+    const [chunk] = await once(child.stdout, "data")
+    assert.equal(chunk.toString(), line)
+  }
+  await send({ type: "result", is_error: true, api_error_status: 403 })
+  await send({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } })
+  await send({ type: "result", is_error: true, api_error_status: null, terminal_reason: "blocking_limit" })
+  assert.deepEqual(await closed, [0, null])
+  assert.notEqual(await launch(["--resume", id], { forwarded: ["--resume", file] }), first)
+})
+
 test("interactive continue skips later print sessions in the same project", { skip: process.platform !== "linux" }, async t => {
   const { dir, launch, server, start } = await rotation(t)
   const sessionStart = (session_id: string) => ({ hook_event_name: "SessionStart", session_id, cwd: dir })
@@ -182,7 +250,7 @@ test("interactive continue skips later print sessions in the same project", { sk
 
 test("the shared launcher adds tracking to existing profiles without replacing their settings or launcher", { skip: process.platform !== "linux" }, async t => {
   const originalSettings = { statusLine: { type: "command", command: "echo custom" },
-    hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: "true" }] }] } }
+    hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: "cat >/dev/null" }] }] } }
   const oldLauncher = "#!/usr/bin/env node\nconsole.error('legacy launcher')\n"
   const { dir, launch } = await rotation(t, dir => {
     for (const name of ["one", "two"]) {

@@ -128,7 +128,7 @@ export function runClaude(home, args, env, registration = undefined) {
   return process.execve("/usr/bin/env", ["env", "claude", ...args], claudeEnvironment(home, env, registration))
 }
 
-const hash = (type, id) => createHash("sha256").update(type + "\0" + id).digest("hex")
+export const hash = (type, id) => createHash("sha256").update(type + "\0" + id).digest("hex")
 
 async function route(dir, selection) {
   const response = await new Promise((resolve, reject) => {
@@ -168,8 +168,14 @@ async function observe(home) {
 }
 
 // Print mode can return a 429 without running the StopFailure hook.
-async function printClaude(dir, args, env, format) {
-  const child = spawn("claude", args, { env, stdio: ["inherit", "pipe", "inherit"] })
+async function printClaude(dir, args, env, format, live) {
+  const child = spawn("claude", args, { env, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
+  if (live) {
+    child.stdin.on("error", error => {
+      if (error.code !== "EPIPE") throw error
+    })
+    process.stdin.pipe(child.stdin)
+  }
   const forward = signal => child.kill(signal)
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, forward)
@@ -183,12 +189,19 @@ async function printClaude(dir, args, env, format) {
     reported = Promise.resolve(reported).then(() => route(dir, { event: "limited", registration, reset }))
       .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
   }
+  async function release(id) {
+    await Promise.all([reported, bound])
+    const next = await route(dir, { resume: true, handoff: true, probe: true, key: hash("session", id) })
+    if (!next.transcript || next.registration === registration || child.stdin.destroyed) return
+    process.stdin.unpipe(child.stdin)
+    child.stdin.end()
+  }
   function observeLine(line) {
     if (format !== "json" && format !== "stream-json") {
       if (/^API Error: (Request rejected \(429\)|429\b)/.test(line)) textLimit = true
       return
     }
-    if (!line.includes("api_error_status") && !line.includes("rate_limit_event") && (bound || !line.includes("session_id"))) return
+    if (!line.includes("api_error_status") && !line.includes("blocking_limit") && !line.includes("rate_limit_event") && (bound || !line.includes("session_id"))) return
     let event
     try {
       event = JSON.parse(line)
@@ -198,9 +211,14 @@ async function printClaude(dir, args, env, format) {
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
-    if ((event?.type === "result" && event.is_error && event.api_error_status === 429)
-      || (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected"))
-      report(event.rate_limit_info?.resetsAt)
+    if (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected")
+      report(event.rate_limit_info.resetsAt)
+    if (event?.type !== "result" || event.parent_tool_use_id) return
+    if ((event.is_error && event.api_error_status === 429) || (event.api_error_status == null && event.terminal_reason === "blocking_limit")) {
+      report()
+      if (live && event.session_id)
+        release(event.session_id).catch(() => console.error("Could not prepare Claude session handoff"))
+    }
   }
   child.stdout.on("data", chunk => {
     const lines = chunk.toString().split("\n")
@@ -227,17 +245,22 @@ async function printClaude(dir, args, env, format) {
 export async function runPoolClaude(dir, args, env) {
   const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
   const resume = flags.findIndex(a => a === "-r" || a === "--resume" || a.startsWith("--resume="))
-  const continuing = flags.includes("-c") || flags.includes("--continue")
+  const continuation = flags.findIndex(a => a === "-c" || a === "--continue")
+  const continuing = continuation >= 0
   const index = resume >= 0 ? resume : flags.findIndex(a => a === "--session-id" || a.startsWith("--session-id="))
   const value = i => i < 0 ? undefined : flags[i].split("=")[1] ?? flags[i + 1]
   const id = value(index)
-  const format = value(flags.findIndex(a => a === "--output-format" || a.startsWith("--output-format=")))
+  const option = name => value(flags.findIndex(a => a === name || a.startsWith(name + "=")))
+  const format = option("--output-format")
+  const handoff = !flags.includes("--no-session-persistence") && !env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
+  const live = handoff && format === "stream-json" && option("--input-format") === "stream-json"
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
   if (flags.some(a => a === "--from-pr" || a.startsWith("--from-pr=")) || (args[0] === "auth" && args[1] !== "status") || args[0] === "setup-token")
     throw new Error("Choose a named Claude profile for this command")
-  const { name, error, registration } = await route(dir, {
+  const { name, error, registration, transcript } = await route(dir, {
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
+    handoff,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
   })
   if (error === "unknown_session") throw new Error("No signed-in profile owns this session")
@@ -245,8 +268,13 @@ export async function runPoolClaude(dir, args, env) {
   if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")
   const home = join(dir, "claude", name)
   if (registration) args = installHooks(home, args, flags)
+  if (transcript) {
+    args = [...args]
+    const count = continuing || flags[resume].includes("=") ? 1 : 2
+    args.splice(continuing ? continuation : resume, count, "--resume", transcript)
+  }
   if (registration && headless)
-    return printClaude(dir, args, claudeEnvironment(home, env, registration, true), format)
+    return printClaude(dir, args, claudeEnvironment(home, env, registration, true), format, live)
   return runClaude(home, args, env, registration)
 }
 
