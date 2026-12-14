@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
@@ -169,7 +169,7 @@ test("WebSocket handshake turn state survives HTTP fallback", { timeout: 5000 },
 test("WebSocket metadata turn state survives HTTP fallback", { timeout: 5000 }, t => websocketFallback(t, true))
 
 function metadataFrames() {
-  const message = Buffer.from(JSON.stringify({ type: "response.metadata", headers: { "x-codex-turn-state": "socket-turn" } }))
+  const message = Buffer.from(JSON.stringify({ type: "response.metadata", headers: { "X-Codex-Turn-State": ["socket-turn", "ignored"] } }))
   return Buffer.concat([
     Buffer.from([0x01, 7]), message.subarray(0, 7),
     Buffer.from([0x89, 0]),
@@ -195,14 +195,36 @@ test("the pool rejects unknown frame state, then routes only to its issuing acco
   assert.deepEqual(calls, [`Bearer ${owner.credentials.access_token}`])
 })
 
+test("a WebSocket session can neither reconnect nor fall back under a different grant", async t => {
+  const calls: Array<string | null> = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    calls.push(new Headers(init?.headers).get("authorization"))
+    return new Response(null, { status: 429 })
+  })
+  const [other, owner] = pool.accounts
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  const headers = new Headers({ session_id: "session" })
+  pool.acceptWebSocket(headers, undefined, owner)
+  const fallback = () => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model: "test", prompt_cache_key: "different" })), new AbortController().signal)
+  assert.equal(await pool.select({}, headers), owner)
+  assert.equal((await fallback()).status, 429)
+  assert.deepEqual(calls, [`Bearer ${owner.credentials.access_token}`])
+  assert.equal(await pool.select({}, headers), undefined)
+  assert.equal((await fallback()).status, 503)
+  assert.deepEqual(calls, [`Bearer ${owner.credentials.access_token}`])
+})
+
 async function websocketFallback(t: TestContext, metadata: boolean) {
   const dir = fixture(t)
   const frames = metadataFrames()
   const calls: Array<string | null | undefined> = []
   const pool = new Pool(dir, {}, async (_, init) => {
     const headers = new Headers(init?.headers)
-    assert.equal(headers.get("x-codex-turn-state"), calls.length === 2 ? "socket-turn" : "http-turn")
+    const turn = headers.get("x-codex-turn-state")
+    if (turn) assert.equal(turn, calls.length === 2 ? "socket-turn" : "http-turn")
     calls.push(headers.get("authorization"))
+    if (!turn) return new Response(null, { status: 429 })
     return new Response("ok", { headers: { "x-codex-turn-state": "http-turn", "set-cookie": "private" } })
   })
   const provider = createServer()
@@ -256,7 +278,8 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   assert.equal(upgraded.headers["set-cookie"], undefined)
   const other = pool.accounts.find(account => "Bearer " + account.credentials.access_token !== calls[1])!
   other.week = { left: 100, renews: Date.now() + 60_000 }
-  const fallback = (turn: string) => fetch(url, { method: "POST", headers: { "x-api-key": config.clientToken, "content-type": "application/json", "x-codex-turn-state": turn },
+  const fallback = (turn?: string) => fetch(url, { method: "POST", headers: { "x-api-key": config.clientToken, "content-type": "application/json",
+    ...(turn ? { "x-codex-turn-state": turn } : { session_id: headers.session_id }) },
     body: JSON.stringify({ model: "test", prompt_cache_key: "different" }),
   })
   const http = await fallback("socket-turn")
@@ -265,10 +288,28 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   assert.equal(http.headers.get("x-codex-turn-state"), "http-turn")
   assert.equal(await (await fallback(http.headers.get("x-codex-turn-state")!)).text(), "ok")
   assert.deepEqual(calls.slice(2), [calls[1], calls[1]])
-  pool.accounts.find(account => account !== other)!.blockedUntil = Date.now() + 60_000
+  assert.equal((await fallback()).status, 429)
+  assert.deepEqual(calls.slice(4), [calls[1]])
+  assert.equal((await connect()).statusCode, 503)
+  assert.equal((await fallback()).status, 503)
   assert.equal((await fallback("socket-turn")).status, 503)
-  assert.equal(calls.length, 4)
+  assert.equal(calls.length, 5)
 }
+
+test("an invalid Claude profile does not break quota reporting for other accounts", async t => {
+  const pool = new Pool(fixture(t), {})
+  const claude = join(pool.dir, "claude")
+  mkdirSync(claude, { mode: 0o700 })
+  mkdirSync(join(claude, "bad"), { mode: 0o755 })
+  const valid = join(claude, "valid")
+  mkdirSync(valid, { mode: 0o700 })
+  writeFileSync(join(valid, "launch.mjs"), "", { mode: 0o700 })
+  const status = await manage(pool, "/status", {})
+  assert.equal(Array.isArray(status) && status.length, 3)
+  const auth = await manage(pool, "/auth-files", {})
+  assert.ok("files" in auth && auth.files)
+  assert.deepEqual(auth.files.map(file => file.provider), ["codex", "codex", "claude"])
+})
 
 test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
   const dir = fixture(t)

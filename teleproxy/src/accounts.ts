@@ -28,11 +28,15 @@ function tokenExpiry(token: string): number {
   return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).exp * 1000
 }
 
+export function isPrivateDirectory(dir: string) {
+  const info = lstatSync(dir, { throwIfNoEntry: false })
+  return !!info?.isDirectory() && info.uid === process.getuid?.() && !(info.mode & 0o077)
+}
+
 export function privateDirectory(dir: string) {
   if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const info = lstatSync(dir)
-  if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 0o077)
+  if (!isPrivateDirectory(dir))
     throw new Error("Use a private, owner-only pool directory")
   return dir
 }

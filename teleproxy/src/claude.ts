@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { privateDirectory } from "./accounts.ts"
+import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
 import { claudeEnvironment, quota, runClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
 
@@ -18,11 +18,12 @@ export interface ClaudeProfile {
 
 export function claudeProfiles(dir: string): ClaudeProfile[] {
   const root = join(privateDirectory(dir), "claude")
-  if (!existsSync(root)) return []
+  if (!isPrivateDirectory(root)) return []
   const now = Date.now()
-  return readdirSync(privateDirectory(root), { withFileTypes: true }).flatMap(entry => {
+  return readdirSync(root, { withFileTypes: true }).flatMap(entry => {
     if (!entry.isDirectory() || !label.test(entry.name)) return []
-    const home = privateDirectory(join(root, entry.name))
+    const home = join(root, entry.name)
+    if (!isPrivateDirectory(home)) return []
     const executable = join(home, "launch.mjs")
     if (!lstatSync(executable, { throwIfNoEntry: false })?.isFile()) return []
     return [{ name: entry.name, home, executable, ...quota(home, now) }]

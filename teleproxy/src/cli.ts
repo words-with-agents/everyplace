@@ -4,67 +4,70 @@ import { createTeleproxy, loadConfig } from "./server.ts"
 import { control } from "./control.ts"
 import { poolCommand } from "./commands.ts"
 
-const drainMs = 2000
-const dir = process.env.TELEPROXY_POOL_DIR
-if (process.argv[2]) process.exit(await poolCommand(process.argv.slice(2), process.env))
+if (process.argv[2]) process.exitCode = await poolCommand(process.argv.slice(2), process.env)
+else await serve()
 
-let config
-try {
-  config = loadConfig(process.env)
-} catch (error) {
-  process.stderr.write(`${JSON.stringify({ event: "config_error", message: dir ? "Check native pool settings and private file permissions" : (error as Error).message })}\n`)
-  process.exit(78)
-}
-
-const directory = process.env.TELEPROXY_USAGE_DIR
-const plugins = process.env.TELEPROXY_PROMPT_PLUGINS
-if (plugins && !directory) throw new Error("Set TELEPROXY_USAGE_DIR before enabling prompt plugins.")
-const usage = directory ? (await import("./usage.ts")).recordUsage(directory, !!plugins) : undefined
-const analyze = plugins && usage?.signals ? await (await import("./prompts.ts")).promptPlugins(plugins, usage.signals) : undefined
-const pending = new Set<Promise<void>>()
-const server = createTeleproxy(config, undefined, usage?.request, analyze && (async body => {
-  const task = analyze(body)
-  pending.add(task)
+async function serve() {
+  const drainMs = 2000
+  const dir = process.env.TELEPROXY_POOL_DIR
+  let config
   try {
-    await task
-  } finally {
-    pending.delete(task)
+    config = loadConfig(process.env)
+  } catch (error) {
+    process.stderr.write(`${JSON.stringify({ event: "config_error", message: dir ? "Check native pool settings and private file permissions" : (error as Error).message })}\n`)
+    process.exit(78)
   }
-}))
-if (config.pool) {
-  const pool = config.pool
-  const admin = control(pool)
-  await new Promise<void>(resolve => admin.once("listening", resolve))
-  let timer: NodeJS.Timeout
-  const poll = async () => {
-    await pool.tick()
-    timer = setTimeout(poll, 60_000)
-  }
-  server.once("listening", () => void poll())
-  server.once("close", () => {
-    clearTimeout(timer)
-    admin.close()
-  })
-}
-server.on("error", (error: NodeJS.ErrnoException) => {
-  process.stderr.write(`${JSON.stringify({ event: "listen_error", code: error.code })}\n`)
-  process.exit(1)
-})
-server.listen(config.port, config.host, () => {
-  const { port } = server.address() as AddressInfo
-  const host = config.host === "::1" ? "[::1]" : config.host
-  process.stderr.write(`${JSON.stringify({ event: "listening", url: `http://${host}:${port}`, route: config.route, upstream: config.upstream?.origin ?? "native pool" })}\n`)
-})
 
-// Rollback: stop accepting at once, give open streams a short drain, then cut them so the port frees quickly.
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => {
-    process.stderr.write(`${JSON.stringify({ event: "stopping", signal })}\n`)
-    server.close(() => void Promise.allSettled(pending).then(() => process.exit(0)))
-    server.closeIdleConnections()
-    setTimeout(() => {
-      server.closeAllConnections()
-      process.exit(0)
-    }, drainMs)
+  const directory = process.env.TELEPROXY_USAGE_DIR
+  const plugins = process.env.TELEPROXY_PROMPT_PLUGINS
+  if (plugins && !directory) throw new Error("Set TELEPROXY_USAGE_DIR before enabling prompt plugins.")
+  const usage = directory ? (await import("./usage.ts")).recordUsage(directory, !!plugins) : undefined
+  const analyze = plugins && usage?.signals ? await (await import("./prompts.ts")).promptPlugins(plugins, usage.signals) : undefined
+  const pending = new Set<Promise<void>>()
+  const server = createTeleproxy(config, undefined, usage?.request, analyze && (async body => {
+    const task = analyze(body)
+    pending.add(task)
+    try {
+      await task
+    } finally {
+      pending.delete(task)
+    }
+  }))
+  if (config.pool) {
+    const pool = config.pool
+    const admin = control(pool)
+    await new Promise<void>(resolve => admin.once("listening", resolve))
+    let timer: NodeJS.Timeout
+    const poll = async () => {
+      await pool.tick()
+      timer = setTimeout(poll, 60_000)
+    }
+    server.once("listening", () => void poll())
+    server.once("close", () => {
+      clearTimeout(timer)
+      admin.close()
+    })
+  }
+  server.on("error", (error: NodeJS.ErrnoException) => {
+    process.stderr.write(`${JSON.stringify({ event: "listen_error", code: error.code })}\n`)
+    process.exit(1)
   })
+  server.listen(config.port, config.host, () => {
+    const { port } = server.address() as AddressInfo
+    const host = config.host === "::1" ? "[::1]" : config.host
+    process.stderr.write(`${JSON.stringify({ event: "listening", url: `http://${host}:${port}`, route: config.route, upstream: config.upstream?.origin ?? "native pool" })}\n`)
+  })
+
+  // Rollback: stop accepting at once, give open streams a short drain, then cut them so the port frees quickly.
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+      process.stderr.write(`${JSON.stringify({ event: "stopping", signal })}\n`)
+      server.close(() => void Promise.allSettled(pending).then(() => process.exit(0)))
+      server.closeIdleConnections()
+      setTimeout(() => {
+        server.closeAllConnections()
+        process.exit(0)
+      }, drainMs)
+    })
+  }
 }

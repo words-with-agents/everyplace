@@ -116,6 +116,11 @@ export class Pool {
     if (turnState) this.#bind("turn-state", turnState, account)
   }
 
+  #webSocketOwner(headers: Headers) {
+    const session = headers.get("session_id")
+    if (session) return this.#owner("websocket-session", session)
+  }
+
   async select(payload: ModelBody, headers: Headers, exclude = new Set<string>()) {
     const model = payload.model || ""
     const session = headers.get("session_id")
@@ -125,13 +130,11 @@ export class Pool {
     const turnOwner = turnState ? this.#owner("turn-state", turnState) : undefined
     const responseOwner = previous ? this.#owner("response", previous) : undefined
     if ((turnState && !turnOwner) || (previous && !responseOwner) || (turnOwner && responseOwner && turnOwner !== responseOwner)) return
-    const owner = turnOwner || responseOwner
+    const owner = turnOwner || responseOwner || this.#webSocketOwner(headers)
     for (;;) {
       const now = Date.now()
       const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
-      const preferred = session && this.#owner("websocket-session", session)
-      const account = (preferred && candidates.includes(preferred) && this.router.choose([preferred], "codex", model, key, now))
-        || this.router.choose(candidates, "codex", model, key, now)
+      const account = this.router.choose(candidates, "codex", model, key, now)
       if (!account) return
       try {
         await fresh(account, this.env, this.http)
@@ -185,6 +188,7 @@ export class Pool {
       payload = data
     }
     const excluded = new Set<string>()
+    const continuation = payload.previous_response_id || input.has(turnStateHeader) || this.#webSocketOwner(input)
     for (;;) {
       const account = await this.select(payload, input, excluded)
       if (!account) return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
@@ -208,7 +212,7 @@ export class Pool {
       account.blockedUntil = retryAt(result.headers.get("retry-after"), Date.now())
       excluded.add(account.id)
       // No replay of a continuation, a network failure, or a started stream.
-      if (payload.previous_response_id || input.has(turnStateHeader) || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
+      if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
         && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) return result
       await result.body?.cancel()
     }

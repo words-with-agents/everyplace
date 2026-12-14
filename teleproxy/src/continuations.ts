@@ -68,7 +68,9 @@ export function observeWebSocketTurnState(bind: (state: string) => void) {
         } catch {
           continue
         }
-        const state = event?.type === "response.metadata" && event.headers?.[turnStateHeader]
+        if (event?.type !== "response.metadata" || !event.headers || typeof event.headers !== "object") continue
+        const value = Object.entries(event.headers).find(([name]) => name.toLowerCase() === turnStateHeader)?.[1]
+        const state = Array.isArray(value) ? value[0] : value
         if (typeof state === "string" && state.trim()) bind(state.trim())
       }
     }

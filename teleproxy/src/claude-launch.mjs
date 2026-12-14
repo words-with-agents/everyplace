@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto"
-import { lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 
 export const snapshot = home => join(home, "everyplace-quota.json")
@@ -59,7 +59,7 @@ export function runClaude(home, args, env) {
   return process.execve("/usr/bin/env", ["env", "claude", ...args], claudeEnvironment(home, env))
 }
 
-if (import.meta.main) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
   if (process.argv[2] === "--teleproxy-status-line") statusLine(import.meta.dirname)
   else runClaude(import.meta.dirname, process.argv.slice(2), process.env)
 }
