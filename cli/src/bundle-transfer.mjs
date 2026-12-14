@@ -68,7 +68,10 @@ async function receive(where, config, request, log) {
     once: { input, connectTimeoutMs: 10_000 },
   })
   if (!run || run.code !== 0 || run.timedOut || run.truncated) {
-    log("Restore pending for " + name + ". Check SSH, device approval and bundle size. Sync will retry.")
+    const hint = run?.code === 127
+      ? "Check that everyplace runs in the source's noninteractive SSH shell."
+      : "Check SSH, device approval and bundle size."
+    log("Restore pending for " + name + ". " + hint + " Sync will retry.")
     return 2
   }
   const files = new Map()

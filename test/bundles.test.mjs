@@ -122,6 +122,62 @@ test("adoption links correctly with a relative data directory", async t => {
   assert.deepEqual(readFileSync(join(skill, "run")), readFileSync(script))
 })
 
+test("restore rejects adoption-only options", async t => {
+  const { run } = setup(t)
+  for (const flags of [["--snapshot"], ["--approve", "digest"]])
+    await assert.rejects(run("restore", "tools", "example", "source:revision", ...flags), /only with bundles adopt/)
+})
+
+test("watch applies and acknowledges workspace updates without waiting for or duplicating a stalled restore", { timeout: 20_000 }, async t => {
+  const { home, data, env } = setup(t)
+  const pending = join(data, "private/bundle-requests")
+  mkdirSync(pending, { recursive: true })
+  const machineId = "mc_" + "a".repeat(32)
+  writeFileSync(join(data, "config.json"), JSON.stringify({ machineId, server: "https://example.test", token: "token" }))
+  writeFileSync(join(pending, "tools"), JSON.stringify({ name: "tools", host: "example", source: machineId, revision: "a".repeat(64), target: machineId }))
+  const ssh = join(home, "ssh.mjs")
+  const attempts = join(home, "attempts")
+  const acknowledged = join(home, "acknowledged")
+  const release = join(home, "release")
+  writeFileSync(ssh, `import { appendFileSync, existsSync } from "node:fs"
+    const first = !existsSync(${JSON.stringify(attempts)})
+    const ack = existsSync(${JSON.stringify(acknowledged)})
+    appendFileSync(${JSON.stringify(attempts)}, ack ? "after ack\\n" : "before ack\\n")
+    if (first && ack) {
+      const interval = setInterval(() => {
+        if (existsSync(${JSON.stringify(release)})) clearInterval(interval)
+      }, 20)
+      setTimeout(() => clearInterval(interval), 15_000).unref()
+    }
+    process.exitCode = 1
+  `)
+  const old = process.env.EVERYPLACE_SSH
+  process.env.EVERYPLACE_SSH = ssh
+  t.after(() => {
+    if (old === undefined) delete process.env.EVERYPLACE_SSH
+    else process.env.EVERYPLACE_SSH = old
+  })
+  const polls = []
+  const item = { id: "workspace.sh", kind: "script", name: "workspace.sh", body: "echo workspace", source: "", version: 1, updatedAt: 0 }
+  t.mock.method(globalThis, "fetch", async (_url, { body }) => {
+    polls.push(JSON.parse(body))
+    if (polls.length === 1) return Response.json({ revision: 1, items: [item] })
+    if (polls.length === 2) writeFileSync(acknowledged, "")
+    if (polls.length < 4) return Response.json({ revision: 1 })
+    writeFileSync(release, "")
+    return Response.json({ message: "Pairing removed" }, { status: 401 })
+  })
+  let finished
+  const attemptFinished = new Promise(resolve => { finished = resolve })
+  assert.equal(await main(["sync", "--watch", "--interval", "5"], { env, log(line) {
+    if (line.startsWith("Restore pending")) finished()
+  } }), 1)
+  await attemptFinished
+  assert.equal(readFileSync(join(paths(env).store, "scripts", "workspace.sh"), "utf8"), item.body)
+  assert.deepEqual(polls.map(({ applied, since }) => [applied, since]), [[-1, -1], [1, 1], [1, 1], [1, 1]])
+  assert.equal(readFileSync(attempts, "utf8"), "after ack\n")
+})
+
 test("only an approved, still-paired computer can restore a pinned private revision over SSH", async t => {
   const { deviceServer, testDb } = await import("./helpers.ts")
   const { claimPairing, createPairing, createWorkspace, removeMachine } = await import("../server/utils/everyplace.ts")

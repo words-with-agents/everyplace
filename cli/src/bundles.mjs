@@ -104,6 +104,8 @@ export function bundles(argv, where, io) {
     return 0
   }
   if (["allow", "revoke", "restore", "identity", "serve", "cancel"].includes(action)) {
+    if (values.snapshot !== undefined || values.approve !== undefined)
+      throw new Error("Use --snapshot and --approve only with bundles adopt.")
     return import("./bundle-transfer.mjs").then(({ transfer }) => transfer(positionals, where, root, io))
   }
   if (!["adopt", "update", "rollback"].includes(action) || !name || !SKILL_NAME.test(name)

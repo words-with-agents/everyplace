@@ -166,11 +166,6 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     }
   }
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  if (existsSync(join(where.data, "private/bundle-requests"))) {
-    const { retryBundles } = await import("./bundle-transfer.mjs")
-    await retryBundles(where, config, log)
-    if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  }
   const modelReport = res.modelRules && syncModels(where, res.modelRules)
   const digest = JSON.stringify(modelReport)
   if (!res.items && !res.doctorId && digest === where.lastModelReport) return res.revision
@@ -588,10 +583,19 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let since = -1
     let applied = -1
     let failures = 0
+    let restoringBundles
     while (true) {
       try {
-        if (!consentOnly)
+        if (!consentOnly) {
           applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
+          if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
+            restoringBundles = import("./bundle-transfer.mjs")
+              .then(({ retryBundles }) => retryBundles(where, config, log))
+              .catch(() => log("Could not retry private bundle restores."))
+              .finally(() => { restoringBundles = undefined })
+            if (!values.watch) await restoringBundles
+          }
+        }
         failures = 0
         try {
           const sharing = activity.enabled()
