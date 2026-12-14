@@ -60,7 +60,7 @@ export function createTeleproxy(
   onRequest?: (event: RequestMetrics) => void,
   analyze?: (body: Buffer) => Promise<void>,
 ): Server {
-  const tokenDigest = digest(config.clientToken)
+  const tokenDigests = [digest(config.clientToken), ...(config.clientTokenHashes ?? []).map(hash => Buffer.from(hash, "hex"))]
   const selectUpstream = createUpstreamRouter(config)
   const server = createServer((req, res) => {
     const id = randomUUID()
@@ -81,7 +81,7 @@ export function createTeleproxy(
         }
       }
     })
-    handle(config, selectUpstream, tokenDigest, req, res, entry, analyze).catch((error: unknown) => {
+    handle(config, selectUpstream, tokenDigests, req, res, entry, analyze).catch((error: unknown) => {
       if (res.headersSent) return void res.destroy()
       const known = error instanceof HttpError ? error : new HttpError(502, "api_error", "upstream request failed")
       fail(res, entry.path, known)
@@ -101,7 +101,7 @@ export function createTeleproxy(
     socket.on("error", () => socket.destroy())
     socket.once("end", () => socket.destroy())
     try {
-      validateClient(req, tokenDigest)
+      validateClient(req, tokenDigests)
       if (path === "-") return finish(404)
       if (req.method !== "GET") return finish(405)
       if (config.route === "responses-via-messages") return finish(501)
@@ -134,18 +134,19 @@ export function createTeleproxy(
   return server
 }
 
-function validateClient(req: IncomingMessage, tokenDigest: Buffer): void {
+function validateClient(req: IncomingMessage, tokenDigests: Buffer[]): void {
   const port = req.socket.localPort
   if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]).has(req.headers.host ?? "")) {
     throw new HttpError(421, "invalid_request_error", "unexpected host")
   }
   if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
-  if (!authorized(req, tokenDigest)) throw new HttpError(401, "authentication_error", "invalid client token")
+  if (!authorized(req, tokenDigests)) throw new HttpError(401, "authentication_error", "invalid client token")
 }
 
 function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: Endpoint) {
   const headers = new Headers()
-  const names = config.pool && !endpoint.startsWith("/v1/messages")
+  const codex = endpoint === "/v1/responses" || endpoint === "/v1/chat/completions"
+  const names = (config.pool || config.messages) && codex
     ? ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]
     : endpoint === "/v1/responses" ? [turnStateHeader] : []
   for (const name of names) {
@@ -158,13 +159,13 @@ function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: 
 async function handle(
   config: TeleproxyConfig,
   selectUpstream: SelectUpstream,
-  tokenDigest: Buffer,
+  tokenDigests: Buffer[],
   req: IncomingMessage,
   res: ServerResponse,
   entry: RequestInfo,
   analyze?: (body: Buffer) => Promise<void>,
 ): Promise<void> {
-  validateClient(req, tokenDigest)
+  validateClient(req, tokenDigests)
   const url = new URL(req.url ?? "/", "http://pilot")
   if (!Object.hasOwn(endpoints, url.pathname)) throw new HttpError(404, "not_found_error", "path not allowed")
   const endpoint = url.pathname as Endpoint
@@ -342,10 +343,12 @@ async function send(
   return upstream
 }
 
-function authorized(req: IncomingMessage, tokenDigest: Buffer): boolean {
+function authorized(req: IncomingMessage, tokenDigests: Buffer[]): boolean {
   const header = req.headers.authorization
   const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7) : req.headers["x-api-key"]
-  return typeof presented === "string" && timingSafeEqual(digest(presented), tokenDigest)
+  if (typeof presented !== "string") return false
+  const hash = digest(presented)
+  return tokenDigests.some(expected => timingSafeEqual(hash, expected))
 }
 
 function digest(value: string): Buffer {

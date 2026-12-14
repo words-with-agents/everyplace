@@ -86,7 +86,9 @@ test("native Codex requests use only the selected account and retry on rate limi
     if (calls.length === 1) return new Response("limited", { status: 429, headers: { "retry-after": "120" } })
     return new Response("ok")
   })
-  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  const second = "another-client".repeat(4)
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir,
+    TELEPROXY_CLIENT_TOKEN_HASHES: createHash("sha256").update(second).digest("hex") })
   assert.ok(config.pool)
   config.pool = pool
   const lines: string[] = []
@@ -98,6 +100,10 @@ test("native Codex requests use only the selected account and retry on rate limi
   const headers = { "x-api-key": config.clientToken, "content-type": "application/json", cookie: "secret", session_id: "session" }
   const send = (path: string) => fetch(base + path, { method: "POST", headers, body: JSON.stringify({ model: "test" }) })
   assert.equal((await send("/auth-files")).status, 404)
+  const allowed = (key: string) => fetch(base + "/v1/messages", { method: "POST",
+    headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: "{}" })
+  assert.equal((await allowed(second)).status, 403)
+  assert.equal((await allowed(second + "x")).status, 401)
   assert.equal(await (await send("/v1/responses")).text(), "ok")
   assert.equal((await send("/v1/messages")).status, 403)
   assert.equal(calls.length, 2)
@@ -408,8 +414,42 @@ test("text chat compatibility maps a configured alias, effort, limit and the fin
   const send = (stream: boolean) => pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
     Buffer.from(JSON.stringify({ model: "pullfrog(high)", messages: [{ role: "user", content: "ok" }], max_tokens: 32, stream })), AbortSignal.timeout(1000))
   assert.equal((await (await send(false)).json()).choices[0].message.content, "ok")
-  assert.equal((await send(true)).status, 400)
+  const invalid = await pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "pullfrog", messages: [{ role: "user", content: "ok" }], logprobs: true })), AbortSignal.timeout(1000))
+  assert.equal(invalid.status, 400)
   assert.equal(calls, 1)
+})
+
+test("native pool chat ignores unsupported sampling options", async t => {
+  const pool = new Pool(fixture(t), {}, async (url, opts) => {
+    assert.ok(String(url).endsWith("/responses"))
+    const payload = await new Response(opts!.body).json()
+    for (const field of ["temperature", "top_p"]) {
+      if (Object.hasOwn(payload, field)) return Response.json({ error: `Unsupported parameter: ${field}` }, { status: 400 })
+    }
+    const response = { id: "res", created_at: 20, model: "test" }
+    const events = [
+      { type: "response.created", response },
+      { type: "response.output_text.delta", delta: "ok" },
+      { type: "response.completed", response: { ...response, output: [
+        { type: "message", content: [{ type: "output_text", text: "ok" }] },
+      ] } },
+    ]
+    return new Response(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""))
+  })
+  for (const stream of [false, true]) {
+    for (const [field, value] of [["temperature", 0], ["top_p", 0.5]] as const) {
+      const body = { model: "test", messages: [{ role: "user", content: "hi" }], stream, [field]: value }
+      const response = await pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
+        Buffer.from(JSON.stringify(body)), AbortSignal.timeout(1000))
+      assert.equal(response.status, 200, `${field}, stream=${stream}`)
+      if (stream) {
+        const reply = await response.text()
+        assert.match(reply, /"content":"ok"/)
+        assert.match(reply, /data: \[DONE\]/)
+      } else assert.equal((await response.json()).choices[0].message.content, "ok")
+    }
+  }
 })
 
 test("read-only trials cannot mutate subscriptions, renew, spend a credit or send a ping", async t => {
@@ -480,4 +520,54 @@ test("only explicit server opt-in allows a provider reset and only confirmation 
   await redeem()
   assert.equal(a.blockedUntil, 0)
   assert.equal(count, 2)
+})
+
+test("plain model lists use the installed client version and versioned catalogs stay intact", async t => {
+  const pool = new Pool(fixture(t), { TELEPROXY_CODEX_CATALOG_VERSION: "1.2.3", TELEPROXY_PULLFROG_MODEL: "demo" },
+    async url => Response.json({ models: [{ slug: "demo" }], version: new URL(String(url)).searchParams.get("client_version") }))
+  const list = (query: string) => pool.request("/v1/models", new URLSearchParams(query), new Headers(), undefined, AbortSignal.timeout(1000))
+  const plain = await (await list("")).json()
+  assert.equal(plain.object, "list")
+  assert.deepEqual(plain.data.map((m: { id: string }) => m.id), ["demo", "pullfrog"])
+  assert.equal((await (await list("client_version=2.0.0")).json()).version, "2.0.0")
+})
+
+test("streamed function calls keep their IDs through a tool result and a follow-up", async t => {
+  const response = { id: "resp", created_at: 20, model: "demo" }
+  const item = { type: "function_call", call_id: "call_1", name: "lookup", arguments: "" }
+  let turn = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_PULLFROG_MODEL: "demo" }, async (_, options) => {
+    const body = await new Response(options!.body).json()
+    assert.equal(body.tools[0].name, "lookup")
+    assert.equal(body.reasoning.effort, "high")
+    const events: object[] = [{ type: "response.created", response }]
+    if (turn++ === 0) {
+      events.push({ type: "response.output_item.added", output_index: 2, item },
+        { type: "response.function_call_arguments.delta", output_index: 2, delta: "{}" },
+        { type: "response.completed", response: { ...response, output: [item], usage: { total_tokens: 18 } } })
+    } else {
+      assert.deepEqual(body.input.slice(-2), [{ ...item, arguments: "{}" }, { type: "function_call_output", call_id: "call_1", output: "42" }])
+      events.push({ type: "response.output_text.delta", delta: "42" }, { type: "response.completed", response: { ...response, output: [] } })
+    }
+    return new Response(events.map(e => "data: " + JSON.stringify(e) + "\n\n").join(""))
+  })
+  const send = async (messages: object[]) => {
+    const result = await pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
+      Buffer.from(JSON.stringify({ model: "pullfrog(high)", stream: true, stream_options: { include_usage: true }, messages,
+        tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }] })), AbortSignal.timeout(1000))
+    assert.equal(result.headers.get("content-type"), "text/event-stream")
+    const body = await result.text()
+    assert.ok(body.endsWith("data: [DONE]\n\n"))
+    return body.trim().split("\n\n").slice(0, -1).map(line => JSON.parse(line.slice(6)))
+  }
+  const user = { role: "user", content: [{ type: "text", text: "query" }] }
+  const first = await send([user])
+  const call = first[1].choices[0].delta.tool_calls[0]
+  assert.equal(call.index, 0)
+  assert.equal(first[3].choices[0].finish_reason, "tool_calls")
+  assert.equal(first[4].usage.total_tokens, 18)
+  call.function.arguments += first[2].choices[0].delta.tool_calls[0].function.arguments
+  const next = await send([user, { role: "assistant", content: null, tool_calls: [call] }, { role: "tool", tool_call_id: call.id, content: "42" }])
+  assert.equal(next[1].choices[0].delta.content, "42")
+  assert.equal(next[2].choices[0].finish_reason, "stop")
 })

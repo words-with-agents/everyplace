@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
-import { textChat, chatReply } from "./chat.ts"
+import { chatRequest, chatReply } from "./chat.ts"
 import { fresh, readAccounts, type Account } from "./accounts.ts"
 import { trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, parseLimits, remaining, Router, type Window } from "./routing.ts"
@@ -46,6 +46,7 @@ export class Pool {
     this.env = {
       TELEPROXY_CLAUDE_USAGE: env.TELEPROXY_CLAUDE_USAGE,
       TELEPROXY_CLAUDE_WARM_MODEL: env.TELEPROXY_CLAUDE_WARM_MODEL,
+      TELEPROXY_CODEX_CATALOG_VERSION: env.TELEPROXY_CODEX_CATALOG_VERSION,
       TELEPROXY_CODEX_CLIENT_ID: env.TELEPROXY_CODEX_CLIENT_ID,
       TELEPROXY_CODEX_WARM_MODEL: env.TELEPROXY_CODEX_WARM_MODEL,
       TELEPROXY_ALLOW_RESETS: env.TELEPROXY_ALLOW_RESETS, TELEPROXY_POOL_READ_ONLY: env.TELEPROXY_POOL_READ_ONLY,
@@ -170,7 +171,11 @@ export class Pool {
       headers.set("anthropic-version", headers.get("anthropic-version") || "2023-06-01")
       return this.http(target, { method: "POST", headers, body: body && new Uint8Array(body), redirect: "manual", signal })
     }
+    const version = this.env.TELEPROXY_CODEX_CATALOG_VERSION
+    const list = endpoint === "/v1/models" && version && !query.has("client_version")
+    if (list) query = new URLSearchParams({ client_version: version })
     let payload: ModelBody = {}
+    let streaming = false, includeUsage = false
     const chat = endpoint === "/v1/chat/completions"
     if (body) {
       let data
@@ -184,8 +189,10 @@ export class Pool {
       if (data.previous_response_id != null && typeof data.previous_response_id !== "string")
         return Response.json({ error: { message: "Invalid previous response ID" } }, { status: 400 })
       if (chat) {
-        data = textChat(data, this.env.TELEPROXY_PULLFROG_MODEL)
-        if (!data) return Response.json({ error: { message: "Only non-streaming text chat is supported" } }, { status: 400 })
+        streaming = data.stream === true
+        includeUsage = data.stream_options?.include_usage === true
+        data = chatRequest(data, this.env.TELEPROXY_PULLFROG_MODEL)
+        if (!data) return Response.json({ error: { message: "Unsupported chat request" } }, { status: 400 })
         body = Buffer.from(JSON.stringify(data))
         endpoint = "/v1/responses"
         input.set("accept", "text/event-stream")
@@ -207,7 +214,13 @@ export class Pool {
       }
       if (result.status === 401) account.needsLogin = true
       if (result.status !== 429) {
-        if (chat) return chatReply(result)
+        if (list && result.ok) {
+          const catalog: { models: { slug: string }[] } = await result.json()
+          const ids = new Set(catalog.models.map(m => m.slug))
+          if (this.env.TELEPROXY_PULLFROG_MODEL) ids.add("pullfrog")
+          return Response.json({ object: "list", data: [...ids].map(id => ({ id, object: "model", owned_by: "openai" })) })
+        }
+        if (chat) return chatReply(result, streaming, includeUsage)
         if (result.ok && endpoint === "/v1/responses") {
           this.bindTurnState(result.headers.get(turnStateHeader), account)
           return trackResponseIds(result, id => this.#bind("response", id, account))

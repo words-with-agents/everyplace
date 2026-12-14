@@ -79,6 +79,16 @@ function frame(event: unknown, masked = false) {
   return Buffer.concat([Buffer.from([0x81, 0x80 | data.length]), mask, data])
 }
 
+test("preserves Codex session affinity through a split listener", { timeout: 5000 }, async t => {
+  const { mock, attempts, connect } = await setup(t, { messages: { port: 1, key: randomBytes(32).toString("hex") } })
+  mock.on("upgrade", (_, peer) => peer.write(handshake))
+  const { response } = await connect({ session_id: "session-a", conversation_id: "conversation-a" })
+  assert.equal(response.statusCode, 101)
+  assert.equal(attempts[0].req.headers.session_id, "session-a")
+  assert.equal(attempts[0].req.headers.conversation_id, "conversation-a")
+  assert.equal(attempts[0].req.headers.authorization, `Bearer ${upstreamKey}`)
+})
+
 test("opens a Codex WebSocket through the standby when the primary tunnel stalls", { timeout: 5000 }, async t => {
   const standby = createServer()
   const port = Number(new URL(await listen(t, standby)).port)
