@@ -6,7 +6,7 @@ import * as v from "valibot"
 import type { Db } from "./everyplace.ts"
 import { agentLibrary } from "./agent-library.ts"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
-import { ProposalBody } from "./skill-actions.ts"
+import { ProposalBody, SkillFiles } from "./skill-actions.ts"
 import { usagePage } from "./usage.ts"
 import { ItemParams, UsageQuery, WorkspaceParams } from "./everyplace-schemas.ts"
 
@@ -18,6 +18,7 @@ const skill = {
   ...WorkspaceParams.entries,
   name: v.pipe(v.string(), v.maxLength(64), v.regex(SKILL_NAME)),
   body: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_BODY)),
+  files: v.optional(SkillFiles),
 }
 const proposal = v.strictObject({ ...WorkspaceParams.entries, ...ProposalBody.entries })
 const create = v.object(skill)
@@ -47,7 +48,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
           }))
         } catch (error) {
           if (error instanceof HTTPError && error.status < 500) return result(error.message, true)
-          if (v.isValiError(error)) return result("Check the skill name and body.", true)
+          if (v.isValiError(error)) return result("Check the skill name, body and files.", true)
           throw error
         }
       },
@@ -57,7 +58,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
   const userId = caller.user.id
   const library = agentLibrary(db, userId)
   function publish(args: v.InferOutput<typeof create> | v.InferOutput<typeof edit>) {
-    return library.publish(args.id, args.name, args.body, "itemId" in args ? args : undefined)
+    return library.publish(args.id, args.name, args.body, "itemId" in args ? args : undefined, args.files)
   }
   return defineMcpHandler({
     name: "everyplace", version: "1.0.0",
@@ -74,7 +75,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
         handler: async ({ id, query }) => (await library.list(id, "content")).filter(item => item.name.toLowerCase().includes(query?.toLowerCase() ?? "")),
       }),
       tool("get_skill", {
-        description: "Read an installed skill or instruction by workspace id and itemId. For proposals, use get_skill_proposal_base instead.",
+        description: "Read an installed skill or instruction by workspace id and itemId, with its supporting files as a path-to-text map. For proposals, use get_skill_proposal_base instead.",
         annotations: read, input: schemaFor(ItemParams),
         async handler({ id, itemId }) {
           const item = await library.read(id, itemId)
@@ -111,12 +112,12 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
         handler: ({ id, ...input }) => library.propose(id, input),
       }),
       tool("create_skill", {
-        description: "After explicit approval, publish a new SKILL.md to all paired computers in workspace id.",
+        description: "After explicit approval, publish a new skill to all paired computers in workspace id. Pass files as a map of relative path to text (references/*.md, scripts/*) to publish the whole folder; its SKILL.md needs name and description frontmatter. Up to 64 files and 512 KiB.",
         annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
         input: schemaFor(create), handler: publish,
       }),
       tool("update_skill", {
-        description: "After explicit approval, replace an unmanaged skill. For shared or versioned skills use propose_skill. Pass its current version from get_skill.",
+        description: "After explicit approval, replace a skill you own. Pass its current version from get_skill. Without files, only SKILL.md changes and a skill that already has files is rejected. With files, send the complete folder from get_skill: files you omit are removed. For shared skills use propose_skill.",
         annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
         input: schemaFor(edit), handler: publish,
       }),

@@ -37,12 +37,18 @@ export function agentLibrary(db: Db, userId: string) {
       const [item] = await db.select({ ...summary, body: items.body, files: items.files }).from(items)
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
-      return item
+      return item && { ...item, files: item.files ?? {} }
     },
     proposalBase: async (id: string, itemId: string) => (await proposalLibrary(id)).proposalBase(itemId),
     propose: async (id: string, proposal: SkillFolder & { itemId: string; version: number }) =>
       (await proposalLibrary(id)).run({ ...proposal, action: "propose" }),
-    async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }) {
+    async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }, files?: Record<string, string>) {
+      // Supporting files make a skill a release folder, the same record the web upload and the CLI publish write.
+      if (files) {
+        const library = await proposalLibrary(id)
+        const { itemId } = await library.run({ action: "publish", name, body, files, ...edit && { itemId: edit.itemId, version: edit.version } })
+        return { id: itemId, name, version: edit ? edit.version + 1 : 1 }
+      }
       const workspace = await ownWorkspace(db, userId, id)
       if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })
       const input = v.parse(ItemBody, { kind: "skill", name, body, id: edit?.itemId, version: edit?.version })
