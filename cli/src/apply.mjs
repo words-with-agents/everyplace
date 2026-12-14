@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative, resolve, sep } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
@@ -340,12 +340,29 @@ export function restoreAdopted(adoptedFile, log) {
 
 /** How many skills each agent folder holds, split by whether Everyplace links them. */
 export function skillCounts(store, home) {
-  const ours = JSON.parse(readOrNull(manifestFile(store)) ?? '{"links":{}}').links
+  let ours
+  try {
+    ours = JSON.parse(readOrNull(manifestFile(store)) ?? "null")?.links ?? {}
+  } catch {
+    return []
+  }
   return Object.entries(skillDestinations(home)).flatMap(([agent, dir]) => {
-    if (!existsSync(dir)) return []
-    const names = readdirSync(dir).filter(name => !name.startsWith("."))
-    const mine = names.filter(name => ours[join(dir, name)]).length
-    return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere: names.length - mine }]
+    try {
+      let mine = 0
+      let elsewhere = 0
+      for (const name of readdirSync(dir)) {
+        if (name.startsWith(".")) continue
+        const path = join(dir, name)
+        const entry = lstatSync(path, { throwIfNoEntry: false })
+        if (!entry?.isDirectory() && !entry?.isSymbolicLink()) continue
+        if (!statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
+        if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) mine++
+        else elsewhere++
+      }
+      return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere }]
+    } catch {
+      return []
+    }
   })
 }
 

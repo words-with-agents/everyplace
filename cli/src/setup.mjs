@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./apply.mjs"
 
 const TELEPROXY_PORT = "8318"
@@ -22,20 +23,21 @@ const readText = (file) => {
   }
 }
 
-function claudeBaseUrl(home, env) {
+function claudeBaseUrl(file, env) {
   try {
-    const url = JSON.parse(readText(join(home, ".claude", "settings.json"))).env?.ANTHROPIC_BASE_URL
+    const url = JSON.parse(readText(file)).env?.ANTHROPIC_BASE_URL
     if (url) return url
   } catch {}
   return env.ANTHROPIC_BASE_URL
 }
 
-/** Reads only `model_provider` and that provider's `base_url` from Codex's config.toml. */
+/** Reads the selected provider and its base URL override from Codex's config.toml. */
 export function codexBaseUrl(toml) {
   const unquote = (text) => text.replace(/["']/g, "")
   let section = ""
-  let provider
-  const urls = {}
+  let provider = "openai"
+  let openaiBaseUrl
+  const urls = new Map()
   for (const line of toml.split("\n")) {
     const header = line.match(/^\s*\[([^\]]+)\]/)
     if (header) {
@@ -46,9 +48,10 @@ export function codexBaseUrl(toml) {
     if (!pair) continue
     const value = pair[2] ?? pair[3]
     if (section === "" && pair[1] === "model_provider") provider = value
-    else if (section.startsWith("model_providers.") && pair[1] === "base_url") urls[section.slice("model_providers.".length)] = value
+    else if (section === "" && pair[1] === "openai_base_url") openaiBaseUrl = value
+    else if (section.startsWith("model_providers.") && pair[1] === "base_url") urls.set(section.slice("model_providers.".length), value)
   }
-  return provider && urls[provider]
+  return provider === "openai" ? openaiBaseUrl : urls.get(provider)
 }
 
 /** Skill counts per agent folder and model routing categories, sent with each sync. */
@@ -57,8 +60,8 @@ export function machineSetup(store, home, env) {
   return {
     skills,
     routing: {
-      claude: routeOf(claudeBaseUrl(home, env)),
-      codex: routeOf(codexBaseUrl(readText(join(home, ".codex", "config.toml")))),
+      claude: routeOf(claudeBaseUrl(join(locations("claude", home, env).home, "settings.json"), env)),
+      codex: routeOf(codexBaseUrl(readText(join(locations("codex", home, env).home, "config.toml")))),
     },
   }
 }

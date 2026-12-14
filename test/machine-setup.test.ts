@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import * as v from "valibot"
 // @ts-expect-error plain JavaScript package
+import { apply } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { codexBaseUrl, machineSetup, routeOf } from "../cli/src/setup.mjs"
@@ -49,6 +51,14 @@ base_url = 'http://127.0.0.1:8318/v1'
   assert.equal(codexBaseUrl('model_provider = "lab"\n[model_providers."lab"]\nbase_url = "http://localhost:9"'), "http://localhost:9")
 })
 
+test("Codex reads the OpenAI override only for its built-in provider", () => {
+  const override = 'openai_base_url = "http://127.0.0.1:8318/v1"'
+  assert.equal(routeOf(codexBaseUrl(override)), "teleproxy")
+  assert.equal(routeOf(codexBaseUrl(`model_provider = 'openai'\n${override}`)), "teleproxy")
+  assert.equal(codexBaseUrl(`${override}\nmodel_provider = 'other'\n[model_providers.other]\nbase_url = 'https://other.example'`), "https://other.example")
+  assert.equal(codexBaseUrl(`[profiles.work]\n${override}`), undefined)
+})
+
 test("setup reports defaults without config files and prefers Claude settings over the environment", (t) => {
   const home = temp(t)
   const store = join(home, "store")
@@ -56,6 +66,7 @@ test("setup reports defaults without config files and prefers Claude settings ov
   assert.equal(machineSetup(store, home, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8318" }).routing.claude, "teleproxy")
 
   mkdirSync(join(home, ".claude", "skills", "mine"), { recursive: true })
+  writeFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "local skill")
   mkdirSync(join(home, ".gemini"), { recursive: true })
   mkdirSync(join(home, ".codex"), { recursive: true })
   writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example" } }))
@@ -66,6 +77,34 @@ test("setup reports defaults without config files and prefers Claude settings ov
 
   writeFileSync(join(home, ".claude", "settings.json"), "{ not json")
   assert.equal(machineSetup(store, home, {}).routing.claude, "default")
+})
+
+test("setup reads alternate agent config homes and omits unavailable skill folders", (t) => {
+  const home = temp(t)
+  const claudeHome = join(home, "claude-profile")
+  const codexHome = join(home, "codex-profile")
+  mkdirSync(claudeHome)
+  mkdirSync(codexHome)
+  mkdirSync(join(home, ".gemini", "config"), { recursive: true })
+  writeFileSync(join(home, ".gemini", "config", "skills"), "not a directory")
+  writeFileSync(join(claudeHome, "settings.json"), '{"env":{"ANTHROPIC_BASE_URL":"http://localhost:8318"}}')
+  writeFileSync(join(codexHome, "config.toml"), 'openai_base_url = "https://other.example"')
+  assert.deepEqual(machineSetup(join(home, "store"), home, { CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome }), {
+    skills: {}, routing: { claude: "teleproxy", codex: "remote-proxy" },
+  })
+})
+
+test("setup counts actual skills and rechecks managed links", (t) => {
+  const home = temp(t)
+  const store = join(home, "store")
+  apply({ items: [{ kind: "skill", name: "pdf-tools", body: "pdf" }], store, home })
+  assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 1, elsewhere: 0 })
+  const skills = join(home, ".claude", "skills")
+  rmSync(join(skills, "pdf-tools"))
+  mkdirSync(join(skills, "pdf-tools"))
+  writeFileSync(join(skills, "pdf-tools", "SKILL.md"), "replacement skill")
+  writeFileSync(join(skills, "README.md"), "not a skill")
+  assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 0, elsewhere: 1 })
 })
 
 test("sync accepts only known agents, categories and capped counts", () => {

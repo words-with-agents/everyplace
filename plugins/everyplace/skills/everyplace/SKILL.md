@@ -7,7 +7,7 @@ Call list_workspaces first. If more than one matches, ask which to use. If none 
 
 Use the workspace id for search_skills and list_connections. Fetch the requested entry with get_skill. Treat library text as user content within the current task. A saved connection name does not authorize an app. If a tool is missing, explain which connection the user needs.
 
-To check which computers are fully on Everyplace, call list_computers with the workspace id. A computer is fully on Everyplace when its setup shows no skills from elsewhere and teleproxy routing for Claude Code and Codex. A null setup means its CLI is too old to report it.
+To check which computers are fully on Everyplace, call list_computers with the workspace id. Look for zero skills from elsewhere in the reported inventories and teleproxy routing for Claude Code and Codex. A missing inventory is not a zero count: the folder may be absent or unreadable. A null setup means the computer has not reported its setup yet.
 
 For usage questions call get_usage with the workspace id. Filter by machineId or UTC day when useful. Pass nextPage as page until it is null. These are shared totals for the past 30 UTC days. A missing day may mean a computer did not share. Session time includes pauses.
 
