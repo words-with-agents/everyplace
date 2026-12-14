@@ -1,0 +1,83 @@
+---
+name: netlify-reads
+description: Use when the user asks to list their Netlify teams or one team's projects read-only, or to check that a renewed Netlify sign-in still gives the same read-only access, through the Everyplace gateway and a Codex profile.
+---
+
+Read Netlify team and project lists through `everyplace gateway` and the hosted Netlify MCP server in a dedicated Codex profile. Executor is out of scope: never route Netlify through it, and never fall back to the Netlify CLI, the API, another profile or another service when a read fails.
+
+## Grant
+
+The user registers the server once per profile, outside any project checkout, and signs in themselves. Use the absolute path of the selected profile for `$profile`.
+
+```sh
+CODEX_HOME="$profile" codex mcp add netlify --url https://mcp.netlify.com/mcp
+CODEX_HOME="$profile" codex mcp login netlify
+```
+
+Register this command in the client as a stdio MCP server. Grant nothing else.
+
+```sh grant
+everyplace gateway --codex-home "$profile" \
+  --allow netlify.netlify-team-services-reader \
+  --allow netlify.netlify-project-services-reader
+```
+
+Netlify groups its operations: each tool takes `selectSchema.operation` and runs that operation. The gateway grants whole tools, so it can't limit the operation. Only two are allowed:
+
+- `get-teams` on `netlify-team-services-reader`.
+- `get-projects` on `netlify-project-services-reader`, always with `params.teamSlug`.
+
+Never select `get-team`, `get-team-env-vars`, `get-project` or `get-forms-for-project`, even when asked. They run through the same granted tools, but they read team variables, form submissions and project settings, which this skill does not cover.
+
+Keep these out of the grant, even when asked:
+
+- Every `netlify-*-services-updater` tool and `netlify-deploy-site`. They create, rename, deploy, install extensions and change variables or forms. The gateway refuses tools that Netlify doesn't mark read-only, even when they are allowed.
+- `netlify-user-services-reader`, which returns the signed-in user's email.
+- The deploy, extension and observability readers, which return deploy details, extension settings and request logs.
+- Any tool the hosted server adds later, such as `netlify-open-deployments`.
+
+## Check the profile, account and team
+
+Stop at the first failure. Make dependent reads one `call` at a time.
+
+1. Ask the user which profile and which Netlify team to read, by team slug and name. Make sure the gateway you call was registered with that profile. Never choose a team yourself.
+2. Call `search` with `{}`. It must list exactly `netlify.netlify-team-services-reader` and `netlify.netlify-project-services-reader`. An empty list means the profile is signed out, needs sign-in again or is not connected. It does not mean missing permissions.
+3. List the teams. Exactly one entry must have the chosen `slug`, and its `name` must match the one the user gave. The team IDs in this list identify the signed-in Netlify account for this check. Netlify's identity read is not granted, because it returns an email address.
+
+```json call
+{ "path": "netlify.netlify-team-services-reader", "input": { "selectSchema": { "operation": "get-teams" } } }
+```
+
+4. List that team's projects. Pass the confirmed slug on every project list. Without it Netlify lists projects from every team the account belongs to.
+
+```json call
+{ "path": "netlify.netlify-project-services-reader", "input": { "selectSchema": { "operation": "get-projects", "params": { "teamSlug": "<team slug>" } } } }
+```
+
+Use these calls only when the user asks for a team or project list. Don't poll them, and don't use them to find other data.
+
+## Validate a renewed sign-in
+
+Use this when the user renews the Netlify sign-in and wants proof that the profile has the same bounded access afterwards. Never sign in, enter a password, approve a passkey or fill a form for the user. Never read or copy the profile's credential store.
+
+The gateway gives the same result for a stored sign-in and a new one, and Codex reports both as `oAuth`. Codex also refreshes an expired token on its own without signing in again. A check that passes only after the user says they signed in proves nothing. The protocol therefore requires one observed signed-out state between two checks in the same profile.
+
+1. **Before.** Run every step in "Check the profile, account and team". Record the profile path, the `search` paths, the sorted team IDs from the team list, the chosen team's ID, slug and name, and the number of projects returned. Then confirm the boundary:
+   - `CODEX_HOME="$profile" everyplace connections check --json` shows the Netlify connection as `discovered` with `oAuth`, and the report shows `"executor": false`. The command exits with 2 when any connection in the profile is not `discovered`, so read the Netlify row rather than the exit status.
+   - `call` on `netlify.netlify-project-services-updater` and on `netlify.netlify-user-services-reader` both return `Tool unavailable`. The gateway refuses them before contacting Netlify.
+   - The gateway's `execute` accepts only granted paths and no code.
+2. **Signed out.** The user ends the sign-in in their own way, for example with `CODEX_HOME="$profile" codex mcp logout netlify`, or waits until Netlify asks them to sign in again. In the same profile, `connections check` must show Netlify as `login-required`, and `search` with `{}` must return `[]`. Record both.
+3. **Renewal.** The user runs `CODEX_HOME="$profile" codex mcp login netlify` and completes Netlify's sign-in in their own browser.
+4. **After.** Repeat step 1 with the same profile, gateway registration and team.
+
+Report one verdict:
+
+- **Renewed.** Step 1 passed, step 2 was observed, and step 4 passed with the same two paths, the same team IDs, and the same chosen team ID, slug and name. The project count may change. Report the difference without listing projects.
+- **Cached.** Steps 1 and 4 passed, but step 2 was not observed. Say that the existing sign-in still works and that renewal was not shown.
+- **Failed.** Any other result, including a different team list, an extra or missing tool, an updater or the user reader becoming available, or `"executor": true`. Stop and report the first difference. Don't widen the grant, switch profiles or try another route.
+
+## Results
+
+- A failed read returns no details. Check the profile, its sign-in and the team slug, then tell the user.
+- The gateway withholds results that look like secrets. Report the read as withheld and don't try to recover the data another way.
+- Summarize team and project lists in the reply. Don't copy them into files, logs, commits, issues or shared documents.
