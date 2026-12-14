@@ -154,3 +154,17 @@ test("the gateway serves the granted reads and refuses broad queries even when a
   assert.match(refused.result.content[0].text, /Tool unavailable/)
   assert.deepEqual(calls(), [{ tool: "d1_studio", arguments: d1.input }])
 })
+
+test("the small catalog grant reads D1 without giving the client Code Mode or discovery tools", async t => {
+  const setup = skill.match(/```sh d1\n([\s\S]*?)```/)![1]!
+  assert.match(setup, /--url https:\/\/mcp\.cloudflare\.com\/mcp --bearer-token-env-var CLOUDFLARE_READ_TOKEN/)
+  const names = [...setup.matchAll(/--allow (\S+)/g)].map(match => match[1]!)
+  assert.deepEqual(names, ["cloudflare.whoami", "cloudflare.d1_studio"])
+  const { run } = gateway(t)
+  const [list, denied] = await run([
+    request("search", {}),
+    request("call", { path: "cloudflare.d1_list", input: {} }),
+  ], names.map(name => name.slice("cloudflare.".length)))
+  assert.deepEqual(JSON.parse(list.result.content[0].text).map((tool: { path: string }) => tool.path), names)
+  assert.equal(denied.result.isError, true)
+})
