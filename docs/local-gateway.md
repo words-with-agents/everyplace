@@ -35,7 +35,20 @@ Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL
 | `call` | `{"path":"docs.get-page","input":{"path":"/docs/console/mcp"}}` | The tool’s MCP content and any structured result |
 | `execute` | `{"calls":[{"path":"docs.list-pages","input":{"query":"Queue"}},{"path":"docs.get-page","input":{"path":"/docs/queue"}}]}` | A JSON array of MCP results in request order |
 
-The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It does not evaluate code or pass one result into another call.
+The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It does not evaluate code.
+
+### Use a value from an earlier read
+
+To page through results or open an item you found, add `use` to a later read in `execute`. Each entry names an input field, the position of an earlier read in `from`, counting from 0, and a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into that result in `select`:
+
+```json
+{"calls":[
+  {"path":"docs.list-pages","input":{"query":"Queue"}},
+  {"path":"docs.list-pages","input":{"query":"Queue"},"use":{"cursor":{"from":0,"select":"/structuredContent/nextCursor"}}}
+]}
+```
+
+The pointer must reach one non-empty string, a number or a boolean, such as a cursor or an ID. It applies to the result the client would receive, after watch data and sensitive results have been withheld. The gateway rejects the whole batch before any read when `from` does not point to an earlier read, the pointer is malformed or a field is also set in `input`. If the selected value is missing when the read is due, it stops there and makes no further calls. `call` accepts no `use`.
 
 Each request starts a fresh, ephemeral Codex app-server thread with a 45-second deadline. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected profile, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. These checks cannot identify all private content. A successful read can return private information to the client.
 
