@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
 
 export const READ_TOOL = "search_transactions"
 const MAX_DAYS = 31
@@ -73,7 +73,17 @@ function deny(reason) {
   return { ok: false, reason }
 }
 
-if (import.meta.main) {
+function isEntryPoint() {
+  if (import.meta.main !== undefined) return import.meta.main
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === import.meta.filename
+  } catch {
+    return false
+  }
+}
+
+if (isEntryPoint()) {
   const file = process.argv[2]
   if (!file) {
     console.error("Usage: node finance-reads.mjs <provider-metadata.json>")
