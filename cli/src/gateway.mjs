@@ -7,8 +7,10 @@ import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
+const expectedEndpoint = { type: "string", format: "uri", description: "Require an exact match to the live connection's full HTTP(S) endpoint." }
+const selection = { path, expectedEndpoint }
 const operation = {
-  type: "object", properties: { path, input: { type: "object" } }, required: ["path"], additionalProperties: false,
+  type: "object", properties: { ...selection, input: { type: "object" } }, required: ["path"], additionalProperties: false,
 }
 const step = { ...operation, properties: { ...operation.properties, use } }
 const limit = 10
@@ -20,7 +22,7 @@ const tools = [
     type: "object", properties: { query: { type: "string" } }, additionalProperties: false,
   }),
   tool("describe", "Tool details", "Get a tool's input schema before calling it.", {
-    type: "object", properties: { path }, required: ["path"], additionalProperties: false,
+    type: "object", properties: selection, required: ["path"], additionalProperties: false,
   }),
   tool("call", "Read from one tool", "Call a single selected tool. Use its input schema.", operation),
   tool("execute", "Read in order", "Call up to ten tools in order. A read can take a value from an earlier result with `use`. Stops on the first failure. Accepts no code.", {
@@ -31,6 +33,7 @@ const tools = [
 
 const invalid = { error: { code: -32602, message: "Invalid gateway arguments." } }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
+const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No reads were made.")
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 const skills = attachments => {
@@ -41,8 +44,16 @@ const skills = attachments => {
 function validCall(call, position, batch) {
   const schema = batch ? step : operation
   return isRecord(call) && typeof call.path === "string" && (call.input === undefined || isRecord(call.input))
+    && validEndpoint(call.expectedEndpoint)
     && Object.keys(call).every(key => Object.hasOwn(schema.properties, key))
     && (!batch || validUse(call.use, position, call.input))
+}
+
+function validEndpoint(endpoint) {
+  if (endpoint === undefined) return true
+  if (typeof endpoint !== "string") return false
+  const url = URL.parse(endpoint)
+  return url?.protocol === "https:" || url?.protocol === "http:"
 }
 
 function d1Document(target, input, document) {
@@ -222,6 +233,8 @@ export async function serveGateway({ env, home, allowed = [], promptGrants = [],
             .filter(({ path, description }) => (path + " " + description).toLowerCase().includes(query)))
         }
         if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed reads.")
+        if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
+          return endpointMismatch
         if (name === "describe") {
           const { description, inputSchema } = available.get(args.path)
           return json({ path: args.path, description, inputSchema })

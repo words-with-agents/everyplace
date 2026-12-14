@@ -69,7 +69,8 @@ test("screen searches default to standard mode and spend credits only on request
   assert.equal(planCall("search_screens", deep, syntheticSchemas.search_screens, { deep: true }).ok, true)
   assert.match(skill, /5 AI credits per successful search/)
   assert.match(skill, /60 requests per 60 seconds per user/)
-  assert.match(skill, /On a 429, wait for `Retry-After` once/)
+  assert.match(skill, /Retry only if the gateway reports both a 429 and `Retry-After`/)
+  assert.match(skill, /On an opaque gateway error, stop and report it without retrying/)
 })
 
 test("writes, downloads and tools outside the list are refused", () => {
@@ -118,7 +119,7 @@ test("the skill pins Mobbin's server, checks the profile and reports provenance"
   for (const url of ["https://api.mobbin.com/mcp/", "https://api.mobbin.com.evil.test/mcp", "http://api.mobbin.com/mcp", "https://mcp.example.com/mobbin"]) {
     assert.equal(isMobbinServer(url), false, url)
   }
-  assert.match(skill, /A server named `mobbin` at another URL is not Mobbin/)
+  assert.match(skill, /do not use the alias or a separate registration check as proof of the endpoint/)
   assert.match(skill, /Read from that one only, and say which one you used/)
   assert.match(skill, /End with provenance: the profile, the tool, the exact input you sent/)
   assert.match(skill, /On a 401 or 403/)
@@ -149,11 +150,10 @@ test("the skill stops if Everyplace does not expose Mobbin", () => {
   assert.doesNotMatch(skill, /use a direct connection registered in this client/)
 })
 
-test("the selected gateway alias must match a single enabled Mobbin registration", () => {
-  assert.match(skill, /codex mcp list --json/)
-  assert.match(skill, /gateway's --codex-home|gateway's `--codex-home`/)
-  assert.match(skill, /transport\.url/)
-  assert.match(skill, /exactly one/)
+test("every gateway read must pin the live Mobbin endpoint", () => {
+  assert.match(skill, /`expectedEndpoint: "https:\/\/api\.mobbin\.com\/mcp"` to every gateway `describe` and `call`, alongside `path`, not inside the upstream `input`/)
+  assert.match(skill, /Never retry without the check/)
+  assert.doesNotMatch(skill, /codex mcp list --json/)
 })
 
 test("flow and section searches use Mobbin's platform and citation fields", () => {

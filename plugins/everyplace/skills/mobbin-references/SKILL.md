@@ -8,23 +8,9 @@ Mobbin's MCP server is `https://api.mobbin.com/mcp`. It needs a Pro, Team or Ent
 ## Check the profile first
 
 1. Confirm which Everyplace workspace or client profile the user means. Read from that one only, and say which one you used. A result from one profile says nothing about another.
-2. Check the trusted Everyplace launch configuration for the selected client. Use the gateway's `--codex-home` as `profile` and the part before the dot in the returned tool path as `alias`. Confirm that the gateway allows that path. Neither `search` nor `describe` proves the upstream URL. A server named `mobbin` at another URL is not Mobbin. Run the following check in Bash before sending any query. It requires exactly one enabled registration for this alias at Mobbin's endpoint. Stop if the profile or alias cannot be verified or the check fails. Never print the unfiltered registration list.
-
-   ```bash
-   (
-     set -o pipefail
-     cd -- "${profile:?}" || exit 1
-     CODEX_HOME="$PWD" codex mcp list --json |
-       jq -e --arg alias "${alias:?}" '
-         map(select(.name == $alias)) |
-         length == 1 and .[0].enabled == true and
-         .[0].transport.type == "streamable_http" and
-         .[0].transport.url == "https://api.mobbin.com/mcp"
-       ' >/dev/null
-   )
-   ```
-
-3. Take each tool's `inputSchema` from Everyplace's `describe` before the first call. Pass only fields that schema lists, with values it allows. If a required search or collection selector is unavailable, stop and say which field is missing. Never guess a field.
+2. Confirm the selected gateway's `--codex-home` from trusted launch configuration. Use the exact allowed path from `search`, but do not use the alias or a separate registration check as proof of the endpoint.
+3. Pass `expectedEndpoint: "https://api.mobbin.com/mcp"` to every gateway `describe` and `call`, alongside `path`, not inside the upstream `input`. The gateway checks the full URL on the live connection it resolves for each request. If the gateway does not support `expectedEndpoint`, the endpoint cannot be verified, or the check fails, stop. Never retry without the check.
+4. Take each tool's `inputSchema` from Everyplace's checked `describe` before the first call. Pass only fields that schema lists in `input`, with values it allows. If a required search or collection selector is unavailable, stop and say which field is missing. Never guess a field.
 
 `planCall` in `mobbin-references.mjs` models these rules for tests. It cannot grant access or run a tool.
 
@@ -56,7 +42,7 @@ For a collection the user named, call `list_collections`, match the name exactly
 
 For `search_screens`, explicitly select `mode: "standard"` by default. If the schema cannot select standard mode, stop. Never rely on the server default. `deep` costs 5 AI credits per successful search (Pro includes 300 a month) and is capped at 500 calls a day, so use it only when the user asks for Deep Search in this conversation. Mobbin documents `mode` only for screens. Stop if the credit cost is unclear.
 
-Mobbin allows 60 requests per 60 seconds per user. Make the fewest calls the question needs. On a 429, wait for `Retry-After` once, then stop and report it if it fails again. When Deep Search returns its daily-limit error, report when it resets and offer a standard search; do not retry in deep mode.
+Mobbin allows 60 requests per 60 seconds per user. Make the fewest calls the question needs. Retry only if the gateway reports both a 429 and `Retry-After`: wait as instructed, then retry once. On an opaque gateway error, stop and report it without retrying. When Deep Search returns its daily-limit error, report when it resets and offer a standard search; do not retry in deep mode.
 
 On a 401 or 403, or a notice that the plan has no MCP access, stop and report it. The user fixes the connection or plan in Mobbin. Do not retry with another profile, connection or credential, and do not fall back to scraping mobbin.com.
 
