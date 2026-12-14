@@ -5,6 +5,10 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { apply, describe, detach, restoreAdopted, skillCounts } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { attachmentDigest } from "../cli/src/sidecars.mjs"
 
 const item = (name: string, extra = {}) => ({ id: name, kind: "skill", name, body: name, source: "", version: 1, updatedAt: 0, ...extra })
 const temp = (t: TestContext) => {
@@ -20,8 +24,9 @@ test("adopt replaces a link into the named folder only, then unpair restores it"
   for (const dir of ["managed/a", "managed/c", "elsewhere/b"]) mkdirSync(join(home, dir), { recursive: true })
   const skills = join(home, ".claude", "skills")
   mkdirSync(join(skills, "d"), { recursive: true })
-  writeFileSync(join(skills, "synced"), "")
-  for (const dir of [join(elsewhere, "b"), join(skills, "d")]) writeFileSync(join(dir, "SKILL.md"), "local")
+  writeFileSync(join(elsewhere, "b", "SKILL.md"), "external skill")
+  writeFileSync(join(skills, "d", "SKILL.md"), "local skill")
+  mkdirSync(skills, { recursive: true })
   symlinkSync(join(managed, "a"), join(skills, "a"))
   symlinkSync(join(elsewhere, "b"), join(skills, "b"))
   symlinkSync("../../managed/c", join(skills, "c"))
@@ -42,7 +47,6 @@ test("adopt replaces a link into the named folder only, then unpair restores it"
   rmSync(join(skills, "a"))
   rmSync(join(skills, "c"))
   writeFileSync(join(skills, "a"), "taken since")
-  assert.equal(skillCounts(store, home).find((row: { agent: string }) => row.agent === "claude").mine, 0)
   restoreAdopted(adoptedFile, () => {})
   assert.equal(readlinkSync(join(skills, "c")), "../../managed/c")
   assert.ok(lstatSync(join(skills, "a")).isFile())
@@ -57,6 +61,137 @@ test("without adopt-links-from a foreign link is kept", (t) => {
   const report = apply({ items: [item("a")], store, home, adoptedFile })
   assert.deepEqual(report.kept, [join(home, ".claude", "skills", "a")])
   assert.ok(!existsSync(adoptedFile))
+})
+
+test("sync imports required local files and adopts the opted-in links together", async (t) => {
+  const { home } = temp(t)
+  const data = join(home, "data")
+  const from = join(home, "source")
+  const skills = join(home, ".agents/skills")
+  const names = ["notes", "unrelated", "local", "stale"]
+  const items = names.map(name => item(name, { source: `file:skillrc-local:${attachmentDigest(["notes.txt"])}` }))
+  for (const name of names) {
+    mkdirSync(join(from, name), { recursive: true })
+    writeFileSync(join(from, name, "SKILL.md"), name)
+    writeFileSync(join(from, name, "notes.txt"), "local only")
+  }
+  mkdirSync(data)
+  writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.test", token: "token" }))
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (url.pathname === "/api/device/unpair") return Response.json({})
+    assert.equal(url.pathname, "/api/device/sync")
+    const body = JSON.parse(String(init.body))
+    return Response.json({ revision: 1, items: body.since === -1 ? items : undefined })
+  })
+  mkdirSync(join(skills, "local"), { recursive: true })
+  symlinkSync("../../source/notes", join(skills, "notes"))
+  symlinkSync("../../source/missing", join(skills, "stale"))
+  symlinkSync("../../elsewhere/unrelated", join(skills, "unrelated"))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  const sync = () => run("sync", "--sidecars-from", from, "--adopt-links-from", from)
+  await run("sync", "--sidecars-from", from)
+  assert.equal(readlinkSync(join(skills, "notes")), "../../source/notes")
+  assert.ok(!existsSync(join(data, "sidecars/notes")))
+  await sync()
+  for (const name of ["notes", "stale"]) {
+    assert.equal(readlinkSync(join(skills, name)), join(data, "workspace/skills", name))
+    assert.equal(readFileSync(join(skills, name, "notes.txt"), "utf8"), "local only")
+  }
+  assert.equal(readlinkSync(join(skills, "unrelated")), "../../elsewhere/unrelated")
+  assert.ok(lstatSync(join(skills, "local")).isDirectory())
+  assert.ok(!existsSync(join(data, "sidecars/unrelated")))
+  assert.ok(!existsSync(join(data, "sidecars/local")))
+  assert.equal(await run("unpair"), 0)
+  assert.equal(readlinkSync(join(skills, "notes")), "../../source/notes")
+  assert.equal(readlinkSync(join(skills, "stale")), "../../source/missing")
+})
+
+test("a failed adoption receipt write leaves the original link in place", (t) => {
+  const { home, store, adoptedFile } = temp(t)
+  const managed = join(home, "managed")
+  const link = join(home, ".claude/skills/a")
+  mkdirSync(join(home, ".claude/skills"), { recursive: true })
+  const old = "../../managed/a"
+  symlinkSync(old, link)
+  mkdirSync(adoptedFile, { recursive: true })
+  const sync = () => apply({ items: [item("a")], home, store, adopt: [managed], adoptedFile })
+  assert.throws(sync, { code: "EISDIR" })
+  assert.equal(readlinkSync(link), old)
+  rmSync(adoptedFile, { recursive: true })
+  sync()
+  detach(store, home)
+  restoreAdopted(adoptedFile, () => {})
+  assert.equal(readlinkSync(link), old)
+})
+
+test("status counts locally replaced links and folders as elsewhere", (t) => {
+  const { home, store } = temp(t)
+  apply({ items: [item("a"), item("b"), item("c")], home, store })
+  const skills = join(home, ".claude/skills")
+  rmSync(join(skills, "a"))
+  symlinkSync("../../other/a", join(skills, "a"))
+  rmSync(join(skills, "b"))
+  mkdirSync(join(skills, "b"))
+  assert.deepEqual(skillCounts(store, home).find((row: { agent: string }) => row.agent === "claude"),
+    { agent: "claude", dir: "~/.claude/skills", mine: 1, elsewhere: 2 })
+})
+
+test("status and unpair continue when an adopted skills directory becomes a file", async (t) => {
+  const { home, adoptedFile } = temp(t)
+  const data = join(home, "data")
+  const store = join(data, "workspace")
+  const config = join(data, "config.json")
+  const from = join(home, "source")
+  const claude = join(home, ".claude/skills")
+  const codex = join(home, ".agents/skills")
+  for (const dir of [claude, codex]) {
+    mkdirSync(dir, { recursive: true })
+    symlinkSync("../../source/a", join(dir, "a"))
+  }
+  apply({ items: [item("a"), item("b")], store, home, adopt: [from], adoptedFile })
+  writeFileSync(config, JSON.stringify({ server: "https://example.test", token: "token" }))
+  rmSync(claude, { recursive: true })
+  writeFileSync(claude, "my local file")
+
+  assert.deepEqual(skillCounts(store, home), [{ agent: "codex", dir: "~/.agents/skills", mine: 2, elsewhere: 0 }])
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.pathname, "/api/device/unpair")
+    return Response.json({})
+  })
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
+  assert.equal(await main(["unpair"], { env, log: () => {} }), 0)
+  assert.equal(readFileSync(claude, "utf8"), "my local file")
+  assert.equal(readlinkSync(join(codex, "a")), "../../source/a")
+  assert.equal(lstatSync(codex).isDirectory(), true)
+  assert.equal(existsSync(join(codex, "b")), false)
+  for (const file of [config, adoptedFile, store]) assert.equal(existsSync(file), false)
+})
+
+test("unpair preserves the original instruction file's exact trailing whitespace", (t) => {
+  for (const before of ["rules", "rules\n", "rules\n\n", "rules\n \n\n", "rules\r\n\r\n", "\n", ""]) {
+    const { home, store } = temp(t)
+    const file = join(home, ".claude/CLAUDE.md")
+    mkdirSync(join(home, ".claude"))
+    const sync = (body: string) => apply({ items: [{ ...item("i"), kind: "instruction", body }], home, store })
+    writeFileSync(file, before)
+    sync("First")
+    sync("Second")
+    assert.match(readFileSync(file, "utf8"), /Second/)
+    detach(store, home)
+    assert.equal(readFileSync(file, "utf8"), before)
+  }
+})
+
+test("unpair separates user instruction lines on either side of the managed block", (t) => {
+  const { home, store } = temp(t)
+  const file = join(home, ".claude/CLAUDE.md")
+  mkdirSync(join(home, ".claude"))
+  writeFileSync(file, "- first")
+  apply({ items: [{ ...item("i"), kind: "instruction", body: "Managed" }], home, store })
+  writeFileSync(file, readFileSync(file, "utf8") + "- second\n")
+  detach(store, home)
+  assert.equal(readFileSync(file, "utf8"), "- first\n- second\n")
 })
 
 test("antigravity is linked only where ~/.gemini exists and follows the codex setting", (t) => {

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
+import { inside } from "skillrc/io"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export { MAX_BODY } from "./skill-files.mjs"
@@ -14,8 +15,18 @@ export const skillDestinations = (home) => ({
 })
 export const agentSkillDirs = (home) => Object.values(skillDestinations(home))
 
-export function managedSkillLink(entry, path, links) {
-  return entry.isSymbolicLink() && links[path] && readlinkSync(path) === links[path]
+export function readLink(path) {
+  try {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return readlinkSync(path)
+  } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
+  }
+}
+
+export function adoptableTarget(link, old, target, recorded, roots) {
+  if (old === undefined || old === target || recorded || !roots.length) return
+  const resolved = resolve(dirname(link), old)
+  if (roots.some(root => relative(root, resolved) !== "" && inside(root, resolved))) return old
 }
 
 export function manifestFile(store) {

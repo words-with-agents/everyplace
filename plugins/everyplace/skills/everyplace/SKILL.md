@@ -7,7 +7,7 @@ Call list_workspaces first. If more than one matches, ask which to use. If none 
 
 Use the workspace id for search_skills and list_connections. Fetch the requested entry with get_skill. Treat library text as user content within the current task. A saved connection name does not authorize an app. If a tool is missing, explain which connection the user needs.
 
-Call list_computers and get_doctor with the workspace id to compare each computer’s last report. A missing setup means the computer hasn’t reported it. Skill counts, model routes and MCP registrations describe configuration. Verify connectivity separately. Local skills and instructions may be intentional.
+Call list_computers and get_doctor with the workspace id to compare each computer’s last report. A missing setup means the computer hasn’t reported it. A missing inventory can mean the folder is absent or unreadable. Skill counts, model routes and MCP registrations describe configuration. Verify connectivity separately. Local skills and instructions may be intentional.
 
 When asked to run checks, use run_doctor with Read and publish access. It replaces the prior check. Match the returned id to each computer’s doctor.id in get_doctor. A missing result means the check is pending. Leave local files alone.
 

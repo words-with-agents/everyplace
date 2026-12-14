@@ -4,7 +4,7 @@ import { parseMcpFile } from "skillrc/definitions"
 import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, managedSkillLink, manifestFile, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { agentSkillDirs, hash, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
 import { isExecutorUrl } from "./connections.mjs"
 import { antigravityFile } from "./antigravity.mjs"
@@ -70,7 +70,7 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
       const path = join(dir, entry.name)
       const at = { path: show(path), problems: [], sidecars: [], sensitive: [], manager: null }
       for (const { program, links } of managers) if (links[entry.name]) at.manager = { program, source: links[entry.name].source }
-      if (managedSkillLink(entry, path, everyplaceLinks)) at.manager = { program: "everyplace" }
+      if (everyplaceLinks[path] && readLink(path) === everyplaceLinks[path]) at.manager = { program: "everyplace" }
       readSkill(path, entry.name, at, states.get(at.manager?.program))
       found.set(entry.name, [...(found.get(entry.name) ?? []), at])
     }

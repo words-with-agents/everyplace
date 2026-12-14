@@ -32,7 +32,7 @@ async function answer(accept: boolean) {
         <p>Return to <strong>{{ target?.host || target?.protocol }}</strong></p>
         <p class="text-xs text-muted">Client ID {{ clientId }}</p>
       </div>
-      <p>This agent can read skills, instructions and connection names in every workspace you enable, now or later. It can read shared daily totals only where you also allow connector usage access. Where you allow publishing, it can create and edit skills on all paired computers.</p>
+      <p>This agent can read skills, instructions, connection names and paired computer details in every workspace where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports. Reports include resource readings, instruction file status, memory file counts and MCP registration counts. It can read shared daily totals only where you also allow connector usage access. Where you allow publishing, it can create and edit skills on all paired computers and request new checks.</p>
       <p class="text-muted">This can include profile access and access while signed out. Disconnect the agent in Account.</p>
       <div class="flex justify-end gap-2">
         <UiButton label="Deny" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
