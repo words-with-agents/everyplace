@@ -10,6 +10,7 @@ import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { PaletteTarget } from "./CommandPalette.vue"
 
 const props = defineProps<{
   workspace: WorkspaceDetail
@@ -18,8 +19,10 @@ const props = defineProps<{
   rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
+  /** An app to add, or a term to find in all apps, chosen in the search. */
+  request?: Exclude<PaletteTarget, { view: unknown }>
 }>()
-const emit = defineEmits<{ refresh: []; loadCatalog: [] }>()
+const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
@@ -31,8 +34,6 @@ const host = (url: string) => {
   }
 }
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
-const searchInput = useTemplateRef("searchInput")
-defineExpose({ search: () => searchInput.value?.focus() })
 const query = ref("")
 const term = computed(() => query.value.trim())
 const hasInventory = computed(() => !!props.inventory?.length)
@@ -175,6 +176,12 @@ onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
+watch(() => props.request, request => {
+  if (!request) return
+  if ("app" in request) edit({ app: request.app })
+  else query.value = request.apps
+  emit("handled")
+}, { immediate: true })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
   if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
@@ -207,7 +214,10 @@ const actions = (item: Item) => [
           <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
         </UiTooltip>
       </div>
-      <UiInput ref="searchInput" size="sm" class="my-2 lg:mx-2" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search apps and servers" icon="i-lucide-search" />
+      <div v-if="term" class="my-2 flex items-center gap-1 text-sm text-muted lg:mx-2">
+        <span class="min-w-0 truncate">Matching “{{ term }}”</span>
+        <UiButton size="xs" variant="ghost" icon="i-lucide-x" aria-label="Clear search" @click="query = ''" />
+      </div>
       <nav v-if="rows.length" class="explorer-tree" aria-label="Connections">
         <button type="button" class="everyplace-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
           <UiIcon name="i-lucide-list" />All connections<span class="everyplace-count">{{ filtered.length }}</span>
@@ -237,7 +247,7 @@ const actions = (item: Item) => [
       <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
         <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />
         <h2 class="font-medium">No connections yet</h2>
-        <p class="max-w-sm text-sm text-muted">Find an app by name or paste a connection address.</p>
+        <p class="max-w-sm text-sm text-muted">Search for an app, or add a connection by its address.</p>
         <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
       </div>
 
@@ -361,7 +371,7 @@ const actions = (item: Item) => [
 
     <UiModal
       v-model:open="form.open"
-      :fallback-focus="() => searchInput?.focus()"
+      :fallback-focus="() => panel?.focus()"
       :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom connection'"
       :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Everyplace syncs the connection address.'"
     >
