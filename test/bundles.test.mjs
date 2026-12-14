@@ -1,0 +1,123 @@
+import assert from "node:assert/strict"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, relative } from "node:path"
+import { test } from "node:test"
+import { main, paths } from "../cli/src/main.mjs"
+import { releaseFiles } from "../cli/src/skill-files.mjs"
+
+function setup(t, { relativeData = false } = {}) {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-bundle-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home }
+  if (relativeData) env.EVERYPLACE_HOME = relative(process.cwd(), join(home, "data"))
+  const folder = join(home, "notes")
+  const skill = join(home, ".agents/skills/notes")
+  const data = paths(env).data
+  mkdirSync(folder)
+  writeFileSync(join(folder, "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nPrivate notes")
+  const script = join(folder, "run")
+  writeFileSync(script, Buffer.from([0, 255]), { mode: 0o700 })
+  async function run(...args) {
+    const lines = []
+    const result = await main(["bundles", ...args], { env, log: line => lines.push(line) })
+    assert.equal(result, 0)
+    return lines.join("\n")
+  }
+  const review = async (...args) => (await run(...args)).match(/--approve ([a-f0-9]{64})/)[1]
+  return { home, env, folder, data, skill, script, run, review }
+}
+
+test("adoption pins the reviewed contents and modes and leaves the workspace empty", async t => {
+  const { folder, data, script, skill, run, review } = setup(t)
+  const args = ["adopt", "tools", folder]
+  const first = await review(...args)
+  assert.ok(!existsSync(data))
+  chmodSync(script, 0o600)
+  await assert.rejects(run(...args, "--approve", first), /changed/)
+  const next = await review(...args)
+  writeFileSync(script, Buffer.from([1, 255]))
+  await assert.rejects(run(...args, "--approve", next), /changed/)
+  chmodSync(script, 0o700)
+  await run(...args, "--approve", await review(...args))
+  assert.deepEqual(readFileSync(join(skill, "run")), Buffer.from([1, 255]))
+  assert.equal(statSync(join(skill, "run")).mode & 0o777, 0o700)
+  assert.ok(!existsSync(join(data, "workspace")))
+  assert.match(await run("list"), /tools/)
+})
+
+test("adoption leaves other managers' files alone and rejects links and secrets", async t => {
+  const { home, folder, skill, script, run, review } = setup(t)
+  const args = ["adopt", "tools", folder]
+  symlinkSync(home, join(folder, "outside"))
+  await assert.rejects(run(...args), /regular/)
+  rmSync(join(folder, "outside"))
+  writeFileSync(script, "Bearer " + "x".repeat(24))
+  await assert.rejects(run(...args), /private/)
+  writeFileSync(script, "clean")
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, "mine"), "mine")
+  await assert.rejects(run(...args, "--approve", await review(...args)), /occupied/)
+  assert.equal(readFileSync(join(skill, "mine"), "utf8"), "mine")
+  assert.ok(!existsSync(join(home, ".claude/skills/notes")))
+})
+
+test("snapshot preserves an existing installation without linking or copying dependencies", async t => {
+  const { home, folder, data, run, review } = setup(t)
+  writeFileSync(join(folder, "package.json"), "{}")
+  mkdirSync(join(folder, "node_modules"))
+  writeFileSync(join(folder, "node_modules", "package"), "dependency")
+  const args = ["adopt", "tools", folder, "--snapshot"]
+  const approval = await review(...args)
+  await assert.rejects(run(...args.slice(0, -1), "--approve", approval), /changed/)
+  await run(...args, "--approve", approval)
+  assert.ok(!existsSync(join(home, ".agents")))
+  const copy = join(data, "private/bundles/tools/current/files/notes")
+  assert.equal(readFileSync(join(copy, "package.json"), "utf8"), "{}")
+  assert.ok(!existsSync(join(copy, "node_modules")))
+})
+
+for (const snapshot of [false, true]) {
+  test(`${snapshot ? "snapshot" : "adopt"} accepts a private marker without allowing publication`, async t => {
+    const { folder, data, skill, run, review } = setup(t)
+    const file = join(folder, "SKILL.md")
+    const body = readFileSync(file, "utf8") + "\n<!-- private -->\n"
+    const args = ["adopt", "tools", folder, ...(snapshot ? ["--snapshot"] : [])]
+    writeFileSync(file, body.replace("name: notes", "name: other"))
+    await assert.rejects(run(...args), /same name/)
+    writeFileSync(file, body + "Bearer " + "x".repeat(24))
+    await assert.rejects(run(...args), /private credentials/)
+    writeFileSync(file, body)
+    assert.throws(() => releaseFiles({ name: "notes", body, files: {} }), /private content/)
+    await run(...args, "--approve", await review(...args))
+    const installed = snapshot ? join(data, "private/bundles/tools/current/files/notes") : skill
+    assert.equal(readFileSync(join(installed, "SKILL.md"), "utf8"), body)
+  })
+}
+
+test("migration never exports adopted skills, even without a private marker or sidecars", async t => {
+  const { home, env, folder, skill, script, run, review } = setup(t)
+  rmSync(script)
+  const args = ["adopt", "tools", folder]
+  await run(...args, "--approve", await review(...args))
+  const publicFile = join(dirname(skill), "public", "SKILL.md")
+  mkdirSync(dirname(publicFile))
+  writeFileSync(publicFile, "---\nname: public\ndescription: Public notes\n---\nShareable notes")
+  for (const migrationEnv of [env, { ...env, EVERYPLACE_HOME: join(home, "another-profile") }]) {
+    const out = join(home, "import.json")
+    const migrate = (...args) => main(["migrate", ...args, "--out", out], { env: migrationEnv, log: () => {} })
+    await assert.rejects(migrate("--skill", "notes"), /private bundle/)
+    await assert.rejects(migrate("--skill", "notes", "--with-sidecars"), /private bundle/)
+    assert.ok(!existsSync(out))
+    assert.equal(await migrate("--all"), 0)
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")).map(row => row.name), ["public"])
+    rmSync(out)
+  }
+})
+
+test("adoption links correctly with a relative data directory", async t => {
+  const { folder, skill, script, run, review } = setup(t, { relativeData: true })
+  const args = ["adopt", "tools", folder]
+  await run(...args, "--approve", await review(...args))
+  assert.deepEqual(readFileSync(join(skill, "run")), readFileSync(script))
+})

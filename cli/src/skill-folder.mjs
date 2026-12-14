@@ -1,5 +1,5 @@
 import { defineSkill } from "vite-hub/skills"
-import { releaseFiles } from "./skill-files.mjs"
+import { releaseFiles, validateSkillBody } from "./skill-files.mjs"
 
 export function validateSkillFiles(folder) {
   releaseFiles(folder)
@@ -7,7 +7,15 @@ export function validateSkillFiles(folder) {
 }
 
 export function validateSkillFolder(folder) {
-  const skill = validateSkillFiles(folder)
-  if (skill.name !== folder.name) throw new Error("The folder and SKILL.md must have the same name.")
+  return requireMatchingName(validateSkillFiles(folder), folder.name)
+}
+
+export function validatePrivateSkill(name, body) {
+  validateSkillBody(body, { local: true })
+  return requireMatchingName(defineSkill({ "SKILL.md": body }), name)
+}
+
+function requireMatchingName(skill, name) {
+  if (skill.name !== name) throw new Error("The folder and SKILL.md must have the same name.")
   return skill
 }
