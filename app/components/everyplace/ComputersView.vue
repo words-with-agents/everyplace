@@ -60,6 +60,12 @@ function pair(peer?: TailscalePeer, source = "") {
   pairing.value = true
 }
 
+function showSessions() {
+  select(null)
+  tab.value = "sessions"
+}
+defineExpose({ pair, showSessions })
+
 const { data, error, status, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
   `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
 )

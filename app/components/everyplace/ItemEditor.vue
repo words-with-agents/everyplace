@@ -149,7 +149,6 @@ defineExpose({ finishEditing })
 const router = useRouter()
 let unregister: (() => void) | undefined
 onMounted(() => {
-  if (!isSkill.value || isNew.value) return
   unregister = router.beforeEach(() => finishEditing())
   useEventListener(window, "beforeunload", event => {
     if (dirty.value || publishing.value) event.preventDefault()
