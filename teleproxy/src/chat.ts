@@ -18,8 +18,6 @@ type Chat = {
   tool_choice?: "auto" | "required" | "none" | { type: "function", function: { name: string } }
   parallel_tool_calls?: boolean
   reasoning_effort?: string
-  temperature?: number
-  top_p?: number
 }
 
 const fields = new Set(["model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens",
@@ -64,7 +62,7 @@ export function chatRequest(chat: Chat, alias?: string) {
     reasoning: effort ? { effort } : undefined,
     tools: chat.tools?.map(t => ({ ...t.function, type: "function" })),
     tool_choice: typeof choice === "object" ? { type: "function", name: choice.function.name } : choice,
-    parallel_tool_calls: chat.parallel_tool_calls, temperature: chat.temperature, top_p: chat.top_p,
+    parallel_tool_calls: chat.parallel_tool_calls,
   }
 }
 

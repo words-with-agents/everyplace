@@ -143,6 +143,8 @@ The pilot accepts:
 
 The last two routes always use the native upstream format. Keep clients on their existing provider until they pass a live test.
 
+When the native Codex pool translates Chat Completions to Responses, it accepts `temperature` and `top_p` for client compatibility but ignores them. Codex uses its default sampling for both streaming and non-streaming Chat requests. Chat requests passed through to other upstreams keep these fields unchanged.
+
 Any other path returns 404 and never reaches the upstream. Other query parameters are dropped.
 
 ### Move Codex clients while keeping an existing Messages service

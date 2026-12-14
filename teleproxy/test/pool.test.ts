@@ -420,6 +420,38 @@ test("text chat compatibility maps a configured alias, effort, limit and the fin
   assert.equal(calls, 1)
 })
 
+test("native pool chat ignores unsupported sampling options", async t => {
+  const pool = new Pool(fixture(t), {}, async (url, opts) => {
+    assert.ok(String(url).endsWith("/responses"))
+    const payload = await new Response(opts!.body).json()
+    for (const field of ["temperature", "top_p"]) {
+      if (Object.hasOwn(payload, field)) return Response.json({ error: `Unsupported parameter: ${field}` }, { status: 400 })
+    }
+    const response = { id: "res", created_at: 20, model: "test" }
+    const events = [
+      { type: "response.created", response },
+      { type: "response.output_text.delta", delta: "ok" },
+      { type: "response.completed", response: { ...response, output: [
+        { type: "message", content: [{ type: "output_text", text: "ok" }] },
+      ] } },
+    ]
+    return new Response(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""))
+  })
+  for (const stream of [false, true]) {
+    for (const [field, value] of [["temperature", 0], ["top_p", 0.5]] as const) {
+      const body = { model: "test", messages: [{ role: "user", content: "hi" }], stream, [field]: value }
+      const response = await pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
+        Buffer.from(JSON.stringify(body)), AbortSignal.timeout(1000))
+      assert.equal(response.status, 200, `${field}, stream=${stream}`)
+      if (stream) {
+        const reply = await response.text()
+        assert.match(reply, /"content":"ok"/)
+        assert.match(reply, /data: \[DONE\]/)
+      } else assert.equal((await response.json()).choices[0].message.content, "ok")
+    }
+  }
+})
+
 test("read-only trials cannot mutate subscriptions, renew, spend a credit or send a ping", async t => {
   const dir = fixture(t)
   let calls = 0
