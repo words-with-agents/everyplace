@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
@@ -341,7 +341,7 @@ export function restoreAdopted(adoptedFile, log) {
 }
 
 /** How many skills each agent folder holds, split by whether Everyplace links them. */
-export function skillCounts(store, home, { installedOnly = false, claudeHome } = {}) {
+export function skillCounts(store, home, { installedOnly = false, claudeHome, codexSkillDirs = [] } = {}) {
   let ours
   try {
     ours = JSON.parse(readOrNull(manifestFile(store)) ?? "null")?.links ?? {}
@@ -351,23 +351,34 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome } =
   const folders = skillDestinations(home)
   if (claudeHome) folders.claude = join(claudeHome, "skills")
   return Object.entries(folders).flatMap(([agent, dir]) => {
-    try {
-      let mine = 0
-      let elsewhere = 0
-      for (const name of readdirSync(dir)) {
-        if (name.startsWith(".")) continue
-        const path = join(dir, name)
-        const entry = lstatSync(path, { throwIfNoEntry: false })
-        if (!entry?.isDirectory() && !entry?.isSymbolicLink()) continue
-        // Local status also reports replaced links. Only installed skills enter the shared inventory.
-        if ((installedOnly || !ours[path]) && !statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
-        if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) mine++
-        else elsewhere++
-      }
-      return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere }]
-    } catch {
-      return []
+    let mine = 0
+    let elsewhere = 0
+    let scanned = false
+    const seen = new Set()
+    for (const root of agent === "codex" ? [dir, ...codexSkillDirs] : [dir]) {
+      try {
+        const resolved = realpathSync(root)
+        if (seen.has(resolved)) continue
+        const names = readdirSync(root)
+        let managed = 0
+        let local = 0
+        for (const name of names) {
+          if (name.startsWith(".")) continue
+          const path = join(root, name)
+          const entry = lstatSync(path, { throwIfNoEntry: false })
+          if (!entry?.isDirectory() && !entry?.isSymbolicLink()) continue
+          // Local status also reports replaced links. Only installed skills enter the shared inventory.
+          if ((installedOnly || !ours[path]) && !statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
+          if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) managed++
+          else local++
+        }
+        seen.add(resolved)
+        mine += managed
+        elsewhere += local
+        scanned = true
+      } catch {}
     }
+    return scanned ? [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere }] : []
   })
 }
 

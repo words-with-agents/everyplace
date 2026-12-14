@@ -109,6 +109,20 @@ test("setup counts actual skills and rechecks managed links", (t) => {
   assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 0, elsewhere: 1 })
 })
 
+test("setup counts skills from both Codex user roots without moving managed links", (context) => {
+  const home = temp(context)
+  const store = join(home, "store")
+  const installerSkill = join(home, ".codex", "skills", "installed")
+  mkdirSync(installerSkill, { recursive: true })
+  writeFileSync(join(installerSkill, "SKILL.md"), "installer skill")
+  assert.deepEqual(machineSetup(store, home, {}).skills.codex, { everyplace: 0, elsewhere: 1 })
+
+  apply({ items: [{ kind: "skill", name: "synced", body: "synced skill" }], store, home })
+  assert.deepEqual(machineSetup(store, home, {}).skills.codex, { everyplace: 1, elsewhere: 1 })
+  const profile = join(home, "custom-codex")
+  assert.deepEqual(machineSetup(store, home, { CODEX_HOME: profile }).skills.codex, { everyplace: 1, elsewhere: 0 })
+})
+
 test("sync accepts only known agents, categories and capped counts", () => {
   const poll = { applied: 0, since: 0 }
   const setup = { skills: { claude: { everyplace: 3, elsewhere: 1 } }, routing: { claude: "teleproxy", codex: "default" } }

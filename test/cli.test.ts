@@ -326,9 +326,12 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   const where = { home, data, store, config: join(data, "config.json") }
   const config = JSON.parse(readFileSync(where.config, "utf8"))
   const { revision } = await getWorkspace(db, "u1", id)
+  const codexHome = join(home, "codex-profile")
+  mkdirSync(codexHome)
+  writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.tool]\ncommand = "executor"')
   async function check() {
     await requestDoctor(db, "u1", id)
-    await syncOnce({ config, where, applied: revision, since: revision, log() {} })
+    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome }, log() {} })
     return (await getWorkspace(db, "u1", id)).machines[0]!.doctor!.result
   }
   writeFileSync(join(home, ".claude.json"), JSON.stringify({
@@ -338,6 +341,7 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   const first = await check()
   assert.equal(first?.changed, 0)
   assert.deepEqual(first?.mcp?.claude, { configured: 1, executor: 1 })
+  assert.deepEqual(first?.mcp?.codex, { configured: 1, executor: 1 })
   assert.doesNotMatch(JSON.stringify(first), /private|example|proxy/)
   writeFileSync(join(home, ".claude.json"), "{")
   const file = join(store, "skills/pdf/SKILL.md")

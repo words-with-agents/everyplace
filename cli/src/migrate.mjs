@@ -1,13 +1,15 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, sep } from "node:path"
 import { parseMcpFile } from "skillrc/definitions"
-import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
+import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, withoutBom } from "skillrc/io"
+import { parse as parseToml } from "smol-toml"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
 import { agentSkillDirs, hash, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
 import { isExecutorUrl } from "./connections.mjs"
 import { antigravityFile } from "./antigravity.mjs"
+import { locations } from "./agent-files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
 const MAX_ENTRIES = 200
@@ -92,12 +94,12 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
     return skill
   }).sort((a, b) => a.name.localeCompare(b.name))
 
-  const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems), ...antigravityServers(home, show, problems)]
+  const mcp = [...claudeServers(home, show, problems), ...codexServers(locations("codex", home).mcp.files[0], problems), ...antigravityServers(home, show, problems)]
   return { skills, mcp, problems, profile }
 }
 
 /** Count user registrations only. Never start a server or send its name, URL or credentials. */
-export function doctorMcp(home) {
+export function doctorMcp(home, env = {}) {
   function count(read) {
     const problems = []
     try {
@@ -110,7 +112,7 @@ export function doctorMcp(home) {
   }
   return {
     claude: count(problems => claudeServers(home, null, problems)),
-    codex: count(problems => codexServers(home, problems)),
+    codex: count(problems => codexServers(locations("codex", home, env).mcp.files[0], problems)),
     antigravity: count(problems => antigravityServers(home, String, problems)),
   }
 }
@@ -189,17 +191,16 @@ function antigravityServers(home, show, problems) {
   })
 }
 
-/** Servers from `~/.codex/config.toml`, turned into the definition shape skillrc reads. */
-function codexServers(home, problems) {
-  const file = join(home, ".codex", "config.toml")
-  const text = readText(file)
-  if (text === undefined) return []
-  const names = new Set()
-  for (const [, raw] of text.matchAll(/^\s*\[\s*mcp_servers\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)/gm))
-    names.add(raw.startsWith('"') ? JSON.parse(raw) : raw.replace(/^'|'$/g, ""))
+/** Servers from Codex's config.toml, turned into the definition shape skillrc reads. */
+function codexServers(file, problems) {
   try {
-    return [...names].map((name) => {
-      const table = readTomlTable(text, "mcp_servers", name)
+    const text = readText(file)
+    if (text === undefined) return []
+    const { mcp_servers: servers } = parseToml(withoutBom(text), { integersAsBigInt: "asNeeded" })
+    if (servers === undefined) return []
+    if (!isRecord(servers) || servers instanceof Date) throw new Error("Expected an MCP servers table")
+    return Object.entries(servers).map(([name, table]) => {
+      if (!isRecord(table) || table instanceof Date) throw new Error("Expected an MCP server table")
       if (table.command !== undefined) return describeServer("codex", "user", name, { command: table.command, args: table.args, env: table.env, cwd: table.cwd })
       const headers = { ...table.http_headers }
       for (const [key, variable] of Object.entries(table.env_http_headers ?? {})) headers[key] = `\${${variable}}`
@@ -207,7 +208,7 @@ function codexServers(home, problems) {
       return describeServer("codex", "user", name, { type: "http", url: table.url, headers, headersHelper: table.http_headers_helper })
     })
   } catch {
-    problems.push("~/.codex/config.toml could not be read")
+    problems.push("Codex config.toml could not be read")
     return []
   }
 }

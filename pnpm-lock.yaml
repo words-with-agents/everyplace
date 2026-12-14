@@ -193,6 +193,9 @@ importers:
       skillrc:
         specifier: 0.2.0
         version: 0.2.0
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5

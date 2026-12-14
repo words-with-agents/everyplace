@@ -170,7 +170,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
-  const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home) : undefined
+  const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
   const after = changedAgentFiles(false)
   await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, ...state, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
   after.sent?.()
