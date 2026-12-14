@@ -28,6 +28,23 @@ Everyplace copies regular files into its local `sidecars` directory. It preserve
 
 Sync checks that the imported attachment list matches and compares the published text with the original byte for byte. A new computer leaves the skill unlinked until both match. On refresh, a mismatch or a local edit leaves the previous installed skill together rather than mixing revisions. Other skills keep syncing.
 
+## Set up another computer over SSH
+
+Choose a computer you trust to supply executable files. Both computers need the current CLI and the same Everyplace workspace and server. The source must have finished syncing the skill. Its SSH account needs to find `everyplace` on its path or in `~/.local/bin`. Verify the host key and sign in with SSH before pairing. Everyplace never accepts an unknown host or sets up keys.
+
+On the new computer, enter the pairing code when prompted.
+
+```sh
+everyplace pair --private-from user@desk
+everyplace sync --watch
+```
+
+Pairing saves the SSH destination locally. On a computer you already paired, use `everyplace sync --private-from user@desk` to choose a source for that run only. Add `--watch` to keep using it while the command runs.
+
+Full syncs try local recovery first. For enabled skills still missing a private folder, the source checks the published text and required paths, then compares the files and modes with its installation record. The workspace records a fingerprint of the paths. **The SSH source decides which bytes you receive.** Choose the machine with the copy you want. Neither pairing token travels over SSH. The attachments stay off the workspace and its MCP tools.
+
+A failed transfer leaves the skill pending. The watcher retries while other skills sync. Everyplace skips existing private folders, including edited or incomplete copies. Check them with `everyplace sidecars check`. Use the manual import above for a folder over the 64 MiB encoded SSH response limit. Keep credentials and private keys outside skill folders.
+
 ## Refresh or detach
 
 To take a new version, update the trusted directory, publish the matching text and run the command below. If the attachment paths changed, export a new bundle and replace the old workspace item with the new import. The previous local copy stays in a hidden backup under `sidecars`.

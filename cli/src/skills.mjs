@@ -11,7 +11,7 @@ import { validateSkillFolder } from "./skill-folder.mjs"
 const HELP = `Manage Everyplace skills with everyplace skills <command> [--workspace <id>] [--server <url>] [--json]
 
   list                                      skills, invitations and paired computers
-  import <directory> --org <slug>           publish new skills and list the exact revisions
+  import <directory> [--org <slug>]         publish new skills and list the exact revisions
   show <item> [--version N] [--out <dir>]   inspect a revision or save it in a new directory
   browse                                    list public skills
   install <name> --version N                add a public release to this workspace
@@ -35,7 +35,7 @@ const HELP = `Manage Everyplace skills with everyplace skills <command> [--works
   public <item> --version N                 make this revision available to everyone
   private <item> --version N                remove the public listing
 
-Use --org <slug> for list, show, publish, propose, approve, reject and rollback.
+Use --org <slug> for import, list, show, publish, propose, approve, reject and rollback.
 Team skills use EVERYPLACE_ORG_TOKEN, which selects the installation destination.
 Personal skills need --workspace <id> and EVERYPLACE_SKILLS_TOKEN.
 EVERYPLACE_WORKSPACE and EVERYPLACE_SERVER supply defaults. Preview changes
@@ -86,10 +86,13 @@ async function importSkills(folders, send) {
     if (release.body !== body || !isDeepStrictEqual({ ...files }, release.files)) {
       throw new Error(`${name} differs from v${current.version}. Review it and use publish to replace it.`)
     }
+    existing.set(name, { itemId: current.itemId, version: release.version, digest: release.digest })
   }
   const pins = []
   for (const folder of folders) {
-    const { itemId, version, digest } = existing.get(folder.name) ?? await send({ action: "publish", ...folder })
+    const saved = existing.get(folder.name) ?? await send({ action: "publish", ...folder })
+    const { itemId } = saved
+    const { version, digest } = saved.version ? saved : (await send({ action: "show", itemId, version: 1 })).release
     pins.push({ name: folder.name, itemId, version, digest })
   }
   return { skills: pins }
@@ -102,10 +105,10 @@ function saveFolder(dir, release) {
   for (const [file, text] of files) writeFile(join(dir, file), text)
 }
 
-function request(args, { org, version }) {
+function request(args, { version }) {
   const [action, itemId, second, third, fourth] = args
   const count = args.length - 1
-  if (action === "import" && org && count === 1 && !version) return { action, skills: collection(itemId) }
+  if (action === "import" && count === 1 && !version) return { action, skills: collection(itemId) }
   if (action === "show" && count === 1) return { action, itemId, version }
   if (action === "publish" && count === 1 && !version) return { action, ...folderInput(itemId) }
   if (version) {
@@ -135,7 +138,7 @@ function printFolder(folder, print) {
 
 function describe(action, result, print, org) {
   if (action === "import") {
-    for (const skill of result.skills) print(`${org}/${skill.name}@${skill.version}  ${skill.itemId}  ${skill.digest}`)
+    for (const skill of result.skills) print(`${org ? org + "/" : ""}${skill.name}@${skill.version}  ${skill.itemId}  ${skill.digest}`)
   } else if (action === "list") {
     if (!result.skills.length) print(org ? `No skills yet. Use everyplace skills import <directory> --org ${org}.` : "No skills yet. Use everyplace skills publish or everyplace skills browse.")
     for (const skill of result.skills) {
@@ -224,7 +227,7 @@ export async function skills(argv, { command, env, log, post }) {
   const organization = Boolean(direct || org)
   if ((!organization || workspace !== undefined) && !/^ws_[a-z0-9]{1,40}$/.test(workspace))
     throw new Error("Set --workspace to the workspace id from Everyplace.")
-  const body = direct ?? request(positionals, { org, version })
+  const body = direct ?? request(positionals, { version })
   const library = direct ? undefined : org
   if (library && !["list", "show", "publish", "propose", "review", "rollback", "import"].includes(body.action)) {
     throw new Error("This command does not support --org.")

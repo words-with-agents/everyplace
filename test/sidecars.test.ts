@@ -635,3 +635,118 @@ test("protected local skill files recover missing bytes and modes, never local e
   assert.equal(await sync(), 2)
   assert.equal(existsSync(join(root, "assets")), false)
 })
+
+function useSsh(t: TestContext, ssh: string) {
+  const previous = process.env.EVERYPLACE_SSH
+  t.after(() => {
+    if (previous === undefined) delete process.env.EVERYPLACE_SSH
+    else process.env.EVERYPLACE_SSH = previous
+  })
+  process.env.EVERYPLACE_SSH = ssh
+}
+
+test("pair fetches only missing private attachments from a trusted SSH source in the same workspace", async t => {
+  const { root, home, from, store, dir } = setup(t)
+  const data = join(store, "..")
+  const config = { server: "https://example.com", workspaceId: "ws_test", machineId: "mc_source", token: "source-token" }
+  const items = [{ ...skill(), source: required() }]
+  importSidecars({ from, dir, home, store })
+  apply({ items, home, store, sidecars: dir })
+  writeFileSync(join(data, "config.json"), JSON.stringify(config))
+  const target = join(root, "new")
+  const env = { EVERYPLACE_TEST_HOME: target, EVERYPLACE_HOME: join(target, "data") }
+  const ssh = join(root, "ssh.mjs")
+  const entry = new URL("../cli/bin/everyplace.mjs", import.meta.url).href
+  const args = join(root, "ssh-args")
+  writeFileSync(ssh, `
+    import { writeFileSync } from "node:fs"
+    writeFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)))
+    process.env.EVERYPLACE_HOME = ${JSON.stringify(data)}
+    process.env.EVERYPLACE_TEST_HOME = ${JSON.stringify(home)}
+    process.argv = [process.execPath, "everyplace", ...process.argv.at(-1).split("everyplace ")[1].split(" ")]
+    await import(${JSON.stringify(entry)})
+  `)
+  useSsh(t, ssh)
+  const seen: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    seen.push(String(init.body))
+    return Response.json(url.pathname === "/api/device/pair"
+      ? { workspaceId: "ws_test", machineId: "mc_new", token: "new-token", workspaceName: "Personal" }
+      : { revision: 1, items })
+  })
+  const logs: string[] = []
+  const log = (line: string) => logs.push(line)
+  const run = (...argv: string[]) => main(argv, { env, log })
+  assert.equal(await run("pair", "ABCD-EFGH", "--server", config.server, "--private-from", "desk"), 0)
+  const installed = join(target, ".agents/skills/pdf")
+  assert.deepEqual(readFileSync(join(installed, "assets/logo.png")), PNG)
+  assert.equal(statSync(join(installed, "scripts/fill.sh")).mode & 0o777, 0o755)
+  const command = readFileSync(args, "utf8")
+  assert.match(command, /StrictHostKeyChecking=yes/)
+  assert.doesNotMatch(command + seen.join(" "), /logo.png|fill.sh/)
+  const exposed = command + seen.join(" ") + logs.join(" ")
+  assert.doesNotMatch(exposed, /source-token|new-token|touch pwned/)
+  assert.ok(!exposed.includes(PNG.toString("base64")))
+  rmSync(args)
+  const kept = join(env.EVERYPLACE_HOME, "sidecars/pdf")
+  writeFileSync(join(kept, "scripts/fill.sh"), "mine")
+  assert.equal(await run("sync"), 2)
+  assert.equal(existsSync(args), false)
+  assert.equal(readFileSync(join(kept, "scripts/fill.sh"), "utf8"), "mine")
+  rmSync(kept, { recursive: true })
+  writeFileSync(join(data, "config.json"), JSON.stringify({ ...config, workspaceId: "ws_other" }))
+  assert.equal(await run("sync"), 2)
+  assert.equal(existsSync(kept), false)
+  writeFileSync(join(data, "config.json"), JSON.stringify(config))
+  writeFileSync(join(dir, "pdf/assets/logo.png"), "unverified change")
+  assert.equal(await run("sync"), 2)
+  assert.equal(existsSync(kept), false)
+  writeFileSync(join(dir, "pdf/assets/logo.png"), PNG)
+  assert.equal(await run("sync"), 0)
+  assert.equal(existsSync(join(kept, "assets/logo.png")), true)
+})
+
+test("one-off private sync rejects unsafe transfers and still installs unrelated skills", async t => {
+  const { root, home, store } = setup(t)
+  const data = join(store, "..")
+  mkdirSync(data, { recursive: true })
+  const config = { server: "https://example.com", workspaceId: "ws_test", token: "pair" }
+  writeFileSync(join(data, "config.json"), JSON.stringify(config))
+  const ssh = join(root, "bad-peer.mjs")
+  useSsh(t, ssh)
+  const file = join(root, "requested")
+  writeFileSync(ssh, `
+    import { readFileSync, writeFileSync } from "node:fs"
+    const { workspace, skills } = JSON.parse(readFileSync(0, "utf8"))
+    writeFileSync(${JSON.stringify(file)}, JSON.stringify(skills.map(s => s.name)))
+    const { name, body } = skills[0]
+    const path = readFileSync(${JSON.stringify(join(root, "path"))}, "utf8")
+    console.log(JSON.stringify({ workspace, folders: [{ name, body, files: [[path, "YWJj", 384]] }] }))
+  `)
+  let path: string
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    revision: 1,
+    items: [
+      { ...skill(), source: required([path]) },
+      { ...skill(), name: "off", source: required(), disabledAgents: ["claude", "codex"] },
+      { ...skill("plain"), name: "plain" },
+    ],
+  }))
+  const env = { EVERYPLACE_HOME: data, EVERYPLACE_TEST_HOME: home }
+  const logs: string[] = []
+  const sync = (...args: string[]) => main(["sync", ...args], { env, log: (line: string) => logs.push(line) })
+  for (path of ["../../escaped", "references/.env", "skill.md", ".git/config"]) {
+    writeFileSync(join(root, "path"), path)
+    assert.equal(await sync("--private-from", "desk"), 2)
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), ["pdf"])
+    assert.ok(logs.some(line => line.includes("Could not verify")))
+    logs.length = 0
+    assert.ok(!existsSync(join(data, "sidecars/pdf")))
+    assert.ok(!existsSync(join(data, "escaped")))
+    assert.ok(!readdirSync(data).some(name => name.startsWith(".incoming-")))
+    assert.equal(readFileSync(join(home, ".agents/skills/plain/SKILL.md"), "utf8"), "plain")
+  }
+  rmSync(file)
+  assert.equal(await sync(), 2)
+  assert.ok(!existsSync(file))
+})
