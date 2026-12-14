@@ -1,8 +1,9 @@
+import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { skillAgents } from "../../shared/agents.ts"
 import { canUseTeleproxy } from "./access.ts"
@@ -509,4 +510,19 @@ export async function reportTailscale(db: Db, machineId: string, report: InferOu
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.discoveryId, report.discoveryId)))
     .returning({ id: everyplaceMachines.id })
   return { shared: !!updated }
+}
+
+export async function verifyBundlePeer(db: Db, source: typeof everyplaceMachines.$inferSelect, request: InferOutput<typeof BundlePeer>) {
+  const { machineId, expires, revision, proof } = request
+  const [peer] = await db.select({ key: everyplaceMachines.tokenHash }).from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, source.workspaceId)))
+  const now = Date.now()
+  if (peer && expires > now && expires <= now + 120_000 && machineId !== source.id) {
+    const encode = (s: string) => new TextEncoder().encode(s)
+    const key = await crypto.subtle.importKey("raw", encode(peer.key), { name: "HMAC", hash: "SHA-256" }, false, ["verify"])
+    const message = encode(["bundle", source.id, machineId, revision, expires].join(":"))
+    if (await crypto.subtle.verify("HMAC", key, Buffer.from(proof, "hex"), message))
+      return { machineId, source: source.id }
+  }
+  throw new HTTPError({ status: 403, message: "The receiving computer could not be verified." })
 }

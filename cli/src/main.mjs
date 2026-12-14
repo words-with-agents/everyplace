@@ -276,7 +276,7 @@ async function uploadReports(where, config, usage, activity) {
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
   if (argv[0] === "bundles") {
     const { bundles } = await import("./bundles.mjs")
-    return bundles(argv.slice(1), paths(env), log)
+    return bundles(argv.slice(1), paths(env), { log, input, output, post })
   }
   if (argv[0] === "skills" || argv[0] === "org") {
     const { skills } = await import("./skills.mjs")
@@ -631,6 +631,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let since = -1
     let applied = -1
     let failures = 0
+    let restoringBundles
+    const restoreController = new AbortController()
     let nextRecovery = Date.now() + 30 * 60_000
     while (true) {
       if (Date.now() >= nextRecovery) {
@@ -638,8 +640,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
-        if (!consentOnly)
+        if (!consentOnly) {
           applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
+          if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
+            restoringBundles = import("./bundle-transfer.mjs")
+              .then(({ retryBundles }) => retryBundles(where, config, log, restoreController.signal))
+              .catch(() => log("Could not retry private bundle restores."))
+              .finally(() => { restoringBundles = undefined })
+            if (!values.watch) await restoringBundles
+          }
+        }
         failures = 0
         try {
           const sharing = activity.enabled()
@@ -651,6 +661,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
         }
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
+          restoreController.abort()
+          await restoringBundles
           log(`${error.message}`)
           return 1
         }
