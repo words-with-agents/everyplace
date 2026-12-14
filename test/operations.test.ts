@@ -132,10 +132,14 @@ test("browser prompt targets resolve only in the linked workspace and library vi
 })
 
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
-  for (const command of ["save", "remove", "unpair", "pair", "primary", "tailscale"])
+  for (const command of ["save", "remove", "unpair", "pair", "sync-scope", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "everyplace." + command)?.kind, "destructive")
   assert.equal(operations.find(o => o.name === "everyplace.run-doctor")?.kind, "write")
   assert.equal(operations.find(o => o.name === "everyplace.doctor")?.kind, "read")
+  const scope = operations.find(o => o.name === "everyplace.sync-scope")!
+  const target = { id: "ws_test", machineId: "mc_a" }
+  assert.ok((await scope.input["~standard"].validate(target)).issues)
+  assert.ok(!(await scope.input["~standard"].validate({ ...target, skillsOnly: false })).issues)
   const primary = operations.find(o => o.name === "everyplace.primary")!
   const validate = (input: unknown) => primary.input["~standard"].validate(input)
   assert.ok((await validate({ id: "ws_test", machineId: "mc_a" })).issues)
@@ -217,4 +221,11 @@ test("an expired request cannot be approved or replace a matching verified accou
   await db.insert(user).values({ ...owner, id: "alice", email: "alice@example.org" })
   await assert.rejects(acceptConsoleLink(db, context, owner.email), { status: 403 })
   assert.equal((await operationUser(db, context)).id, "alice")
+})
+
+test("the pairing prompt preserves skills-only for manual and Tailscale pairing", () => {
+  for (const tailscale of [true, false]) {
+    const prompt = actionPrompt({ action: "pair", skillsOnly: true, tailscale }, "https://everyplace.dev")
+    assert.match(prompt, /everyplace pair [^`]+ --skills-only`/)
+  }
 })

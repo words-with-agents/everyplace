@@ -6,7 +6,7 @@ import { browserEvent } from "../../shared/telemetry.ts"
 
 const paths = [
   ...workspaceViews.map(viewPath), "/api/session", "/api/workspaces", "/api/import", "/api/feedback", "/api/telemetry",
-  "/api/device/pair", "/api/device/unpair", "/api/device/sync", "/api/device/tailscale", "/api/device/usage", "/api/device/activity", "/api/device/answer",
+  "/api/device/pair", "/api/device/unpair", "/api/device/skills-only", "/api/device/sync", "/api/device/tailscale", "/api/device/usage", "/api/device/activity", "/api/device/answer",
   "/api/auth/sign-in/social", "/api/auth/sign-out", "/api/auth/callback/github", "/api/auth/callback/google",
 ]
 
