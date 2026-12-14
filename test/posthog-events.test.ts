@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import * as v from "valibot"
 // @ts-expect-error plain JavaScript package
-import { checkQuery, posthogEvents, projectGet } from "../cli/src/posthog-events.mjs"
+import { checkQuery, posthogEvents, projectCheck, projectGet } from "../cli/src/posthog-events.mjs"
 
 const Exec = v.strictObject({ command: v.string(), context: v.string() })
 const ProjectGet = v.strictObject({ id: v.optional(v.pipe(v.number(), v.integer())) })
@@ -57,15 +57,15 @@ const counts = { results: [{ days: ["2026-12-09"], data: [17], label: "phc_trend
 const responses = [text(project), text(counts), { structuredContent: project, ...text(project) }]
 
 async function run(fixture: {
-  registrations?: unknown[], servers?: unknown[], replies?: unknown[], input?: string
+  registrations?: unknown[], servers?: unknown[], replies?: unknown[], input?: string, argv?: string[], profile?: string
 } = {}) {
   const calls: unknown[] = []
   const runs: unknown[] = []
   const output: string[] = []
-  const env = { CODEX_HOME: join(tmpdir(), "posthog-profile") }
+  const env = { CODEX_HOME: join(tmpdir(), fixture.profile ?? "posthog-profile") }
   const replies = [...(fixture.replies ?? responses)]
   type Invoke = (server: unknown, tool: string, input: unknown) => Promise<unknown>
-  const status = await posthogEvents(["posthog", "4242", "Example app"], {
+  const status = await posthogEvents(fixture.argv ?? ["posthog", "4242", "Example app"], {
     env, input: fixture.input ?? JSON.stringify(pageviews), log: (line: string) => output.push(line),
     list: async (profile: unknown, cwd: string) => {
       runs.push(["list", profile, cwd])
@@ -75,7 +75,9 @@ async function run(fixture: {
       runs.push(["connect", profile, cwd, options])
       return use(fixture.servers ?? [live], async (server, tool, input) => {
         calls.push({ server, tool, input })
-        return replies.shift()
+        const reply = replies.shift()
+        if (reply instanceof Error) throw reply
+        return reply
       })
     },
   })
@@ -201,4 +203,87 @@ test("the CLI rejects invalid input and never prints unrecognized provider respo
   const bad = await run({ replies: [text(project), text({ error: "phc_private" }), text(project)] })
   assert.equal(bad.status, 1)
   assert.match(bad.out.reason, /recognizable Trends counts/)
+})
+
+const check = (fixture: Parameters<typeof run>[0] = {}) =>
+  run({ argv: ["--check", "posthog", "4242", "Example app"], input: "not read in check mode", ...fixture })
+const noQuery = (calls: unknown[]) => {
+  for (const call of calls) assert.deepEqual(call, exec(projectCheck))
+  assert.ok(calls.length <= 1)
+}
+
+test("check mode verifies identity with one project-get and never queries, switches or logs in", async () => {
+  const result = await check({ replies: [text(project)] })
+  assert.equal(result.status, 0)
+  assert.deepEqual(result.runs, [
+    ["list", result.env, process.cwd()],
+    ["connect", result.env, process.cwd(), {
+      overrides: ["-c", 'mcp_servers.posthog.url="https://mcp.posthog.com/mcp"'], waitFor: "posthog",
+    }],
+  ])
+  assert.deepEqual(result.calls, [exec(projectCheck)])
+  assert.deepEqual(v.parse(ProjectGet, JSON.parse(v.parse(Exec, projectCheck).command.replace("call --json project-get ", ""))), {})
+  assert.deepEqual(result.out, { ok: true, check: "identity", project: { id: 4242, name: "Example app" } })
+})
+
+test("check mode tells Personal and Work apart in their own profiles", async () => {
+  const personal = { id: 4242, name: "Example app", api_token: "phc_personal" }
+  const work = { id: 9001, name: "Work app", api_token: "phc_work" }
+  const expect = { Personal: ["4242", "Example app"], Work: ["9001", "Work app"] } as const
+  for (const [profile, active] of [["Personal", personal], ["Work", work]] as const) {
+    for (const [target, [id, name]] of Object.entries(expect)) {
+      const result = await check({ profile, argv: ["--check", "posthog", id, name], replies: [text(active)] })
+      noQuery(result.calls)
+      if (target === profile) {
+        assert.equal(result.status, 0, `${profile} → ${target}`)
+        assert.deepEqual(result.out.project, { id: Number(id), name })
+        assert.equal(result.env.CODEX_HOME, join(tmpdir(), profile))
+      } else {
+        assert.equal(result.status, 1, `${profile} → ${target}`)
+        assert.equal(result.out.code, "project-mismatch")
+        assert.doesNotMatch(JSON.stringify(result.out), /Example app|Work app|4242|9001/)
+      }
+    }
+  }
+})
+
+test("check mode separates missing sign-in, unsafe runtimes and unverified projects without a query", async () => {
+  const signedOut = await check({ servers: [{ ...live, authStatus: "notLoggedIn", runtimeStatus: "failed", tools: {} }] })
+  assert.equal(signedOut.status, 1)
+  assert.equal(signedOut.out.code, "signed-out")
+  assert.deepEqual(signedOut.calls, [])
+
+  for (const servers of [[], [live, live], ...[
+    { httpOrigin: "https://other.invalid" }, { httpUrl: `${url}?connection=one` }, { pluginId: "plugin" },
+    { pluginId: "plugin", authStatus: "notLoggedIn" }, { authStatus: "bearerToken" }, { runtimeStatus: "failed" }, { tools: {} },
+  ].map(fields => [{ ...live, ...fields }])]) {
+    const result = await check({ servers })
+    assert.equal(result.out.code, "unsafe-runtime", JSON.stringify(servers))
+    assert.deepEqual(result.calls, [])
+  }
+
+  for (const url of ["https://other.invalid/mcp", "https://mcp.executor.sh/mcp"]) {
+    const result = await check({ registrations: [{ ...configured, transport: { ...configured.transport, url } }] })
+    assert.equal(result.out.code, "unregistered")
+    assert.deepEqual(result.calls, [])
+  }
+
+  for (const reply of [text(null), text({ ...project, id: "4242" }), { isError: true, ...text(project) }, text({ error: "phc_private" })]) {
+    const result = await check({ replies: [reply] })
+    assert.equal(result.out.code, "unverified")
+    noQuery(result.calls)
+  }
+
+  const thrown = await check({ replies: [new Error("phc_thrown")] })
+  assert.equal(thrown.out.code, "unavailable")
+  noQuery(thrown.calls)
+})
+
+test("check mode refuses extra arguments", async () => {
+  for (const argv of [["--check", "posthog", "4242"], ["--check", "posthog", "4242", "Example app", "extra"], ["posthog", "--check", "4242", "Example app"]]) {
+    const result = await run({ argv })
+    assert.equal(result.status, 1)
+    assert.match(result.out.reason, /--check/)
+    assert.deepEqual(result.calls, [])
+  }
 })

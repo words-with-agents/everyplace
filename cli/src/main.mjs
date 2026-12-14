@@ -43,6 +43,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
   everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
+  everyplace posthog-events --check <server> <project-id> <project-name>  check the profile's PostHog sign-in and project only
 
 Gateway --skill-files shares eligible synced files with this local MCP client, including files installed
 via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.
