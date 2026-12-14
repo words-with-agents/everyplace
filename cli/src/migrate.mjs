@@ -1,11 +1,12 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
-import { dirname, join, relative, sep } from "node:path"
+import { basename, dirname, join, relative, sep } from "node:path"
 import { parseMcpFile } from "skillrc/definitions"
 import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, manifestFile, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { agentSkillDirs, hash, managedSkillLink, manifestFile, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
+import { isExecutorUrl } from "./connections.mjs"
 import { antigravityFile } from "./antigravity.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
@@ -68,8 +69,8 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
       if (entry.name.startsWith(".") || !(entry.isDirectory() || entry.isSymbolicLink())) continue
       const path = join(dir, entry.name)
       const at = { path: show(path), problems: [], sidecars: [], sensitive: [], manager: null }
-      if (everyplaceLinks[path]) at.manager = { program: "everyplace" }
       for (const { program, links } of managers) if (links[entry.name]) at.manager = { program, source: links[entry.name].source }
+      if (managedSkillLink(entry, path, everyplaceLinks)) at.manager = { program: "everyplace" }
       readSkill(path, entry.name, at, states.get(at.manager?.program))
       found.set(entry.name, [...(found.get(entry.name) ?? []), at])
     }
@@ -93,6 +94,25 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
 
   const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems), ...antigravityServers(home, show, problems)]
   return { skills, mcp, problems, profile }
+}
+
+/** Count user registrations only. Never start a server or send its name, URL or credentials. */
+export function doctorMcp(home) {
+  function count(read) {
+    const problems = []
+    try {
+      const servers = read(problems)
+      if (problems.length) return null
+      return { configured: servers.length, executor: servers.filter(server => server.executor).length }
+    } catch {
+      return null
+    }
+  }
+  return {
+    claude: count(problems => claudeServers(home, null, problems)),
+    codex: count(problems => codexServers(home, problems)),
+    antigravity: count(problems => antigravityServers(home, String, problems)),
+  }
 }
 
 function readSkill(path, name, at, state) {
@@ -142,10 +162,10 @@ function readSkill(path, name, at, state) {
 function claudeServers(home, show, problems) {
   const file = join(home, ".claude.json")
   const { root, error } = readConfigFile(file, "json")
-  if (error) problems.push(`${show(file)} could not be read`)
+  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push("~/.claude.json could not be read")
   if (!root) return []
   const scopes = [["user", root.mcpServers]]
-  for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
+  if (show) for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
   return scopes.flatMap(([scope, servers]) =>
     Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server)),
   )
@@ -202,11 +222,13 @@ function describeServer(agent, scope, name, server) {
       const url = new URL(server.url)
       out.host = url.host
       if (url.search) auth.push("URL query")
-      if (url.host === "mcp.executor.sh") auth.push("Executor connection")
+      if (isExecutorUrl(url)) out.executor = true
     } catch {
       out.host = null
     }
   }
+  if (typeof server.command === "string" && basename(server.command) === "executor") out.executor = true
+  if (out.executor) auth.push("Executor connection")
   for (const [key, value] of Object.entries(server.headers ?? {}))
     auth.push(reference(value) ? `header ${key} from ${reference(value)}` : `literal header ${key}`)
   for (const [key, value] of Object.entries(server.env ?? {}))

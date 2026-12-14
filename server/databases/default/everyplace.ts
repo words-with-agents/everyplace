@@ -1,7 +1,7 @@
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
-import type { AgentFiles, MachineSetup, UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { AgentFiles, DoctorMcp, MachineSetup, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds } from "../../../shared/agents.ts"
 import { member, user } from "./auth.ts"
@@ -81,7 +81,7 @@ export const everyplaceMachines = sqliteTable(
     doctor: text("doctor", { mode: "json" }).$type<{
       id: string
       requestedAt: number
-      result?: { completedAt: number; changed: number | null }
+      result?: { completedAt: number; changed: number | null; mcp?: InferOutput<typeof DoctorMcp> }
     }>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{

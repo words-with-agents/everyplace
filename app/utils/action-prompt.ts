@@ -20,7 +20,7 @@ const tasks = {
   edit: ["home", "save", "Ask what to change in the published item. Do not assume you can see an unsaved draft."],
   remove: ["home", "remove", "Review the selected entry and remove it from this workspace and its paired computers."],
   usage: ["usage", "usage", "Review shared daily totals. Follow nextPage, report frequent skills, slow MCP calls and errors by computer. Leave sharing settings unchanged."],
-  doctor: ["doctor", "run-doctor", "Request a read-only check of every paired computer. Read everyplace.doctor for this request, identify pending computers and suggest fixes. Do not edit any files."],
+  doctor: ["doctor", "run-doctor", "Check each computer’s skill sources, model routes, instructions and MCP setup. With the Everyplace connector use get_doctor, or run_doctor with publish access for a fresh check. With ViteHub read everyplace.doctor after requesting a check. Identify pending computers and suggest fixes. Leave local files alone."],
   feedback: ["feedback", "feedback", "Ask what happened and draft a short message to the Everyplace team. Leave out personal data and secrets."],
 } as const
 

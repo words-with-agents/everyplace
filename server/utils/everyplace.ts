@@ -38,6 +38,7 @@ export interface Machine {
   conflict: boolean
   diskFree: number | null
   memoryFree: number | null
+  setup: typeof everyplaceMachines.$inferSelect.setup
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
   agentFiles: AgentFiles | null
@@ -208,6 +209,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         conflict: m.conflict,
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
+        setup: m.setup,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
         agentFiles: m.agentFiles,
@@ -437,7 +439,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
 
   // Match both the authenticated machine and its pending request, even if another run started during this poll.
   await db.update(everyplaceMachines)
-    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed } } })
+    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed, mcp: report.doctorMcp } } })
     .where(and(eq(everyplaceMachines.id, machine.id), eq(everyplaceMachines.doctor, check)))
   return response
 }

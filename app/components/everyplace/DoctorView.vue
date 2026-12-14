@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
-import { diagnose, startupCost } from "../../../shared/doctor"
+import { bytes } from "../../utils/computer"
+import MachineStatus from "./MachineStatus.vue"
+import { agentSetup, diagnose, startupCost } from "../../../shared/doctor"
 import type { Machine, View, WorkspaceDetail } from "../Workspace.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
@@ -16,6 +18,8 @@ const intro = { icon: "i-mingcute-stethoscope-line", text: "Pair a computer to c
 const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
 const startup = computed(() => startupCost(props.workspace))
 const empty = computed(() => !props.workspace.machines.length && !findings.value.length && !startup.value.rows.length)
+const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
+const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine) })))
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
 const running = computed(() => props.workspace.machines.some(m => waiting(m) && now.value.getTime() - m.lastSeen < 120_000))
 
@@ -24,7 +28,7 @@ function status(m: Machine) {
   if (check?.result) return "Checked " + formatTimeAgo(new Date(check.result.completedAt), {}, now.value)
   if (now.value.getTime() - m.lastSeen >= 120_000) return check ? "Queued until next sync" : "Offline"
   if (!check) return "Ready"
-  return waiting(m) ? "Waiting for next sync…" : "Restart sync with the latest Everyplace CLI"
+  return waiting(m) ? "Waiting for next sync…" : "Still waiting for the watcher"
 }
 
 async function run() {
@@ -41,7 +45,7 @@ async function run() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8" :class="empty ? 'my-auto py-8' : 'max-w-[45rem]'">
+  <div class="flex w-full min-w-0 flex-col gap-6" :class="empty ? 'my-auto py-8' : 'max-w-[45rem]'">
     <PageHeader title="Doctor" :intro="empty ? intro : undefined">
       <template v-if="workspace.machines.length">
         <CopyPrompt action="doctor" :workspace="workspace" />
@@ -53,17 +57,51 @@ async function run() {
       </template>
     </PageHeader>
 
-    <section v-if="workspace.machines.length" class="space-y-4 text-sm">
-      <p class="text-muted">Checks disk space, memory and synced files. Your files stay on each computer.</p>
-      <ul class="space-y-3" aria-live="polite">
-        <li v-for="machine in workspace.machines" :key="machine.id" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-          <span class="flex min-w-0 items-center gap-2">
-            <UiIcon name="i-mingcute-computer-line" class="text-muted" />
-            <span class="truncate font-medium">{{ machine.name }}</span>
-          </span>
-          <span class="text-muted">{{ status(machine) }}</span>
-        </li>
-      </ul>
+    <section v-if="workspace.machines.length" class="space-y-6 text-sm">
+      <p class="text-muted">Compare each agent’s setup before you change it. Doctor counts MCP entries and checks synced files without connecting to those servers or editing files.</p>
+      <article v-for="{ machine, agents } in computers" :key="machine.id" class="space-y-2">
+        <header class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="flex min-w-0 items-center gap-2 font-semibold">
+            <UiIcon name="i-mingcute-computer-line" class="shrink-0 text-muted" />
+            <span class="truncate">{{ machine.name }}</span>
+          </h2>
+          <MachineStatus :machine="machine" :revision="workspace.revision" />
+        </header>
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
+          <span role="status">{{ status(machine) }}</span>
+          <span v-if="machine.doctor?.result?.changed != null">{{ machine.doctor.result.changed ? `${machine.doctor.result.changed} changed` : "Files match" }}</span>
+          <span>{{ bytes(machine.diskFree) }} disk free</span>
+          <span>{{ bytes(machine.memoryFree) }} memory free</span>
+        </div>
+        <p v-if="!machine.setup" class="text-[13px] text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
+        <div v-if="agents.length" class="divide-y divide-default border-y border-default">
+          <div v-for="row in agents" :key="row.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2.5 text-[13px] sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">
+            <div class="font-medium">
+              {{ row.name }}
+              <div v-if="row.route" class="font-normal text-muted">{{ routes[row.route] }}</div>
+            </div>
+            <div v-if="row.skills" class="tabular-nums">
+              {{ row.skills.everyplace }} synced {{ row.skills.everyplace === 1 ? "skill" : "skills" }}
+              <div class="text-muted">{{ row.skills.elsewhere }} elsewhere</div>
+            </div>
+            <span v-else class="text-dimmed">–</span>
+            <div>
+              <template v-if="row.mcp">
+                {{ row.mcp.configured }} MCP {{ row.mcp.configured === 1 ? 'entry' : 'entries' }}
+                <div v-if="row.mcp.executor" class="text-muted">{{ row.mcp.executor }} via Executor</div>
+              </template>
+              <span v-else class="text-dimmed">{{ row.id === 'gemini' ? '–' : row.mcp === null ? 'MCP unreadable' : 'MCP unchecked' }}</span>
+            </div>
+            <div>
+              <span v-if="row.instructions">Instructions · {{ row.instructions }}</span>
+              <div v-if="row.memoryFiles != null" class="text-muted">{{ row.memoryFiles }} memory {{ row.memoryFiles === 1 ? 'file' : 'files' }}</div>
+            </div>
+          </div>
+        </div>
+      </article>
+      <div class="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
+        <button v-for="view in (['skills', 'connections', 'instructions'] as const)" :key="view" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', view)">Review {{ view }}</button>
+      </div>
     </section>
 
     <ul v-if="findings.length">
@@ -80,7 +118,7 @@ async function run() {
       </li>
     </ul>
     <p v-else-if="workspace.machines.length && workspace.machines.every(m => m.doctor?.result)" role="status" class="text-sm text-muted">
-      {{ workspace.machines.some(m => m.diskFree == null || m.memoryFree == null) ? "No issues found in available checks. Some resource readings were unavailable." : "No issues found." }}
+      No issues found in the reported checks. Routes and MCP entries show configuration only.
     </p>
 
     <details v-if="startup.rows.length" class="text-sm">

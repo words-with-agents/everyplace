@@ -3,7 +3,8 @@ import { HTTPError } from "h3"
 import { defineMcpHandler, defineTool } from "h3-mcp"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
-import type { Db } from "./everyplace.ts"
+import { doctorReport } from "../../shared/doctor.ts"
+import { type Db, getWorkspace, ownWorkspace, requestDoctor } from "./everyplace.ts"
 import { agentLibrary } from "./agent-library.ts"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { ProposalBody } from "./skill-actions.ts"
@@ -91,6 +92,25 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
         description: "List paired computers: online state, last seen, primary flag, and setup. setup counts each agent's skills from Everyplace and from elsewhere, and says whether Claude Code and Codex use Teleproxy, another local or remote proxy, or the default endpoint. setup is null until the computer's CLI reports it.",
         annotations: read, input: schemaFor(WorkspaceParams),
         handler: ({ id }) => library.computers(id),
+      }),
+      tool("get_doctor", {
+        description: "Read the last Doctor check, pending requests, setup, resources and findings by computer. Use run_doctor for a fresh check.",
+        annotations: read, input: schemaFor(WorkspaceParams),
+        async handler({ id }) {
+          const workspace = await getWorkspace(db, userId, id)
+          if (workspace.agentAccess === "off") throw new HTTPError({ status: 404, message: "Workspace unavailable." })
+          return doctorReport(workspace)
+        },
+      }),
+      tool("run_doctor", {
+        description: "Queue a new check on all paired computers at their next sync. Requires publish access. Replaces the last check without editing files. Read results with get_doctor.",
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+        input: schemaFor(WorkspaceParams),
+        async handler({ id }) {
+          const workspace = await ownWorkspace(db, userId, id)
+          if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publish access required." })
+          return requestDoctor(db, userId, id)
+        },
       }),
       tool("get_usage", {
         description: "Read shared daily totals for a workspace that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass nextPage as page for more.",

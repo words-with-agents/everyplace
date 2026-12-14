@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { dirname, join, posix, relative, resolve, sep } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
-import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { regularFile, skillDestinations, hash, managedSkillLink, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
@@ -343,9 +343,15 @@ export function skillCounts(store, home) {
   const ours = JSON.parse(readOrNull(manifestFile(store)) ?? '{"links":{}}').links
   return Object.entries(skillDestinations(home)).flatMap(([agent, dir]) => {
     if (!existsSync(dir)) return []
-    const names = readdirSync(dir).filter(name => !name.startsWith("."))
-    const mine = names.filter(name => ours[join(dir, name)]).length
-    return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere: names.length - mine }]
+    let mine = 0
+    let elsewhere = 0
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const link = join(dir, entry.name)
+      if (entry.name.startsWith(".") || !existsSync(join(link, "SKILL.md"))) continue
+      if (managedSkillLink(entry, link, ours)) mine++
+      else elsewhere++
+    }
+    return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere }]
   })
 }
 

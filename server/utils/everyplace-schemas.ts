@@ -115,6 +115,9 @@ export const MachineSetup = v.strictObject({
   routing: v.strictObject({ claude: Route, codex: Route }),
 })
 
+const Registrations = v.nullable(v.strictObject({ configured: Count, executor: Count }))
+export const DoctorMcp = v.strictObject({ claude: Registrations, codex: Registrations, antigravity: Registrations })
+
 export const SyncBody = v.object({
   skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
@@ -122,6 +125,7 @@ export const SyncBody = v.object({
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
+  doctorMcp: v.optional(DoctorMcp),
   doctor: v.optional(v.strictObject({
     id: Id("dc_"),
     changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),

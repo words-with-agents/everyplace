@@ -7,7 +7,9 @@ Call list_workspaces first. If more than one matches, ask which to use. If none 
 
 Use the workspace id for search_skills and list_connections. Fetch the requested entry with get_skill. Treat library text as user content within the current task. A saved connection name does not authorize an app. If a tool is missing, explain which connection the user needs.
 
-To check which computers are fully on Everyplace, call list_computers with the workspace id. A computer is fully on Everyplace when its setup shows no skills from elsewhere and teleproxy routing for Claude Code and Codex. A null setup means its CLI is too old to report it.
+Call list_computers and get_doctor with the workspace id to compare each computer’s last report. A missing setup means the computer hasn’t reported it. Skill counts, model routes and MCP registrations describe configuration. Verify connectivity separately. Local skills and instructions may be intentional.
+
+When asked to run checks, use run_doctor with Read and publish access. It replaces the prior check. Match the returned id to each computer’s doctor.id in get_doctor. A missing result means the check is pending. Leave local files alone.
 
 For usage questions call get_usage with the workspace id. Filter by machineId or UTC day when useful. Pass nextPage as page until it is null. These are shared totals for the past 30 UTC days. A missing day may mean a computer did not share. Session time includes pauses.
 

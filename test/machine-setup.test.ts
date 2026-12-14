@@ -56,6 +56,7 @@ test("setup reports defaults without config files and prefers Claude settings ov
   assert.equal(machineSetup(store, home, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8318" }).routing.claude, "teleproxy")
 
   mkdirSync(join(home, ".claude", "skills", "mine"), { recursive: true })
+  writeFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "local")
   mkdirSync(join(home, ".gemini"), { recursive: true })
   mkdirSync(join(home, ".codex"), { recursive: true })
   writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example" } }))

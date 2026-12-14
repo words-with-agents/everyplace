@@ -369,3 +369,22 @@ test("migrate rejects partial, repeated or ambiguous profile selections before w
     assert.ok(!existsSync(out))
   }
 })
+
+test("an old manager's manifest cannot offer an adopted skill for import again", async (t) => {
+  const { home, env } = fixture(t)
+  const file = join(home, ".claude", "skills", ".fleetrc-manifest.json")
+  const old = JSON.parse(readFileSync(file, "utf8"))
+  old.links.synced = { ...old.links["team-review"] }
+  write(file, JSON.stringify(old))
+  const { text } = await run(env, "migrate", "--json")
+  const adopted = JSON.parse(text).skills.find((s: { name: string }) => s.name === "synced")
+  assert.equal(adopted.manager.program, "everyplace")
+  assert.ok(adopted.problems.includes("already synced by Everyplace"))
+
+  const path = join(home, ".claude", "skills", "synced")
+  rmSync(path)
+  write(join(path, "SKILL.md"), skill("synced", "My replacement"))
+  const local = await run(env, "migrate", "--json")
+  const replacement = JSON.parse(local.text).skills.find((s: { name: string }) => s.name === "synced")
+  assert.ok(!replacement.problems.includes("already synced by Everyplace"))
+})

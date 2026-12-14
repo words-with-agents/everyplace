@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
@@ -13,6 +13,10 @@ export const skillDestinations = (home) => ({
   ...(existsSync(join(home, ".gemini")) && { antigravity: join(home, ".gemini", "config", "skills") }),
 })
 export const agentSkillDirs = (home) => Object.values(skillDestinations(home))
+
+export function managedSkillLink(entry, path, links) {
+  return entry.isSymbolicLink() && links[path] && readlinkSync(path) === links[path]
+}
 
 export function manifestFile(store) {
   const legacy = join(store, ".loadout-manifest.json")

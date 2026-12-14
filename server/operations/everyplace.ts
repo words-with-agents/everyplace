@@ -2,7 +2,7 @@ import { HTTPError } from "h3"
 import { defineOperation, type OperationContext } from "vite-hub/operations"
 import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
-import { diagnose, startupCost } from "../../shared/doctor.ts"
+import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/everyplace.ts"
 import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, UsageQuery, WorkspaceBody, WorkspaceParams } from "../utils/everyplace-schemas.ts"
@@ -160,9 +160,7 @@ export default [
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
-      const report = await getWorkspace(db, user.id, id)
-      const computers = report.machines.map(({ id, name, doctor }) => ({ id, name, doctor }))
-      return { computers, findings: diagnose(report), startup: startupCost(report) }
+      return doctorReport(await getWorkspace(db, user.id, id))
     },
   }),
   defineOperation({
