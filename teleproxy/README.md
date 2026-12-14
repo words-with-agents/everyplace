@@ -100,6 +100,8 @@ Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediatel
 
 This setup lets a second Linux computer use a CLIProxyAPI server that runs on another computer and listens on loopback only. An SSH tunnel brings that server to `127.0.0.1:18317`, and the pilot runs in front of it on `127.0.0.1:8318`. Both run as systemd user units from [`systemd/`](systemd/).
 
+On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UPSTREAM_URL=http://127.0.0.1:8317`, copy only the teleproxy unit, and delete its `Requires=` and `After=` lines.
+
 1. Build the archive with `pnpm archive`. On the second computer, install it into a directory named after the commit and point `current` at it:
 
    ```sh

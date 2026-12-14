@@ -25,7 +25,8 @@ export interface RequestMetrics {
 type Format = "messages" | "responses"
 
 const endpoints = {
-  "/v1/models": { method: "GET", query: ["limit", "after_id", "before_id"] },
+  // Codex asks for its model catalog with client_version; without it CLIProxyAPI returns the plain list.
+  "/v1/models": { method: "GET", query: ["limit", "after_id", "before_id", "client_version"] },
   "/v1/messages": { method: "POST", query: ["beta"] },
   "/v1/responses": { method: "POST", query: [] },
   "/v1/messages/count_tokens": { method: "POST", query: ["beta"] },
