@@ -54,7 +54,7 @@ async function setup(t: TestContext, options: Partial<Extract<TeleproxyConfig, {
       req.end()
     })
   }
-  return { mock, attempts, connect, log }
+  return { mock, attempts, connect, log, url }
 }
 
 async function expectBytes(socket: Duplex, expected: Buffer, head: Buffer = Buffer.alloc(0)) {
@@ -110,6 +110,39 @@ test("keeps Responses turns on one WebSocket using only the upstream credential"
   assert.equal(log.length, 1)
   assert.equal(JSON.parse(log[0]).id, response.headers["x-teleproxy-request-id"])
   for (const secret of [clientToken, upstreamKey, "private prompt", "resp_a", "ignored"]) assert.ok(!log[0].includes(secret))
+})
+
+test("background compaction reuses the open Responses socket's turn state over HTTP", { timeout: 5000 }, async t => {
+  const { mock, connect, attempts, url, log } = await setup(t)
+  const state = "x-codex-turn-state"
+  const stream = 'data: {"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"opaque"}}\n\n'
+  mock.on("upgrade", (_, peer) => peer.write(handshake.toString().replace("Set-Cookie", `${state}: foreground\r\nSet-Cookie`)))
+  let received = ""
+  mock.on("request", async (req, res) => {
+    for await (const chunk of req) received += chunk
+    res.writeHead(200, { "content-type": "text/event-stream", [state]: "background" })
+    res.end(stream)
+  })
+  const { response, socket } = await connect({ [state]: "initial" })
+  assert.ok(socket)
+  assert.equal(attempts[0].req.headers[state], "initial")
+  const turn = response.headers[state]
+  assert.equal(turn, "foreground")
+  const body = JSON.stringify({ model: "mock", stream: true, input: [{ type: "compaction_trigger" }] })
+  const incoming = once(mock, "request")
+  const compact = await fetch(url + "/v1/responses", {
+    method: "POST", body,
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json", [state]: turn },
+  })
+  const [req] = await incoming
+  assert.equal(req.headers[state], turn)
+  assert.equal(received, body)
+  assert.equal(compact.headers.get(state), "background")
+  assert.equal(await compact.text(), stream)
+  const done = frame({ type: "response.completed", response: { id: "resp_a" } })
+  attempts[0].peer.write(done)
+  await expectBytes(socket, done)
+  assert.doesNotMatch(log.join(""), /foreground|background|opaque/)
 })
 
 test("relays early error frames and closes the upstream when the client cancels", { timeout: 5000 }, async t => {

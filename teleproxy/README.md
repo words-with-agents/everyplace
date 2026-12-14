@@ -74,6 +74,18 @@ For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only direct
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
 
+### Codex background compaction in T3 Code
+
+In Codex 0.177.4, add this line to the active `[model_providers.<id>]` table in `~/.codex/config.toml` when using the native pool or a Responses upstream that supports remote compaction v2.
+
+```toml
+capabilities.remote_compaction = "v2"
+```
+
+In T3 Code nightly, turn on **Settings → Labs → Background compaction** and start a new thread. T3 enables `features.async_compaction` for Codex. The old `features.remote_compaction_v2` flag has been removed.
+
+Codex sends a `compaction_trigger` item in a streaming HTTP POST to `/v1/responses`, even when the foreground turn uses a WebSocket. Teleproxy relays `x-codex-turn-state` on both transports so the background request can reuse the foreground routing token. Leave this capability unset for `responses-via-messages`.
+
 ### Anthropic HTTP access
 
 Claude profiles run locally. The HTTP listener ignores Claude subscription files. See [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
@@ -137,8 +149,8 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 ### What the pilot forwards over HTTP
 
-- Only the configured upstream credential. The client's `Authorization`, `x-api-key`, cookies and any other headers stay local. It forwards `accept`, `content-type`, `anthropic-version` and `anthropic-beta` on native routes.
-- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. Only `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id` come back.
+- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions.
+- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. The other response headers allowed through are `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id`.
 - Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
 - An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.
 
