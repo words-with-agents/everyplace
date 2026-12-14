@@ -227,7 +227,7 @@ test("a second login does not replace the first profile's shared-keyring credent
   const entries: Record<string, Profile> = {}
   const setup = blocks("sh")[0]!
   assert.match(setup, /^console="https:\/\/console\.vitehub\.dev"$/m)
-  assert.match(setup, /codex mcp add "\$server" --url "\$console\/mcp\/account"$/m)
+  assert.match(setup, /codex mcp add "\$server" --url "\$console\/mcp\/account" &&$/m)
   assert.match(setup, /codex mcp login "\$server"$/m)
   const aliasTemplate = setup.match(/^server="(.*)"$/m)![1]!
   const signIn = (label: string, user: Profile) => {
@@ -261,10 +261,14 @@ const dana: Profile = {
 test("the origin check passes only for the chosen profile, alias and Console", t => {
   const root = mkdtempSync(join(tmpdir(), "vitehub-origin-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  // Answers `codex mcp get <alias> --json` from the servers registered in $CODEX_HOME.
   writeFileSync(join(root, "codex"), `#!${process.execPath}
+const { appendFileSync, existsSync, readFileSync } = require("node:fs")
+const { join } = require("node:path")
 const [, , group, command, name] = process.argv
-const servers = JSON.parse(require("node:fs").readFileSync(process.env.CODEX_HOME + "/servers.json", "utf8"))
+appendFileSync(process.env.invocations, JSON.stringify({ cwd: process.cwd(), home: process.env.CODEX_HOME }) + "\\n")
+const projectConfig = join(process.cwd(), ".codex", "servers.json")
+const userConfig = join(process.env.CODEX_HOME, "servers.json")
+const servers = JSON.parse(readFileSync(existsSync(projectConfig) ? projectConfig : userConfig, "utf8"))
 if (group !== "mcp" || command !== "get" || !process.argv.includes("--json") || !servers[name]) { console.error("No MCP server named " + name); process.exit(1) }
 console.log(JSON.stringify({ name, enabled: true, transport: { type: "streamable_http", url: servers[name] } }))
 `, { mode: 0o700 })
@@ -278,14 +282,23 @@ console.log(JSON.stringify({ name, enabled: true, transport: { type: "streamable
   const selfHosted = register("selfhosted", { [selfHostedAlias]: `${selfHostedOrigin}/mcp/account` })
   const lookalike = register("lookalike", { [selfHostedAlias]: `${selfHostedOrigin}.evil.example/mcp/account` })
   const otherPath = register("other-path", { [selfHostedAlias]: `${selfHostedOrigin}/mcp/team` })
+  const checkout = join(root, "checkout")
+  mkdirSync(join(checkout, ".codex"), { recursive: true })
+  writeFileSync(join(checkout, ".codex", "servers.json"), JSON.stringify({ [selfHostedAlias]: `${selfHostedOrigin}/mcp/account` }))
+  const invocations = join(root, "invocations.jsonl")
   const [verify] = blocks("sh verify")
   const check = (profile: string, server: string, console: string) => {
+    writeFileSync(invocations, "")
     const { error, status } = spawnSync("/bin/sh", ["-c", verify!], {
-      env: { PATH: `${root}:${dirname(process.execPath)}`, profile, server, console }, stdio: "ignore",
+      cwd: checkout, env: { PATH: `${root}:${dirname(process.execPath)}`, profile, server, console, invocations }, stdio: "ignore",
     })
     assert.ifError(error)
     return status
   }
+  assert.notEqual(check(otherPath, selfHostedAlias, selfHostedOrigin), 0, "checkout config must not override the profile")
+  assert.deepEqual(JSON.parse(readFileSync(invocations, "utf8")), { cwd: otherPath, home: otherPath })
+  assert.notEqual(check(join(root, "missing"), selfHostedAlias, selfHostedOrigin), 0, "missing profile directory")
+  assert.equal(readFileSync(invocations, "utf8"), "", "do not invoke Codex without entering the profile")
   assert.equal(check(work, exampleAlias, "https://console.vitehub.dev"), 0)
   assert.equal(check(selfHosted, selfHostedAlias, selfHostedOrigin), 0)
   assert.notEqual(check(work, exampleAlias, selfHostedOrigin), 0, "wrong origin")
@@ -293,7 +306,6 @@ console.log(JSON.stringify({ name, enabled: true, transport: { type: "streamable
   assert.notEqual(check(work, selfHostedAlias, selfHostedOrigin), 0, "wrong profile")
   assert.notEqual(check(selfHosted, exampleAlias, "https://console.vitehub.dev"), 0, "wrong alias")
   assert.notEqual(check(lookalike, selfHostedAlias, selfHostedOrigin), 0, "lookalike host")
-  assert.notEqual(check(otherPath, selfHostedAlias, selfHostedOrigin), 0, "other path")
 })
 
 test("the same team slug on two Consoles resolves to different teams, each only through its own alias", async t => {
