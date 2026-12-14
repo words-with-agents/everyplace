@@ -16,7 +16,7 @@ const status = {
   missing: "Set up Codex on this computer first.",
   conflict: "Local edits or an existing catalog prevented sync. Check config.toml.",
   unavailable: "Couldn’t read or update the Codex catalog. Check the local installation.",
-  unsupported: "The catalog lacks a selected model or doesn’t support these settings.",
+  unsupported: "No model settings applied. Check the selected models and supported settings.",
 }
 const label = (target: string) => target.startsWith("gpt-") ? target : target[0]!.toUpperCase() + target.slice(1)
 const display = (n?: number) => n?.toLocaleString("en-US") ?? "—"
@@ -122,6 +122,9 @@ async function save(remove = false) {
           <h3 class="font-medium wrap-anywhere">{{ machine.name }}</h3>
           <span class="text-xs text-muted">{{ machine.revision < workspace.revision ? 'Waiting for sync' : machine.modelReport ? status[machine.modelReport.status] : 'Sync with the latest Everyplace CLI' }}</span>
         </div>
+        <p v-if="machine.modelReport?.unmatchedTargets?.length" class="mt-2 text-xs text-muted wrap-anywhere">
+          Not in this computer’s catalog: {{ machine.modelReport.unmatchedTargets.map(label).join(', ') }}
+        </p>
         <div v-for="m in machine.modelReport?.models" :key="m.slug" class="mt-3 text-xs">
           <strong class="font-mono font-medium wrap-anywhere">{{ m.slug }}</strong>
           <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-muted tabular-nums">

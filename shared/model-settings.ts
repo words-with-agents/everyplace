@@ -34,11 +34,14 @@ export function deviceRules(rules: ModelRule[], machineId: string) {
   return Object.fromEntries(selected)
 }
 
+export const ReportedModel = v.strictObject({
+  ...fields, slug, usableTokens: v.optional(tokens),
+  reasoning: v.optional(v.picklist([...efforts, "none", "persistent"])),
+})
+export const maxReportedModels = 64
 export const ModelReport = v.strictObject({
   status: v.picklist(["off", "applied", "missing", "conflict", "unavailable", "unsupported"]),
-  models: v.pipe(v.array(v.strictObject({
-    ...fields, slug, usableTokens: v.optional(tokens),
-    reasoning: v.optional(v.picklist([...efforts, "none", "persistent"])),
-  })), v.maxLength(64)),
+  models: v.pipe(v.array(ReportedModel), v.maxLength(maxReportedModels)),
+  unmatchedTargets: v.optional(v.pipe(v.array(ModelTarget), v.maxLength(128))),
 })
 export type ModelStatus = v.InferOutput<typeof ModelReport>
