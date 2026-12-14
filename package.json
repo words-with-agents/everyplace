@@ -68,7 +68,7 @@
     "nanotar": "^0.3.0",
     "nuxt": "npm:nuxt-nightly@5.0.0-2611241632-f471666",
     "reka-ui": "2.11.0",
-    "skillrc": "https://pkg.pr.new/words-with-agents/skillrc/skillrc@c44a33ad38801f2e662d02806a9adb9ed15b4b39",
+    "skillrc": "https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0",
     "tailwindcss": "4.3.5",
     "valibot": "^1.5.0",
     "vite-hub": "https://pkg.pr.new/vite-hub/vitehub/vite-hub@aa2b620c0e7b3bc038b1b639be46bf4441936865",
