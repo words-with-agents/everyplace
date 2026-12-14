@@ -1,4 +1,4 @@
-import { toJsonSchemaDefs, toStandardJsonSchema, type StandardJsonSchema } from "@valibot/to-json-schema"
+import { toJsonSchemaDefs, toStandardJsonSchema, type OverrideSchemaContext, type StandardJsonSchema } from "@valibot/to-json-schema"
 import { HTTPError } from "h3"
 import { defineMcpHandler, defineTool } from "h3-mcp"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
@@ -32,7 +32,7 @@ function schemaFor<T extends v.GenericSchema>(schema: T) {
     ...standard.jsonSchema,
     input: options => standard.jsonSchema.input({ ...options, libraryOptions: {
       ignoreActions: ["check"],
-      overrideSchema: ({ valibotSchema }) => valibotSchema === SkillFiles.pipe[0] ? fileMapJsonSchema : undefined,
+      overrideSchema: ({ valibotSchema }: OverrideSchemaContext) => valibotSchema === SkillFiles.pipe[0] ? fileMapJsonSchema : undefined,
     } }),
   }
   return { "~standard": { ...standard, jsonSchema } }
