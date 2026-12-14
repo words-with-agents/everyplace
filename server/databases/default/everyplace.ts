@@ -198,7 +198,7 @@ export const skillProposals = sqliteTable("skill_proposals", {
 export const publicSkills = sqliteTable("public_skills", {
   itemId: skillId().primaryKey(),
   name: text("name").notNull().unique(),
-  discovery: text("discovery", { mode: "json" }).$type<Omit<SkillIndexEntry, "name">>(),
+  discovery: text("discovery", { mode: "json" }).$type<{ version: number; metadata: Omit<SkillIndexEntry, "name"> }>(),
   archive: blob("archive", { mode: "buffer" }).$type<Uint8Array<ArrayBuffer>>(),
   version: integer("version").notNull(),
 })

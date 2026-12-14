@@ -79,3 +79,23 @@ test("legacy discovery hashes the runtime archive without rewriting the release 
   assert.equal(entry.discovery, null)
   assert.equal(entry.archive, null)
 })
+
+test("discovery ignores data left by an older worker that changes the public version", async () => {
+  const { db, library, itemId, read } = await setup()
+  await library.run({ action: "visibility", itemId, version: 1, public: true })
+  const first = await (await read("agent-skills/index.json")).json()
+  const firstFiles = await (await read("skills/index.json")).json()
+  await library.run({ action: "publish", itemId, version: 1, ...folder, body: folder.body.replace("First", "Second"), files: { "b.md": "B" } })
+  await library.run({ action: "visibility", itemId, version: 2, public: true })
+  assert.notEqual(await digestOf(await read("agent-skills/notes.tar.gz")), first.skills[0].digest)
+
+  await db.insert(publicSkills).values({ itemId, name: folder.name, version: 1 })
+    .onConflictDoUpdate({ target: publicSkills.itemId, set: { name: folder.name, version: 1 } })
+
+  assert.deepEqual(await (await read("agent-skills/index.json")).json(), first)
+  assert.deepEqual(await (await read("skills/index.json")).json(), firstFiles)
+  assert.deepEqual(await library.request({ action: "browse" }), {
+    skills: [{ name: "notes", version: 1, description: "First", digest: first.skills[0].digest }],
+  })
+  assert.equal(await digestOf(await read("agent-skills/notes.tar.gz")), first.skills[0].digest)
+})

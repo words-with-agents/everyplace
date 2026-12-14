@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm"
+import { and, eq, isNotNull, not, sql } from "drizzle-orm"
 import { type Skill, serveSkills, skillArchive, skillDigest } from "vite-hub/skills"
 import { HTTPError } from "h3"
 import { validateSkillFolder } from "../../cli/src/skill-folder.mjs"
@@ -23,20 +23,22 @@ export async function publicEntry(release: SkillFolder & { version: number }) {
   const skill = folderSkill(release)
   return {
     name: release.name, version: release.version,
-    discovery: await discoveryMetadata(skill),
+    discovery: { version: release.version, metadata: await discoveryMetadata(skill) },
     archive: skill.files.length > 1 ? await skillArchive(skill) : null,
   }
 }
 
 const visibleRelease = and(eq(releases.itemId, publicSkills.itemId), eq(releases.version, publicSkills.version))
+const currentDiscovery = sql`json_extract(${publicSkills.discovery}, '$.version') is ${publicSkills.version}`
+const currentArchive = sql`${currentDiscovery} and ${isNotNull(publicSkills.archive)}`
 
 export async function publicIndex(db: Db) {
   const rows = await db.select({
     name: publicSkills.name, version: publicSkills.version, discovery: publicSkills.discovery, legacy: releases,
-  }).from(publicSkills).leftJoin(releases, and(isNull(publicSkills.discovery), visibleRelease))
+  }).from(publicSkills).leftJoin(releases, and(not(currentDiscovery), visibleRelease))
   const entries = []
   for (const { name, version, discovery, legacy } of rows) {
-    const metadata = discovery ?? (legacy && await discoveryMetadata(folderSkill(legacy)))
+    const metadata = discovery?.version === version ? discovery.metadata : legacy && await discoveryMetadata(folderSkill(legacy))
     if (metadata) entries.push({ name, version, ...metadata })
   }
   return entries
@@ -51,8 +53,10 @@ export function serveCatalog(db: Db, request: Request) {
   return serveSkills(request, {
     list: () => publicIndex(db),
     async archive(name) {
-      const [row] = await db.select({ archive: publicSkills.archive, release: releases })
-        .from(publicSkills).leftJoin(releases, and(isNull(publicSkills.archive), visibleRelease))
+      const [row] = await db.select({
+        archive: sql`case when ${currentArchive} then ${publicSkills.archive} end`.mapWith(publicSkills.archive),
+        release: releases,
+      }).from(publicSkills).leftJoin(releases, and(not(currentArchive), visibleRelease))
         .where(eq(publicSkills.name, name))
       if (row?.archive) return row.archive
       // Legacy rows and single-file skills have no stored archive.
