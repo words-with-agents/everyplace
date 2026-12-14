@@ -10,7 +10,7 @@ import { hostProblem } from "fleethosts"
 import { syncSettings } from "./settings.mjs"
 import { syncModels } from "./models.mjs"
 import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
-import { hash, pairingKey, writeFile } from "./files.mjs"
+import { hash, manifestFile, pairingKey, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
 import { describeImport, importSidecars, localSkills } from "./sidecars.mjs"
@@ -22,9 +22,11 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
+  everyplace pair --skills-only                                pair without workspace connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
-  everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] sync now, and keep polling with --watch
+  everyplace sync --skills-only                                limit this pairing to skills until changed in computer settings
   everyplace sync --adopt-links-from <dir>...                  replace another manager's skill links into <dir> with Everyplace's
   everyplace sidecars protect|check|export <directory>         keep a local recovery copy or transfer required files
   everyplace settings enable <profile>|check|apply|disable       follow matching preferences from agent-settings.json
@@ -186,11 +188,12 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       await fetchPrivateFiles(where, config, res.items, log, adopt)
       if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
     }
-    const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
+    if (res.skillsOnly) log("Syncing skills only.")
+    const report = apply({ items: res.items, skillsOnly: res.skillsOnly, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
-  const settings = syncSettings(where, config, res.items ? "sync" : "check")
+  const settings = res.skillsOnly ? "off" : syncSettings(where, config, res.items ? "sync" : "check")
   if (settings === "conflict") {
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
@@ -327,6 +330,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "codex-home": { type: "string" },
       "skills-from": { type: "string" },
       "skill-files": { type: "boolean" },
+      "skills-only": { type: "boolean" },
       "adopt-links-from": { type: "string", multiple: true },
       server: { type: "string" },
       workspace: { type: "string" },
@@ -361,6 +365,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     },
   })
   const [command, arg] = positionals
+  const skillsOnly = values["skills-only"]
+  if (skillsOnly && command !== "pair" && command !== "sync") throw new Error("Use --skills-only with pair or sync.")
   if (values["usage-days"] !== undefined && (command !== "sync" || !values["share-usage"] || !["30", "90"].includes(values["usage-days"])))
     throw new Error("Use --usage-days 30 or 90 with sync --share-usage.")
   const where = paths(env)
@@ -451,7 +457,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
       throw new Error("Already paired. Run everyplace unpair before switching workspaces.")
@@ -464,7 +470,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       rl.close()
     }
     const name = values.name || hostname()
-    const paired = await post(server, "/api/device/pair", { code: code.trim(), name })
+    const paired = await post(server, "/api/device/pair", { code: code.trim(), name, skillsOnly })
+    if (skillsOnly && !paired.skillsOnly) throw new Error("Server did not confirm skills-only pairing. No files synced. Remove this computer and update the server.")
     const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
     writeConfig(where.config, config)
     log(`Paired ${name} with ${paired.workspaceName}.`)
@@ -583,6 +590,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     log(`Workspace ${config.workspaceName} on ${config.server}`)
     if (config.machineId) log(`Computer ${config.machineId}`)
+    const manifest = readConfig(manifestFile(where.store))
+    if (manifest) log(`Last sync: ${manifest.skillsOnly ? "skills only" : "full workspace"}`)
     log(`Files in ${where.store}`)
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
@@ -640,6 +649,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (bound && (config.workspaceId !== expectedWorkspace || pairingOrigin(config.server) !== pairingOrigin(expectedServer)))
       throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
+    if (skillsOnly) {
+      const result = await post(config.server, "/api/device/skills-only", {}, config.token)
+      if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
+    }
     if (privateFrom) config.privateFrom = privateFrom
     if (values.project) where.project = resolve(values.project)
     const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))

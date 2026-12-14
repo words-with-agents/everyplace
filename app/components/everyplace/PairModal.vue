@@ -19,7 +19,8 @@ const methods = [
 const method = shallowRef("local")
 const selected = shallowRef<typeof props.target>()
 const activeTarget = computed(() => method.value === "tailscale" ? selected.value : undefined)
-const pairing = ref<{ code: string; expiresAt: number } | null>(null)
+const skillsOnly = ref(false)
+const pairing = ref<{ code: string; expiresAt: number; skillsOnly: boolean } | null>(null)
 const loading = ref(false)
 const failed = ref(false)
 const known = ref(new Set<string>())
@@ -39,7 +40,11 @@ async function newCode() {
   loading.value = true
   failed.value = false
   try {
-    pairing.value = await $fetch<{ code: string; expiresAt: number }>(`/api/workspaces/${props.workspace.id}/pair`, { method: "POST" })
+    const result = await $fetch<{ code: string; expiresAt: number; skillsOnly: boolean }>(`/api/workspaces/${props.workspace.id}/pair`, {
+      method: "POST", query: { skillsOnly: skillsOnly.value },
+    })
+    if (result.skillsOnly !== skillsOnly.value) throw new Error("Pairing scope changed")
+    pairing.value = result
   } catch {
     failed.value = true
   } finally {
@@ -52,7 +57,8 @@ watch(open, (value) => {
   selected.value = props.target
   known.value = new Set(props.workspace.machines.map((m) => m.id))
   pairing.value = null
-  newCode()
+  failed.value = false
+  skillsOnly.value = false
 })
 
 const { pause, resume } = useIntervalFn(() => emit("refresh"), 3000, { immediate: false })
@@ -67,11 +73,11 @@ watch(joined, (machine) => {
 
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const commands = computed(() => [
-  activeTarget.value
-    ? { label: `Pair ${activeTarget.value.peer.name} from ${activeTarget.value.source}`, command: pairingCommand(origin, archive, true, activeTarget.value.peer.id) }
-    : method.value === "tailscale"
-      ? { label: "Find computers on Tailscale", command: pairingCommand(origin, archive, true) }
-      : { label: "Pair this computer", command: pairingCommand(origin, archive) },
+  {
+    label: activeTarget.value ? `Pair ${activeTarget.value.peer.name} from ${activeTarget.value.source}`
+      : method.value === "tailscale" ? "Find computers on Tailscale" : "Pair this computer",
+    command: pairingCommand(origin, archive, { tailscale: method.value === "tailscale", peerId: activeTarget.value?.peer.id, skillsOnly: skillsOnly.value }),
+  },
   { label: "Keep syncing on the paired computer", command: pairedSyncCommand(origin, props.workspace.id, method.value === "tailscale", archive) },
 ])
 </script>
@@ -106,13 +112,19 @@ const commands = computed(() => [
           </p>
         </div>
 
+        <label class="flex items-start gap-2 text-sm">
+          <UiCheckbox v-model="skillsOnly" class="mt-0.5" :disabled="loading || !!pairing" />
+          <span>
+            <strong class="font-medium">Skills only</strong>
+            <span class="block text-xs text-muted">Keep MCP connections, instructions, scripts and model settings off this computer.</span>
+          </span>
+        </label>
         <p class="text-xs text-muted">Everyplace reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
         <div class="flex flex-col items-center gap-1 py-1 text-center">
-          <p class="text-sm font-medium text-muted">Pairing code</p>
+          <p v-if="pairing" class="text-sm font-medium text-muted">Pairing code</p>
           <p v-if="failed" class="text-sm text-error">Couldn't create a code. Try again.</p>
-          <p v-else-if="!pairing" class="h-10 font-mono text-3xl text-dimmed">······</p>
           <button
-            v-else
+            v-else-if="pairing"
             type="button"
             class="cursor-pointer rounded-lg px-2 font-mono text-3xl font-semibold tracking-[0.2em] tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inverted"
             :class="expired && 'text-dimmed line-through'"
@@ -127,18 +139,18 @@ const commands = computed(() => [
             <template v-else-if="pairing">{{ copied && copiedText === pairing.code ? "Copied" : `Works once, for ${clock}` }}</template>
           </p>
           <UiButton
-            v-if="expired || failed"
+            v-if="!pairing || expired"
             class="rounded-full"
             variant="outline"
             size="sm"
             icon="i-lucide-refresh-cw"
-            label="New code"
+            :label="expired ? 'New code' : 'Create pairing code'"
             :loading="loading"
             @click="newCode"
           />
         </div>
 
-        <ol class="flex flex-col gap-4">
+        <ol v-if="pairing" class="flex flex-col gap-4">
           <li v-for="(step, index) in commands" :key="step.command" class="flex min-w-0 flex-col gap-1.5 wrap-anywhere">
             <p class="text-sm font-medium">{{ index + 1 }}. {{ step.label }}</p>
             <div class="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
@@ -153,12 +165,12 @@ const commands = computed(() => [
             </div>
           </li>
         </ol>
-        <p class="text-xs text-muted">
+        <p v-if="pairing && !skillsOnly" class="text-xs text-muted">
           To link instructions and MCP settings too, run the second command in a trusted project with
           <code>--project .</code> <a class="underline" href="/docs#computers" target="_blank" rel="noreferrer">See which files change</a>
         </p>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <CopyPrompt action="pair" :workspace="workspace" :tailscale="method === 'tailscale'" :peer-id="activeTarget?.peer.id" />
+        <div v-if="pairing" class="flex flex-wrap items-center justify-between gap-2">
+          <CopyPrompt action="pair" :skills-only="skillsOnly" :workspace="workspace" :tailscale="method === 'tailscale'" :peer-id="activeTarget?.peer.id" />
           <p class="flex items-center gap-2 text-xs text-muted">
             <UiIcon name="i-lucide-loader-circle" class="animate-spin motion-reduce:animate-none" />
             Waiting for the computer to join…

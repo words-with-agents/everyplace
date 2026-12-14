@@ -664,3 +664,47 @@ test("only enrolled preferences follow the paired workspace and local edits win"
   assert.equal(await run("settings", "disable"), 0)
   assert.equal(await run("settings", "check"), 2)
 })
+
+test("skills-only sync removes managed project connections and keeps local files and skill links", async t => {
+  const db = testDb()
+  const { id } = (await initializeWorkspaces(db, "owner"))[0]!
+  await saveItem(db, "owner", id, { kind: "connection", name: "Work", body: "https://work.example/mcp" })
+  await saveItem(db, "owner", id, { kind: "instruction", name: "style.md", body: "Work instructions" })
+  await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "Notes" })
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  for (const restricted of [true, false]) {
+    const { home } = temp(t)
+    const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+    const log: string[] = []
+    const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
+    const { code } = await createPairing(db, "owner", id)
+    const project = join(home, "repo")
+    mkdirSync(project)
+    writeFileSync(join(project, "AGENTS.md"), "Local instructions")
+    const connections = () => JSON.parse(readFileSync(join(paths(env).store, "connections.json"), "utf8"))
+    assert.equal(await run("pair", code, "--server", server.url, ...(restricted ? ["--skills-only"] : [])), 0)
+    assert.equal(connections().length, restricted ? 0 : 1)
+    assert.equal(await run("sync", "--project", project), 0)
+    for (const file of [".mcp.json", ".codex/config.toml", "CLAUDE.md"])
+      assert.equal(existsSync(join(project, file)), !restricted)
+    if (!restricted) assert.equal(await run("sync", "--skills-only", "--project", project), 0)
+    assert.equal(await run("sync", "--project", project), 0)
+    assert.deepEqual(connections(), [])
+    for (const file of [".mcp.json", ".codex/config.toml", "CLAUDE.md"])
+      assert.equal(existsSync(join(project, file)), false)
+    assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Local instructions")
+    assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "Notes")
+    assert.equal(await run("status"), 0)
+    assert.ok(log.includes("Last sync: skills only"))
+  }
+})
+
+test("skills-only pairing stops before sync on a server that ignores the option", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ token: "old" }))
+  await assert.rejects(main(["pair", "ABCD-EFGH", "--skills-only"], { env }), /did not confirm/)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.ok(!existsSync(paths(env).config))
+})

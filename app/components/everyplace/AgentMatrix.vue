@@ -62,6 +62,7 @@ const waiting = (machine: WorkspaceDetail["machines"][number]) => machine.revisi
           <template v-for="machine in machines" :key="machine.id">
             <td v-for="(agent, index) in agents" :key="agent.id" class="px-2 text-center" :class="index === 0 && 'border-l border-default'">
               <span v-if="!row.items.length" class="text-dimmed" aria-hidden="true">—</span>
+              <span v-else-if="machine.skillsOnly && noun === 'connection'" class="text-xs text-muted">Skills only</span>
               <span v-else-if="!targets.supported(machine, row.items)" class="text-xs text-warning" :title="`Update the CLI on ${machine.name} to choose agents.`">
                 Update CLI<span class="sr-only"> on {{ machine.name }} to choose whether {{ agent.name }} uses {{ rowName(row) }}</span>
               </span>

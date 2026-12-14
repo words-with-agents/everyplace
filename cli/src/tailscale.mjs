@@ -34,7 +34,7 @@ async function computers() {
   })
 }
 
-export async function pairPeer({ input, output, log, server, selected, token }) {
+export async function pairPeer({ input, output, log, skillsOnly, server, selected, token }) {
   const peers = await computers()
   if (!peers.length) throw new Error("No other computers are online. Open Tailscale on the computer you want to add and try again.")
   if (!selected) {
@@ -72,7 +72,7 @@ export async function pairPeer({ input, output, log, server, selected, token }) 
   }
 
   const cli = `npx --yes --package=${server}/everyplace.tgz everyplace`
-  const tried = await sshRun(places("SSH"), peer.ip, `${cli} pair --server ${server}`, 120_000, {
+  const tried = await sshRun(places("SSH"), peer.ip, `${cli} pair --server ${server}${skillsOnly ? " --skills-only" : ""}`, 120_000, {
     once: { input: code + "\n", connectTimeoutMs: 10_000 },
   })
   const result = "run" in tried ? tried.run : undefined
