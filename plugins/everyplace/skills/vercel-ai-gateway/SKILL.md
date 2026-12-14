@@ -1,38 +1,30 @@
 ---
 name: vercel-ai-gateway
-description: Use when the user asks to verify or run a text or image generation through Vercel AI Gateway on a chosen Vercel team, and the cost must stay within a budget they set.
+description: Use when the user asks to check a Vercel AI Gateway generation against a team budget. Estimate text costs locally and explain why paid text and image generation are blocked.
 ---
 
-Generation spends the team's AI Gateway credits. `everyplace gateway` and Executor only read, so never send a generation through them. Every check here is a dry run until the user confirms the exact cost bound for the exact request.
+Never send a generation through this skill, Everyplace, Executor or the SDK. Even an explicit confirmation of the estimate cannot enforce a per-request spending cap.
 
-## Inputs to collect
+## Check the team and model
 
-Ask for each one. Never guess or pick a default.
+1. Use the exact team ID or slug the user selected. Verify the team on the page or command where the credential was created. Stop if that information is missing or differs from the selection. The local script can only compare the two supplied values.
+2. Keep the credential in the existing client. Use the same client, team and credential for all metadata reads. Call `gateway.getAvailableModels()` from `@ai-sdk/gateway` and, for an AI Gateway API key or OIDC token, `gateway.getCredits()`. Do not call `getSpendReport()` because Custom Reporting is billed.
+3. If a read fails, use `classifyGatewayError(status, body)` from the script to report the outcome. Stop without retrying, changing teams or switching credentials. Never include a key, token or raw error in the report.
 
-1. The Vercel team, by ID (`team_…`) or slug.
-2. The credential kind: an AI Gateway API key, a Vercel access token or an OIDC token. Read the team it belongs to from the page or command where it was created. Never ask for the secret in chat. It stays in `AI_GATEWAY_API_KEY` or the user's own environment.
-3. Text or image, the model ID and the exact prompt.
-4. A budget in USD for this one request, and for text a `maxOutputTokens` ceiling.
+## Estimate locally
 
-## Dry run
+Run `node scripts/preflight.mjs -` from this skill's folder with the JSON plan on standard input. Keep prompts out of files and command arguments. Include these fields.
 
-1. With the same credential and team, call `gateway.getAvailableModels()` from `@ai-sdk/gateway`. For an API key or OIDC token, also call `gateway.getCredits()`. These read metadata and do not generate. Do not call `getSpendReport()`: Custom Reporting is billed.
-2. Write a plan file with `team`, `credential: { kind, team }`, `modality`, `model`, `prompt`, `maxOutputTokens`, `budgetUsd`, `catalog` (the `getAvailableModels()` result) and `credits` when you have them. Add `gateway` only for routing options such as `only`, `order` or `tags`.
-3. Run `node scripts/preflight.mjs plan.json` from this skill's folder. It reads nothing from the network.
-4. Show the user the result. On `ok: true`, show `bound.maxCostUsd` and the `request`. On `ok: false`, show `message` and `prerequisite`, then stop.
+- `team` and `credential` with `kind` (`api-key`, `oidc` or `access-token`) and `team`. Never include the credential itself.
+- `catalog` from the model list and `credits` when available.
+- `modality` (`text` or `image`), `model` and the user's `budgetUsd` for one request.
+- For text, the exact `prompt`, a positive integer `maxOutputTokens` and any `gateway` routing options. Use decimal strings for USD amounts.
 
-The preflight bounds a text request as prompt bytes plus 256 tokens at the listed input price, plus `maxOutputTokens` at the listed output price. It refuses:
+On success, report `estimate.estimatedCostUsd`, the budget and whether the balance was checked. Every success has `dryRun: true`. Stop here.
 
-- `wrong_team`, `team_unverified`: the credential is not proven to belong to the selected team.
-- `over_budget`, `insufficient_credits`: the bound is above the budget or the team's balance.
-- `pricing_unknown`, `cost_unbounded`, `budget_missing`: no listed price, no output ceiling, no budget, or a gateway option that changes the price (`models`, `byok`, `caching`, `serviceTier`, or any option it does not know).
-- `image_cost_unbounded`: the model list prices tokens only, so no image generation can be bounded yet. It needs a per-image price for the model and size from AI Gateway itself, or a credential with a hard spend cap on the selected team that the team owner confirms. Until one exists, do not generate images.
+The script estimates input tokens as the prompt's UTF-8 byte count plus 256 tokens for formatting. It uses catalog prices for that input and the requested output ceiling. The formatting allowance is arbitrary. Reasoning and other billable tokens may exceed the estimate.
 
-## Run one request
+On failure, report the reason and any prerequisite. The script rejects missing prices, unsupported options, mismatched teams and estimates over budget or above the available balance.
 
-Only after the user confirms the shown bound for this request in this conversation:
-
-1. Set `execute: true` and `confirmedMaxCostUsd` to that bound, and run the preflight again. It must return `ok: true` and `dryRun: false`. Any change to team, model, prompt, ceiling or options needs a new confirmation.
-2. Send the `request` once: `createGateway(request.gateway)` and `generateText({ ...request.generateText, model: gateway(request.generateText.model) })`. Keep `maxRetries: 0`. The AI SDK retries twice by default.
-3. On an error, pass the HTTP status and JSON body to `classifyGatewayError` from the same script, report the outcome and stop. Do not resend, and do not switch team, model or credential to get past a denial, a rate limit or a missing model.
-4. Report the generation ID and the usage the response returned. Compare it with the bound.
+- `text_cost_unbounded` blocks execution even when the estimate fits the budget. A provider would need to enforce a verified spending cap for the request.
+- `image_cost_unbounded` blocks images because the catalog lacks a per-image price for the selected model and size.
