@@ -1,14 +1,16 @@
 import assert from "node:assert/strict"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { test } from "node:test"
 import { main, paths } from "../cli/src/main.mjs"
+import { releaseFiles } from "../cli/src/skill-files.mjs"
 
-function setup(t) {
+function setup(t, { relativeData = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "everyplace-bundle-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const env = { EVERYPLACE_TEST_HOME: home }
+  if (relativeData) env.EVERYPLACE_HOME = relative(process.cwd(), join(home, "data"))
   const folder = join(home, "notes")
   const skill = join(home, ".agents/skills/notes")
   const data = paths(env).data
@@ -23,7 +25,7 @@ function setup(t) {
     return lines.join("\n")
   }
   const review = async (...args) => (await run(...args)).match(/--approve ([a-f0-9]{64})/)[1]
-  return { home, folder, data, skill, script, run, review }
+  return { home, env, folder, data, skill, script, run, review }
 }
 
 test("adoption pins the reviewed contents and modes and leaves the workspace empty", async t => {
@@ -73,4 +75,49 @@ test("snapshot preserves an existing installation without linking or copying dep
   const copy = join(data, "private/bundles/tools/current/files/notes")
   assert.equal(readFileSync(join(copy, "package.json"), "utf8"), "{}")
   assert.ok(!existsSync(join(copy, "node_modules")))
+})
+
+for (const snapshot of [false, true]) {
+  test(`${snapshot ? "snapshot" : "adopt"} accepts a private marker without allowing publication`, async t => {
+    const { folder, data, skill, run, review } = setup(t)
+    const file = join(folder, "SKILL.md")
+    const body = readFileSync(file, "utf8") + "\n<!-- private -->\n"
+    const args = ["adopt", "tools", folder, ...(snapshot ? ["--snapshot"] : [])]
+    writeFileSync(file, body.replace("name: notes", "name: other"))
+    await assert.rejects(run(...args), /same name/)
+    writeFileSync(file, body + "Bearer " + "x".repeat(24))
+    await assert.rejects(run(...args), /private credentials/)
+    writeFileSync(file, body)
+    assert.throws(() => releaseFiles({ name: "notes", body, files: {} }), /private content/)
+    await run(...args, "--approve", await review(...args))
+    const installed = snapshot ? join(data, "private/bundles/tools/current/files/notes") : skill
+    assert.equal(readFileSync(join(installed, "SKILL.md"), "utf8"), body)
+  })
+}
+
+test("migration never exports adopted skills, even without a private marker or sidecars", async t => {
+  const { home, env, folder, skill, script, run, review } = setup(t)
+  rmSync(script)
+  const args = ["adopt", "tools", folder]
+  await run(...args, "--approve", await review(...args))
+  const publicFile = join(dirname(skill), "public", "SKILL.md")
+  mkdirSync(dirname(publicFile))
+  writeFileSync(publicFile, "---\nname: public\ndescription: Public notes\n---\nShareable notes")
+  for (const migrationEnv of [env, { ...env, EVERYPLACE_HOME: join(home, "another-profile") }]) {
+    const out = join(home, "import.json")
+    const migrate = (...args) => main(["migrate", ...args, "--out", out], { env: migrationEnv, log: () => {} })
+    await assert.rejects(migrate("--skill", "notes"), /private bundle/)
+    await assert.rejects(migrate("--skill", "notes", "--with-sidecars"), /private bundle/)
+    assert.ok(!existsSync(out))
+    assert.equal(await migrate("--all"), 0)
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")).map(row => row.name), ["public"])
+    rmSync(out)
+  }
+})
+
+test("adoption links correctly with a relative data directory", async t => {
+  const { folder, skill, script, run, review } = setup(t, { relativeData: true })
+  const args = ["adopt", "tools", folder]
+  await run(...args, "--approve", await review(...args))
+  assert.deepEqual(readFileSync(join(skill, "run")), readFileSync(script))
 })

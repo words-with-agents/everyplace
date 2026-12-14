@@ -12,4 +12,6 @@ Read the file and destination list and inspect the source before repeating the c
 
 For skills already installed, add `--snapshot` to both commands to keep a separate copy without touching any agent folders. Later edits to the original stay there.
 
+Local adoption and snapshots accept `SKILL.md` files marked with `<!-- private -->`; publishing still rejects them. Skills linked to a private bundle are blocked from workspace migration, even if they have no private marker.
+
 The private copy lives under the current Everyplace data directory in `private/bundles`. It stays on disk when you unpair. Treat it as sensitive. The importer refuses links, hidden files and likely credentials. Review your files even when these checks pass. Installed Node dependencies and Python caches stay behind. Everyplace never executes the imported files during installation.

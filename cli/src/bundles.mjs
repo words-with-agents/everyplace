@@ -2,10 +2,10 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { linkOnPath, lockFile, nameKey, segmentProblem, skillBudget } from "skillrc/io"
-import { agentSkillDirs, hash, lexists, readLink, SKILL_NAME, writeFile } from "./files.mjs"
+import { agentSkillDirs, hash, lexists, PRIVATE_BUNDLES, readLink, SKILL_NAME, writeFile } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 import { inspectSidecars } from "./sidecars.mjs"
-import { validateSkillFolder } from "./skill-folder.mjs"
+import { validatePrivateSkill } from "./skill-folder.mjs"
 
 const HELP = `everyplace bundles list
 everyplace bundles adopt <name> <folder> [--snapshot] [--approve <digest>]
@@ -54,7 +54,7 @@ function inspect(files) {
   for (const name of skills) {
     const body = files.get(name + "/SKILL.md")
     if (!body) throw new Error("Missing SKILL.md in " + name)
-    validateSkillFolder({ name, body: new TextDecoder("utf-8", { fatal: true }).decode(body.bytes), files: {} })
+    validatePrivateSkill(name, new TextDecoder("utf-8", { fatal: true }).decode(body.bytes))
   }
   return { files, manifest, skills, digest: hash(JSON.stringify(manifest)) }
 }
@@ -92,12 +92,12 @@ export function bundles(argv, where, log) {
     approve: { type: "string" }, snapshot: { type: "boolean" }, help: { type: "boolean" },
   } })
   const [action, name, source] = positionals
-  const root = join(where.data, "private/bundles")
+  const root = resolve(where.data, PRIVATE_BUNDLES)
   if (!action || values.help) {
     log(HELP)
     return 0
   }
-  if (linkOnPath(where.data, "private/bundles")) throw new Error("Unsafe bundle store.")
+  if (linkOnPath(where.data, PRIVATE_BUNDLES)) throw new Error("Unsafe bundle store.")
   if (action === "list") {
     if (lexists(root)) for (const item of readdirSync(root, { withFileTypes: true })) {
       if (item.isDirectory() && readLink(join(root, item.name, "current"))) log(item.name)
