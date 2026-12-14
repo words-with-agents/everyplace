@@ -38,9 +38,10 @@ const props = defineProps<{
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
 }>()
-const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; closeAutoFocus: [event: Event] }>()
+const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; restoreFocus: [] }>()
 
 const query = ref("")
+let pendingTarget: Entry["target"] | undefined
 watch(open, visible => { if (visible) query.value = "" })
 const term = computed(() => query.value.trim())
 const allowed = (view: View) => props.pages.some(page => page.view === view)
@@ -117,19 +118,19 @@ const groups = computed(() => {
 const listbox = useTemplateRef("listbox")
 watch(groups, () => { if (term.value) listbox.value?.highlightFirstItem() }, { flush: "post" })
 
-let selection: Entry["target"] | undefined
 function choose(entry: Entry) {
-  selection = entry.target
+  if (!open.value) return
+  pendingTarget = entry.target
   open.value = false
 }
 
-async function closed(event: Event) {
-  const target = selection
-  selection = undefined
-  emit("closeAutoFocus", event)
-  if (!target) return
-  // Return focus before another dialog records its opener.
+async function restoreFocusAndSelect() {
+  const target = pendingTarget
+  pendingTarget = undefined
   await nextTick()
+  if (open.value) return
+  emit("restoreFocus")
+  if (!target) return
   if ("onSelect" in target) target.onSelect()
   else emit("select", target)
 }
@@ -141,7 +142,7 @@ async function closed(event: Event) {
       <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
       <DialogContent
         class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
-        @close-auto-focus="closed"
+        @close-auto-focus.prevent="restoreFocusAndSelect"
       >
         <DialogTitle class="sr-only">Search</DialogTitle>
         <DialogDescription class="sr-only">Find a page, computer, skill, connection, script or instruction in {{ workspace?.name ?? "this workspace" }}.</DialogDescription>

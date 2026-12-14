@@ -188,6 +188,7 @@ const sections = computed(() => ([
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
+const desktopSearch = ref<{ $el: HTMLElement }>()
 let searchOpener: HTMLElement | null = null
 let searchFromSidebar = false
 const mac = ref(true)
@@ -206,15 +207,15 @@ function openSearch(event?: MouseEvent) {
   sidebarOpen.value = false
   searchOpen.value = true
 }
-function restoreSearchFocus(event: Event) {
-  event.preventDefault()
-  const fromSidebar = searchFromSidebar
-  const opener = searchOpener
-  void nextTick(() => {
-    if (searchOpen.value || (document.activeElement && document.activeElement !== document.body)) return
-    const target = fromSidebar ? openMenu.value?.$el : opener === document.body ? main.value : opener
-    if (target?.isConnected && !target.closest("[inert]")) target.focus({ preventScroll: true })
-  })
+function restoreSearchFocus() {
+  if (document.activeElement && document.activeElement !== document.body) return
+  const opener = searchFromSidebar ? openMenu.value?.$el : searchOpener
+  if (opener?.isConnected && opener !== document.body && !opener.closest("[inert]")) {
+    opener.focus({ preventScroll: true })
+    if (document.activeElement === opener) return
+  }
+  const trigger = desktop.value ? desktopSearch.value : openMenu.value
+  trigger?.$el.focus({ preventScroll: true })
 }
 watch([view, workspaceId, itemTargetKey], () => {
   const active = document.activeElement
@@ -371,7 +372,7 @@ const accountMenu = computed(() => [
           </PrimitiveRailItem>
         </UiDropdownMenu>
       </template>
-      <PrimitiveRailItem label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
+      <PrimitiveRailItem ref="desktopSearch" label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
         <UiIcon name="i-lucide-search" />
         <template #label><span class="flex items-center">Search<kbd class="everyplace-kbd">{{ mac ? "⌘K" : "Ctrl K" }}</kbd></span></template>
       </PrimitiveRailItem>
@@ -615,7 +616,7 @@ const accountMenu = computed(() => [
     <Changelog v-model:open="changelogOpen" />
     <CommandPalette
       v-model:open="searchOpen" :workspace="workspace" :pages="searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
-      @select="openTarget" @load-catalog="loadCatalog()" @close-auto-focus="restoreSearchFocus"
+      @select="openTarget" @load-catalog="loadCatalog()" @restore-focus="restoreSearchFocus"
     />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>
