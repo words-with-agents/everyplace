@@ -3,11 +3,12 @@ import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/con
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, connectionHost as host, linkedConnection, matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
+import ReadPreference from "./ReadPreference.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import type { PaletteTarget } from "./CommandPalette.vue"
@@ -87,6 +88,33 @@ function connectedLogo({ items: [item], icon }: { items: Item[]; icon?: number }
 }
 
 const busy = ref<string | null>(null)
+const verifying = ref(false)
+const verification = shallowRef<{ name: string; address: string; profile: string; workspaceId: string; report: NonNullable<ReturnType<typeof recordDirectRead>> }>()
+function reviewRead(app: ConnectionInventoryApp | undefined, item: Item) {
+  if (!app) return
+  const { inventory, items, importProfile, id } = props.workspace
+  const report = recordDirectRead(inventory, app.slug, item, items)
+  if (!report) return
+  verification.value = { name: item.name, address: host(item.body), profile: importProfile, workspaceId: id, report }
+  verifying.value = true
+}
+
+const savingRead = ref(false)
+async function confirmRead() {
+  const read = verification.value
+  if (!read) return
+  savingRead.value = true
+  try {
+    await $fetch(`/api/workspaces/${read.workspaceId}/inventory`, { method: "POST", body: { ...read.report, profile: read.profile } })
+    toast.add({ title: "Direct read verified" })
+  } catch {
+    toast.add({ title: "Couldn’t record the direct read", description: "Refresh the connection and try again after checking the read.", color: "error" })
+  } finally {
+    verifying.value = false
+    savingRead.value = false
+    emit("refresh")
+  }
+}
 async function save(entry: { id?: string; version?: number; name: string; url: string; source?: string }) {
   busy.value = entry.id ?? entry.url
   try {
@@ -186,7 +214,8 @@ watch(() => props.request, request => {
 }, { immediate: true })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
+  const source = selectedItem.value?.source ?? connectionSetupSource(selectedApp.value, props.inventory)
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source, name: form.name.trim(), url: form.url.trim() })) {
     form.open = false
     query.value = ""
   }
@@ -292,6 +321,7 @@ const actions = (item: Item) => [
               <p class="font-mono text-xs text-muted wrap-anywhere">{{ host(item.body) }}</p>
             </div>
             <UiButton size="sm" variant="outline" icon="i-lucide-copy" label="Copy configuration" @click="copyConfig([item])" />
+            <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
             <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
               <UiButton variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
             </UiDropdownMenu>
@@ -307,11 +337,25 @@ const actions = (item: Item) => [
         </div>
       </section>
 
+      <UiModal v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
+        <template #body>
+          <div v-if="verification" class="space-y-2 text-sm">
+            <p><strong>{{ verification.name }}</strong> · {{ verification.address }}</p>
+            <p>Check that the connection used the expected account and permissions for the <strong>{{ verification.profile }}</strong> import profile.</p>
+          </div>
+        </template>
+        <template #footer>
+          <UiButton variant="ghost" label="Cancel" @click="verifying = false" />
+          <UiButton label="Confirm successful read" :loading="savingRead" @click="confirmRead" />
+        </template>
+      </UiModal>
+
       <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
         <details>
           <summary class="cursor-pointer font-medium">More ways to add and set up</summary>
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <ExecutorImport :workspace="workspace" @find="query = $event" @refresh="emit('refresh')" />
+            <ReadPreference :workspace="workspace" @refresh="emit('refresh')" />
             <CopyPrompt action="connection" :workspace="workspace" />
             <CopyPrompt v-if="connections.length" action="config" :workspace="workspace" />
           </div>

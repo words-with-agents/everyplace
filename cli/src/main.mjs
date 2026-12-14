@@ -36,7 +36,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
-  everyplace status                                            show the workspace and where files go
+  everyplace status                                            show the workspace, this computer's id and where files go
   everyplace bundles --help                                    manage private skill folders on this computer
   everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
@@ -568,6 +568,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       return 1
     }
     log(`Workspace ${config.workspaceName} on ${config.server}`)
+    if (config.machineId) log(`Computer ${config.machineId}`)
     log(`Files in ${where.store}`)
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))

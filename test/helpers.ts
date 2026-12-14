@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/node-sqlite"
 import { verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
-export function testDb(): Db {
+export function testDb(logger?: { logQuery(query: string, params: unknown[]): void }): Db {
   const sqlite = new DatabaseSync(":memory:")
   sqlite.exec("PRAGMA foreign_keys = ON")
   const root = new URL("../server/databases/default/migrations/", import.meta.url)
@@ -15,7 +15,7 @@ export function testDb(): Db {
   for (const dir of dirs.map(entry => entry.name).sort()) {
     sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
   }
-  return drizzle({ client: sqlite })
+  return drizzle({ client: sqlite, logger })
 }
 
 /** Existing accounts may have several private libraries. */

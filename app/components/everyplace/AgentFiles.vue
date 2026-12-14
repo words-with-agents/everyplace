@@ -3,6 +3,7 @@
 // Memory is read-only here: the agent writes it, and the computer shares its text only when asked to.
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
 import { agents, type Agent } from "../../../shared/agents"
+import { readPreferenceComputer, readPreferenceName } from "../../../shared/read-preference"
 import { syncCommand } from "../../utils/action-prompt"
 import { bytes } from "../../utils/computer"
 
@@ -14,7 +15,8 @@ const origin = useRequestURL().origin
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const command = computed(() => syncCommand(props.machine.agentFiles ? "files" : "library", origin, props.workspace.id, archive))
 const named = Object.fromEntries(agents.map(agent => [agent.id, agent])) as Record<Agent, typeof agents[number]>
-const instructions = computed(() => props.workspace.items.filter(item => item.kind === "instruction"))
+const instructions = computed(() => props.workspace.items.filter(item => item.kind === "instruction"
+  && (!item.optIn || item.name !== readPreferenceName || readPreferenceComputer(item.body) === props.machine.id)))
 const entries = computed(() => props.machine.agentFiles ?? [])
 const shared = computed(() => entries.value.some(entry => entry.instructions?.text !== undefined || entry.instructions?.withheld))
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
