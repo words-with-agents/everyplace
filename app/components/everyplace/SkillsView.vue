@@ -163,7 +163,7 @@ function deleted() {
           </div>
         </details>
       </nav>
-      <div class="flex gap-1 max-lg:flex-wrap max-lg:justify-between lg:flex-col lg:border-t lg:border-default lg:p-2">
+      <div class="flex gap-1 max-lg:flex-wrap max-lg:justify-between lg:flex-col lg:items-start lg:border-t lg:border-default lg:p-2">
         <CopyPrompt action="skill" :workspace="workspace" />
         <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       </div>
@@ -186,7 +186,7 @@ function deleted() {
     <section v-else class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</h2>
-        <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" aria-describedby="skill-usage-scope" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
+        <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
           <option value="all">All activity</option>
           <option value="missing">No reported calls</option>
           <option value="errors">With reported skill errors</option>
@@ -224,12 +224,10 @@ function deleted() {
         </template>
       </AgentMatrix>
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all activity</button></p>
-      <p id="skill-usage-scope" class="mt-4 text-xs text-muted" role="status">
+      <p v-if="error || !data || summary.empty" class="mt-4 text-xs text-muted" role="status">
         <template v-if="error">Usage unavailable.</template>
         <template v-else-if="!data">Loading usage…</template>
-        <template v-else-if="summary.empty">No shared activity in the last 30 days. Open Usage to set up sharing.</template>
-        <template v-else>Counts include only computers sharing activity in the last 30 days. A reference to a skill file can count as a call.</template>
-        <template v-if="!error && data && !summary.empty"> For Codex file references, failures are reported under the tool that made the reference, not the skill.</template>
+        <template v-else>No shared activity in the last 30 days. Open Usage to set up sharing.</template>
       </p>
     </section>
   </div>

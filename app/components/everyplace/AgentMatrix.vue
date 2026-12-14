@@ -65,7 +65,7 @@ const waiting = (machine: WorkspaceDetail["machines"][number]) => machine.revisi
               <span v-else-if="!targets.supported(machine, row.items)" class="text-xs text-warning" :title="`Update the CLI on ${machine.name} to choose agents.`">
                 Update CLI<span class="sr-only"> on {{ machine.name }} to choose whether {{ agent.name }} uses {{ rowName(row) }}</span>
               </span>
-              <span v-else class="inline-flex items-center">
+              <span v-else class="relative inline-flex items-center">
                 <label class="inline-grid size-11 place-items-center">
                   <UiCheckbox
                     :aria-label="`${agent.name} on ${machine.name}: ${rowName(row)}`"
@@ -74,12 +74,10 @@ const waiting = (machine: WorkspaceDetail["machines"][number]) => machine.revisi
                     @update:model-value="targets.set(machine, row.items, agent.id, !!$event)"
                   />
                 </label>
-                <span class="w-4">
-                  <template v-if="targets.enabled(machine, row.items, agent.id)">
-                    <UiIcon v-if="waiting(machine)" name="i-lucide-clock" class="text-muted" /><UiIcon v-else name="i-lucide-check" class="text-success" />
-                    <span class="sr-only">{{ waiting(machine) ? "Waiting for the computer to sync" : "Synced" }}</span>
-                  </template>
-                </span>
+                <template v-if="targets.enabled(machine, row.items, agent.id)">
+                  <UiIcon v-if="waiting(machine)" name="i-lucide-clock" class="absolute left-full -ml-2 text-muted" />
+                  <span class="sr-only">{{ waiting(machine) ? "Waiting for the computer to sync" : "Synced" }}</span>
+                </template>
               </span>
             </td>
           </template>

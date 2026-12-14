@@ -8,7 +8,7 @@ defineProps<{ text: string }>()
   <TooltipRoot>
     <TooltipTrigger as-child><slot /></TooltipTrigger>
     <TooltipPortal>
-      <TooltipContent :side-offset="6" class="z-70 max-w-64 rounded-md bg-inverted px-2 py-1 text-xs text-inverted">
+      <TooltipContent :side-offset="6" class="z-70 max-w-64 wrap-anywhere rounded-md bg-inverted px-2 py-1 text-xs text-inverted">
         {{ text }}
       </TooltipContent>
     </TooltipPortal>
