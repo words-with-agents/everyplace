@@ -45,8 +45,51 @@ function validCall(call, position, batch) {
     && (!batch || validUse(call.use, position, call.input))
 }
 
-function readResult(name, content, structuredContent) {
-  if (name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
+function d1Document(target, input, document) {
+  if (target.name !== "d1_studio" || target.server.httpOrigin !== "https://mcp.cloudflare.com"
+    || typeof input.account_id !== "string" || !/^[a-f0-9]{32}$/i.test(input.account_id)
+    || !isRecord(document) || !isRecord(document.database)
+    || document.database.accountId !== input.account_id) return null
+  const database = { ...document.database }
+  delete database.accountId
+  return { ...document, database }
+}
+
+function d1OutcomeContainsSecret(outcome) {
+  if (!Array.isArray(outcome?.columns) || !Array.isArray(outcome.rows)) return false
+  return outcome.rows.some(row => Array.isArray(row) && outcome.columns.some((column, index) =>
+    typeof column === "string" && containsSecret(JSON.stringify({ [column]: row[index] }))))
+}
+
+function d1StepContainsSecret(step) {
+  return d1OutcomeContainsSecret(step?.outcome) || (Array.isArray(step?.steps) && step.steps.some(d1StepContainsSecret))
+}
+
+function d1PreviewStep(step) {
+  if (!isRecord(step)) return step
+  const preview = { ...step }
+  const outcome = step.outcome
+  if (Array.isArray(outcome?.columns) && Array.isArray(outcome.rows)) {
+    preview.outcome = { ...outcome, rows: outcome.rows.slice(0, 20).map(row =>
+      Array.isArray(row) ? row.map(cell => {
+        const text = typeof cell === "string" ? cell : JSON.stringify(cell)
+        return text.length > 300 ? text.slice(0, 299) + "…" : cell
+      }) : row) }
+  }
+  if (Array.isArray(step.steps)) preview.steps = step.steps.map(d1PreviewStep)
+  return preview
+}
+
+function readResult(target, input, content, structuredContent) {
+  const d1 = d1Document(target, input, structuredContent)
+  if (d1) {
+    if (containsSecret(JSON.stringify(d1)) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
+    const preview = d1PreviewStep(d1)
+    if (isRecord(d1.answer)) preview.answer = d1PreviewStep(d1.answer)
+    if (Array.isArray(d1.tables)) preview.tables = d1.tables.slice(0, 20)
+    return { content: [{ type: "text", text: JSON.stringify(preview) }], structuredContent: d1 }
+  }
+  if (target.name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
     return { content, structuredContent }
   }
   // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
@@ -85,8 +128,8 @@ function toolPrompt(path, { description, inputSchema }) {
   })), _meta: { "everyplace/backing": "tool" } }
 }
 
-function promptMessages(target, content, structuredContent) {
-  const blocks = readResult(target.name, content, structuredContent).content
+function promptMessages(target, input, content, structuredContent) {
+  const blocks = readResult(target, input, content, structuredContent)?.content
   if (!Array.isArray(blocks) || !blocks.length || blocks.length > MAX_BLOCKS) return
   if (!blocks.every(block => block?.type === "text" && typeof block.text === "string")) return
   if (blocks.reduce((total, block) => total + block.text.length, 0) > MAX_TEXT) return
@@ -157,7 +200,7 @@ export async function serveGateway({ env, home, allowed = [], promptGrants = [],
           || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
       const { content, structuredContent, isError } = await invoke(target.server, target.name, args)
       if (isError) return promptFailure("The prompt read failed.")
-      const messages = promptMessages(target, content, structuredContent)
+      const messages = promptMessages(target, args, content, structuredContent)
       if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
       return { result: { description: target.description, messages } }
     }),
@@ -193,7 +236,8 @@ export async function serveGateway({ env, home, allowed = [], promptGrants = [],
           const { content, structuredContent, isError } = await invoke(target.server, target.name, input)
           if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
           if (target.watch) return watchResult(target.server.httpOrigin, content)
-          const result = readResult(target.name, content, structuredContent)
+          const result = readResult(target, input, content, structuredContent)
+          if (!result) return sensitive
           const sensitiveText = Array.isArray(result.content) && result.content.some(block =>
             block?.type === "text" && typeof block.text === "string" && containsSecret(block.text))
           if (sensitiveText || containsSecret(JSON.stringify(result))) return sensitive
