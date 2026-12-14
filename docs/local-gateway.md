@@ -80,12 +80,34 @@ Codex 0.177.4 can call tools but has no `prompts/get` method in its app server. 
 
 The gateway accepts one subscription URL from the connected Drop origin. It checks the rest of the response for secrets and rejects an `execute` batch containing this tool before any read starts.
 
-### Native MCP prompts
+### Get the watch prompt through MCP
 
 When at least one `--allow` grant names `get_watch_prompt`, the gateway also advertises the MCP `prompts` capability. Clients that support prompts can use `prompts/list` and `prompts/get` instead of the tools above. The gateway still answers these through the Codex app server's tool call, so it works with app servers that have no `prompts/get`.
 
-- `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's optional string fields.
+- `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's string fields, and `_meta` carries `"everyplace/backing": "tool"`.
 - `prompts/get` takes that name and string arguments only. It returns one user message with the same screened text as `call`.
 - An unknown name, an unlisted argument or a non-string value is refused before any read. A failed read, a URL from another origin or any other secret becomes an error without content.
 
-Without a `get_watch_prompt` grant, the gateway advertises tools only and answers prompt requests with `Method not found`.
+Without a `get_watch_prompt` grant or a `--prompt` grant, the gateway advertises tools only and answers prompt requests with `Method not found`.
+
+## Serve other read-only tools as prompts
+
+Codex 0.177.4's app server has `mcpServer/tool/call` and `mcpServer/resource/read`, but no `prompts/list` or `prompts/get`. The gateway cannot see or fetch the prompts an upstream MCP server defines itself, and it does not connect to upstream servers outside Codex, so it never needs their credentials. Instead, you can name a read-only tool that returns prompt text and the gateway serves it as an MCP prompt.
+
+Add one `--prompt <server.tool>` per tool to the profile's gateway command:
+
+```sh
+everyplace gateway --codex-home "$profile" --prompt docs.get-page
+```
+
+With the ViteHub docs connection configured above, look for `docs.get-page` in `prompts/list`. To read a page as a prompt, call `prompts/get` with `{"name":"docs.get-page","arguments":{"path":"/docs/console/mcp"}}`.
+
+- A `--prompt` grant serves the tool through `prompts/list` and `prompts/get` only. It does not add the tool to `search`, `describe`, `call` or `execute`; use `--allow` for that. A gateway may have only `--prompt` grants.
+- The tool must pass the same checks as `--allow`: a uniquely named, connected server outside Executor, `readOnlyHint: true`, no `destructiveHint` and no likely secrets in its description or schema. A tool with a required field that isn't a string is not listed.
+- Arguments are the tool's string fields. Each value is a string of at most 4,096 characters. Unknown fields, missing required fields and other types are refused before any call.
+- The tool's result must be 1–8 text blocks with at most 32,768 characters in total and no likely secrets. Each block becomes one user message. The gateway omits structured data sent alongside the text. If the result has no text, includes images or resources, exceeds the limit or reports an error, the gateway returns a JSON-RPC error without content.
+- Every listed prompt carries `_meta` `"everyplace/backing": "tool"`. No prompt from this gateway is an upstream server's native MCP prompt.
+- Grants apply to the profile named by `--codex-home` only. The same grant on another profile lists only the tools that profile's own connections provide.
+- A `--prompt` grant on Drop's `get_watch_prompt` keeps the watch screening described above.
+
+The gateway does not fetch URLs found in prompt text. A client may still act on them.
