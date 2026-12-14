@@ -1,3 +1,5 @@
+import { createAccessControl } from "better-auth/plugins/access"
+import { workspaceViews } from "../../shared/workspace-routes.ts"
 import type { AuthAccessPolicy } from "vite-hub/auth"
 import type { useServerEnv } from "vite-hub/env"
 
@@ -11,8 +13,19 @@ export function authProviders(env: ReturnType<typeof useServerEnv>) {
   return { github, google, passkey: true, passkeySignup }
 }
 
+// New dashboard pages stay private until a role explicitly grants them.
+const access = createAccessControl({ dashboard: workspaceViews })
+const member = access.newRole({
+  dashboard: ["home", "computers", "skills", "add-skill", "connections", "scripts", "instructions", "usage", "doctor", "feedback"],
+})
+const operator = access.newRole({ dashboard: [...member.statements.dashboard, "teleproxy"] })
+
+export function dashboardRole(userId: string, teleproxyUsers: string) {
+  return userId && teleproxyUsers.split(",").some(id => id.trim() === userId) ? operator : member
+}
+
 export function canUseTeleproxy(userId: string, users: string) {
-  return users.split(",").some(id => id.trim() === userId)
+  return dashboardRole(userId, users).authorize({ dashboard: ["teleproxy"] }).success
 }
 
 const members = (env: ReturnType<typeof useServerEnv>) =>

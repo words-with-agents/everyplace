@@ -34,7 +34,6 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
-Use everyplace mcp --teleproxy-usage to read local Teleproxy request totals.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired workspace. Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
@@ -292,8 +291,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
-    if (keyFile) log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
-    if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+    if (keyFile) {
+      log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
+      log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
+      log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+    }
     return 0
   }
 

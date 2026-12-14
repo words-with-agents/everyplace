@@ -50,11 +50,12 @@ test("Teleproxy sign-in stays hidden by default and requires a terminal", async 
   await main(["--help"], { env: {}, log })
   assert.equal(await main(["pool", "login", "claude"], { env: {}, log }), 1)
   assert.doesNotMatch(lines.join(""), /\beveryplace (?:pool|teleproxy) login\b/)
-  assert.match(lines.join(""), /\beveryplace mcp --teleproxy-usage\b/)
+  assert.doesNotMatch(lines.join(""), /teleproxy/i)
   lines.length = 0
   await main(["--help"], { env, log })
   assert.match(lines.join(""), /pool login/)
   assert.match(lines.join(""), /teleproxy login/)
+  assert.match(lines.join(""), /everyplace mcp --teleproxy-usage/)
   await assert.rejects(run("other"), /claude\|codex/)
   output.isTTY = false
   await assert.rejects(run("codex"), /terminal/)
