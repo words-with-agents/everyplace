@@ -177,6 +177,16 @@ Reports and the read-only API include accounts listed by the proxy's `auth-files
 
 Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
+### Direct model endpoint
+
+In **Teleproxy settings → Direct endpoint**, enter a subdomain you control and the primary server’s IP address. A paired computer only reports a name. Check its address before publishing it in DNS. Everyplace saves the plan for this computer. Switching the primary never moves the endpoint or changes DNS, Workers or client settings.
+
+1. Open Cloudflare or Vercel from the saved plan. Add the displayed A or AAAA record in the correct DNS zone. Use **DNS only** in Cloudflare. Remove conflicting records for this hostname.
+2. Keep CLIProxyAPI on `127.0.0.1:8317`. Configure a dedicated random client key of at least 32 characters in CLIProxyAPI and set the same `CLIPROXY_API_KEY` in the Caddy service environment. Never use your management key. Allow HTTP and HTTPS to Caddy for certificate issuance and HTTPS traffic. Use **Copy site block**, paste it into your Caddyfile, validate it and restart Caddy with the new environment.
+3. Before connecting any clients, check that HTTPS resolves to your server, that `/v1/models` requires the client key and that `/management.html` returns 404 even with that key. Use **Copy gateway URL** for `CLIPROXY_URL` and supply `CLIPROXY_API_KEY` from your client’s secret store for ViteHub’s [`cliproxy()` gateway](https://vitehub.dev/docs/gateways).
+
+ViteHub CLI and MCP expose `everyplace.endpoint` with the workspace `id`. To save a plan after approval, call `everyplace.set-endpoint` with `id`, the current `machineId` and `endpoint` containing `hostname` and `address`. Pass `endpoint: null` to forget it. Keep keys out of both operations. To retire the route, also remove the DNS record and site block and revoke the client key.
+
 ### Read-only Teleproxy API
 
 Create a key in **Teleproxy settings → Read-only API**. One key per workspace follows the selected primary. Store it privately and use HTTPS. Revoking the key stops access immediately. Send `GET /api/teleproxy/v1/summary` with `Authorization: Bearer <read key>`. Invalid or revoked keys return 401. The key cannot request resets or report data.

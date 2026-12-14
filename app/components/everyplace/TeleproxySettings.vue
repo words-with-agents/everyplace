@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useClipboard, useTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import TeleproxyEndpoint from "./TeleproxyEndpoint.vue"
 import { cliPrefix } from "../../utils/action-prompt"
 
 const props = defineProps<{ workspace: WorkspaceDetail; hasReader?: boolean; refresh: () => Promise<void> }>()
@@ -61,6 +62,8 @@ async function changeReader(action: "create" | "revoke") {
         <p v-if="primary" class="text-xs text-muted">Computer last seen {{ seen }}. This shows Everyplace sync activity only.</p>
       </template>
     </section>
+
+    <TeleproxyEndpoint v-if="primary" :key="primary.id" :workspace-id="workspace.id" :machine="primary" />
 
     <section v-if="primary" class="space-y-3 text-sm">
       <h2 class="font-medium">Account reporting</h2>

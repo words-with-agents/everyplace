@@ -88,7 +88,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
         handler: ({ id }) => library.list(id, "connections"),
       }),
       tool("list_computers", {
-        description: "List paired computers: online state, last seen, primary flag, and setup. setup counts each agent's skills from Everyplace and from elsewhere, and says whether Claude Code and Codex use Teleproxy, another local or remote proxy, or the default endpoint. setup is null until the computer's CLI reports it.",
+        description: "List paired computers: online state, last seen, primary flag, and setup. setup counts each agent's skills from Everyplace and from elsewhere, and says whether Claude Code and Codex use a local proxy, a remote proxy or the default endpoint. setup is null until the computer's CLI reports it.",
         annotations: read, input: schemaFor(WorkspaceParams),
         handler: ({ id }) => library.computers(id),
       }),
