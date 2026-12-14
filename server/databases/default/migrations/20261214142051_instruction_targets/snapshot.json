@@ -546,6 +546,16 @@
     },
     {
       "table": "loadout_items",
+      "name": "read_preference",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_items",
       "name": "source",
       "type": "text",
       "notNull": true,
@@ -2551,6 +2561,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "skill_exclusions",
+      "name": "automatic",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
       "generated": null,
       "entityType": "columns"
     },

@@ -2,6 +2,7 @@ import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
+import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
 import type { AgentFiles, DoctorMcp, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds } from "../../../shared/agents.ts"
@@ -53,6 +54,7 @@ export const everyplaceItems = sqliteTable(
     grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
     following: integer("following", { mode: "boolean" }).notNull().default(false),
     optIn: integer("opt_in", { mode: "boolean" }).notNull().default(false),
+    readPreference: text("read_preference", { mode: "json" }).$type<ReadPreferenceSelection>(),
     source: text("source").notNull().default(""),
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
@@ -157,6 +159,7 @@ export const skillExclusions = sqliteTable(
     machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
     itemId: text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" }),
     agent: text("agent", { enum: agentIds }).notNull(),
+    automatic: integer("automatic", { mode: "boolean" }).notNull().default(false),
   },
   table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
 )

@@ -1,5 +1,6 @@
 import type { Inventory } from "../../shared/connection-inventory.ts"
 import type { CatalogApp } from "./connection-catalog.ts"
+import { isDirectConnection } from "../../shared/read-preference.ts"
 
 export type ConnectionInventoryApp = {
   slug: string
@@ -28,8 +29,19 @@ export function availableConnectionApps(catalog: CatalogApp[], connections: Conn
 export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {
   if (!connection) return
   const item = items.find(item => item.kind === "connection" && item.id === connection.itemId)
-  if (!item || new URL(item.body).searchParams.has("connection")) return
+  if (!item || !isDirectConnection(item.body)) return
   return connection.readVersion === item.version ? connection : { itemId: item.id }
+}
+
+export function recordDirectRead(inventory: Inventory | undefined, slug: string, item: { kind: string; id: string; version: number; body: string }, items: Parameters<typeof currentConnection>[1]) {
+  if (!inventory?.apps.some(app => app.slug === slug) || item.kind !== "connection" || !isDirectConnection(item.body)) return
+  return {
+    version: inventory.version,
+    apps: inventory.apps.map(app => ({
+      ...app,
+      connection: app.slug === slug ? { itemId: item.id, readVersion: item.version } : currentConnection(app.connection, items),
+    })),
+  }
 }
 
 export function inventoryDisplay(inventory: Inventory | undefined, items: (Connection & { id: string; version: number })[]): ConnectionInventoryApp[] {
@@ -39,11 +51,11 @@ export function inventoryDisplay(inventory: Inventory | undefined, items: (Conne
     const fallback = slug.split("-").map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ")
     const name = item?.name ?? items.find(entry => entry.name.toLowerCase() === fallback.toLowerCase())?.name ?? fallback
     const url = item && new URL(item.body)
-    const direct = url && !url.searchParams.has("connection") && !url.username && !url.password
+    const direct = item && isDirectConnection(item.body)
     const verified = direct && item.version === connection?.readVersion
     const status = verified ? "direct" : accounts.some(state => state !== "saved") ? "attention"
       : direct || !accounts.length ? "pending" : "executor"
-    return { slug, accounts, name, status, url: direct && !url.search && !url.hash ? item.body : undefined }
+    return { slug, accounts, name, status, url: direct && url && !url.search && !url.hash ? item.body : undefined }
   })
 }
 
@@ -112,37 +124,4 @@ export function matchesConnection(row: ConnectionRow<Connection>, term: string) 
   return connectionSearchText(row).toLowerCase().includes(term.toLowerCase())
 }
 
-export const readPreferenceName = "prefer-everyplace-reads.md"
-const preferenceComputer = /^Computer: `(mc_[a-z0-9]{1,40})`$/m
-
-/** The computer a generated read preference names, if its text still has that line. */
-export function readPreferenceComputer(body: string) {
-  return preferenceComputer.exec(body)?.[1]
-}
-
-/**
- * The opt-in instruction that sends reads through Everyplace for apps whose direct read is verified.
- * A saved address or a catalog entry alone never qualifies an app.
- */
-export function readPreference(apps: ConnectionInventoryApp[], profile: string, machineId: string) {
-  const names = apps.filter(app => app.status === "direct").map(app => app.name.replace(/\s+/g, " ").trim())
-  if (!names.length) return
-  return `# Prefer verified reads through Everyplace
-
-Computer: \`${machineId}\`
-Import profile: ${JSON.stringify(profile)}
-
-This applies only on the computer above. Run \`everyplace status\` first. If it shows another computer, another workspace, or nothing you can match, skip this preference and follow your other instructions.
-
-For read-only requests to these apps, use their Everyplace connection before Executor: ${names.join(", ")}. Everyplace verified a direct read for each of them. Any other app, every write, and every tool Everyplace lists without a verified read stay on the provider your other instructions name. A catalog entry or a listed tool is not verification.
-
-Stop and report, without retrying through Executor or another provider, when:
-- Everyplace denies permission for the read.
-- The connection is signed in to another account, or belongs to another import profile than ${JSON.stringify(profile)}.
-- You cannot tell which account or profile the connection uses.
-
-Never request, grant or widen access to get past one of these stops.
-
-Use Executor for a read covered here only when the Everyplace connection is not configured in this agent, cannot be reached, or does not offer the read. Say which reason applies, in one line, before the Executor call.
-`
-}
+export { readPreference, readPreferenceComputer, readPreferenceName } from "../../shared/read-preference.ts"

@@ -382,6 +382,20 @@ test("project sync links only requested settings, preserves local files and deta
   assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "local")
 })
 
+test("project sync keeps an opt-in instruction out of project files", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  mkdirSync(project)
+  mkdirSync(join(home, ".claude"))
+  apply({ items: [
+    item("instruction", "shared.md", "Shared."),
+    { ...item("instruction", "prefer.md", "Only Claude."), optIn: true, disabledAgents: ["codex", "gemini", "antigravity"] },
+  ], store, home, project })
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Shared.")
+  assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "Shared.")
+  assert.match(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8"), /Only Claude\./)
+})
+
 test("project sync preserves original MCP keys across upgrades and names new connections everyplace", t => {
   const { home, store } = temp(t)
   const project = join(home, "repo")
