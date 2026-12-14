@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/connection-url"
-import { isDirectConnection } from "~~/shared/read-preference"
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, connectionHost as host, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
@@ -215,7 +214,8 @@ watch(() => props.request, request => {
 }, { immediate: true })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
+  const source = selectedItem.value?.source ?? connectionSetupSource(selectedApp.value, props.inventory)
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source, name: form.name.trim(), url: form.url.trim() })) {
     form.open = false
     query.value = ""
   }
@@ -321,7 +321,7 @@ const actions = (item: Item) => [
               <p class="font-mono text-xs text-muted wrap-anywhere">{{ host(item.body) }}</p>
             </div>
             <UiButton size="sm" variant="outline" icon="i-lucide-copy" label="Copy configuration" @click="copyConfig([item])" />
-            <UiButton v-if="selected.app && isDirectConnection(item.body)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
+            <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
             <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
               <UiButton variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
             </UiDropdownMenu>

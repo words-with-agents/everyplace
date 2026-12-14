@@ -10,7 +10,13 @@ export type ConnectionInventoryApp = {
   url?: string
 }
 
-type Connection = { name: string; body: string }
+type Connection = { name: string; body: string; source?: string }
+const appSetupSource = (slug: string) => `app-setup:${slug}`
+
+export function connectionSetupSource(app: CatalogApp | undefined, inventory: ConnectionInventoryApp[]) {
+  if (app?.url && inventory.some(entry => entry.slug === app.id)) return appSetupSource(app.id)
+}
+
 export function connectionHost(url: string) {
   try {
     return new URL(url).host
@@ -67,6 +73,10 @@ export type ConnectionRow<T extends Connection> = {
   setup?: CatalogApp
 }
 
+export function canRecordDirectRead(app: ConnectionInventoryApp | undefined, item: Connection) {
+  return !!app && isDirectConnection(item.body)
+}
+
 export function linkedConnection<T extends Connection>(id: string | null | undefined, rows: ConnectionRow<T>[], catalog?: CatalogApp[]) {
   if (!id) return
   const row = rows.find(row => row.app?.slug === id)
@@ -80,6 +90,7 @@ export function linkedConnection<T extends Connection>(id: string | null | undef
 export function connectionRows<T extends Connection>(items: T[], inventory: ConnectionInventoryApp[] = [], catalog: CatalogApp[]) {
   const saved = new Set(items.map(item => new URL(item.body).href))
   const names = new Set(items.map(item => item.name.toLowerCase()))
+  const bySource = new Map<string, ConnectionRow<T>>()
   const byAddress = new Map<string, ConnectionRow<T>>()
   const byName = new Map<string, ConnectionRow<T>>()
   const byExecutorSetupName = new Map<string, ConnectionRow<T>>()
@@ -102,15 +113,17 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
       byExecutorSetupName.set(setupName, row)
       if (!names.has(setupName)) row.setup = suggestion
     }
+    bySource.set(appSetupSource(app.slug), row)
     byName.set(name, row)
     rows.push(row)
   }
   for (const item of items) {
     const name = item.name.toLowerCase()
-    const row = byAddress.get(new URL(item.body).href) ?? byName.get(name) ?? byExecutorSetupName.get(name)
+    const setupRow = item.source ? bySource.get(item.source) : undefined
+    const row = setupRow ?? byAddress.get(new URL(item.body).href) ?? byName.get(name) ?? byExecutorSetupName.get(name)
     if (row) {
       row.items.push(item)
-      if (!row.setup?.url) row.setup = undefined
+      if (!row.setup?.url || (setupRow && isDirectConnection(item.body))) row.setup = undefined
     } else rows.push({ items: [item] })
   }
   return rows

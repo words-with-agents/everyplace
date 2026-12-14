@@ -3,7 +3,8 @@ import { test } from "node:test"
 import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, initializeWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
-import { inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
+import { canRecordDirectRead, connectionRows, connectionSetupSource, inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
+import { connectionCatalog } from "../app/utils/connection-catalog.ts"
 
 test("sync requests reach every paired computer on its next poll, even without content edits", async () => {
   const db = testDb()
@@ -191,4 +192,36 @@ test("confirmation unlocks verified preferences, and sync drops invalidated read
   assert.ok(revoked.items)
   assert.equal(revoked.items.find(item => item.id === preference.id), undefined)
   assert.ok((await getWorkspace(db, "owner", id)).items.some(item => item.id === preference.id))
+})
+
+test("an imported app's direct setup stays verifiable after saving a custom address", async () => {
+  const db = testDb()
+  const [workspace] = await privateWorkspaces(db, "owner")
+  const { id } = workspace!
+  const { importProfile: profile } = await getWorkspace(db, "owner", id)
+  const catalog = connectionCatalog([{ id: "github", name: "GitHub", category: "Developer tools" }])
+  const executor = await saveItem(db, "owner", id, { kind: "connection", name: "GitHub", body: "https://executor.example/mcp?connection=github" })
+  await saveInventory(db, "owner", id, { profile, version: 0, apps: [{ slug: "github", accounts: ["saved"] }] })
+  const imported = inventoryDisplay(await readInventory(db, "owner", id), [executor])
+  const [before] = connectionRows([executor], imported, catalog)
+  assert.equal(before?.setup?.name, "GitHub (direct)")
+  assert.ok(before.setup.url)
+
+  const source = connectionSetupSource(before.setup, imported)
+  assert.ok(source)
+  const direct = await saveItem(db, "owner", id, { kind: "connection", name: before.setup.name, body: "https://custom.example/mcp?mode=read", source })
+  const [{ items }, inventory] = await Promise.all([getWorkspace(db, "owner", id), readInventory(db, "owner", id)])
+  const connections = items.filter(item => item.kind === "connection")
+  const display = inventoryDisplay(inventory, connections)
+  const rows = connectionRows(connections, display, catalog)
+  assert.equal(rows.length, 1)
+  const [row] = rows
+  assert.deepEqual(new Set(row!.items.map(item => item.id)), new Set([direct.id, executor.id]))
+  assert.ok(canRecordDirectRead(row!.app, direct))
+  assert.ok(!canRecordDirectRead(row!.app, executor))
+  assert.equal(row!.setup, undefined)
+  assert.equal(readPreference(display, profile, "mc_laptop"), undefined)
+
+  await saveInventory(db, "owner", id, { profile, ...recordDirectRead(inventory, row!.app!.slug, direct, items)! })
+  assert.equal(inventoryDisplay(await readInventory(db, "owner", id), connections)[0]?.status, "direct")
 })
