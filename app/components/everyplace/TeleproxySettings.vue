@@ -68,11 +68,12 @@ async function changeReader(action: "create" | "revoke") {
     <section v-if="primary" class="space-y-3 text-sm">
       <h2 class="font-medium">Account reporting</h2>
       <p class="text-muted">
-        On {{ primary.name }}, set <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> to your proxy management key file.
+        On {{ primary.name }}, set <code>TELEPROXY_POOL_DIR</code> to the private account folder.
+        For CLIProxyAPI, set <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> to the management key file.
       </p>
       <details>
         <summary class="cursor-pointer font-medium">What’s reported</summary>
-        <p class="mt-2 text-muted">Limits, saved resets and request counts every 5 minutes. Reports exclude Anthropic keys in YAML. Rename an account with a proxy note like <code>alias: Studio</code>.</p>
+        <p class="mt-2 text-muted">Reports include account aliases, available limits, saved resets and request counts every 5 minutes. Claude profiles report the latest limits shown in the Claude Code status line.</p>
       </details>
       <label class="flex items-center gap-2">
         <input v-model="allowResets" type="checkbox" />
@@ -97,7 +98,7 @@ async function changeReader(action: "create" | "revoke") {
     <section class="space-y-3">
       <h2 class="font-medium">OAuth accounts</h2>
       <p v-if="primary" class="text-sm text-muted wrap-anywhere">
-        Run in a private terminal on <strong>{{ primary.name }}</strong> and open the link. Credentials stay there.
+        Run the command in a private terminal on <strong>{{ primary.name }}</strong>. Choose an alias you can share with this workspace. Credentials stay on that computer.
       </p>
       <p v-else class="text-sm text-muted">Choose a primary server first.</p>
       <p v-if="primary && !everyplaceCliArchive" class="text-sm text-muted">The CLI archive is not available on this deployment.</p>
@@ -115,8 +116,9 @@ async function changeReader(action: "create" | "revoke") {
       <details v-if="primary" class="text-sm">
         <summary class="cursor-pointer font-medium">Sign-in options</summary>
         <ul class="mt-3 list-disc space-y-2 pl-4 text-muted">
-          <li>Open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> on {{ primary.name }}. For remote access, forward port 8317 over SSH. Enter the management key and any failed callback URL only in this panel.</li>
-          <li>Terminal sign-in requires stable 8.x from 8.1.23 and <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code>.</li>
+          <li>With <code>TELEPROXY_POOL_DIR</code> set, sign in through the installed Claude Code or Codex CLI. Claude Code prints a launcher path for each profile.</li>
+          <li>With CLIProxyAPI, use stable 8.x from 8.1.23 and <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> for terminal sign-in.</li>
+          <li>For the CLIProxyAPI panel, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> on {{ primary.name }}. For remote access, forward port 8317 over SSH. Enter the management key and any failed callback URL only in this panel.</li>
         </ul>
       </details>
     </section>

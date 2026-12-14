@@ -32,8 +32,10 @@ function bundle(name, modules, parent) {
 try {
   cpSync("LICENSE", join(stage, "LICENSE"))
   for (const path of ["bin", "src", "README.md"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
+  cpSync("teleproxy/src/claude-launch.mjs", join(stage, "src/claude-launch.mjs"))
   // Modules that import packages the CLI doesn't install get those packages bundled in.
   const entries = [
+    { entry: "teleproxy-commands.mjs", external: ["./claude-launch.mjs"] },
     { entry: "skill-folder.mjs", external: ["./skill-files.mjs"] },
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
     { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },

@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto"
 import { existsSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
-import { localProxy } from "./pool.mjs"
+import { localProxy, nativePool } from "./pool.mjs"
 
 const label = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u
 const renews = value => typeof value === "number" ? value * 1000 : Date.parse(value) || null
@@ -72,7 +72,7 @@ async function claudeQuota(proxy, file) {
 }
 
 export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
-  const { files } = await proxy("auth-files")
+  const { files, resetsEnabled } = await proxy("auth-files")
   const resets = new Map()
   async function account(file) {
     const api = file.account_type === "api_key"
@@ -86,13 +86,18 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
       activity: (file.recent_requests ?? []).map(({ time, success, failed }) => ({ time, success, failed })),
     }
     if (file.disabled || api) return row
+    if (provider === "claude" && file.localQuota) {
+      const { checked, session, week } = file.localQuota
+      return { ...row, checkedAt: checked ?? row.checkedAt, state: session || week ? "ready" : "untracked",
+        session: session ?? null, week: week ?? null }
+    }
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))
       return { ...row, state: "signin" }
     const cached = cache.get(file.auth_index)
     if (cached?.retryAt > Date.now()) return { ...row, state: "unavailable" }
     try {
       if (provider === "codex") {
-        const revision = await codexQuota(proxy, file, row, allowResets)
+        const revision = await codexQuota(proxy, file, row, allowResets && resetsEnabled !== false)
         if (revision) {
           resets.set(id, { id: file.id, index: file.auth_index, revision })
           row.eligible = true
@@ -118,9 +123,9 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
 }
 
 export async function applyReset(proxy, preview, requestId, pending) {
-  const { files } = await proxy("auth-files")
+  const { files, resetsEnabled } = await proxy("auth-files")
   const file = files.find(f => f.id === preview.id && f.auth_index === preview.index)
-  if (!file || file.disabled || file.account_type === "api_key" || file.provider !== "codex"
+  if (resetsEnabled === false || !file || file.disabled || file.account_type === "api_key" || file.provider !== "codex"
     || !file.id_token?.chatgpt_account_id || await codexQuota(proxy, file, {}, true) !== preview.revision)
     throw new Error("Account or limits changed. Review a new report.")
   // An interrupted response may already have spent the credit. Never retry it.
@@ -139,9 +144,9 @@ const transient = error => error instanceof TypeError || error.status === 408 ||
 const proxyTransient = error => transient(error) || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ABORT_ERR", "EPIPE"].includes(error.code)
 const reportInterval = 300_000
 
-export async function shareQuotas({ keyFile, data, config, watch, allowResets, post, log }) {
+export async function shareQuotas({ poolDir, keyFile, data, config, watch, allowResets, post, log }) {
   if (allowResets && !watch) throw new Error("Use --watch with --allow-resets.")
-  const proxy = localProxy(keyFile)
+  const proxy = poolDir ? nativePool(poolDir) : localProxy(keyFile)
   const pending = join(data, "teleproxy-reset.pending")
   const cache = new Map()
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")

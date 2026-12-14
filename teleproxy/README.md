@@ -1,8 +1,6 @@
-# Teleproxy pilot
+# Teleproxy
 
-A loopback proxy in TypeScript, for testing a replacement for the CLIProxyAPI server behind **Library → Teleproxy**. It accepts Anthropic Messages and OpenAI Responses requests from local agents and forwards them to a single upstream with one credential. It can also route Messages clients to a Responses upstream, or Responses clients to a Messages upstream, using [ai-protocols](https://github.com/onmax/ai-protocols).
-
-This pilot does not replace the Everyplace sign-in flow, the OAuth panel or the account files. It reads its settings from its own environment and writes nothing to disk by default.
+Manage Claude Code profiles and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to a single upstream. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
 
 ## Install
 
@@ -15,7 +13,72 @@ pnpm build
 
 The development dependency pins the [ai-protocols preview](https://github.com/onmax/ai-protocols/pull/2) by commit on pkg.pr.new. To update it, copy the new commit URL into `package.json`, run `pnpm install` and commit the updated lockfile. The offline archive packs the installed copy. Its runner only needs Node.js and npm.
 
-## Run
+## Run Claude Code on a subscription
+
+Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. You can use the same directory as the Codex pool. Claude profiles also work without a running HTTP service.
+
+```sh
+export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
+everyplace teleproxy login claude studio
+everyplace teleproxy status claude
+everyplace teleproxy claude studio
+```
+
+The standalone package accepts the same commands with `teleproxy-pilot` in place of `everyplace teleproxy`. Its library exports are `@everyplace/teleproxy/commands`, `@everyplace/teleproxy/claude` and `@everyplace/teleproxy/routing`. The Everyplace CLI bundles the commands from this package.
+
+Choose a different alias for each account. Use lowercase letters, digits, underscores and hyphens, starting with a letter or digit. Sign-in runs `claude auth login --claudeai` in a [separate Claude configuration directory](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts). Claude Code owns sign-in, storage and renewal. The launcher clears inherited Anthropic, gateway and Teleproxy credentials. Keep project and managed settings free of provider overrides.
+
+For T3 Code, add a Claude provider for each profile. Set its Claude Code executable to the path printed at sign-in and its home to the matching `home` from `status claude`. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams. Keep each conversation on its original provider when you resume it.
+
+New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Existing settings are left alone. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear. Local status lists profiles with capacity in order of earliest renewal, then unknown and exhausted profiles. Choose the profile explicitly. Teleproxy never retries a Claude request on another subscription.
+
+Run `everyplace teleproxy logout claude studio` to sign out and remove the launcher and quota snapshot. Claude settings and history remain in the profile. A new login installs the current launcher.
+
+## Run a native Codex pool
+
+Choose a Linux account to own the pool. Use a private, absolute directory outside projects and synced folders. Each sign-in creates one owner-only subscription file. Only use subscriptions that allow the requested API and client. A successful sign-in or usage check does not guarantee inference permission. Teleproxy returns a permission refusal to the caller.
+
+Start on a spare port. Keep the existing route until the clients, quota report and renewal work. Set the client token from a secret store and omit all upstream variables.
+
+```sh
+export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
+export TELEPROXY_PORT=18318
+export TELEPROXY_CLIENT_TOKEN="$(openssl rand -hex 32)"
+node dist/src/cli.js
+```
+
+In a second private terminal as the same user, set the same `TELEPROXY_POOL_DIR`. The accounts are local to the primary. The private control socket is separate from the model port.
+
+```sh
+export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
+node dist/src/cli.js login codex studio
+node dist/src/cli.js status
+```
+
+Sign-in runs the installed Codex CLI in an isolated home. Choose a unique, non-sensitive name using lowercase letters, digits, underscores or hyphens. Status shows the local ID, account name, remaining limits and renewal times in Unix milliseconds. Use `node dist/src/cli.js logout <id>` to remove one session from this pool. This removes its local grant, leaves other logins alone and does not revoke access at the provider. Use the provider's account settings for revocation.
+
+For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` to the registered OAuth client ID that issued the grant. Without a matching client ID, sign in again when the session expires. Never run two refresh owners for the same grant.
+
+For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
+
+To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
+
+### Anthropic HTTP access
+
+Claude profiles run locally. The HTTP listener ignores Claude subscription files. See [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
+
+Messages and token counting return a local 403 by default. To enable them, explicitly set TELEPROXY_ANTHROPIC_API_KEY to a dedicated Anthropic Console API key on the primary. Requests use the key owner’s API budget. Only share the local client token with authorized users. Teleproxy ignores ambient Anthropic credentials and never retries a refused Anthropic request with a different account.
+
+### Routing and quota
+
+- Codex uses Responses over HTTP or WebSocket and the model catalog. For non-streaming text-only Chat Completions, set `TELEPROXY_PULLFROG_MODEL` to resolve the optional `pullfrog` alias. An effort suffix such as `(high)` sets the Responses reasoning effort. Tool calls, streaming chat and unsupported options are rejected.
+- New requests prefer the earliest active reset with capacity. A shared prompt cache key or session ID keeps requests on the same eligible account for 30 minutes. The in-memory map holds up to 4,096 hashes. It stores no prompts. The router is also available as `@everyplace/teleproxy/routing`.
+- A rate limit puts the account on cooldown. Only an explicit HTTP 429 before streaming can select another eligible account. Continuations, ambiguous failures and WebSocket frames are never replayed.
+- Native Responses relays Codex turn state over HTTP and WebSocket. Explicit continuation state requires a known, eligible account owner; if ownership is unknown (for example after a restart) or the account is unavailable, the proxy returns 503 instead of switching subscriptions. While a WebSocket session binding is cached, reconnects and HTTP fallback with that session ID stay on the bound account even without explicit turn state.
+- Usage is checked at startup and every 15 minutes by default. Run `everyplace teleproxy share --watch` with the same pool directory on the paired primary to update Everyplace. To enable reviewed Codex resets, set `TELEPROXY_ALLOW_RESETS=1` on the service and pass `--allow-resets` to the sharing command. The existing credit preview, confirmation, recheck and pending marker still apply. The proxy cannot change provider reset dates.
+- Weekly messages are off by default. Set `TELEPROXY_CODEX_WARM_MODEL` to opt in for Codex. Optionally set `TELEPROXY_WARM_HOURS_UTC=8,12,16` to restrict checks to those hours. A fresh unused weekly allowance and available session quota permit one small `hey` request. It uses real quota. The pool saves the attempt before sending, skips active accounts and waits a week when no renewal time exists.
+
+## Run with one upstream
 
 ```sh
 export TELEPROXY_CLIENT_TOKEN="$(openssl rand -hex 32)"

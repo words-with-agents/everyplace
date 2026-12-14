@@ -1,0 +1,142 @@
+import { createHash, randomUUID } from "node:crypto"
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
+import { spawnSync } from "node:child_process"
+import type { Candidate } from "./routing.ts"
+
+type Credentials = {
+  type: "codex"
+  access_token: string
+  refresh_token: string
+  expired: string
+  account_id: string
+  disabled?: boolean
+  localName?: string
+}
+
+export type Account = Candidate & {
+  provider: "codex"
+  path: string
+  credentials: Credentials
+  refreshing?: Promise<void>
+  checked?: number
+  checkAfter?: number
+  needsLogin?: boolean
+}
+
+function tokenExpiry(token: string): number {
+  return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).exp * 1000
+}
+
+export function isPrivateDirectory(dir: string) {
+  const info = lstatSync(dir, { throwIfNoEntry: false })
+  return !!info?.isDirectory() && info.uid === process.getuid?.() && !(info.mode & 0o077)
+}
+
+export function privateDirectory(dir: string) {
+  if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (!isPrivateDirectory(dir))
+    throw new Error("Use a private, owner-only pool directory")
+  return dir
+}
+
+function read(path: string): Credentials {
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
+    throw new Error("Account files must be private regular files")
+  let data
+  try {
+    data = JSON.parse(readFileSync(path, "utf8"))
+  } catch {
+    throw new Error("Unreadable subscription record")
+  }
+  if (!data || data.type !== "codex" || !data.access_token || !data.refresh_token
+    || !Date.parse(data.expired) || !data.account_id)
+    throw new Error("Invalid subscription")
+  if (typeof data.localName !== "string" || !/^[a-z0-9_-]{1,48}$/.test(data.localName)) delete data.localName
+  return data
+}
+
+export function readAccounts(dir: string): Account[] {
+  return readdirSync(privateDirectory(dir)).sort().filter(file => /^codex-.+\.json$/.test(file)).flatMap(file => {
+    const path = join(dir, file)
+    const credentials = read(path)
+    if (credentials.disabled) return []
+    const id = createHash("sha256").update(JSON.stringify([file, credentials.account_id])).digest("hex").slice(0, 16)
+    return [{ path, id, provider: credentials.type, credentials, lastUsed: 0, busy: 0, blockedUntil: 0 }]
+  })
+}
+
+export function login(dir: string, provider: string, name: string) {
+  if (provider !== "codex" || !name || !/^[a-z0-9_-]{1,48}$/.test(name))
+    throw new Error("Use login codex <name>. Claude subscriptions stay in Claude Code.")
+  if (process.platform !== "linux" || !process.stdin.isTTY || !process.stdout.isTTY)
+    throw new Error("Sign in on a private Linux terminal")
+  const folder = mkdtempSync(join(privateDirectory(dir), ".login-"))
+  try {
+    const env = { HOME: folder, CODEX_HOME: folder, PATH: process.env.PATH, TERM: process.env.TERM }
+    const result = spawnSync("codex", ["login", "--device-auth"], { stdio: "inherit", env, cwd: folder })
+    if (result.status !== 0) throw new Error("Sign-in cancelled")
+    const { tokens } = JSON.parse(readFileSync(join(folder, "auth.json"), "utf8"))
+    const expired = tokenExpiry(tokens.access_token)
+    const credentials: Credentials = {
+      type: provider, localName: name, expired: new Date(expired).toISOString(),
+      access_token: tokens.access_token, refresh_token: tokens.refresh_token, account_id: tokens.account_id,
+    }
+    const staged = join(folder, "new.json")
+    writeFileSync(staged, JSON.stringify(credentials), { flag: "wx", mode: 0o600 })
+    read(staged)
+    linkSync(staged, join(dir, provider + "-" + name + ".json"))
+  } catch {
+    throw new Error("Sign-in failed. Check the provider CLI and use an unused account name.")
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+// Only the primary owns refresh. Never redeem the same rotating grant in two workers.
+async function renew(account: Account, clientId: string, http: typeof fetch) {
+  const current = account.credentials
+  const endpoint = "https://auth.openai.com/oauth/token"
+  const fields = { grant_type: "refresh_token", client_id: clientId, refresh_token: current.refresh_token }
+  const response = await http(endpoint, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields),
+  })
+  if (!response.ok) {
+    if ([400, 401, 403].includes(response.status)) account.needsLogin = true
+    throw new Error("Provider refused renewal")
+  }
+  const value = await response.json()
+  if (!value.access_token) throw new Error("Missing session")
+  const expires = value.expires_in > 0 ? Date.now() + value.expires_in * 1000 : tokenExpiry(value.access_token)
+  const next = { ...current, access_token: value.access_token, refresh_token: value.refresh_token || current.refresh_token,
+    expired: new Date(expires).toISOString() }
+  if (read(account.path).refresh_token !== current.refresh_token) throw new Error("Subscription changed")
+  const tmp = account.path + "." + randomUUID()
+  writeFileSync(tmp, JSON.stringify(next), { flag: "wx", mode: 0o600 })
+  renameSync(tmp, account.path)
+  account.credentials = next
+}
+
+export async function fresh(account: Account, env: NodeJS.ProcessEnv, http: typeof fetch) {
+  if (account.needsLogin) throw new Error("Sign in again")
+  const expires = Date.parse(account.credentials.expired)
+  if (expires > Date.now() + 60_000) return
+  const id = env.TELEPROXY_CODEX_CLIENT_ID
+  if (!id || env.TELEPROXY_POOL_READ_ONLY === "1") {
+    if (expires > Date.now()) return
+    account.needsLogin = true
+    throw new Error("Renewal disabled")
+  }
+  account.refreshing ??= renew(account, id, http).finally(() => { account.refreshing = undefined })
+  await account.refreshing
+}
+
+export function logout(account: Account) {
+  if (account.refreshing || account.busy) throw new Error("Account is busy")
+  unlinkSync(account.path)
+  account.needsLogin = true
+}

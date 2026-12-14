@@ -1,0 +1,483 @@
+import test, { type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { once } from "node:events"
+import { createHash } from "node:crypto"
+import { createServer, request } from "node:http"
+import type { AddressInfo } from "node:net"
+import { createTeleproxy, loadConfig } from "../src/server.ts"
+import { client, control, manage } from "../src/control.ts"
+import { Pool } from "../src/pool.ts"
+import { fresh, login } from "../src/accounts.ts"
+import { observeWebSocketTurnState } from "../src/continuations.ts"
+
+function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "subscriptions-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const name of ["b", "c"]) {
+    writeFileSync(join(dir, "codex-" + name + ".json"), JSON.stringify({
+      type: "codex", account_id: "acct-" + name, access_token: "private-" + name, refresh_token: "refresh-" + name,
+      expired: new Date(Date.now() + 3600000).toISOString(),
+    }), { mode: 0o600 })
+  }
+  return dir
+}
+
+const week = (at: number) => ({ rate_limit: {
+  primary_window: { used_percent: 0, reset_at: at / 1000, limit_window_seconds: 604800 },
+} })
+
+test("Claude subscriptions stay outside the pool and ambient credentials cannot enable API billing", async t => {
+  const dir = fixture(t)
+  writeFileSync(join(dir, "claude-old.json"), "must never be opened")
+  assert.throws(() => login(dir, "claude", "personal"), /Claude Code/)
+  const calls: string[] = []
+  const pool = new Pool(dir, {
+    ANTHROPIC_API_KEY: "ambient", ANTHROPIC_AUTH_TOKEN: "ambient", TELEPROXY_CLAUDE_WARM_MODEL: "ignored",
+  }, async url => {
+    calls.push(String(url))
+    return Response.json(week(Date.now() + 604800000))
+  })
+  await pool.tick()
+  assert.equal(pool.accounts.length, 2)
+  assert.ok(calls.every(url => url === "https://chatgpt.com/backend-api/wham/usage"))
+  calls.length = 0
+  for (const path of ["/v1/messages", "/v1/messages/count_tokens"]) {
+    const reply = await pool.request(path, new URLSearchParams(), new Headers(), Buffer.from("{}"), AbortSignal.timeout(1000))
+    assert.equal(reply.status, 403)
+    assert.match((await reply.json()).error.message, /disabled/)
+  }
+  assert.deepEqual(calls, [])
+  assert.throws(() => new Pool(dir, { TELEPROXY_ANTHROPIC_API_KEY: "subscription" }), /Console/)
+})
+
+test("Messages and token counting use the explicit Console key once, including on denials and limits", async t => {
+  const calls: string[] = []
+  const pool = new Pool(fixture(t), { TELEPROXY_ANTHROPIC_API_KEY: "sk-ant-api-fixture" }, async (url, opts) => {
+    const headers = new Headers(opts?.headers)
+    assert.equal(headers.get("x-api-key"), "sk-ant-api-fixture")
+    assert.equal(headers.has("authorization"), false)
+    assert.equal(headers.has("anthropic-beta"), false)
+    assert.equal(opts?.redirect, "manual")
+    calls.push(String(url))
+    return new Response(null, { status: calls.length === 1 ? 403 : 429 })
+  })
+  const headers = new Headers({ authorization: "Bearer client", "x-api-key": "client" })
+  const send = (path: string) => pool.request(path, new URLSearchParams(), headers, Buffer.from("{}"), AbortSignal.timeout(1000))
+  assert.equal((await send("/v1/messages")).status, 403)
+  assert.equal((await send("/v1/messages/count_tokens")).status, 429)
+  assert.deepEqual(calls, ["https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/messages/count_tokens"])
+})
+
+test("native Codex requests use only the selected account and retry on rate limits", async t => {
+  const dir = fixture(t)
+  const calls: string[] = []
+  const pool = new Pool(dir, {}, async (url, options) => {
+    const headers = new Headers(options!.headers)
+    const auth = headers.get("authorization")!
+    assert.ok(!auth.includes("client"))
+    assert.equal(headers.get("cookie"), null)
+    assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses")
+    assert.equal(headers.get("chatgpt-account-id"), "acct-" + auth.slice(-1))
+    assert.equal(headers.get("session_id"), "session")
+    calls.push(auth)
+    if (calls.length === 1) return new Response("limited", { status: 429, headers: { "retry-after": "120" } })
+    return new Response("ok")
+  })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  assert.ok(config.pool)
+  config.pool = pool
+  const lines: string[] = []
+  const server = createTeleproxy(config, line => lines.push(line))
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port
+  const headers = { "x-api-key": config.clientToken, "content-type": "application/json", cookie: "secret", session_id: "session" }
+  const send = (path: string) => fetch(base + path, { method: "POST", headers, body: JSON.stringify({ model: "test" }) })
+  assert.equal((await send("/auth-files")).status, 404)
+  assert.equal(await (await send("/v1/responses")).text(), "ok")
+  assert.equal((await send("/v1/messages")).status, 403)
+  assert.equal(calls.length, 2)
+  assert.notEqual(calls[0], calls[1])
+  assert.doesNotMatch(lines.join(""), /private|refresh|client|secret/)
+})
+
+test("no retry after a broken connection", async t => {
+  let calls = 0
+  const pool = new Pool(fixture(t), {}, async () => {
+    if (++calls === 1) throw new TypeError("disconnected")
+    return new Response(null, { status: 429 })
+  })
+  const send = (body: object) => pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test", ...body })), AbortSignal.timeout(5000))
+  await assert.rejects(send({}))
+  assert.equal(calls, 1)
+})
+
+test("permission refusals do not disable otherwise usable accounts", async t => {
+  const calls: string[] = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    calls.push(new Headers(init?.headers).get("authorization")!)
+    return new Response(null, { status: JSON.parse(String(Buffer.from(init?.body as Uint8Array))).model === "restricted" ? 403 : 200 })
+  })
+  const send = (model: string) => pool.request("/v1/responses", new URLSearchParams(), new Headers({ session_id: "same" }),
+    Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(5000))
+  assert.equal((await send("restricted")).status, 403)
+  assert.equal((await send("restricted")).status, 403)
+  assert.equal((await send("supported")).status, 200)
+  assert.equal(pool.accounts.some(account => account.needsLogin), false)
+  assert.equal(calls.length, 3)
+})
+
+test("Responses preserves stream bytes and never sends continuations to another account", async t => {
+  const dir = fixture(t)
+  const calls: Array<[string | null, string | null]> = []
+  const event = 'event: response.created\r\ndata: {"type":"response.created","response":{"id":"resp_original"}}\r\n\r\n'
+  const pool = new Pool(dir, {}, async (_, init) => {
+    const headers = new Headers(init?.headers)
+    calls.push([headers.get("authorization"), headers.get("x-codex-turn-state")])
+    if (calls.length > 1) return new Response(null, { status: 429 })
+    const stream = new ReadableStream({ start(controller) {
+      controller.enqueue(Buffer.from(event.slice(0, -2)))
+      controller.enqueue(Buffer.from(event.slice(-2)))
+      controller.close()
+    } })
+    return new Response(stream, { headers: { "content-type": "text/event-stream", "x-codex-turn-state": "original", "set-cookie": "private" } })
+  })
+  const send = (body: object, turn?: string) => pool.request("/v1/responses", new URLSearchParams(),
+    new Headers(turn ? { "x-codex-turn-state": turn } : {}), Buffer.from(JSON.stringify({ model: "test", ...body })), AbortSignal.timeout(5000))
+  const first = await send({ prompt_cache_key: "first" })
+  assert.equal(first.headers.get("x-codex-turn-state"), "original")
+  assert.equal(await first.text(), event)
+  const owner = pool.accounts.find(account => "Bearer " + account.credentials.access_token === calls[0][0])!
+  const other = pool.accounts.find(account => account !== owner)!
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  assert.equal((await send({ prompt_cache_key: "different" }, "original")).status, 429)
+  assert.deepEqual(calls, [[calls[0][0], null], [calls[0][0], "original"]])
+  assert.equal((await send({ previous_response_id: "resp_original" })).status, 503)
+  assert.equal((await send({ previous_response_id: "unknown" })).status, 503)
+  assert.equal(calls.length, 2)
+  owner.blockedUntil = 0
+  assert.equal((await send({ previous_response_id: "resp_original" })).status, 429)
+  assert.deepEqual(calls[2], [calls[0][0], null])
+})
+
+test("WebSocket handshake turn state survives HTTP fallback", { timeout: 5000 }, t => websocketFallback(t, false))
+test("WebSocket metadata turn state survives HTTP fallback", { timeout: 5000 }, t => websocketFallback(t, true))
+
+function metadataFrames() {
+  const message = Buffer.from(JSON.stringify({ type: "response.metadata", headers: { "X-Codex-Turn-State": ["socket-turn", "ignored"] } }))
+  return Buffer.concat([
+    Buffer.from([0x01, 7]), message.subarray(0, 7),
+    Buffer.from([0x89, 0]),
+    Buffer.from([0x80, message.length - 7]), message.subarray(7),
+  ])
+}
+
+test("the pool rejects unknown frame state, then routes only to its issuing account", async t => {
+  const calls: Array<string | null> = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    calls.push(new Headers(init?.headers).get("authorization"))
+    return new Response("ok")
+  })
+  const [other, owner] = pool.accounts
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  const send = () => pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": "socket-turn" }),
+    Buffer.from(JSON.stringify({ model: "test" })), new AbortController().signal)
+  assert.equal((await send()).status, 503)
+  observeWebSocketTurnState(state => pool.bindTurnState(state, owner))(metadataFrames())
+  assert.equal((await send()).status, 200)
+  owner.blockedUntil = Date.now() + 60_000
+  assert.equal((await send()).status, 503)
+  assert.deepEqual(calls, [`Bearer ${owner.credentials.access_token}`])
+})
+
+test("a WebSocket session can neither reconnect nor fall back under a different grant", async t => {
+  const calls: Array<string | null> = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    calls.push(new Headers(init?.headers).get("authorization"))
+    return new Response(null, { status: 429 })
+  })
+  const [other, owner] = pool.accounts
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  const headers = new Headers({ session_id: "session" })
+  pool.acceptWebSocket(headers, undefined, owner)
+  const fallback = () => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model: "test", prompt_cache_key: "different" })), new AbortController().signal)
+  assert.equal(await pool.select({}, headers), owner)
+  assert.equal((await fallback()).status, 429)
+  assert.deepEqual(calls, [`Bearer ${owner.credentials.access_token}`])
+  assert.equal(await pool.select({}, headers), undefined)
+  assert.equal((await fallback()).status, 503)
+  assert.deepEqual(calls, [`Bearer ${owner.credentials.access_token}`])
+})
+
+async function websocketFallback(t: TestContext, metadata: boolean) {
+  const dir = fixture(t)
+  const frames = metadataFrames()
+  const calls: Array<string | null | undefined> = []
+  const pool = new Pool(dir, {}, async (_, init) => {
+    const headers = new Headers(init?.headers)
+    const turn = headers.get("x-codex-turn-state")
+    if (turn) assert.equal(turn, calls.length === 2 ? "socket-turn" : "http-turn")
+    calls.push(headers.get("authorization"))
+    if (!turn) return new Response(null, { status: 429 })
+    return new Response("ok", { headers: { "x-codex-turn-state": "http-turn", "set-cookie": "private" } })
+  })
+  const provider = createServer()
+  provider.on("upgrade", (req, socket) => {
+    calls.push(req.headers.authorization)
+    if (calls.length === 1) return socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+    socket.on("end", () => socket.destroy())
+    const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")
+    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n${metadata ? "" : "x-codex-turn-state: socket-turn\r\n"}Set-Cookie: private\r\n\r\n`
+    socket.write(Buffer.concat([Buffer.from(handshake), frames.subarray(0, metadata ? 1 : 0)]), () => {
+      if (metadata) socket.write(frames.subarray(1))
+    })
+  })
+  provider.listen(0, "127.0.0.1")
+  await once(provider, "listening")
+  t.after(() => { provider.close() })
+  const upstream = pool.upstream.bind(pool)
+  pool.upstream = (...args) => ({ ...upstream(...args), target: new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}`) })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  const headers = { "x-api-key": config.clientToken, session_id: "shared-session" }
+  const connect = () => new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+    request(url, { headers: { ...headers, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", response => { response.resume(); resolve(response) })
+      .once("upgrade", (response, socket, head) => {
+        t.after(() => { socket.destroy() })
+        if (!metadata) { socket.destroy(); return resolve(response) }
+        let received = head
+        function consume(chunk: Buffer) {
+          received = Buffer.concat([received, chunk])
+          if (received.length < frames.length) return
+          socket.destroy()
+          try { assert.deepEqual(received, frames); resolve(response) } catch (error) { reject(error) }
+        }
+        socket.on("data", consume)
+        consume(Buffer.alloc(0))
+      })
+      .once("error", reject).end()
+  })
+  assert.equal((await connect()).statusCode, 403)
+  assert.equal(pool.accounts.some(account => account.needsLogin), false)
+  const upgraded = await connect()
+  assert.equal(upgraded.statusCode, 101)
+  assert.equal(upgraded.headers["x-codex-turn-state"], metadata ? undefined : "socket-turn")
+  assert.equal(upgraded.headers["set-cookie"], undefined)
+  const other = pool.accounts.find(account => "Bearer " + account.credentials.access_token !== calls[1])!
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  const fallback = (turn?: string) => fetch(url, { method: "POST", headers: { "x-api-key": config.clientToken, "content-type": "application/json",
+    ...(turn ? { "x-codex-turn-state": turn } : { session_id: headers.session_id }) },
+    body: JSON.stringify({ model: "test", prompt_cache_key: "different" }),
+  })
+  const http = await fallback("socket-turn")
+  assert.equal(await http.text(), "ok")
+  assert.equal(http.headers.get("set-cookie"), null)
+  assert.equal(http.headers.get("x-codex-turn-state"), "http-turn")
+  assert.equal(await (await fallback(http.headers.get("x-codex-turn-state")!)).text(), "ok")
+  assert.deepEqual(calls.slice(2), [calls[1], calls[1]])
+  assert.equal((await fallback()).status, 429)
+  assert.deepEqual(calls.slice(4), [calls[1]])
+  assert.equal((await connect()).statusCode, 503)
+  assert.equal((await fallback()).status, 503)
+  assert.equal((await fallback("socket-turn")).status, 503)
+  assert.equal(calls.length, 5)
+}
+
+test("an invalid Claude profile does not break quota reporting for other accounts", async t => {
+  const pool = new Pool(fixture(t), {})
+  const claude = join(pool.dir, "claude")
+  mkdirSync(claude, { mode: 0o700 })
+  mkdirSync(join(claude, "bad"), { mode: 0o755 })
+  const valid = join(claude, "valid")
+  mkdirSync(valid, { mode: 0o700 })
+  writeFileSync(join(valid, "launch.mjs"), "", { mode: 0o700 })
+  const status = await manage(pool, "/status", {})
+  assert.equal(Array.isArray(status) && status.length, 3)
+  const auth = await manage(pool, "/auth-files", {})
+  assert.ok("files" in auth && auth.files)
+  assert.deepEqual(auth.files.map(file => file.provider), ["codex", "codex", "claude"])
+})
+
+test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const service = control(pool)
+  await once(service, "listening")
+  t.after(() => { service.close() })
+  const status = await client(dir, "/status")
+  assert.doesNotMatch(status, /private|refresh|acct-|\.json/)
+  await assert.rejects(manage(pool, "/api-call", { auth_index: pool.accounts[0].id, operation: "https://example.org" }))
+  await assert.rejects(client(dir, "/logout", "../"))
+  await client(dir, "/logout", pool.accounts[0].id)
+  assert.equal(new Pool(dir, {}).accounts.length, 1)
+  chmodSync(pool.accounts[0].path, 0o644)
+  assert.throws(() => new Pool(dir, {}), /private/)
+})
+
+test("concurrent renewal saves a rotated grant with expiry from the access token", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const a = pool.accounts[1]
+  a.credentials.expired = new Date(0).toISOString()
+  let calls = 0
+  const exp = Math.floor(Date.now() / 1000) + 3600
+  const token = `fixture.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`
+  const renew = () => fresh(a, { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+    calls++
+    assert.equal(String(url), "https://auth.openai.com/oauth/token")
+    return Response.json({ access_token: token, refresh_token: "rotated" })
+  })
+  await Promise.all([renew(), renew()])
+  assert.equal(calls, 1)
+  assert.equal(JSON.parse(readFileSync(a.path, "utf8")).refresh_token, "rotated")
+  const { credentials } = new Pool(dir, {}).accounts[1]
+  assert.equal(credentials.access_token, token)
+  assert.equal(credentials.expired, new Date(exp * 1000).toISOString())
+})
+
+test("weekly warm-up requires permission and a fresh unused window, and survives restarts", async t => {
+  const dir = fixture(t)
+  const now = Date.now()
+  rmSync(join(dir, "codex-c.json"))
+  let renewal = now + 604800000
+  let sent = 0
+  const env: NodeJS.ProcessEnv = {}
+  const http: typeof fetch = async (target, options) => {
+    if (String(target).endsWith("/usage")) return Response.json(week(renewal))
+    assert.equal(JSON.parse(String(options?.body)).input[0].content, "hey")
+    sent++
+    return new Response("ok")
+  }
+  const pool = new Pool(dir, env, http)
+  await pool.tick()
+  assert.equal(sent, 0)
+  env.TELEPROXY_CODEX_WARM_MODEL = "small"
+  await new Pool(dir, env, http).tick()
+  assert.equal(sent, 1)
+  await new Pool(dir, env, http).tick()
+  assert.equal(sent, 1)
+  renewal += 604800000
+  const next = new Pool(dir, env, http)
+  await next.tick()
+  assert.equal(sent, 1)
+  const a = next.accounts[0]
+  a.checked = now + 604800000
+  await next.warm(a, a.checked)
+  assert.equal(sent, 2)
+})
+
+test("permission denial is surfaced once, never replayed to another account", async t => {
+  let calls = 0
+  const pool = new Pool(fixture(t), {}, async () => {
+    calls++
+    return new Response(null, { status: 403 })
+  })
+  const response = await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from('{"model":"test"}'), AbortSignal.timeout(1000))
+  assert.equal(response.status, 403)
+  assert.equal(calls, 1)
+})
+
+test("text chat compatibility maps a configured alias, effort, limit and the final SSE message", async t => {
+  let calls = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_PULLFROG_MODEL: "configured" }, async (url, opts) => {
+    calls++
+    assert.ok(String(url).endsWith("/responses"))
+    const payload = await new Response(opts!.body).json()
+    assert.equal(payload.model, "configured")
+    assert.equal(payload.max_output_tokens, 32)
+    assert.equal(payload.reasoning.effort, "high")
+    const event = { type: "response.completed", response: {
+      id: "res", model: "configured", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }],
+    } }
+    return new Response("event: response.completed\ndata: " + JSON.stringify(event) + "\n\n")
+  })
+  const send = (stream: boolean) => pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "pullfrog(high)", messages: [{ role: "user", content: "ok" }], max_tokens: 32, stream })), AbortSignal.timeout(1000))
+  assert.equal((await (await send(false)).json()).choices[0].message.content, "ok")
+  assert.equal((await send(true)).status, 400)
+  assert.equal(calls, 1)
+})
+
+test("read-only trials cannot mutate subscriptions, renew, spend a credit or send a ping", async t => {
+  const dir = fixture(t)
+  let calls = 0
+  const pool = new Pool(dir, {
+    TELEPROXY_POOL_READ_ONLY: "1", TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_CODEX_WARM_MODEL: "small",
+    TELEPROXY_CODEX_CLIENT_ID: "test",
+  }, async () => { calls++; return Response.json({}) })
+  const a = pool.accounts[1]
+  const input = { auth_index: a.id, operation: "rate-limit-reset-credits/consume", requestId: crypto.randomUUID() }
+  await assert.rejects(manage(pool, "/logout", input))
+  assert.equal((await manage(pool, "/api-call", input) as { status_code: number }).status_code, 503)
+  const first = pool.accounts[0]
+  first.week = { renews: Date.now() + 1000000, left: 100 }
+  first.checked = Date.now()
+  await pool.warm(first, Date.now())
+  a.credentials.expired = new Date(0).toISOString()
+  await assert.rejects(fresh(a, pool.env, pool.http))
+  assert.equal(calls, 0)
+})
+
+test("weekly pings honor UTC hours, suppress real activity and ignore shifting reset timestamps", async t => {
+  const dir = fixture(t)
+  const start = Date.UTC(2030, 0, 1, 15)
+  const hour = 3600000
+  let sent = 0
+  const pool = new Pool(dir, { TELEPROXY_CODEX_WARM_MODEL: "small", TELEPROXY_WARM_HOURS_UTC: "8,16,17" }, async () => {
+    sent++
+    return new Response("ok")
+  })
+  const a = pool.accounts[0]
+  a.week = { renews: start + 168 * hour, left: 100 }
+  a.checked = start
+  await pool.warm(a, start)
+  assert.equal(sent, 0)
+  a.lastUsed = a.checked = start + hour
+  await pool.warm(a, a.checked)
+  assert.equal(sent, 0)
+  a.checked++
+  a.lastUsed = 0
+  await pool.warm(a, a.checked)
+  assert.equal(sent, 1)
+  a.week.renews = start + 169 * hour
+  a.checked += hour
+  await pool.warm(a, a.checked)
+  assert.equal(sent, 1)
+  assert.throws(() => new Pool(dir, { TELEPROXY_WARM_HOURS_UTC: "24" }))
+})
+
+test("only explicit server opt-in allows a provider reset and only confirmation clears limits", async t => {
+  let count = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_ALLOW_RESETS: "1" }, async (url, opts) => {
+    assert.equal(String(url), "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume")
+    assert.equal(opts!.method, "POST")
+    return Response.json({ outcome: ++count === 1 ? "no_credit" : "reset" })
+  })
+  assert.equal((await manage(pool, "/auth-files", {}) as { resetsEnabled: boolean }).resetsEnabled, true)
+  const readonly = new Pool(pool.dir, { TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_POOL_READ_ONLY: "1" })
+  assert.equal((await manage(readonly, "/auth-files", {}) as { resetsEnabled: boolean }).resetsEnabled, false)
+  const a = pool.accounts[1]
+  a.blockedUntil = Date.now() + 100000
+  const redeem = () => manage(pool, "/api-call", {
+    auth_index: a.id, operation: "rate-limit-reset-credits/consume", requestId: crypto.randomUUID(),
+  })
+  await redeem()
+  assert.ok(a.blockedUntil > Date.now())
+  await redeem()
+  assert.equal(a.blockedUntil, 0)
+  assert.equal(count, 2)
+})

@@ -1,0 +1,102 @@
+import { chmodSync, lstatSync, unlinkSync } from "node:fs"
+import { createServer, request } from "node:http"
+import { join } from "node:path"
+import { logout, readAccounts } from "./accounts.ts"
+import { claudeProfiles } from "./claude.ts"
+import type { Pool } from "./pool.ts"
+
+const socket = (dir: string) => join(dir, "control.sock")
+
+// Only fixed operations on a private Unix socket. The model listener never serves management requests.
+export function control(pool: Pool) {
+  const path = socket(pool.dir)
+  const service = createServer(async (req, res) => {
+    try {
+      if (req.method !== "POST") throw new Error()
+      let body = ""
+      for await (const chunk of req) {
+        body += chunk
+        if (body.length > 8192) throw new Error()
+      }
+      const result = await manage(pool, req.url!, JSON.parse(body))
+      res.setHeader("content-type", "application/json")
+      res.end(JSON.stringify(result))
+    } catch {
+      res.writeHead(400).end("{}")
+    }
+  })
+  function listen() {
+    service.listen(path, () => chmodSync(path, 0o600))
+  }
+  service.once("error", async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EADDRINUSE" || !lstatSync(path).isSocket()) throw error
+    // A crashed process leaves its socket behind. Never unlink a listening primary.
+    try {
+      await client(pool.dir, "/status")
+    } catch (reason) {
+      if ((reason as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw error
+      unlinkSync(path)
+      return listen()
+    }
+    throw new Error("A primary already owns this pool")
+  })
+  listen()
+  return service
+}
+
+export async function manage(pool: Pool, path: string, input: { auth_index?: string, operation?: string, requestId?: string }) {
+  const accounts = pool.accounts
+  const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week }) => ({
+    id: "claude-" + name, provider: "claude", name, checked, session, week,
+    state: session || week ? "ready" : "untracked",
+  }))
+  if (path === "/status") return [...accounts.map(a => ({
+    id: a.id, provider: a.provider, name: a.credentials.localName, session: a.session, week: a.week, checked: a.checked,
+    retriesAt: a.blockedUntil > Date.now() ? a.blockedUntil : undefined,
+    lastWarmAttempt: pool.history[a.id]?.at,
+    state: a.needsLogin ? "signin" : a.blockedUntil > Date.now() ? "cooldown" : a.checked ? "ready" : "unchecked",
+  })), ...profiles()]
+  if (path === "/auth-files") return { resetsEnabled: pool.resetsEnabled, files: [...accounts.map(a => ({
+    id: a.id, provider: a.provider, auth_index: a.id, unavailable: !!a.needsLogin || a.blockedUntil > Date.now(),
+    note: a.credentials.localName && "alias: " + a.credentials.localName,
+    id_token: { chatgpt_account_id: a.id },
+  })), ...profiles().map(profile => ({
+    id: profile.id, provider: profile.provider, note: "alias: " + profile.name, localQuota: profile,
+  }))] }
+  if (path === "/reload" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") {
+    const added = readAccounts(pool.dir).filter(a => !accounts.some(b => b.id === a.id))
+    accounts.push(...added)
+    return { added: added.length }
+  }
+  const account = accounts.find(a => a.id === input.auth_index)
+  if (!account) throw new Error()
+  if (path === "/logout" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") {
+    logout(account)
+    accounts.splice(accounts.indexOf(account), 1)
+    return { signedOut: true }
+  }
+  if (path === "/reset-quota") return {} // A confirmed redemption already cleared the cooldown.
+  if (path !== "/api-call") throw new Error()
+  const operation = input.operation
+  const allowed = ["usage", "rate-limit-reset-credits", "rate-limit-reset-credits/consume"]
+  if (!operation || !allowed.includes(operation)) throw new Error()
+  if (operation.endsWith("/consume") && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId ?? "")) throw new Error()
+  try {
+    const body = await pool.quota(account, operation, input.requestId)
+    return { status_code: 200, body }
+  } catch {
+    return { status_code: account.needsLogin ? 401 : 503 }
+  }
+}
+
+export function client(dir: string, path: string, id?: string) {
+  return new Promise<string>((resolve, reject) => {
+    const req = request({ socketPath: socket(dir), method: "POST", path, signal: AbortSignal.timeout(10000) }, res => {
+      let body = ""
+      res.on("data", chunk => { body += chunk })
+      res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error("Control operation refused")))
+    })
+    req.on("error", reject)
+    req.end(JSON.stringify({ auth_index: id }))
+  })
+}

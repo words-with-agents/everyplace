@@ -21,7 +21,7 @@ async function listen(t: TestContext, server: Server) {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 }
 
-async function setup(t: TestContext, options: Partial<TeleproxyConfig> = {}) {
+async function setup(t: TestContext, options: Partial<Extract<TeleproxyConfig, { upstream: URL }>> = {}) {
   const mock = createServer()
   const upstream = await listen(t, mock)
   const config = loadConfig({
@@ -29,6 +29,7 @@ async function setup(t: TestContext, options: Partial<TeleproxyConfig> = {}) {
     TELEPROXY_UPSTREAM_KEY: upstreamKey,
     TELEPROXY_UPSTREAM_URL: upstream + "/base/",
   })
+  assert.ok(config.upstream)
   const log: string[] = []
   const pilot = createTeleproxy({ ...config, ...options }, line => log.push(line))
   const url = await listen(t, pilot)

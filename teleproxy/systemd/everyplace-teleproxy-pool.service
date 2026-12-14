@@ -1,0 +1,16 @@
+[Unit]
+Description=Everyplace Teleproxy subscription pool
+After=network-online.target
+
+[Service]
+Type=simple
+UMask=0077
+EnvironmentFile=%h/.config/everyplace/teleproxy-pool.env
+ExecStart=/usr/bin/env node %h/.local/share/everyplace/teleproxy/current/node_modules/.bin/teleproxy-pilot
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
