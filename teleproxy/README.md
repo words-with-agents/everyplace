@@ -15,22 +15,29 @@ The development dependency pins the [ai-protocols preview](https://github.com/on
 
 ## Run Claude Code on a subscription
 
-Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. You can use the same directory as the Codex pool. Claude profiles also work without a running HTTP service.
+Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. Start the [native service](#run-a-native-codex-pool) with this directory, even if you have no Codex accounts. Automatic rotation uses its private control socket. A named profile works independently.
 
 ```sh
 export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
 everyplace teleproxy login claude studio
+everyplace teleproxy login claude personal
 everyplace teleproxy status claude
-everyplace teleproxy claude studio
+everyplace teleproxy claude
 ```
 
 The standalone package accepts the same commands with `teleproxy-pilot` in place of `everyplace teleproxy`. Its library exports are `@everyplace/teleproxy/commands`, `@everyplace/teleproxy/claude` and `@everyplace/teleproxy/routing`. The Everyplace CLI bundles the commands from this package.
 
 Choose a different alias for each account. Use lowercase letters, digits, underscores and hyphens, starting with a letter or digit. Sign-in runs `claude auth login --claudeai` in a [separate Claude configuration directory](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts). Claude Code owns sign-in, storage and renewal. The launcher clears inherited Anthropic, gateway and Teleproxy credentials. Keep project and managed settings free of provider overrides.
 
-For T3 Code, add a Claude provider for each profile. Set its Claude Code executable to the path printed at sign-in and its home to the matching `home` from `status claude`. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams. Keep each conversation on its original provider when you resume it.
+For T3 Code, add one Claude provider on the primary. Run `everyplace teleproxy claude --launcher` to install or update the shared launcher, including for previously registered profiles. Use the printed absolute path (`$TELEPROXY_POOL_DIR/claude/auto.mjs`) as the Claude Code executable. Leave the home override empty. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams.
 
-New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Existing settings are left alone. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear. Local status lists profiles with capacity in order of earliest renewal, then unknown and exhausted profiles. Choose the profile explicitly. Teleproxy never retries a Claude request on another subscription.
+`everyplace teleproxy claude` and `everyplace teleproxy claude --auto -p "…"` use all registered Claude profiles in this pool. Only group accounts that can handle the same work. Use separate pools for separate workspaces or pin an account with `everyplace teleproxy claude studio`.
+
+- New sessions prefer available profiles closest to reset. Equally ranked profiles take turns, including when none has a quota reading.
+- Claude's session hook binds a conversation to its profile. `--resume <id>` and `--continue` keep that owner across restarts. Teleproxy stores hashes of session IDs and working directories. An unknown or unavailable owner stops the launch.
+- After a rate limit, the next new launch skips that account until its reported reset or a 15-minute cooldown when the reset is unknown. A failed turn returns to the caller once. Teleproxy never replays prompts or tool calls on another account.
+
+New profiles install a [status line](https://code.claude.com/docs/en/statusline), session and failure hooks, and [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Existing settings are left alone. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear.
 
 Run `everyplace teleproxy logout claude studio` to sign out and remove the launcher and quota snapshot. Claude settings and history remain in the profile. A new login installs the current launcher.
 

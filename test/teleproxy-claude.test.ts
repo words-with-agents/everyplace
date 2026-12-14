@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import * as v from "valibot"
@@ -43,8 +44,19 @@ if (args[0] === "auth") {
   if (process.cwd() !== home || !["auth login --claudeai", "auth logout"].includes(args.join(" "))) process.exit(8)
   process.exit(env.AUTH_FAIL ? 7 : 0)
 }
-console.log(JSON.stringify({ args, home, stdin: require("node:fs").readFileSync(0, "utf8") }))
-process.exit(3)
+if (env.HOOK_INPUT) {
+  const { hooks } = JSON.parse(require("node:fs").readFileSync(home + "/settings.json", "utf8"))
+  const event = JSON.parse(env.HOOK_INPUT)
+  require("node:child_process").execSync(hooks[event.hook_event_name][0].hooks[0].command, { input: env.HOOK_INPUT })
+}
+const stdin = require("node:fs").readFileSync(0, "utf8")
+if (env.CLI_OUTPUT) {
+  process.stdout.write(env.CLI_OUTPUT)
+  process.exitCode = 1
+} else {
+  console.log(JSON.stringify({ args, home, stdin }))
+  process.exitCode = 3
+}
 `, { mode: 0o700 })
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, "teleproxy", ...args], { env, encoding: "utf8" })
   const auth = (action: string, name: string, fail = false) => spawnSync("script", [
@@ -52,6 +64,107 @@ process.exit(3)
   ], { env: { ...env, ACTION: action, PROFILE: name, AUTH_FAIL: fail ? "1" : "" }, encoding: "utf8" })
   return { dir: env.TELEPROXY_POOL_DIR, env, run, auth }
 }
+
+async function rotation(t: TestContext) {
+  const { dir, env, auth, run } = fixture(t)
+  for (const name of ["one", "two"]) assert.equal(auth("login", name).status, 0)
+  const launcher = join(dir, "claude", "auto.mjs")
+  assert.ok(existsSync(launcher), "sign-in installs the shared launcher")
+  assert.equal(statSync(launcher).mode & 0o777, 0o700)
+  writeFileSync(launcher, "old launcher")
+  assert.equal(run("claude", "--launcher").stdout.trim(), launcher)
+  const { control } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
+  const { Router } = await import(new URL("../teleproxy/src/routing.ts", import.meta.url).href)
+  const start = async () => {
+    const server = control({ dir, env: {}, router: new Router() })
+    await once(server, "listening")
+    t.after(() => server.close())
+    return server
+  }
+  const server = await start()
+  const launch = async (args: string[], { event, fromCli, outputText }: { event?: object, fromCli?: boolean, outputText?: string } = {}) => {
+    const child = spawn(fromCli ? process.execPath : launcher, fromCli ? [cli, "teleproxy", "claude", ...args] : args,
+      { env: { ...env, HOOK_INPUT: JSON.stringify(event), CLI_OUTPUT: outputText }, cwd: dir })
+    let stdout = "", stderr = ""
+    child.stdout.on("data", chunk => { stdout += chunk })
+    child.stderr.on("data", chunk => { stderr += chunk })
+    child.stdin.end("private prompt")
+    const [exit] = await once(child, "close")
+    if (outputText) {
+      assert.equal(exit, 1)
+      assert.equal(stdout, outputText)
+      return ""
+    }
+    if (exit !== 3) throw new Error(stderr)
+    const output = JSON.parse(stdout)
+    assert.equal(output.stdin, "private prompt")
+    assert.deepEqual(output.args, args)
+    return basename(output.home)
+  }
+  return { dir, launch, auth, server, start }
+}
+
+test("one Claude launcher rotates fresh CLI and SDK work and keeps session ownership across restarts", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch, auth, server, start } = await rotation(t)
+  const session = crypto.randomUUID()
+  const assigned = crypto.randomUUID()
+  const first = await launch(["-p", "--session-id", session], { fromCli: true })
+  assert.equal(await launch(["--version"]), first)
+  const second = await launch(["--output-format", "stream-json"], { event: { hook_event_name: "SessionStart", session_id: assigned, cwd: dir } })
+  assert.notEqual(first, second)
+  assert.equal(await launch(["-p"]), first)
+  await new Promise<void>(resolve => server.close(resolve))
+  await start()
+  assert.equal(await launch(["--resume=" + session]), first)
+  assert.equal(await launch(["--continue"]), second)
+  assert.equal(await launch(["-r", assigned]), second)
+  await assert.rejects(launch(["--resume", crypto.randomUUID()]), /owns this session/)
+  assert.equal(auth("logout", second).status, 0)
+  assert.equal(auth("login", second).status, 0)
+  await assert.rejects(launch(["--resume", assigned]), /owns this session/)
+  const file = join(dir, "claude-rotation.db")
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  for (const secret of [session, assigned, dir, "private prompt"]) assert.equal(readFileSync(file).includes(secret), false)
+})
+
+test("automatic Claude launches prefer the earliest reset and skip exhausted or rate-limited profiles", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch } = await rotation(t)
+  const now = Date.now()
+  const record = (name: string, left: number, reset: number) =>
+    writeFileSync(join(dir, "claude", name, "everyplace-quota.json"), JSON.stringify({ checked: now, week: { left, renews: now + reset } }))
+  record("one", 90, 7200000)
+  record("two", 10, 3600000)
+  const session = crypto.randomUUID()
+  assert.equal(await launch(["--session-id=" + session]), "two")
+  record("two", 0, 3600000)
+  await assert.rejects(launch(["--resume", session]), /no available quota/)
+  assert.equal(await launch(["-p"]), "one")
+  record("one", 0, 7200000)
+  await assert.rejects(launch(["-p"]), /No available Claude profile/)
+  record("two", 0, -1000)
+  assert.equal(await launch(["-p"], { event: { hook_event_name: "StopFailure", error: "rate_limit" } }), "two")
+  await assert.rejects(launch(["-p"]), /No available Claude profile/)
+  record("one", 80, 7200000)
+  assert.equal(await launch(["-p"]), "one")
+})
+
+test("Claude print mode passes through error results and only cools down on a real limit", { skip: process.platform !== "linux" }, async t => {
+  const { launch } = await rotation(t)
+  const session = crypto.randomUUID()
+  const fail = (status: number) => launch(["-p", "--output-format", "stream-json"], {
+    outputText: JSON.stringify({ type: "assistant", message: { content: "api_error_status 429" } }) + "\n"
+      + JSON.stringify({ type: "result", session_id: status === 429 ? session : crypto.randomUUID(), is_error: true, api_error_status: status }) + "\n",
+  })
+  await fail(403)
+  assert.equal(await launch(["-p"]), "two")
+  assert.equal(await launch(["-p"]), "one")
+  await fail(429)
+  await assert.rejects(launch(["--resume", session]), /no available quota/)
+  assert.equal(await launch(["-p"]), "one")
+  assert.equal(await launch(["-p"]), "one")
+  await launch(["-p", "--output-format=text"], { outputText: "API Error: Request rejected (429)\n" })
+  await assert.rejects(launch(["-p"]), /No available Claude profile/)
+})
 
 test("Claude profiles keep separate homes and forward SDK arguments, input and exit status", { skip: process.platform !== "linux" }, t => {
   const { dir, env, run, auth } = fixture(t)
