@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -70,23 +70,25 @@ test("pair installs the selected models, reports local limits, refreshes the sou
   assert.equal(existsSync(catalog), false)
 })
 
-test("exact settings win and an unsupported change leaves the working catalog intact", t => {
+test("exact settings win and invalid rules do not change the working catalog", t => {
   const { sync, catalog, source } = setup(t)
   writeFileSync(source, JSON.stringify({ models: [astra, { ...astra, slug: "gpt-6-astra" }] }))
   const report = sync({ ...rules, [astra.slug]: { contextWindow: 150000 } })
   assert.deepEqual(report.models.map((m: { contextWindow: number }) => m.contextWindow), [150000, 271000])
   const installed = readFileSync(catalog, "utf8")
+  assert.equal(sync({ astra: { base_url: "elsewhere" } }).status, "unsupported")
+  assert.equal(readFileSync(catalog, "utf8"), installed)
   assert.deepEqual(parse(ModelReport, sync({ astra: { contextWindow: 1000000 } })), {
     status: "unsupported", models: [], incompatibleModels: [astra.slug, "gpt-6-astra"].sort(),
   })
-  assert.equal(sync({ astra: { base_url: "elsewhere" } }).status, "unsupported")
-  assert.equal(readFileSync(catalog, "utf8"), installed)
+  assert.equal(existsSync(catalog), false)
+  assert.equal(sync(rules).status, "applied")
   assert.equal(sync({ astra: null }).status, "off")
   assert.equal(existsSync(catalog), false)
 })
 
 test("an incompatible Luna setting does not block a compatible Astra update", t => {
-  const { sync, source, catalog } = setup(t)
+  const { sync, source, catalog, file } = setup(t)
   writeFileSync(source, JSON.stringify({ models: [astra, luna] }))
   assert.deepEqual(parse(ModelReport, sync({ ...rules, luna: { reasoning: "ultra" } })), {
     status: "applied", models: [{ slug: astra.slug, contextWindow: 271000, usableTokens: 257450, autoCompact: 200000 }],
@@ -95,6 +97,11 @@ test("an incompatible Luna setting does not block a compatible Astra update", t 
   const models = JSON.parse(readFileSync(catalog, "utf8")).models
   assert.equal(models[0].context_window, 271000)
   assert.deepEqual(models[1], luna)
+  assert.deepEqual(parse(ModelReport, sync({ luna: { reasoning: "ultra" } })), {
+    status: "unsupported", models: [], incompatibleModels: [luna.slug],
+  })
+  assert.equal(readFileSync(file, "utf8"), original)
+  assert.equal(existsSync(catalog), false)
 })
 
 test("local catalog paths, edits and links are never overwritten", t => {
@@ -245,6 +252,15 @@ test("watch refreshes the provider behind a managed catalog and retains it offli
   assert.equal(sync(rules).status, "applied")
   assert.equal(readFileSync(hits, "utf8"), "xxxxx")
   assert.equal(readFileSync(catalog, "utf8"), refreshed)
+  t.mock.timers.tick(1000)
+  const signedIn = { models: [...cacheless.models, { ...astra, slug: "gpt-8-astra" }] }
+  writeFileSync(source, JSON.stringify(signedIn))
+  utimesSync(source, new Date(), new Date())
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(readFileSync(hits, "utf8"), "xxxxx")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.at(-1), {
+    ...signedIn.models.at(-1), context_window: 271000, max_context_window: 271000, auto_compact_token_limit: 230000,
+  })
   assert.equal(readFileSync(auth, "utf8"), "local only")
   assert.equal(sync({}).status, "off")
   assert.equal(existsSync(join(home, `store/codex-provider-${hash(catalog)}.json`)), false)

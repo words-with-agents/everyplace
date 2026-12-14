@@ -104,7 +104,6 @@ function buildCatalog(source, rules, config) {
   })
   return {
     text: applied ? JSON.stringify({ models }) : undefined,
-    keepPrevious: !applied && rejected,
     report: {
       status: applied ? "applied" : pending.size || rejected ? "unsupported" : "off",
       models: effective,
@@ -155,8 +154,7 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     if (enabled && previous !== undefined && !current) return conflict
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return conflict
-    const { text, keepPrevious, report } = enabled ? buildCatalog(providerModels(codexHome, snapshot, original.text), rules, config) : { report: off }
-    if (keepPrevious) return report
+    const { text, report } = enabled ? buildCatalog(providerModels(codexHome, snapshot, original.text), rules, config) : { report: off }
     const edit = text === undefined ? original : manageTomlString(before ?? "", "model_catalog_json", path, true)
     if ("refused" in edit) return conflict
     if (text !== undefined) {

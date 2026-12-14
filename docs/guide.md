@@ -121,7 +121,13 @@ Run `everyplace sync` on each computer. New Codex threads pick up the synced lim
 
 **Models** shows the last limits reported by each computer, including overrides in `config.toml`. A 271,000-token window at 95% leaves 257,450 usable tokens. Codex caps ordinary auto-compaction at 243,900 in that window. A local `model_auto_compact_token_limit = 200000` still takes precedence. Project and session settings can also change the result. These client settings can’t guarantee a billing limit.
 
-With `everyplace sync --watch` running, Everyplace checks for new provider models every five minutes, even when the workspace hasn’t changed. A one-off sync checks when the catalog is due. Everyplace checks Codex’s local cache and runs `codex debug models` with a temporary Codex home that omits its own catalog setting. The temporary process does not use your saved Codex sign-in, so model lists that require it come from Codex’s local cache. If the provider is offline, sync keeps the last list and retries on the next interval. If a new model is missing from the picker, restart Codex or its app server to refresh the list.
+With `everyplace sync --watch` running, Everyplace checks for new provider models every five minutes, even when the workspace hasn’t changed. A one-off sync checks when the catalog is due. The check uses Codex’s local cache and a temporary Codex home that does not use your saved sign-in. If the provider is offline, sync keeps the last list. While the managed catalog is installed, restarting Codex alone does not fetch models that require your saved sign-in.
+
+### Refresh a signed-in model list
+
+1. Stop `everyplace sync --watch` on the computer. In `config.toml` in your usual Codex home (`~/.codex` unless you set `CODEX_HOME`), temporarily comment out only Everyplace’s `model_catalog_json` line pointing to `everyplace-models.json`. Leave the catalog file in place.
+2. With the same Codex home and your usual Codex sign-in, run `codex debug models` outside any project. Check that the output includes the new model and that Codex updated `models_cache.json` in that home.
+3. Restore the exact catalog line, even if the refresh did not succeed. Then run `everyplace sync` or resume watch. Sync uses the updated native cache and reapplies your rules. If the new model is still missing from the picker, restart Codex or its app server after sync.
 
 Compatible rules still apply when other models are absent or don’t support the selected settings. **Models** lists missing selections and incompatible models separately. Only selected model IDs or families, limits, effort, verbosity and sync status go to the workspace. The catalog and configuration stay on the computer.
 

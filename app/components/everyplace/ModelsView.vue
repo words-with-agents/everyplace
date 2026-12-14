@@ -49,7 +49,8 @@ const reports = computed(() => props.workspace.machines.map(machine => {
     </PageHeader>
     <section>
       <h2 class="flex items-center gap-2 text-base font-semibold"><UiIcon name="i-simple-icons-openai" /> Codex defaults</h2>
-      <p class="mt-1 mb-4 text-muted">Sync checks for new models every five minutes. Start a new thread or fork the current one to use the latest limits.</p>
+      <p class="mt-1 text-muted">Start a new thread or fork the current one to use the latest limits.</p>
+      <p class="mt-1 mb-4 text-muted">Watch checks for new models every five minutes without using your saved Codex sign-in. If your model list requires sign-in, <a href="/docs#codex-models" target="_blank" rel="noreferrer" class="underline">refresh it manually</a> on this computer.</p>
       <div v-if="!rules.length" class="border-t border-default pt-4">
         <h3 class="font-medium">Limit Astra to 271,000 tokens</h3>
         <p class="mt-1 mb-3 text-muted">Set a window for every Astra model and leave the other models alone.</p>
