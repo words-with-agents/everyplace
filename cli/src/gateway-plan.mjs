@@ -11,9 +11,11 @@ export const use = {
   type: "object",
   description: "Input fields to fill from an earlier result: {\"cursor\":{\"from\":0,\"select\":\"/structuredContent/nextCursor\"}}. "
     + "`from` is the earlier read's position and `select` a JSON Pointer to one string, number or boolean.",
+  minProperties: 1,
+  maxProperties: MAX_FIELDS,
   additionalProperties: {
     type: "object",
-    properties: { from: { type: "integer", minimum: 0 }, select: { type: "string" } },
+    properties: { from: { type: "integer", minimum: 0 }, select: { type: "string", maxLength: MAX_POINTER } },
     required: ["from", "select"], additionalProperties: false,
   },
 }

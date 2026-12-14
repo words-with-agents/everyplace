@@ -108,6 +108,11 @@ test("gateway advertises four MCP tools and filters the selected profile before 
   ])
   assert.equal(init.result.protocolVersion, "2025-06-18")
   assert.deepEqual(list.result.tools.map((tool: {name: string}) => tool.name), ["search", "describe", "call", "execute"])
+  const execute = list.result.tools.find((tool: {name: string}) => tool.name === "execute")
+  const use = execute.inputSchema.properties.calls.items.properties.use
+  assert.equal(use.minProperties, 1)
+  assert.equal(use.maxProperties, 8)
+  assert.equal(use.additionalProperties.properties.select.maxLength, 256)
   assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document" }])
   assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
