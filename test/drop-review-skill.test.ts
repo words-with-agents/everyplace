@@ -95,6 +95,8 @@ test("an unverified grant requires reauthorization and account confirmation", ()
   assert.ok(skill.includes('CODEX_HOME="<profile>" codex mcp login "<server>"'))
   assert.match(skill, /the Drop consent page opened by that login shows the intended account/)
   assert.match(skill, /If consent is skipped or the page doesn't identify the account, keep writes blocked/)
+  assert.ok(skill.includes("Wait for that same login command to report success before restarting"), "browser approval alone must not permit restart")
+  assert.ok(skill.includes("If it fails or is still pending, keep writes blocked even if discovery reports `oAuth`"), "discovery must not override incomplete login")
   assert.match(skill, /confirm which account the consent page showed and which registration they authorized/)
 })
 

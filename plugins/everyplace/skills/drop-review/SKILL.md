@@ -14,7 +14,8 @@ Do each step before the first write in a session. Stop at the first failure. Nev
 3. Confirm that the OAuth grant for that exact registration in the active session belongs to the intended account. Neither the check nor a Drop tool tells you which account granted access. An unrelated browser sign-in is not proof. If the grant's account can't be verified, stop and have the user reauthorize it:
    - From the same trusted project, have the user run `CODEX_HOME="<profile>" codex mcp login "<server>"`, substituting the profile path and exact `server` registration from step 2. Do not sign in for them.
    - Before approving, have the user verify that the Drop consent page opened by that login shows the intended account. CLI login success alone is not proof. If consent is skipped or the page doesn't identify the account, keep writes blocked.
-   - After approving, have the user launch a fresh session from the same project with that profile and confirm which account the consent page showed and which registration they authorized. Repeat preflight before writing.
+   - Wait for that same login command to report success before restarting. If it fails or is still pending, keep writes blocked even if discovery reports `oAuth`; discovery can still see the old grant.
+   - Only after both account verification on the consent page and CLI login success, have the user launch a fresh session from the same project with that profile and confirm which account the consent page showed and which registration they authorized. Repeat preflight before writing.
 4. Publish only when the user asks for this document in this conversation. A request for the work alone is not a request to publish it.
 
 ## Publish a private test document
