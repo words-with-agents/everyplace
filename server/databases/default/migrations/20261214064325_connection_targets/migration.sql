@@ -1,0 +1,1 @@
+ALTER TABLE `loadout_machines` ADD `connection_targets` integer DEFAULT false NOT NULL;

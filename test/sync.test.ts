@@ -60,3 +60,22 @@ test("skill destinations are scoped to one workspace, computer and agent", async
   await deleteItem(db, "owner", ws!.id, skill.id)
   assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === first.id)?.exclusions, [])
 })
+
+test("connections get per-agent targets only on computers that report the capability", async () => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+  const machine = await machineFromToken(db, "Bearer " + token)
+  const docs = await saveItem(db, "owner", ws!.id, { kind: "connection", name: "Docs", body: "https://example.org/mcp" })
+  const target = { itemId: docs.id, agent: "claude" as const, enabled: false }
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, target), { status: 409 })
+  const old = { since: -1, applied: -1, skillTargets: true }
+  assert.deepEqual((await deviceSync(db, machine, old)).items, [docs])
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, target), { status: 409 })
+  const poll = { ...old, connectionTargets: true }
+  await deviceSync(db, machine, poll)
+  await setSkillTarget(db, "owner", ws!.id, machine.id, target)
+  assert.deepEqual((await deviceSync(db, machine, poll)).items, [{ ...docs, disabledAgents: ["claude"] }])
+  assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines[0]?.exclusions, [{ itemId: docs.id, agent: "claude" }])
+  assert.deepEqual((await deviceSync(db, machine, old)).items, [])
+})
