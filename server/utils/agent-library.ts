@@ -2,7 +2,7 @@ import { and, eq, inArray, ne } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { everyplaceItems as items, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
-import { type Db, ownWorkspace, saveItem } from "./everyplace.ts"
+import { type Db, initializeWorkspaces, ownWorkspace, saveItem } from "./everyplace.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { ItemBody } from "./everyplace-schemas.ts"
@@ -15,6 +15,14 @@ export async function setAgentAccess(db: Db, userId: string, id: string, access:
     .returning({ access: spaces.agentAccess })
   if (!updated) throw new HTTPError({ status: 404, message: "No workspace with that id." })
   return updated
+}
+
+/** The signed-in user's workspaces with their agent access, for the consent page. */
+export async function listAgentAccess(db: Db, userId: string) {
+  const found = await initializeWorkspaces(db, userId)
+  const rows = await db.select({ id: spaces.id, access: spaces.agentAccess }).from(spaces).where(eq(spaces.userId, userId))
+  const access = new Map(rows.map(row => [row.id, row.access]))
+  return found.map(({ id, name }) => ({ id, name, access: access.get(id) ?? "off" }))
 }
 
 export function agentLibrary(db: Db, userId: string) {

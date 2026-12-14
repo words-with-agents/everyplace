@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { accessLevels, answerConsent, nothingEnabled, type Access, type ConsentWorkspace } from "~/utils/consent-access"
 defineProps<{ email: string }>()
 const auth = useAuthClient()
 const params = useRequestURL().searchParams
@@ -8,12 +9,25 @@ const valid = clientId && target && params.has("sig")
 const mounted = useMounted()
 const pending = ref(false)
 const failed = ref(false)
+const saveFailed = ref(false)
+const { data: listed } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
+const workspaces = computed(() => listed.value?.workspaces ?? [])
+const choices = ref<Record<string, Access>>({})
+const choice = (workspace: ConsentWorkspace) => choices.value[workspace.id] ?? workspace.access
 
 async function answer(accept: boolean) {
   pending.value = true
+  saveFailed.value = false
   try {
-    const { data, error } = await auth.oauth2.consent({ accept })
-    if (error || !data?.url) failed.value = true
+    const result = await answerConsent({
+      accept,
+      workspaces: workspaces.value,
+      choices: choices.value,
+      save: (id, access) => $fetch(`/api/workspaces/${id}/access`, { method: "POST", body: { access } }),
+      consent: accept => auth.oauth2.consent({ accept }),
+    })
+    if (result === "save-failed") saveFailed.value = true
+    else if (result.error || !result.data?.url) failed.value = true
   } catch {
     failed.value = true
   } finally {
@@ -33,6 +47,18 @@ async function answer(accept: boolean) {
         <p class="text-xs text-muted">Client ID {{ clientId }}</p>
       </div>
       <p>This agent can read skills, instructions and connection names in every workspace you enable, now or later. It can read shared daily totals only where you also allow connector usage access. Where you allow publishing, it can create and edit skills on all paired computers.</p>
+      <fieldset v-if="workspaces.length" class="space-y-2" :disabled="pending">
+        <legend class="font-medium">Agent access by workspace</legend>
+        <p class="text-muted">Access is set per workspace and applies to every agent you authorize, including ones you connect later. Your choices save when you click Allow access.</p>
+        <label v-for="workspace in workspaces" :key="workspace.id" class="flex flex-wrap items-center justify-between gap-2">
+          <span class="min-w-0 break-words">{{ workspace.name }}</span>
+          <select class="rounded-lg border border-default bg-default px-2 py-1.5" :value="choice(workspace)" @change="choices[workspace.id] = ($event.target as HTMLSelectElement).value as Access">
+            <option v-for="level in accessLevels" :key="level.value" :value="level.value">{{ level.label }}</option>
+          </select>
+        </label>
+        <p v-if="nothingEnabled(workspaces, choices)" class="text-muted">Every workspace is off, so the agent will see nothing until you enable one.</p>
+      </fieldset>
+      <p v-if="saveFailed" role="alert">Couldn’t save your access choices, so the agent was not authorized. Try again.</p>
       <p class="text-muted">This can include profile access and access while signed out. Disconnect the agent in Account.</p>
       <div class="flex justify-end gap-2">
         <UiButton label="Deny" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
