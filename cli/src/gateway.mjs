@@ -95,14 +95,31 @@ function watchResult(origin, content) {
 }
 
 const promptError = message => ({ error: { code: -32602, message } })
+const promptFailure = message => ({ error: { code: -32603, message } })
+// Bounds for prompts backed by a tool call: argument size in, text-only content out.
+const MAX_ARGUMENT = 4096
+const MAX_BLOCKS = 8
+const MAX_TEXT = 32_768
 
-function watchPrompt(path, { description, inputSchema }) {
+// Every prompt here is a tool call; Codex's app server cannot fetch an upstream server's own prompts.
+function toolPrompt(path, { description, inputSchema }) {
   const required = Array.isArray(inputSchema?.required) ? inputSchema.required : []
-  const fields = Object.entries(isRecord(inputSchema?.properties) ? inputSchema.properties : {})
-    .filter(([, schema]) => schema?.type === "string")
+  const properties = isRecord(inputSchema?.properties) ? inputSchema.properties : {}
+  const fields = Object.entries(properties).filter(([, schema]) => schema?.type === "string")
+  // A required field a prompt cannot fill as a string makes the tool unusable as a prompt.
+  if (required.some(name => !fields.some(([field]) => field === name))) return
   return { name: path, description, arguments: fields.map(([name, schema]) => ({
     name, ...typeof schema.description === "string" && { description: schema.description }, required: required.includes(name),
-  })) }
+  })), _meta: { "everyplace/backing": "tool" } }
+}
+
+function promptMessages(name, content, structuredContent) {
+  const blocks = readResult(name, content, structuredContent).content
+  if (!Array.isArray(blocks) || !blocks.length || blocks.length > MAX_BLOCKS) return
+  if (!blocks.every(block => block?.type === "text" && typeof block.text === "string")) return
+  if (blocks.reduce((total, block) => total + block.text.length, 0) > MAX_TEXT) return
+  if (blocks.some(block => containsSecret(block.text))) return
+  return blocks.map(({ text }) => ({ role: "user", content: { type: "text", text } }))
 }
 
 function catalog(servers, allowed) {
@@ -126,36 +143,50 @@ function catalog(servers, allowed) {
   return available
 }
 
-export async function serveGateway({ env, home, allowed, manifest, input, output }) {
+export async function serveGateway({ env, home, allowed = [], promptGrants = [], manifest, input, output }) {
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
-  if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || !allowed?.length ||
-      allowed.some(path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path))) {
-    throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> for direct tools only.")
+  if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || !allowed.length && !promptGrants.length ||
+      [...allowed, ...promptGrants].some(path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path))) {
+    throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
-  // Native prompts mirror the allowed Drop watch tool for clients that use prompts/get.
-  const watches = async read => {
+  // MCP prompts are served from tool calls: Drop's watch tool under --allow, any other tool only under --prompt.
+  const prompted = async read => {
     try {
-      return await withCodexMcp(profile, home, async (servers, invoke) =>
-        read(new Map(Array.from(catalog(servers, allowed)).filter(([, target]) => target.watch)), invoke))
+      return await withCodexMcp(profile, home, async (servers, invoke) => {
+        const available = new Map(Array.from(catalog(servers, allowed)).filter(([, target]) => target.watch))
+        for (const [path, target] of catalog(servers, promptGrants)) available.set(path, target)
+        const listed = new Map()
+        for (const [path, target] of available) {
+          const prompt = toolPrompt(path, target)
+          if (prompt) listed.set(path, { target, prompt })
+        }
+        return await read(listed, invoke)
+      })
     } catch {
-      return { error: { code: -32603, message: unavailable } }
+      return promptFailure(unavailable)
     }
   }
-  const prompts = allowed.some(path => path.endsWith(".get_watch_prompt")) ? {
-    list: () => watches(available => ({ result: { prompts: Array.from(available, ([path, target]) => watchPrompt(path, target)) } })),
-    get: (name, args) => watches(async (available, invoke) => {
-      const target = available.get(name)
-      if (!target) return promptError("Prompt unavailable. List this profile's prompts.")
-      const { arguments: fields } = watchPrompt(name, target)
+  const prompts = promptGrants.length || allowed.some(path => path.endsWith(".get_watch_prompt")) ? {
+    list: () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } })),
+    get: (name, args) => prompted(async (listed, invoke) => {
+      const entry = listed.get(name)
+      if (!entry) return promptError("Prompt unavailable. List this profile's prompts.")
+      const { target, prompt: { arguments: fields } } = entry
       if (Object.keys(args).some(key => !fields.some(field => field.name === key))
+          || Object.values(args).some(value => value.length > MAX_ARGUMENT)
           || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
-      const { content, isError } = await invoke(target.server, target.name, args)
-      if (isError) return { error: { code: -32603, message: "The prompt read failed." } }
-      const { result } = watchResult(target.server.httpOrigin, content)
-      if (result.isError) return { error: { code: -32603, message: result.content[0].text } }
-      return { result: { description: target.description, messages: [{ role: "user", content: result.content[0] }] } }
+      const { content, structuredContent, isError } = await invoke(target.server, target.name, args)
+      if (isError) return promptFailure("The prompt read failed.")
+      if (target.watch) {
+        const { result } = watchResult(target.server.httpOrigin, content)
+        if (result.isError) return promptFailure(result.content[0].text)
+        return { result: { description: target.description, messages: [{ role: "user", content: result.content[0] }] } }
+      }
+      const messages = promptMessages(target.name, content, structuredContent)
+      if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
+      return { result: { description: target.description, messages } }
     }),
   } : undefined
   await serveTools(input, output, "everyplace-gateway", manifest ? [...tools, skills] : tools, async ({ name }, args) => {
