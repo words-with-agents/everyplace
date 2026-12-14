@@ -1,13 +1,13 @@
 ---
 name: posthog-events
-description: Use when the user asks how often PostHog events happened, such as event totals or daily active users over the last days, or wants to check which PostHog project a Codex profile is signed in to, through a direct PostHog connection in that profile.
+description: Use when the user asks how often PostHog events happened, such as event totals or daily active users over the last days, or wants to check which PostHog project a Codex profile can reach, through a direct PostHog connection in that profile.
 ---
 
 Read aggregate event counts through `everyplace posthog-events`. It uses the direct hosted PostHog MCP connection (`https://mcp.posthog.com/mcp`) in the selected Codex profile. Never call PostHog tools directly for this skill: `project-get` can return an ingestion token that must not enter the session. Executor and `everyplace gateway` are out of scope. Never call `switch-project`, `switch-organization`, `execute-sql` or any tool that creates, updates or deletes, and never capture events.
 
-## Check a profile's account
+## Check the active project
 
-To verify a profile without reading events, such as a Personal or Work profile, run the identity-only check for the expected server and project:
+Run this check from the trusted project directory to compare the active project's ID and name without reading events.
 
 ```sh
 CODEX_HOME="<absolute-profile-path>" everyplace posthog-events --check '<server>' '<project-id>' '<project-name>'
@@ -20,7 +20,7 @@ It runs the same registration, URL pinning and runtime checks as a count, then c
 - `unregistered` or `unsafe-runtime`: the registration or runtime isn't one direct hosted PostHog OAuth connection with `exec`.
 - `unverified` or `unavailable`: PostHog or Codex didn't return a recognizable project.
 
-A passing check covers only that profile, server and project. Check each profile on its own.
+A pass confirms the active project for the login Codex used during this check. Personal and Work can share an OAuth login when the same OS user uses the same server name and URL with the direct OS keyring. Separate `CODEX_HOME` directories alone do not isolate credentials. Check each profile against its expected project. Never report that the accounts or sign-ins are independent based on this result.
 
 ## Count events
 

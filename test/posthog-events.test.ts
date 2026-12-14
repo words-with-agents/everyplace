@@ -226,7 +226,7 @@ test("check mode verifies identity with one project-get and never queries, switc
   assert.deepEqual(result.out, { ok: true, check: "identity", project: { id: 4242, name: "Example app" } })
 })
 
-test("check mode tells Personal and Work apart in their own profiles", async () => {
+test("check mode compares each active project with the expected ID and name", async () => {
   const personal = { id: 4242, name: "Example app", api_token: "phc_personal" }
   const work = { id: 9001, name: "Work app", api_token: "phc_work" }
   const expect = { Personal: ["4242", "Example app"], Work: ["9001", "Work app"] } as const
@@ -244,6 +244,14 @@ test("check mode tells Personal and Work apart in their own profiles", async () 
         assert.doesNotMatch(JSON.stringify(result.out), /Example app|Work app|4242|9001/)
       }
     }
+  }
+})
+
+test("two profile directories can reach the same project with a shared login", async () => {
+  for (const profile of ["Personal", "Work"]) {
+    const result = await check({ profile, replies: [text(project)] })
+    assert.deepEqual(result.out, { ok: true, check: "identity", project: { id: 4242, name: "Example app" } })
+    assert.deepEqual(result.calls, [exec(projectCheck)])
   }
 })
 
