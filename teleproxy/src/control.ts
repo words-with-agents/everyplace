@@ -51,7 +51,7 @@ export async function manage(pool: Pool, path: string, input: { auth_index?: str
     lastWarmAttempt: pool.history[a.id]?.at,
     state: a.needsLogin ? "signin" : a.blockedUntil > Date.now() ? "cooldown" : a.checked ? "ready" : "unchecked",
   }))
-  if (path === "/auth-files") return { files: accounts.map(a => ({
+  if (path === "/auth-files") return { resetsEnabled: pool.resetsEnabled, files: accounts.map(a => ({
     id: a.id, provider: a.provider, auth_index: a.id, unavailable: !!a.needsLogin || a.blockedUntil > Date.now(),
     note: a.credentials.localName && "alias: " + a.credentials.localName,
     id_token: { chatgpt_account_id: a.id },

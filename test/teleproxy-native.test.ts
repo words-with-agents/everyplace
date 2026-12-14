@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -57,4 +57,31 @@ test("the native socket supports quota reports and the reviewed reset without pr
   assert.equal(await applyReset(proxy, resets.get(report.accounts[0].id), requestId, join(dir, "pending")), "applied")
   assert.deepEqual(redeemed, [requestId])
   await assert.rejects(proxy("other"))
+})
+
+test("reset-disabled pools report credit counts without offering or attempting redemption", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quota-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const now = Math.floor(Date.now() / 1000)
+  const file = { id: "account", provider: "codex", auth_index: "index", id_token: { chatgpt_account_id: "account" } }
+  const calls: string[] = []
+  const proxy = async (action: string, input: { url: string }) => {
+    if (action === "auth-files") return { resetsEnabled: false, files: [file] }
+    const operation = new URL(input.url).pathname.split("/").at(-1)!
+    calls.push(operation)
+    if (operation === "usage") return { status_code: 200, body: {
+      rate_limit_reset_credits: { available_count: 1, applicable_available_count: 1 },
+      rate_limit: { primary_window: { used_percent: 100, limit_window_seconds: 604800, reset_at: now + 8000 } },
+    } }
+    return { status_code: 200, body: { credits: [{ id: "credit", reset_type: "codex_rate_limits", status: "available",
+      is_supported_by_plan: true, expires_at: now + 9000 }] } }
+  }
+  const disabled = await quotaReport(proxy, "device", true)
+  assert.equal(disabled.report.accounts[0].credits, 1)
+  assert.equal(disabled.report.accounts[0].eligible, false)
+  assert.equal(disabled.resets.size, 0)
+  const pending = join(dir, "pending")
+  await assert.rejects(applyReset(proxy, { id: file.id, index: file.auth_index }, crypto.randomUUID(), pending), /Account or limits changed/)
+  assert.equal(existsSync(pending), false)
+  assert.deepEqual(calls, ["usage"])
 })

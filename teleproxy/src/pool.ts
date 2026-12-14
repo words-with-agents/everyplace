@@ -2,6 +2,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { textChat, chatReply } from "./chat.ts"
 import { fresh, readAccounts, type Account } from "./accounts.ts"
+import { trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, parseLimits, remaining, Router } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
@@ -29,6 +30,7 @@ export class Pool {
   readonly env: NodeJS.ProcessEnv
   readonly http: typeof fetch
   readonly #anthropicKey?: string
+  readonly #owners = new Map<string, { account: Account, expires: number }>()
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
   readonly stateFile: string
@@ -57,8 +59,7 @@ export class Pool {
 
   async quota(account: Account, operation = "usage", requestId?: string) {
     const reset = operation === "rate-limit-reset-credits/consume"
-    if (reset && (!requestId || this.env.TELEPROXY_ALLOW_RESETS !== "1" || this.env.TELEPROXY_POOL_READ_ONLY === "1"))
-      throw new Error("Reset disabled")
+    if (reset && (!requestId || !this.resetsEnabled)) throw new Error("Reset disabled")
     const now = Date.now()
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
     await fresh(account, this.env, this.http)
@@ -87,11 +88,46 @@ export class Pool {
     return value
   }
 
-  async select(payload: ModelBody, session?: string, exclude = new Set<string>()) {
+  get resetsEnabled() {
+    return this.env.TELEPROXY_ALLOW_RESETS === "1" && this.env.TELEPROXY_POOL_READ_ONLY !== "1"
+  }
+
+  #owner(kind: string, value: string) {
+    const key = affinityKey("codex", kind, value)
+    const entry = key && this.#owners.get(key)
+    if (entry && entry.expires > Date.now()) return entry.account
+  }
+
+  #bind(kind: string, value: string, account: Account) {
+    const key = affinityKey("codex", kind, value)
+    if (!key) return
+    this.#owners.delete(key)
+    if (this.#owners.size >= 4096) this.#owners.delete(this.#owners.keys().next().value!)
+    this.#owners.set(key, { account, expires: Date.now() + 30 * 60_000 })
+  }
+
+  acceptWebSocket(headers: Headers, turnState: string | undefined, account: Account) {
+    const session = headers.get("session_id")
+    if (session) this.#bind("websocket-session", session, account)
+    if (turnState) this.#bind("turn-state", turnState, account)
+  }
+
+  async select(payload: ModelBody, headers: Headers, exclude = new Set<string>()) {
     const model = payload.model || ""
+    const session = headers.get("session_id")
     const key = affinityKey("codex", model, payload.prompt_cache_key || session)
+    const turnState = headers.get(turnStateHeader)
+    const previous = payload.previous_response_id
+    const turnOwner = turnState ? this.#owner("turn-state", turnState) : undefined
+    const responseOwner = previous ? this.#owner("response", previous) : undefined
+    if ((turnState && !turnOwner) || (previous && !responseOwner) || (turnOwner && responseOwner && turnOwner !== responseOwner)) return
+    const owner = turnOwner || responseOwner
     for (;;) {
-      const account = this.router.choose(this.accounts.filter(a => !a.needsLogin && !exclude.has(a.id)), "codex", model, key, Date.now())
+      const now = Date.now()
+      const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
+      const preferred = session && this.#owner("websocket-session", session)
+      const account = (preferred && candidates.includes(preferred) && this.router.choose([preferred], "codex", model, key, now))
+        || this.router.choose(candidates, "codex", model, key, now)
       if (!account) return
       try {
         await fresh(account, this.env, this.http)
@@ -133,6 +169,8 @@ export class Pool {
       }
       if (!data || typeof data !== "object" || typeof data.model !== "string")
         return Response.json({ error: { message: "A model is required" } }, { status: 400 })
+      if (data.previous_response_id != null && typeof data.previous_response_id !== "string")
+        return Response.json({ error: { message: "Invalid previous response ID" } }, { status: 400 })
       if (chat) {
         data = textChat(data, this.env.TELEPROXY_PULLFROG_MODEL)
         if (!data) return Response.json({ error: { message: "Only non-streaming text chat is supported" } }, { status: 400 })
@@ -143,9 +181,8 @@ export class Pool {
       payload = data
     }
     const excluded = new Set<string>()
-    const session = input.get("session_id") || undefined
     for (;;) {
-      const account = await this.select(payload, session, excluded)
+      const account = await this.select(payload, input, excluded)
       if (!account) return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
       const { target, headers } = this.upstream(account, endpoint, input, query)
       account.busy++
@@ -155,12 +192,20 @@ export class Pool {
       } finally {
         account.busy--
       }
-      if (result.status === 401 || result.status === 403) account.needsLogin = true
-      if (result.status !== 429) return chat ? chatReply(result) : result
+      if (result.status === 401) account.needsLogin = true
+      if (result.status !== 429) {
+        if (chat) return chatReply(result)
+        if (result.ok && endpoint === "/v1/responses") {
+          const turnState = result.headers.get(turnStateHeader)
+          if (turnState) this.#bind("turn-state", turnState, account)
+          return trackResponseIds(result, id => this.#bind("response", id, account))
+        }
+        return result
+      }
       account.blockedUntil = retryAt(result.headers.get("retry-after"), Date.now())
       excluded.add(account.id)
       // No replay of a continuation, a network failure, or a started stream.
-      if (payload.previous_response_id || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
+      if (payload.previous_response_id || input.has(turnStateHeader) || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
         && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) return result
       await result.body?.cancel()
     }
@@ -204,7 +249,7 @@ export class Pool {
       while (!(await reader.read()).done) { /* discard the bounded reply without logging it */ }
     } else await response.body?.cancel()
     if (response.status === 429) account.blockedUntil = retryAt(response.headers.get("retry-after"), now)
-    if (response.status === 401 || response.status === 403) account.needsLogin = true
+    if (response.status === 401) account.needsLogin = true
     return response.ok
   }
 }

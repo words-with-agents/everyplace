@@ -8,6 +8,7 @@ import { readResponsesStream, writeResponsesStream } from "ai-protocols/response
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError } from "ai-protocols/translate"
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { upgradeResponses } from "./websocket.ts"
+import { turnStateHeader } from "./continuations.ts"
 
 export { loadConfig } from "./config.ts"
 export type { Route, TeleproxyConfig } from "./config.ts"
@@ -102,19 +103,23 @@ export function createTeleproxy(
       if (req.method !== "GET") return finish(405)
       if (config.route === "responses-via-messages") return finish(501)
       if (config.pool) {
-        const session = req.headers.session_id
-        const account = await config.pool.select({}, typeof session === "string" ? session : undefined)
-        if (!account) return finish(503)
+        const pool = config.pool
         const headers = nativeHeaders(req)
-        const target = config.pool.upstream(account, path, headers, new URLSearchParams())
+        const account = await pool.select({}, headers)
+        if (!account) return finish(503)
+        const target = pool.upstream(account, path, headers, new URLSearchParams())
         if (socket.destroyed) return
         account.busy++
         socket.once("close", () => { account.busy-- })
-        return upgradeResponses(req, socket, head, { ...target, id, timeoutMs: config.timeoutMs, finish(status) {
-          if (status === 401 || status === 403) account.needsLogin = true
-          if (status === 429) account.blockedUntil = Date.now() + 60_000
-          finish(status)
-        } })
+        return upgradeResponses(req, socket, head, {
+          ...target, id, timeoutMs: config.timeoutMs,
+          onOpen: turnState => pool.acceptWebSocket(headers, turnState, account),
+          finish(status) {
+            if (status === 401) account.needsLogin = true
+            if (status === 429) account.blockedUntil = Date.now() + 60_000
+            finish(status)
+          },
+        })
       }
       const upstream = prepareUpstream(config, path)
       upgradeResponses(req, socket, head, { ...upstream, id, finish })
@@ -136,7 +141,7 @@ function validateClient(req: IncomingMessage, tokenDigest: Buffer): void {
 
 function nativeHeaders(req: IncomingMessage) {
   const headers = new Headers()
-  for (const name of ["session_id", "conversation_id", "openai-beta", "x-codex-turn-state", "x-codex-turn-metadata"]) {
+  for (const name of ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)
   }
@@ -213,7 +218,8 @@ async function passthrough(
   body: Buffer | undefined,
 ): Promise<void> {
   const upstream = await send(config, res, endpoint, search, headers, body)
-  res.writeHead(upstream.status, returned(upstream.headers, returnedResponseHeaders))
+  const allowed = config.pool && endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
+  res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
 }

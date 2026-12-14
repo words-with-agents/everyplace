@@ -4,6 +4,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
+import { createHash } from "node:crypto"
+import { createServer, request } from "node:http"
 import type { AddressInfo } from "node:net"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
@@ -102,7 +104,7 @@ test("native Codex requests use only the selected account and retry on rate limi
   assert.doesNotMatch(lines.join(""), /private|refresh|client|secret/)
 })
 
-test("no retry after a broken connection or on a stateful continuation", async t => {
+test("no retry after a broken connection", async t => {
   let calls = 0
   const pool = new Pool(fixture(t), {}, async () => {
     if (++calls === 1) throw new TypeError("disconnected")
@@ -112,8 +114,110 @@ test("no retry after a broken connection or on a stateful continuation", async t
     Buffer.from(JSON.stringify({ model: "test", ...body })), AbortSignal.timeout(5000))
   await assert.rejects(send({}))
   assert.equal(calls, 1)
-  assert.equal((await send({ previous_response_id: "previous" })).status, 429)
-  assert.equal(calls, 2)
+})
+
+test("permission refusals do not disable otherwise usable accounts", async t => {
+  const calls: string[] = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    calls.push(new Headers(init?.headers).get("authorization")!)
+    return new Response(null, { status: JSON.parse(String(Buffer.from(init?.body as Uint8Array))).model === "restricted" ? 403 : 200 })
+  })
+  const send = (model: string) => pool.request("/v1/responses", new URLSearchParams(), new Headers({ session_id: "same" }),
+    Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(5000))
+  assert.equal((await send("restricted")).status, 403)
+  assert.equal((await send("restricted")).status, 403)
+  assert.equal((await send("supported")).status, 200)
+  assert.equal(pool.accounts.some(account => account.needsLogin), false)
+  assert.equal(calls.length, 3)
+})
+
+test("Responses preserves stream bytes and never sends continuations to another account", async t => {
+  const dir = fixture(t)
+  const calls: Array<[string | null, string | null]> = []
+  const event = 'event: response.created\r\ndata: {"type":"response.created","response":{"id":"resp_original"}}\r\n\r\n'
+  const pool = new Pool(dir, {}, async (_, init) => {
+    const headers = new Headers(init?.headers)
+    calls.push([headers.get("authorization"), headers.get("x-codex-turn-state")])
+    if (calls.length > 1) return new Response(null, { status: 429 })
+    const stream = new ReadableStream({ start(controller) {
+      controller.enqueue(Buffer.from(event.slice(0, -2)))
+      controller.enqueue(Buffer.from(event.slice(-2)))
+      controller.close()
+    } })
+    return new Response(stream, { headers: { "content-type": "text/event-stream", "x-codex-turn-state": "original", "set-cookie": "private" } })
+  })
+  const send = (body: object, turn?: string) => pool.request("/v1/responses", new URLSearchParams(),
+    new Headers(turn ? { "x-codex-turn-state": turn } : {}), Buffer.from(JSON.stringify({ model: "test", ...body })), AbortSignal.timeout(5000))
+  const first = await send({ prompt_cache_key: "first" })
+  assert.equal(first.headers.get("x-codex-turn-state"), "original")
+  assert.equal(await first.text(), event)
+  const owner = pool.accounts.find(account => "Bearer " + account.credentials.access_token === calls[0][0])!
+  const other = pool.accounts.find(account => account !== owner)!
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  assert.equal((await send({ prompt_cache_key: "different" }, "original")).status, 429)
+  assert.deepEqual(calls, [[calls[0][0], null], [calls[0][0], "original"]])
+  assert.equal((await send({ previous_response_id: "resp_original" })).status, 503)
+  assert.equal((await send({ previous_response_id: "unknown" })).status, 503)
+  assert.equal(calls.length, 2)
+  owner.blockedUntil = 0
+  assert.equal((await send({ previous_response_id: "resp_original" })).status, 429)
+  assert.deepEqual(calls[2], [calls[0][0], null])
+})
+
+test("WebSocket turn state survives HTTP fallback with a different model affinity key", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const calls: Array<string | null | undefined> = []
+  const pool = new Pool(dir, {}, async (_, init) => {
+    const headers = new Headers(init?.headers)
+    assert.equal(headers.get("x-codex-turn-state"), calls.length === 2 ? "socket-turn" : "http-turn")
+    calls.push(headers.get("authorization"))
+    return new Response("ok", { headers: { "x-codex-turn-state": "http-turn", "set-cookie": "private" } })
+  })
+  const provider = createServer()
+  provider.on("upgrade", (req, socket) => {
+    calls.push(req.headers.authorization)
+    if (calls.length === 1) return socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+    socket.on("end", () => socket.destroy())
+    const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-codex-turn-state: socket-turn\r\nSet-Cookie: private\r\n\r\n`)
+  })
+  provider.listen(0, "127.0.0.1")
+  await once(provider, "listening")
+  t.after(() => { provider.close() })
+  const upstream = pool.upstream.bind(pool)
+  pool.upstream = (...args) => ({ ...upstream(...args), target: new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}`) })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  const headers = { "x-api-key": config.clientToken, session_id: "shared-session" }
+  const connect = () => new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+    request(url, { headers: { ...headers, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", response => { response.resume(); resolve(response) })
+      .once("upgrade", (response, socket) => { socket.destroy(); resolve(response) })
+      .once("error", reject).end()
+  })
+  assert.equal((await connect()).statusCode, 403)
+  assert.equal(pool.accounts.some(account => account.needsLogin), false)
+  const upgraded = await connect()
+  assert.equal(upgraded.statusCode, 101)
+  assert.equal(upgraded.headers["x-codex-turn-state"], "socket-turn")
+  assert.equal(upgraded.headers["set-cookie"], undefined)
+  const other = pool.accounts.find(account => "Bearer " + account.credentials.access_token !== calls[1])!
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  const fallback = (turn: string) => fetch(url, { method: "POST", headers: { ...headers, "content-type": "application/json", "x-codex-turn-state": turn },
+    body: JSON.stringify({ model: "test", prompt_cache_key: "different" }),
+  })
+  const http = await fallback("socket-turn")
+  assert.equal(await http.text(), "ok")
+  assert.equal(http.headers.get("set-cookie"), null)
+  assert.equal(http.headers.get("x-codex-turn-state"), "http-turn")
+  assert.equal(await (await fallback(http.headers.get("x-codex-turn-state")!)).text(), "ok")
+  assert.deepEqual(calls.slice(2), [calls[1], calls[1]])
 })
 
 test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
@@ -132,21 +236,25 @@ test("login records stay private, control uses opaque handles, logout removes on
   assert.throws(() => new Pool(dir, {}), /private/)
 })
 
-test("concurrent renewal saves one rotated grant and no raw credential reaches status", async t => {
+test("concurrent renewal saves a rotated grant with expiry from the access token", async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {})
   const a = pool.accounts[1]
   a.credentials.expired = new Date(0).toISOString()
   let calls = 0
+  const exp = Math.floor(Date.now() / 1000) + 3600
+  const token = `fixture.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`
   const renew = () => fresh(a, { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
     calls++
     assert.equal(String(url), "https://auth.openai.com/oauth/token")
-    return Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 })
+    return Response.json({ access_token: token, refresh_token: "rotated" })
   })
   await Promise.all([renew(), renew()])
   assert.equal(calls, 1)
   assert.equal(JSON.parse(readFileSync(a.path, "utf8")).refresh_token, "rotated")
-  assert.equal(new Pool(dir, {}).accounts[1].credentials.access_token, "new")
+  const { credentials } = new Pool(dir, {}).accounts[1]
+  assert.equal(credentials.access_token, token)
+  assert.equal(credentials.expired, new Date(exp * 1000).toISOString())
 })
 
 test("weekly warm-up requires permission and a fresh unused window, and survives restarts", async t => {
@@ -268,6 +376,9 @@ test("only explicit server opt-in allows a provider reset and only confirmation 
     assert.equal(opts!.method, "POST")
     return Response.json({ outcome: ++count === 1 ? "no_credit" : "reset" })
   })
+  assert.equal((await manage(pool, "/auth-files", {}) as { resetsEnabled: boolean }).resetsEnabled, true)
+  const readonly = new Pool(pool.dir, { TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_POOL_READ_ONLY: "1" })
+  assert.equal((await manage(readonly, "/auth-files", {}) as { resetsEnabled: boolean }).resetsEnabled, false)
   const a = pool.accounts[1]
   a.blockedUntil = Date.now() + 100000
   const redeem = () => manage(pool, "/api-call", {

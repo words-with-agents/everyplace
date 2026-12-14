@@ -72,7 +72,7 @@ async function claudeQuota(proxy, file) {
 }
 
 export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
-  const { files } = await proxy("auth-files")
+  const { files, resetsEnabled } = await proxy("auth-files")
   const resets = new Map()
   async function account(file) {
     const api = file.account_type === "api_key"
@@ -92,7 +92,7 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
     if (cached?.retryAt > Date.now()) return { ...row, state: "unavailable" }
     try {
       if (provider === "codex") {
-        const revision = await codexQuota(proxy, file, row, allowResets)
+        const revision = await codexQuota(proxy, file, row, allowResets && resetsEnabled !== false)
         if (revision) {
           resets.set(id, { id: file.id, index: file.auth_index, revision })
           row.eligible = true
@@ -118,9 +118,9 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
 }
 
 export async function applyReset(proxy, preview, requestId, pending) {
-  const { files } = await proxy("auth-files")
+  const { files, resetsEnabled } = await proxy("auth-files")
   const file = files.find(f => f.id === preview.id && f.auth_index === preview.index)
-  if (!file || file.disabled || file.account_type === "api_key" || file.provider !== "codex"
+  if (resetsEnabled === false || !file || file.disabled || file.account_type === "api_key" || file.provider !== "codex"
     || !file.id_token?.chatgpt_account_id || await codexQuota(proxy, file, {}, true) !== preview.revision)
     throw new Error("Account or limits changed. Review a new report.")
   // An interrupted response may already have spent the credit. Never retry it.

@@ -24,6 +24,10 @@ export type Account = Candidate & {
   needsLogin?: boolean
 }
 
+function tokenExpiry(token: string): number {
+  return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).exp * 1000
+}
+
 export function privateDirectory(dir: string) {
   if (!isAbsolute(dir)) throw new Error("Use an absolute pool directory")
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -71,7 +75,7 @@ export function login(dir: string, provider: string, name: string) {
     const result = spawnSync("codex", ["login", "--device-auth"], { stdio: "inherit", env, cwd: folder })
     if (result.status !== 0) throw new Error("Sign-in cancelled")
     const { tokens } = JSON.parse(readFileSync(join(folder, "auth.json"), "utf8"))
-    const expired = JSON.parse(Buffer.from(tokens.access_token.split(".")[1], "base64url").toString()).exp * 1000
+    const expired = tokenExpiry(tokens.access_token)
     const credentials: Credentials = {
       type: provider, localName: name, expired: new Date(expired).toISOString(),
       access_token: tokens.access_token, refresh_token: tokens.refresh_token, account_id: tokens.account_id,
@@ -102,9 +106,10 @@ async function renew(account: Account, clientId: string, http: typeof fetch) {
     throw new Error("Provider refused renewal")
   }
   const value = await response.json()
-  if (!value.access_token || !(value.expires_in > 0)) throw new Error("Missing session")
+  if (!value.access_token) throw new Error("Missing session")
+  const expires = value.expires_in > 0 ? Date.now() + value.expires_in * 1000 : tokenExpiry(value.access_token)
   const next = { ...current, access_token: value.access_token, refresh_token: value.refresh_token || current.refresh_token,
-    expired: new Date(Date.now() + value.expires_in * 1000).toISOString() }
+    expired: new Date(expires).toISOString() }
   if (read(account.path).refresh_token !== current.refresh_token) throw new Error("Subscription changed")
   const tmp = account.path + "." + randomUUID()
   writeFileSync(tmp, JSON.stringify(next), { flag: "wx", mode: 0o600 })
