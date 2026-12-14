@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, relative } from "node:path"
 import { test } from "node:test"
@@ -175,4 +175,91 @@ test("only an approved, still-paired computer can restore a pinned private revis
   assert.ok(!existsSync(removed.skill))
   writeFileSync(join(source.skill, "run"), "changed")
   await assert.rejects(authorize(dest), /changed/)
+})
+
+test("tar and tgz import the same binary skills and reject duplicate or escaping paths", async t => {
+  const { createTar } = await import("nanotar")
+  const { gzipSync } = await import("node:zlib")
+  const { home, skill, run, review } = setup(t)
+  const archive = join(home, "tools.tar")
+  const entry = name => ({ name: name + "/SKILL.md", data: "---\nname: " + name + "\ndescription: Help\n---\nHello" })
+  const tar = createTar([entry("notes"), entry("draw"), { name: "draw/run", data: Buffer.from([255, 0]), attrs: { mode: "755" } }])
+  const args = ["adopt", "tools", archive]
+  writeFileSync(archive, createTar([entry("notes"), entry("notes")]))
+  await assert.rejects(run(...args), /duplicate/)
+  writeFileSync(archive, createTar([entry("../escape")]))
+  await assert.rejects(run(...args), /outside/)
+  writeFileSync(archive, tar)
+  const pin = await review(...args)
+  writeFileSync(archive, gzipSync(tar))
+  await run(...args, "--approve", pin)
+  assert.ok(existsSync(join(skill, "SKILL.md")))
+  const script = join(home, ".agents/skills/draw/run")
+  assert.equal(statSync(script).mode & 0o777, 0o711)
+  assert.deepEqual(readFileSync(script), Buffer.from([255, 0]))
+})
+
+test("update reviews file changes, preserves edits, and rolls back a whole revision", async t => {
+  const { folder, skill, script, run, review } = setup(t)
+  const adopt = ["adopt", "tools", folder]
+  const apply = async (...args) => run(...args, "--approve", await review(...args))
+  await apply(...adopt)
+  writeFileSync(join(skill, "local"), "extra")
+  writeFileSync(join(skill, "run"), "my edit")
+  writeFileSync(join(folder, "new"), "vendor")
+  const update = ["update", "tools", folder]
+  const stale = await review(...update)
+  writeFileSync(join(skill, "local"), "edit after review")
+  await assert.rejects(run(...update, "--approve", stale), /changed/)
+  await apply(...update)
+  assert.equal(readFileSync(join(skill, "run"), "utf8"), "my edit")
+  assert.equal(readFileSync(join(skill, "new"), "utf8"), "vendor")
+  writeFileSync(script, "vendor edit")
+  rmSync(join(folder, "new"))
+  await assert.rejects(run(...update), /conflict.*notes\/run/i)
+  assert.match(await run(...update, "--take", "notes/run"), /remove notes\/new/)
+  await apply(...update, "--take", "notes/run")
+  assert.equal(readFileSync(join(skill, "run"), "utf8"), "vendor edit")
+  assert.ok(!existsSync(join(skill, "new")))
+  assert.equal(readFileSync(join(skill, "local"), "utf8"), "edit after review")
+  await apply("rollback", "tools")
+  assert.equal(readFileSync(join(skill, "run"), "utf8"), "my edit")
+  assert.equal(readFileSync(join(skill, "new"), "utf8"), "vendor")
+})
+
+test("upgrades preflight the complete collection before adding or dropping skill links", async t => {
+  const { folder, home, skill, run, review } = setup(t)
+  const apply = async (...args) => run(...args, "--approve", await review(...args))
+  await apply("adopt", "tools", folder)
+  const other = join(home, "other")
+  mkdirSync(other)
+  writeFileSync(join(other, "SKILL.md"), "---\nname: other\ndescription: Help\n---\nHi")
+  const link = join(home, ".agents/skills/other")
+  mkdirSync(link)
+  await assert.rejects(apply("update", "tools", other), /occupied/)
+  assert.ok(existsSync(join(skill, "run")))
+  rmSync(link, { recursive: true })
+  await apply("update", "tools", other)
+  assert.ok(!existsSync(skill))
+  assert.ok(existsSync(join(link, "SKILL.md")))
+  await apply("rollback", "tools")
+  assert.ok(existsSync(join(skill, "run")))
+  assert.ok(!existsSync(link))
+})
+
+test("keeping a customized snapshot survives a later download and refuses a changed rollback", async t => {
+  const { data, folder, home, script, run, review } = setup(t)
+  const apply = async (...args) => run(...args, "--approve", await review(...args))
+  await apply("adopt", "tools", folder, "--snapshot")
+  const dir = join(data, "private/bundles/tools")
+  const current = join(dir, "current/files/notes/run")
+  writeFileSync(script, "changed")
+  await apply("update", "tools", folder, "--keep", "notes/run")
+  const previous = realpathSync(current)
+  writeFileSync(join(folder, "extra"), "new")
+  await apply("update", "tools", folder)
+  assert.deepEqual(readFileSync(current), Buffer.from([0, 255]))
+  assert.ok(!existsSync(join(home, ".agents")))
+  writeFileSync(previous, "unexpected")
+  await assert.rejects(run("rollback", "tools"), /previous revision changed/)
 })

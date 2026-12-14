@@ -29,3 +29,21 @@ The source checks the receiver's short-lived proof with Everyplace. The server s
 An unavailable source leaves a request for the next sync. Run `everyplace bundles cancel writing` on the receiver to stop retries. Split large bundles before transferring them. The encoded response must fit in 60 MiB, or roughly 45 MiB of files.
 
 Run `everyplace bundles revoke writing <computer-id>` on the source to stop future transfers. Revocation leaves existing copies on disk. Use SSH only between accounts you trust with the files. A user with full shell access can already read them.
+
+## Review a download or roll back
+
+A tar or gzipped tar can replace the folder argument. Put each skill at the archive root in its own named folder. Both the download and the unpacked tar must fit in 100 MiB. Keep provider credentials outside the bundle. Download a fresh copy yourself when you want to check for changes.
+
+```sh
+everyplace bundles update writing ./new.tar.gz
+everyplace bundles update writing ./new.tar.gz --keep notes/run
+everyplace bundles update writing ./new.tar.gz --keep notes/run --approve <digest>
+everyplace bundles rollback writing
+everyplace bundles rollback writing --approve <digest>
+```
+
+The preview lists additions, changes and removals, including changes to executable permissions. Check the original files before approving. The first import is the comparison point, even when it came from a customized installation. Use `--keep <path>` for customizations already in that copy. Edits made since import carry forward when the download leaves the same file alone. When both sides change a file, choose `--keep <path>` for your copy or `--take <path>` for the download. Repeat the flag for each conflict.
+
+Approval stages the complete result and switches the active revision. An update of a snapshot stays unlinked. Installed dependencies stay in the old revision. Check the new dependencies before installing them locally. Previous revisions remain in the private directory and use disk space. Rollback previews the previous file set, including edits present when the update ran. It refuses to activate a previous copy that changed on disk.
+
+Each new digest needs a new transfer approval. Review updates separately on computers that already have a copy.
