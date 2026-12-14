@@ -41,7 +41,7 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
           <h2 id="usage-trend" class="text-sm font-medium">Daily activity</h2>
           <ol class="flex h-24 items-end gap-px" aria-label="Tool and skill calls per day">
             <li v-for="day in summary.days" :key="day.day" class="flex h-full min-w-0 flex-1 items-end" :title="`${shortDay(day.day)}: ${calls(day.calls)}, ${day.errors} failed, ${day.sessions} sessions`">
-              <span class="block w-full rounded-t-sm" :class="day.calls ? 'bg-inverted/70' : 'bg-elevated'" :style="{ height: day.calls ? `${Math.max(4, (day.calls / peak) * 100)}%` : '2px' }" />
+              <span class="block w-full rounded-t-sm" :class="day.calls ? 'bg-quiet' : 'bg-elevated'" :style="{ height: day.calls ? `${Math.max(4, (day.calls / peak) * 100)}%` : '2px' }" />
               <span class="sr-only">{{ shortDay(day.day) }}: {{ calls(day.calls) }}, {{ day.errors }} failed, {{ day.sessions }} sessions</span>
             </li>
           </ol>
@@ -80,7 +80,7 @@ const timing = (r: Ranked) => (r.avgMs == null ? "–" : formatDuration(r.avgMs)
                   </span>
                 </div>
                 <span class="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-elevated" aria-hidden="true">
-                  <span class="block h-full rounded-full bg-inverted/70" :style="{ width: `${Math.max(2, (r.calls / section.rows[0]!.calls) * 100)}%` }" />
+                  <span class="block h-full rounded-full bg-quiet" :style="{ width: `${Math.max(2, (r.calls / section.rows[0]!.calls) * 100)}%` }" />
                 </span>
               </li>
             </ul>

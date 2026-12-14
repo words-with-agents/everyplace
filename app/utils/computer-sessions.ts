@@ -48,6 +48,6 @@ export function agentName(agent: string) {
 
 export function agentColor(agent: string) {
   if (agent === "codex") return "bg-inverted"
-  if (agent === "claude") return "bg-[#db744d]"
-  return "bg-sky-500"
+  if (agent === "claude") return "bg-action"
+  return "bg-quiet"
 }

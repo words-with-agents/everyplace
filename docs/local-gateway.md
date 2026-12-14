@@ -26,7 +26,19 @@ Replace `$profile` with its absolute path in clients that do not expand shell va
 
 To share synced skills with the same client, add `--skills-from /absolute/path/to/workspace/.everyplace-manifest.json` to the gateway command. Choose `.loadout-manifest.json` instead if that is the manifest your existing workspace uses. Select the trusted sync manifest belonging to this profile. This grants access to all current and future skill instructions in that workspace. Omit the option to keep them private.
 
-Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script or returns attachments. The host agent may still load its own skills separately.
+Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script, and it returns attachments only with `--skill-files`. The host agent may still load its own skills separately.
+
+### Read a skill's files
+
+`--skills-from` alone grants `SKILL.md` text only. Adding `--skill-files` lets the configured local MCP client read eligible current and future files from those skills as text. This includes workspace-published files and [machine-local sidecars](skill-sidecars.md), whether imported with `--sidecars-from` or transferred privately over SSH (`--private-from`). The grant does not upload those files to the hosted workspace or make them available through its MCP tools. Secret detection cannot identify all private content. Enable this only if you trust the client with those files.
+
+With it, `{"name":"example"}` also returns a `revision` and a `files` list. Pass both back with one listed path to read that file from the same revision:
+
+```json
+{"name":"example","revision":"<revision from SKILL.md>","file":"references/steps.md"}
+```
+
+The result is `{"name","revision","file","content"}`. The revision changes when a sync adds, removes or changes any file of the skill. A read with an older revision fails, so read `SKILL.md` again and follow its current references. The gateway checks each file against the digest the sync recorded. It leaves out files changed or added on this computer since the sync, symbolic links, paths with a dot folder or a name that suggests a secret, installed dependencies, files over 256 KiB, files that are not UTF-8 text and text that looks like a secret. Scripts come back as text and are never run.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -68,12 +80,34 @@ Codex 0.177.4 can call tools but has no `prompts/get` method in its app server. 
 
 The gateway accepts one subscription URL from the connected Drop origin. It checks the rest of the response for secrets and rejects an `execute` batch containing this tool before any read starts.
 
-### Native MCP prompts
+### Get the watch prompt through MCP
 
 When at least one `--allow` grant names `get_watch_prompt`, the gateway also advertises the MCP `prompts` capability. Clients that support prompts can use `prompts/list` and `prompts/get` instead of the tools above. The gateway still answers these through the Codex app server's tool call, so it works with app servers that have no `prompts/get`.
 
-- `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's optional string fields.
+- `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's string fields, and `_meta` carries `"everyplace/backing": "tool"`.
 - `prompts/get` takes that name and string arguments only. It returns one user message with the same screened text as `call`.
 - An unknown name, an unlisted argument or a non-string value is refused before any read. A failed read, a URL from another origin or any other secret becomes an error without content.
 
-Without a `get_watch_prompt` grant, the gateway advertises tools only and answers prompt requests with `Method not found`.
+Without a `get_watch_prompt` grant or a `--prompt` grant, the gateway advertises tools only and answers prompt requests with `Method not found`.
+
+## Serve other read-only tools as prompts
+
+Codex 0.177.4's app server has `mcpServer/tool/call` and `mcpServer/resource/read`, but no `prompts/list` or `prompts/get`. The gateway cannot see or fetch the prompts an upstream MCP server defines itself, and it does not connect to upstream servers outside Codex, so it never needs their credentials. Instead, you can name a read-only tool that returns prompt text and the gateway serves it as an MCP prompt.
+
+Add one `--prompt <server.tool>` per tool to the profile's gateway command:
+
+```sh
+everyplace gateway --codex-home "$profile" --prompt docs.get-page
+```
+
+With the ViteHub docs connection configured above, look for `docs.get-page` in `prompts/list`. To read a page as a prompt, call `prompts/get` with `{"name":"docs.get-page","arguments":{"path":"/docs/console/mcp"}}`.
+
+- A `--prompt` grant serves the tool through `prompts/list` and `prompts/get` only. It does not add the tool to `search`, `describe`, `call` or `execute`; use `--allow` for that. A gateway may have only `--prompt` grants.
+- The tool must pass the same checks as `--allow`: a uniquely named, connected server outside Executor, `readOnlyHint: true`, no `destructiveHint` and no likely secrets in its description or schema. A tool with a required field that isn't a string is not listed.
+- Arguments are the tool's string fields. Each value is a string of at most 4,096 characters. Unknown fields, missing required fields and other types are refused before any call.
+- The tool's result must be 1–8 text blocks with at most 32,768 characters in total and no likely secrets. Each block becomes one user message. The gateway omits structured data sent alongside the text. If the result has no text, includes images or resources, exceeds the limit or reports an error, the gateway returns a JSON-RPC error without content.
+- Every listed prompt carries `_meta` `"everyplace/backing": "tool"`. No prompt from this gateway is an upstream server's native MCP prompt.
+- Grants apply to the profile named by `--codex-home` only. The same grant on another profile lists only the tools that profile's own connections provide.
+- A `--prompt` grant on Drop's `get_watch_prompt` keeps the watch screening described above.
+
+The gateway does not fetch URLs found in prompt text. A client may still act on them.

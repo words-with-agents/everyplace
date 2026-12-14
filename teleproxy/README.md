@@ -35,8 +35,10 @@ For T3 Code, add one Claude provider on the primary. Run `everyplace teleproxy c
 
 - New sessions prefer available profiles closest to reset. Equally ranked profiles take turns, including when none has a quota reading.
 - A conversation stays on the same profile until it runs out of quota. With Claude Code 2.1.302 or newer, the next `--resume <id>` or `--continue` uses an available profile and [Claude Code’s native transcript resume](https://code.claude.com/docs/en/sessions#resume-a-session). The session ID and transcript stay in place. The replacement stays selected across restarts while it is available; if it is signed out, another available profile can take over.
-- A rate limit puts the profile on hold until the reported reset, or for 15 minutes when the reset is unknown. The caller receives the failed turn. Teleproxy never resends the prompt or repeats a tool call. A 403 does not trigger a handoff.
-- For a live SDK stream, the launcher closes the exhausted process’s input after a confirmed quota failure if another profile can resume. The client must wait for the old query to exit and reopen with the same session ID before sending another prompt. In an interactive terminal, exit Claude and run `everyplace teleproxy claude --continue` to switch. Interactive continuation skips print and SDK sessions.
+- A confirmed quota limit puts the profile on hold until the reported reset, or for 15 minutes when the reset is unknown. A 403 does not trigger a handoff.
+- In the standard interactive terminal (`everyplace teleproxy claude`, optionally with `--continue` or `--resume <id>`), the launcher restarts Claude on another available profile when the quota failure matches the current prompt and no tool has started. Claude recovers the interrupted turn from the transcript. You may see the CLI redraw.
+- In a live Agent SDK query, the launcher keeps the client connection open for an unanswered turn. It restores the accepted initialization and MCP configuration in memory. Claude continues the saved turn once without another user message. A streamed response, tool call, interrupt, or a configuration change the launcher cannot restore prevents automatic continuation.
+- One-shot print commands and turns that cannot safely continue return the original failure. Resume with `everyplace teleproxy claude --resume <id>` when ready. Interactive `--continue` skips print and SDK sessions.
 - Teleproxy keeps hashes of session IDs and working directories. It only switches when the original profile is still registered and exactly one local transcript matches. If no account is available or the transcript is missing, it stops.
 
 New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Before starting Claude, the automatic launcher adds session and failure hooks to the selected profile, including profiles registered before rotation was introduced. It preserves existing settings and hooks. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear.
@@ -73,6 +75,18 @@ For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` to the registered OAuth cl
 For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
+
+### Codex background compaction in T3 Code
+
+In Codex 0.177.4, add this line to the active `[model_providers.<id>]` table in `~/.codex/config.toml` when using the native pool or a Responses upstream that supports remote compaction v2.
+
+```toml
+capabilities.remote_compaction = "v2"
+```
+
+In T3 Code nightly, turn on **Settings → Labs → Background compaction** and start a new thread. T3 enables `features.async_compaction` for Codex. The old `features.remote_compaction_v2` flag has been removed.
+
+Codex sends a `compaction_trigger` item in a streaming HTTP POST to `/v1/responses`, even when the foreground turn uses a WebSocket. Teleproxy relays `x-codex-turn-state` on both transports so the background request can reuse the foreground routing token. Leave this capability unset for `responses-via-messages`.
 
 ### Anthropic HTTP access
 
@@ -137,8 +151,8 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 ### What the pilot forwards over HTTP
 
-- Only the configured upstream credential. The client's `Authorization`, `x-api-key`, cookies and any other headers stay local. It forwards `accept`, `content-type`, `anthropic-version` and `anthropic-beta` on native routes.
-- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. Only `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id` come back.
+- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions.
+- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. The other response headers allowed through are `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id`.
 - Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
 - An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.
 

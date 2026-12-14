@@ -34,7 +34,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
-  everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
+  everyplace gateway --codex-home <dir> (--allow <server.tool> | --prompt <server.tool>)... [--skills-from <manifest> [--skill-files]] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace, this computer's id and where files go
   everyplace bundles --help                                    manage private skill folders on this computer
@@ -42,11 +42,16 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
+  everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
+
+Gateway --skill-files shares eligible synced files with this local MCP client, including files installed
+via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
-from all projects on this computer with the paired workspace. Run sync --share-activity to enable session status,
+from all projects on this computer with the paired workspace. Add --usage-days 90 for 90 days.
+Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
 Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
@@ -258,13 +263,13 @@ function activityClient(where, config) {
   }
 }
 
-async function uploadReports(where, config, usage, activity) {
+async function uploadReports(where, config, usageDays, activity) {
   const { collect, sharedSummary, activitySessions } = await import("./usage/index.mjs")
   await collect(where)
   if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   const results = await Promise.allSettled([
-    usage && import("./share-usage.mjs").then(({ shareUsage }) =>
-      shareUsage(where.data, config.machineId, sharedSummary(where.data), body =>
+    usageDays && import("./share-usage.mjs").then(({ shareUsage }) =>
+      shareUsage(where.data, config.machineId, sharedSummary(where.data, Date.now(), usageDays), body =>
         post(config.server, "/api/device/usage", body, config.token, "error"))),
     activity && import("./share-activity.mjs").then(({ shareActivity }) =>
       shareActivity(where.data, activitySessions(where.data), activity)),
@@ -274,6 +279,10 @@ async function uploadReports(where, config, usage, activity) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+  if (argv[0] === "posthog-events") {
+    const { posthogEvents } = await import("./posthog-events.mjs")
+    return posthogEvents(argv.slice(1), { env, input, log })
+  }
   if (argv[0] === "bundles") {
     const { bundles } = await import("./bundles.mjs")
     return bundles(argv.slice(1), paths(env), { log, input, output, post })
@@ -314,8 +323,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       repo: { type: "string" },
       file: { type: "string", multiple: true },
       allow: { type: "string", multiple: true },
+      prompt: { type: "string", multiple: true },
       "codex-home": { type: "string" },
       "skills-from": { type: "string" },
+      "skill-files": { type: "boolean" },
       "adopt-links-from": { type: "string", multiple: true },
       server: { type: "string" },
       workspace: { type: "string" },
@@ -330,6 +341,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "no-share-activity": { type: "boolean" },
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
+      "usage-days": { type: "string" },
       "share-agent-files": { type: "boolean" },
       "allow-resets": { type: "boolean" },
       "teleproxy-usage": { type: "boolean" },
@@ -349,6 +361,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     },
   })
   const [command, arg] = positionals
+  if (values["usage-days"] !== undefined && (command !== "sync" || !values["share-usage"] || !["30", "90"].includes(values["usage-days"])))
+    throw new Error("Use --usage-days 30 or 90 with sync --share-usage.")
   const where = paths(env)
 
   const poolKey = env.EVERYPLACE_POOL_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
@@ -403,15 +417,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
   }
 
-  if (command !== "gateway" && (values.allow || values["codex-home"] !== undefined || values["skills-from"] !== undefined)) {
-    throw new Error("--allow, --codex-home and --skills-from apply only to everyplace gateway.")
+  if (command !== "gateway" && (values.allow || values.prompt || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
+    throw new Error("--allow, --prompt, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
   if (command === "gateway") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "codex-home", "skills-from"].includes(key))) {
-      throw new Error("Run everyplace gateway --codex-home <dir> --allow <server.tool>.")
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "codex-home", "skills-from", "skill-files"].includes(key))) {
+      throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, manifest: values["skills-from"], input, output })
+    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {
@@ -464,7 +478,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const { serveUsage } = await import("./usage/mcp.mjs")
     const config = values["share-usage"] ? readConfig(where.config) : null
     if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    await serveUsage(input, output, where, config ? () => uploadReports(where, config, true) : undefined, values["teleproxy-usage"])
+    await serveUsage(input, output, where, config ? () => uploadReports(where, config, 30) : undefined, values["teleproxy-usage"])
     return 0
   }
 
@@ -610,6 +624,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "sync") {
+    const usageDays = values["share-usage"] ? Number(values["usage-days"] ?? 30) : 0
     const enable = values["share-activity"]
     const disable = values["no-share-activity"]
     if (enable && disable) throw new Error("Choose whether to enable or disable activity sharing.")
@@ -665,7 +680,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures = 0
         try {
           const sharing = activity.enabled()
-          if (values["share-usage"] || sharing) await uploadReports(where, config, values["share-usage"], sharing && activity.reporter())
+          if (usageDays || sharing) await uploadReports(where, config, usageDays, sharing && activity.reporter())
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
           log("Couldn't share usage or activity. Run the same command again to retry.")

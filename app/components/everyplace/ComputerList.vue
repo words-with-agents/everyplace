@@ -30,9 +30,9 @@ const running = computed(() => {
     </button>
     <button v-if="waiting || needsInput" type="button" class="everyplace-nav" :aria-current="needsInput ? 'page' : undefined" @click="emit('inbox')">
       <UiIcon name="i-lucide-inbox" /> Needs input
-      <span class="ml-auto rounded bg-amber-500/20 px-1.5 text-xs text-highlighted">{{ waiting }}</span>
+      <span class="ml-auto rounded bg-muted px-1.5 text-xs text-highlighted">{{ waiting }}</span>
     </button>
-    <h2 class="mt-5 mb-1 px-2.5 text-[11.5px] font-medium text-muted">Computers</h2>
+    <h2 class="mt-5 mb-1 px-2.5 text-xs font-medium text-muted">Computers</h2>
     <button
       v-for="m in workspace.machines" :key="m.id" type="button" class="everyplace-nav group min-h-[52px]" :title="m.name"
       :aria-current="selected === m.id ? 'page' : undefined" @click="emit('select', m.id)"
@@ -41,7 +41,7 @@ const running = computed(() => {
         <ComputerDevice :icon="m.icon" class="w-[39px] transition-transform group-hover:scale-110 max-[1021px]:w-[33px] max-[831px]:w-[30px]" />
         <span
           class="absolute -right-0.5 -bottom-px size-[9px] rounded-full border border-default"
-          :class="!online(m, now) ? 'bg-neutral-400' : m.revision < 0 ? 'bg-amber-500' : 'bg-emerald-500'"
+          :class="!online(m, now) ? 'bg-quiet' : m.revision < 0 ? 'bg-action' : 'bg-inverted'"
         />
       </span>
       <span>{{ m.name }}</span>
@@ -55,7 +55,7 @@ const running = computed(() => {
 
 <style scoped>
 .computer-list .everyplace-nav {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ui-text);
   font-variant-numeric: tabular-nums;
 }
@@ -63,6 +63,6 @@ const running = computed(() => {
   font-weight: 560;
 }
 @media (min-width: 661px) and (max-width: 830px) {
-  .computer-list .everyplace-nav { padding-inline: 7px; gap: 7px; font-size: 12px; }
+  .computer-list .everyplace-nav { padding-inline: 8px; gap: 8px; font-size: var(--text-xs); }
 }
 </style>

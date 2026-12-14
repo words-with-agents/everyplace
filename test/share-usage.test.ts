@@ -36,6 +36,20 @@ test("skips unchanged days across restarts and resends changed ones", async (t) 
   assert.deepEqual(bodies.slice(2).map((b) => b.day), ["2026-12-02"])
 })
 
+test("keeps backfilled hashes across shorter uploads until they age out", async (t) => {
+  const { data, bodies, send } = setup(t)
+  const now = Date.parse("2026-12-01T12:00:00Z")
+  const old = row("2026-09-03", "tool", "Read")
+  const backfilled = row("2026-10-01", "tool", "Read")
+  const recent = row("2026-12-01", "tool", "Read")
+  await shareUsage(data, "m1", [old, backfilled, recent], send, now)
+  await shareUsage(data, "m1", [recent], send, now + 86_400_000)
+  await shareUsage(data, "m1", [backfilled, recent], send, now + 86_400_000)
+  assert.deepEqual(bodies.map(body => body.day), [old.day, backfilled.day, recent.day])
+  const cache = JSON.parse(readFileSync(join(data, "usage-shared.json"), "utf8"))
+  assert.deepEqual(Object.keys(Object.values(cache.machines)[0] as object).sort(), [backfilled.day, recent.day])
+})
+
 test("failed sends retry, propagate, and keep the days that succeeded", async (t) => {
   const { data, bodies, send } = setup(t)
   const summary = [row("2026-12-01", "tool", "Read"), row("2026-12-02", "tool", "Read")]

@@ -251,7 +251,8 @@ test("allowed Drop watch prompts are listed and returned through native MCP prom
   ], flags, watchUrl)
   assert.deepEqual(init.result.capabilities, { tools: {}, prompts: {} })
   assert.deepEqual(list.result.prompts, [{ name: watch.path, description: "Get the Drop watch prompt",
-    arguments: ["drops", "folder", "events", "from", "harness"].map(name => ({ name, required: false })) }])
+    arguments: ["drops", "folder", "events", "from", "harness"].map(name => ({ name, required: false })),
+    _meta: { "everyplace/backing": "tool" } }])
   assert.deepEqual(prompt.result, { description: "Get the Drop watch prompt", messages: [
     { role: "user", content: { type: "text", text: `Watch URL for what you named: ${watchUrl}\nKeep safe.` } },
   ] })

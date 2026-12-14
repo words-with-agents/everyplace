@@ -45,6 +45,10 @@ Full syncs try local recovery first. For enabled skills still missing a private 
 
 A failed transfer leaves the skill pending. The watcher retries while other skills sync. Everyplace skips existing private folders, including edited or incomplete copies. Check them with `everyplace sidecars check`. Use the manual import above for a folder over the 64 MiB encoded SSH response limit. Keep credentials and private keys outside skill folders.
 
+## Share with a local MCP client
+
+If you enable [`--skill-files` on the local gateway](local-gateway.md#read-a-skills-files), the configured local MCP client can read eligible files installed from both `--sidecars-from` imports and private SSH transfers (`--private-from`). This does not share them with the hosted workspace or its MCP tools. Secret detection cannot identify all private content. Leave `--skill-files` off if the local client should see only `SKILL.md` and not the attachments.
+
 ## Refresh or detach
 
 To take a new version, update the trusted directory, publish the matching text and run the command below. If the attachment paths changed, export a new bundle and replace the old workspace item with the new import. The previous local copy stays in a hidden backup under `sidecars`.

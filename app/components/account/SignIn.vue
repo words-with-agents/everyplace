@@ -63,10 +63,9 @@ const signUp = () =>
   <main class="grid min-h-dvh place-items-center bg-default px-4 py-12">
     <div class="w-full max-w-sm">
       <span aria-hidden="true" class="everyplace-mark mx-auto block size-8" />
-      <h1 class="mt-4 mb-8 text-center text-2xl font-semibold tracking-tight text-highlighted">
+      <h1 class="mt-4 mb-6 text-center text-2xl font-semibold tracking-tight text-highlighted">
         {{ mode === "signin" ? "Sign in to Everyplace" : "Create your account" }}
       </h1>
-      <p class="mb-5 text-center text-sm text-muted"><a href="/docs" class="underline">How to use Everyplace in chats and on computers</a></p>
 
       <div v-if="mode === 'signin'" class="space-y-3">
         <UiButton
@@ -139,6 +138,7 @@ const signUp = () =>
         </template>
         <template v-else-if="providers">Sign in with the GitHub or Google account that received your invitation.</template>
       </p>
+      <p class="mt-4 text-center text-sm text-muted"><a href="/docs" class="underline underline-offset-4">Read the setup guide</a></p>
     </div>
   </main>
 </template>

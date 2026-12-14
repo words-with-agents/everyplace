@@ -20,7 +20,7 @@ const tick = (day: string) => range.value === 30 ? shortDay(day) : new Date(day)
       <div class="flex rounded-lg bg-muted p-0.5 text-xs" role="group" aria-label="Period">
         <button
           v-for="n in ([7, 30] as const)" :key="n" type="button" :aria-pressed="range === n"
-          class="rounded-md px-2 py-1 font-medium text-muted aria-pressed:bg-default aria-pressed:text-highlighted aria-pressed:shadow-sm"
+          class="rounded-md px-2 py-1 font-medium text-muted aria-pressed:bg-default aria-pressed:text-highlighted"
           @click="range = n"
         >{{ n }} days</button>
       </div>
@@ -34,7 +34,7 @@ const tick = (day: string) => range.value === 30 ? shortDay(day) : new Date(day)
         {{ agentName(agent) }} <strong class="font-medium text-highlighted">{{ total }}</strong>
       </button>
     </div>
-    <div class="plot mt-7 flex h-28 border-b border-default">
+    <div class="mt-6 flex h-28 border-y border-default">
       <button
         v-for="bin in history.days" :key="bin.day" type="button"
         class="bar flex flex-1 items-end justify-center hover:bg-muted focus-visible:bg-muted"
@@ -50,7 +50,7 @@ const tick = (day: string) => range.value === 30 ? shortDay(day) : new Date(day)
         </span>
       </button>
     </div>
-    <div class="mt-2 flex justify-between text-[11px] text-muted">
+    <div class="mt-2 flex justify-between text-xs text-muted">
       <template v-for="(bin, i) in history.days" :key="bin.day">
         <span v-if="range === 7 || i % 6 === 0 || i === 29">{{ i === range - 1 ? "Today" : tick(bin.day) }}</span>
       </template>
@@ -59,6 +59,5 @@ const tick = (day: string) => range.value === 30 ? shortDay(day) : new Date(day)
 </template>
 
 <style scoped>
-.plot { background: repeating-linear-gradient(to bottom, var(--ui-border) 0 1px, transparent 1px 33.333%); }
 .bar { min-width: 0; }
 </style>

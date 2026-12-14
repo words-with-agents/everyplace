@@ -13,5 +13,5 @@
   "exports": {
     ".": { "types": "./src/sdk.d.mts", "import": "./src/sdk.mjs" }
   },
-  "scripts": { "test": "node --test ../test/antigravity.test.ts ../test/cli.test.ts ../test/skill-cli.test.ts ../test/organization-cli.test.ts ../test/skill-sdk.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts ../test/gateway.test.ts ../test/gateway-plan.test.ts" }
+  "scripts": { "test": "node --test ../test/antigravity.test.ts ../test/cli.test.ts ../test/skill-cli.test.ts ../test/organization-cli.test.ts ../test/skill-sdk.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts ../test/gateway.test.ts ../test/gateway-skills.test.ts ../test/gateway-plan.test.ts" }
 }
