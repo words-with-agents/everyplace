@@ -332,10 +332,13 @@ Set each provider's ID and secret together. Configure its callback at `/api/auth
 ```sh
 pnpm lint
 pnpm test
+node --test test/agent-mcp.test.ts
 EVERYPLACE_LIVE=1 node --test test/import.test.ts
 pnpm typecheck
 EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 ```
+
+`test/agent-mcp.test.ts` drives the hosted `/mcp` tools on a local database, without Executor or the live site. It covers choosing a workspace, updating an owned skill folder with its current version, stale versions, read-only and other users' workspaces, and a Doctor round trip with a paired computer.
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
