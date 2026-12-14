@@ -92,10 +92,12 @@ async function run() {
             <span v-if="result?.files?.skills?.required">Local skill backups · {{ result.files.skills.protected }} of {{ result.files.skills.required }}</span>
           </div>
           <p v-if="result?.disk" class="text-xs text-muted">
-            <template v-if="result.disk.atLeast">About {{ bytes(result.disk.atLeast) }} reclaimable</template>
+            <template v-if="result.disk.atLeast">At least {{ bytes(result.disk.atLeast) }} reclaimable</template>
+            <template v-else-if="result.disk.atMost">Up to {{ bytes(result.disk.atMost) }} reclaimable</template>
+            <template v-else-if="result.disk.atMost === 0">No reclaimable space found</template>
             <template v-else>No confirmed savings</template>
             · whatfrees{{ result.disk.complete ? "" : " (partial scan)" }}
-            <span v-if="result.disk.mirrors"> · {{ result.disk.mirrors }} Fleetjobs {{ result.disk.mirrors === 1 ? "copy" : "copies" }} scanned</span>
+            <span v-if="result.disk.mirrors"> · {{ result.disk.mirrors }} Fleetjobs {{ result.disk.mirrors === 1 ? "copy" : "copies" }} found</span>
           </p>
           <p v-if="!machine.setup" class="text-sm text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
           <div v-if="agents.length" class="divide-y divide-default border-y border-default">

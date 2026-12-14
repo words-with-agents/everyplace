@@ -226,7 +226,7 @@ test("Doctor checks access on each call and never returns local file content", a
     ],
     doctorMcp: { codex: { configured: 1, executor: 1 }, claude: null, antigravity: null },
     doctorFiles: { settings: "conflict", skills: { required: 2, protected: 1, issues: 1 } },
-    doctorDisk: { atLeast: 8192, entries: 3, complete: false, mirrors: 7 },
+    doctorDisk: { atLeast: 0, atMost: 8192, entries: 3, complete: true, mirrors: 7 },
   })
   const response = (await call("get_doctor")).content[0].text
   assert.equal((await client(db)("tools/call", { name: "get_doctor", arguments: {} })).content[0].text, response)
@@ -234,7 +234,7 @@ test("Doctor checks access on each call and never returns local file content", a
   const { computers, findings } = JSON.parse(response)
   assert.deepEqual(computers[0].setup, setup)
   assert.equal(computers[0].doctor.result.changed, 1)
-  assert.deepEqual(computers[0].doctor.result.disk, { atLeast: 8192, entries: 3, complete: false, mirrors: 7 })
+  assert.deepEqual(computers[0].doctor.result.disk, { atLeast: 0, atMost: 8192, entries: 3, complete: true, mirrors: 7 })
   assert.equal(computers[0].agents[0].mcp.executor, 1)
   assert.equal(computers[0].agents[1].instructions, "removed")
   assert.match(findings[0].title, /changes on disk/)
