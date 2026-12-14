@@ -120,7 +120,10 @@ function promptMessages(target, content, structuredContent) {
   if (blocks.reduce((total, block) => total + block.text.length, 0) > MAX_TEXT) return
   if (target.watch) {
     if (watchResult(target.server.httpOrigin, blocks).result.isError) return
-  } else if (blocks.some(block => containsSecret(block.text)) || containsSecret(blocks.map(block => block.text).join(""))) return
+  } else {
+    const text = blocks.map(block => block.text)
+    if (text.some(containsSecret) || containsSecret(text.join("")) || containsSecret(text.join("\n"))) return
+  }
   return blocks.map(({ text }) => ({ role: "user", content: { type: "text", text } }))
 }
 

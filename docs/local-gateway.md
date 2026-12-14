@@ -85,8 +85,10 @@ Codex 0.177.4's app server has `mcpServer/tool/call` and `mcpServer/resource/rea
 Add one `--prompt <server.tool>` per tool to the profile's gateway command:
 
 ```sh
-everyplace gateway --codex-home "$profile" --allow docs.get-page --prompt docs.release-brief
+everyplace gateway --codex-home "$profile" --prompt docs.get-page
 ```
+
+With the ViteHub docs connection configured above, look for `docs.get-page` in `prompts/list`. To read a page as a prompt, call `prompts/get` with `{"name":"docs.get-page","arguments":{"path":"/docs/console/mcp"}}`.
 
 - A `--prompt` grant serves the tool through `prompts/list` and `prompts/get` only. It does not add the tool to `search`, `describe`, `call` or `execute`; use `--allow` for that. A gateway may have only `--prompt` grants.
 - The tool must pass the same checks as `--allow`: a uniquely named, connected server outside Executor, `readOnlyHint: true`, no `destructiveHint` and no likely secrets in its description or schema. A tool with a required field that isn't a string is not listed.
