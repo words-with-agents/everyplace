@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -121,6 +121,36 @@ test("setup counts skills from both Codex user roots without moving managed link
   assert.deepEqual(machineSetup(store, home, {}).skills.codex, { everyplace: 1, elsewhere: 1 })
   const profile = join(home, "custom-codex")
   assert.deepEqual(machineSetup(store, home, { CODEX_HOME: profile }).skills.codex, { everyplace: 1, elsewhere: 0 })
+})
+
+test("setup counts nested Codex skills in the selected profile", (context) => {
+  const home = temp(context)
+  const profile = join(home, "custom-codex")
+  const skill = join(profile, "skills", "team", "review")
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, "SKILL.md"), "nested skill")
+  assert.deepEqual(machineSetup(join(home, "store"), home, { CODEX_HOME: profile }).skills.codex, { everyplace: 0, elsewhere: 1 })
+})
+
+test("setup counts a Codex skill linked into both roots once, as managed", (context) => {
+  const home = temp(context)
+  const store = join(home, "store")
+  apply({ items: [{ kind: "skill", name: "synced", body: "synced skill" }], store, home })
+  const profileSkills = join(home, ".codex", "skills")
+  mkdirSync(profileSkills, { recursive: true })
+  symlinkSync(join(home, ".agents", "skills", "synced"), join(profileSkills, "alias"), "dir")
+  assert.deepEqual(machineSetup(store, home, {}).skills.codex, { everyplace: 1, elsewhere: 0 })
+})
+
+test("setup skips bad Codex links without losing other skills", (context) => {
+  const home = temp(context)
+  const root = join(home, ".codex", "skills")
+  const skill = join(root, "healthy")
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, "SKILL.md"), "healthy skill")
+  symlinkSync("bad", join(root, "bad"), "dir")
+  symlinkSync(root, join(root, "cycle"), "dir")
+  assert.deepEqual(machineSetup(join(home, "store"), home, {}).skills.codex, { everyplace: 0, elsewhere: 1 })
 })
 
 test("sync accepts only known agents, categories and capped counts", () => {
