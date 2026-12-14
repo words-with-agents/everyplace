@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm"
 import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import type { InventoryBody, Inventory } from "../../shared/connection-inventory.ts"
+import { isDirectConnection } from "../../shared/read-preference.ts"
 import { connectionInventory as table, everyplaceItems, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
 import { ownWorkspace, type Db } from "./everyplace.ts"
 
@@ -25,7 +26,7 @@ export async function saveInventory(db: Db, userId: string, workspaceId: string,
     for (const { connection } of apps) {
       if (!connection) continue
       const item = items.get(connection.itemId)
-      if (!item || new URL(item.body).searchParams.has("connection")) throw conflict()
+      if (!item || !isDirectConnection(item.body)) throw conflict()
       if (connection.readVersion !== undefined && item.version !== connection.readVersion) throw conflict()
     }
   }
