@@ -1,0 +1,267 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { parse } from "valibot"
+// @ts-expect-error plain JavaScript package
+import { hash } from "../cli/src/files.mjs"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { syncModels } from "../cli/src/models.mjs"
+import { createPairing, getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
+import { ModelReport } from "../shared/model-settings.ts"
+import { deviceServer, testDb } from "./helpers.ts"
+
+const astra = { slug: "gpt-6.3-astra", context_window: 272000, max_context_window: 872000, model_messages: "private" }
+const sol = { slug: "gpt-6.2-sol", context_window: 500000 }
+const luna = { slug: "gpt-6-luna", context_window: 128000, supported_reasoning_levels: [{ effort: "high" }] }
+const rules = { astra: { contextWindow: 271000, autoCompact: 230000 } }
+const original = '# Local\nmodel_auto_compact_token_limit = 200000\n[mcp_servers.mine]\nurl = "https://example.test"\n'
+
+function setup(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-models-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = join(home, ".codex")
+  mkdirSync(dir)
+  const file = join(dir, "config.toml")
+  const catalog = join(dir, "everyplace-models.json")
+  const source = join(dir, "models_cache.json")
+  writeFileSync(source, JSON.stringify({ models: [astra, sol], identity: "private" }))
+  writeFileSync(file, original, { mode: 0o600 })
+  const store = join(home, "store")
+  const sync = (settings: object, agentEnv = {}) => syncModels({ home, store, agentEnv }, settings)
+  return { home, file, catalog, source, store, sync }
+}
+
+test("pair installs the selected models, reports local limits, refreshes the source and unpairs cleanly", async t => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const server = await deviceServer(db)
+  t.after(async () => { await server.close() })
+  const { home, file, catalog, source } = setup(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  await saveModelRule(db, "owner", ws!.id, { target: "astra", defaults: rules.astra, machineId: null, remove: false, revision: 0 })
+  const { code } = await createPairing(db, "owner", ws!.id)
+  assert.equal(await run("pair", code, "--server", server.url), 0)
+  const installed = () => JSON.parse(readFileSync(catalog, "utf8"))
+  assert.deepEqual(installed(), { models: [{ ...astra, context_window: 271000, max_context_window: 271000, auto_compact_token_limit: 230000 }, sol] })
+  assert.equal(statSync(catalog).mode & 0o777, 0o600)
+  const report = (await getWorkspace(db, "owner", ws!.id)).machines[0]!.modelReport
+  assert.deepEqual(parse(ModelReport, report), { status: "applied", models: [{ slug: astra.slug, contextWindow: 271000, usableTokens: 257450, autoCompact: 200000 }] })
+  writeFileSync(source, JSON.stringify({ models: [astra, sol, { ...astra, slug: "gpt-7-astra" }] }))
+  await run("sync")
+  assert.equal(installed().models[2].context_window, 271000)
+  writeFileSync(source, JSON.stringify({ models: [astra, luna] }))
+  await saveModelRule(db, "owner", ws!.id, { target: sol.slug, defaults: { contextWindow: 350000 }, machineId: null, remove: false, revision: 1 })
+  await saveModelRule(db, "owner", ws!.id, { target: "astra", defaults: { contextWindow: 250000 }, machineId: null, remove: false, revision: 2 })
+  await saveModelRule(db, "owner", ws!.id, { target: "luna", defaults: { reasoning: "ultra" }, machineId: null, remove: false, revision: 3 })
+  assert.equal(await run("sync"), 0)
+  assert.equal(installed().models[0].context_window, 250000)
+  assert.deepEqual(installed().models[1], luna)
+  assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines[0]!.modelReport, {
+    status: "applied", models: [{ slug: astra.slug, contextWindow: 250000, usableTokens: 237500, autoCompact: 200000 }], unmatchedTargets: [sol.slug],
+    incompatibleModels: [luna.slug],
+  })
+  await run("unpair")
+  assert.equal(readFileSync(file, "utf8"), original)
+  assert.equal(existsSync(catalog), false)
+})
+
+test("exact settings win and invalid rules do not change the working catalog", t => {
+  const { sync, catalog, source } = setup(t)
+  writeFileSync(source, JSON.stringify({ models: [astra, { ...astra, slug: "gpt-6-astra" }] }))
+  const report = sync({ ...rules, [astra.slug]: { contextWindow: 150000 } })
+  assert.deepEqual(report.models.map((m: { contextWindow: number }) => m.contextWindow), [150000, 271000])
+  const installed = readFileSync(catalog, "utf8")
+  assert.equal(sync({ astra: { base_url: "elsewhere" } }).status, "unsupported")
+  assert.equal(readFileSync(catalog, "utf8"), installed)
+  assert.deepEqual(parse(ModelReport, sync({ astra: { contextWindow: 1000000 } })), {
+    status: "unsupported", models: [], incompatibleModels: [astra.slug, "gpt-6-astra"].sort(),
+  })
+  assert.equal(existsSync(catalog), false)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(sync({ astra: null }).status, "off")
+  assert.equal(existsSync(catalog), false)
+})
+
+test("an incompatible Luna setting does not block a compatible Astra update", t => {
+  const { sync, source, catalog, file } = setup(t)
+  writeFileSync(source, JSON.stringify({ models: [astra, luna] }))
+  assert.deepEqual(parse(ModelReport, sync({ ...rules, luna: { reasoning: "ultra" } })), {
+    status: "applied", models: [{ slug: astra.slug, contextWindow: 271000, usableTokens: 257450, autoCompact: 200000 }],
+    incompatibleModels: [luna.slug],
+  })
+  const models = JSON.parse(readFileSync(catalog, "utf8")).models
+  assert.equal(models[0].context_window, 271000)
+  assert.deepEqual(models[1], luna)
+  assert.deepEqual(parse(ModelReport, sync({ luna: { reasoning: "ultra" } })), {
+    status: "unsupported", models: [], incompatibleModels: [luna.slug],
+  })
+  assert.equal(readFileSync(file, "utf8"), original)
+  assert.equal(existsSync(catalog), false)
+})
+
+test("local catalog paths, edits and links are never overwritten", t => {
+  const { sync, file, catalog, source } = setup(t)
+  writeFileSync(file, 'model_catalog_json = "my.json"\n')
+  assert.equal(sync(rules).status, "conflict")
+  assert.equal(existsSync(catalog), false)
+  rmSync(file)
+  symlinkSync(source, file)
+  assert.equal(sync(rules).status, "conflict")
+  rmSync(file)
+  writeFileSync(file, original)
+  assert.equal(sync(rules).status, "applied")
+  writeFileSync(catalog, "mine")
+  assert.equal(sync(rules).status, "conflict")
+  sync({})
+  assert.equal(readFileSync(catalog, "utf8"), "mine")
+  assert.equal(readFileSync(file, "utf8"), original)
+})
+
+test("an exact override can cover the only installed member of a family", t => {
+  const { sync } = setup(t)
+  const report = sync({ ...rules, [astra.slug]: { contextWindow: 180000 } })
+  assert.equal(report.status, "applied")
+  assert.equal(report.models[0].contextWindow, 180000)
+  assert.equal(sync({ ...rules, [astra.slug]: null }).status, "off")
+})
+
+test("updates matches, reports missing targets, and removes stale settings when no targets match", t => {
+  const { sync, file, catalog, source } = setup(t)
+  assert.equal(sync(rules).status, "applied")
+  writeFileSync(source, JSON.stringify({ models: [astra] }))
+  assert.deepEqual(parse(ModelReport, sync({ astra: { contextWindow: 250000 }, [sol.slug]: { contextWindow: 350000 } })), {
+    status: "applied", models: [{ slug: astra.slug, contextWindow: 250000, usableTokens: 237500, autoCompact: 200000 }], unmatchedTargets: [sol.slug],
+  })
+  assert.equal(JSON.parse(readFileSync(catalog, "utf8")).models[0].context_window, 250000)
+  assert.deepEqual(sync({ luna: { contextWindow: 100000 } }), {
+    status: "unsupported", models: [], unmatchedTargets: ["luna"],
+  })
+  assert.equal(existsSync(catalog), false)
+  assert.equal(readFileSync(file, "utf8"), original)
+})
+
+test("local values outside the report schema do not block catalog installation", t => {
+  const { sync, file, catalog } = setup(t)
+  writeFileSync(file, `tool_output_token_limit = 0\n${original}`)
+  assert.deepEqual(parse(ModelReport, sync(rules)), {
+    status: "applied", models: [{ slug: astra.slug, contextWindow: 271000, usableTokens: 257450, autoCompact: 200000 }],
+  })
+  assert.equal(JSON.parse(readFileSync(catalog, "utf8")).models[0].context_window, 271000)
+  assert.match(readFileSync(file, "utf8"), /tool_output_token_limit = 0/)
+})
+
+test("a different Codex home cannot discard ownership of the original catalog", t => {
+  const { sync, home, file, catalog } = setup(t)
+  const other = join(home, "other")
+  mkdirSync(other)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(sync({}, { CODEX_HOME: other }).status, "off")
+  assert.equal(existsSync(catalog), true)
+  assert.equal(sync({}).status, "off")
+  assert.equal(existsSync(catalog), false)
+  assert.equal(readFileSync(file, "utf8"), original)
+})
+
+test("a symlinked parent points to the same managed catalog for cleanup", t => {
+  const { sync, home, file, catalog } = setup(t)
+  const alias = join(home, "alias")
+  symlinkSync(home, alias, "dir")
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(sync({}, { CODEX_HOME: join(alias, ".codex") }).status, "off")
+  assert.equal(existsSync(catalog), false)
+  assert.equal(readFileSync(file, "utf8"), original)
+})
+
+test("an earlier receipt is adopted only in the home with the matching catalog", t => {
+  const { sync, home, file, catalog, store } = setup(t)
+  const legacy = join(store, "codex-models.json")
+  const other = join(home, "other")
+  mkdirSync(other)
+  assert.equal(sync(rules).status, "applied")
+  const scoped = join(store, `codex-models-${hash(catalog)}.json`)
+  writeFileSync(legacy, readFileSync(scoped))
+  rmSync(scoped)
+  assert.equal(sync({}, { CODEX_HOME: other }).status, "off")
+  assert.equal(existsSync(legacy), true)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(existsSync(legacy), false)
+  assert.equal(sync({}).status, "off")
+  assert.equal(existsSync(catalog), false)
+  assert.equal(readFileSync(file, "utf8"), original)
+})
+
+test("watch refreshes the provider behind a managed catalog and retains it offline", t => {
+  const { home, sync, source, file, catalog } = setup(t)
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  const codex = join(bin, "codex")
+  const oldPath = process.env.PATH
+  process.env.PATH = bin + ":" + oldPath
+  t.after(() => { process.env.PATH = oldPath })
+  const hits = join(home, "calls")
+  const fallback = { models: [sol] }
+  const auth = join(home, ".codex/auth.json")
+  const settings = `cli_auth_credentials_store = "auto"\n${original}`
+  const probe = (body: string) => writeFileSync(codex, `#!/usr/bin/env node
+    const fs = require("node:fs")
+    const print = catalog => fs.writeFileSync(1, JSON.stringify(catalog))
+    fs.appendFileSync(${JSON.stringify(hits)}, "x")
+    const dir = process.env.CODEX_HOME
+    if (process.argv.slice(2, 6).join(" ") !== 'debug models -c cli_auth_credentials_store="ephemeral"' ||
+        fs.readFileSync(dir + "/config.toml", "utf8") !== ${JSON.stringify(settings)} ||
+        fs.existsSync(dir + "/auth.json") ||
+        !fs.readFileSync(${JSON.stringify(file)}, "utf8").includes("model_catalog_json")) process.exit(1)
+    if (process.argv[6] === "--bundled") {
+      print(${JSON.stringify(fallback)})
+      process.exit(0)
+    }
+    ${body}
+  `, { mode: 0o700 })
+  writeFileSync(auth, "local only")
+  writeFileSync(file, settings)
+  const next = { ...astra, slug: "gpt-7-astra" }
+  const fresh = { models: [astra, next, { ...sol, context_window: 600000 }] }
+  probe(`fs.writeFileSync(dir + "/models_cache.json", JSON.stringify(${JSON.stringify(fresh)}))
+    print(${JSON.stringify(fresh)})`)
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  assert.equal(sync(rules).status, "applied")
+  const active = readFileSync(file, "utf8")
+  assert.equal(existsSync(hits), false)
+  const stale = readFileSync(source, "utf8")
+  t.mock.timers.tick(301000)
+  assert.equal(sync(rules).status, "applied")
+  const updated = readFileSync(catalog, "utf8")
+  assert.deepEqual(JSON.parse(updated).models.map((m: typeof astra) => m.context_window), [271000, 271000, 600000])
+  assert.equal(readFileSync(file, "utf8"), active)
+  assert.equal(readFileSync(source, "utf8"), stale)
+  const cacheless = { models: [astra, next, { ...sol, context_window: 700000 }] }
+  probe(`print(${JSON.stringify(cacheless)})`)
+  t.mock.timers.tick(301000)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(readFileSync(hits, "utf8"), "xxx")
+  const refreshed = readFileSync(catalog, "utf8")
+  assert.deepEqual(JSON.parse(refreshed).models.map((m: typeof astra) => m.context_window), [271000, 271000, 700000])
+  probe(`print(${JSON.stringify(fallback)})`)
+  t.mock.timers.tick(301000)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(readFileSync(hits, "utf8"), "xxxxx")
+  assert.equal(readFileSync(catalog, "utf8"), refreshed)
+  t.mock.timers.tick(1000)
+  const signedIn = { models: [...cacheless.models, { ...astra, slug: "gpt-8-astra" }] }
+  writeFileSync(source, JSON.stringify(signedIn))
+  utimesSync(source, new Date(), new Date())
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(readFileSync(hits, "utf8"), "xxxxx")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.at(-1), {
+    ...signedIn.models.at(-1), context_window: 271000, max_context_window: 271000, auto_compact_token_limit: 230000,
+  })
+  assert.equal(readFileSync(auth, "utf8"), "local only")
+  assert.equal(sync({}).status, "off")
+  assert.equal(existsSync(join(home, `store/codex-provider-${hash(catalog)}.json`)), false)
+})

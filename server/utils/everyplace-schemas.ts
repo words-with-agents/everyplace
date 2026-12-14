@@ -1,3 +1,4 @@
+import { ModelDefaults, ModelReport, ModelTarget } from "../../shared/model-settings.ts"
 import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
@@ -115,19 +116,34 @@ export const MachineSetup = v.strictObject({
   routing: v.strictObject({ claude: Route, codex: Route }),
 })
 
+const Registrations = v.nullable(v.strictObject({ configured: Count, executor: Count }))
+export const DoctorMcp = v.strictObject({ claude: Registrations, codex: Registrations, antigravity: Registrations })
+
+export const ModelEdit = v.strictObject({
+  revision: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  machineId: v.nullable(MachineParams.entries.machineId),
+  target: ModelTarget,
+  defaults: v.nullable(ModelDefaults),
+  remove: v.boolean(),
+})
+
 export const SyncBody = v.object({
+  modelSettings: v.optional(v.boolean()),
+  modelReport: v.optional(ModelReport),
   skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
   connectionTargets: v.optional(v.boolean()),
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
+  doctorMcp: v.optional(DoctorMcp),
   doctor: v.optional(v.strictObject({
     id: Id("dc_"),
     changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),
   })),
   diskFree: v.optional(Bytes),
   memoryFree: v.optional(Bytes),
+  memoryPressure: v.optional(v.picklist(["normal", "warning", "critical"])),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
   agentFiles: v.optional(AgentFilesBody),
   setup: v.optional(MachineSetup),

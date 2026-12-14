@@ -18,5 +18,6 @@
   "20261214064325_connection_targets": "0016_connection_targets.sql",
   "20261214080638_agent_files": "0017_agent_files.sql",
   "20261214082111_machine-setup": "0018_machine-setup.sql",
-  "20261214092701_proxy_endpoint": "0019_proxy_endpoint.sql"
+  "20261214092701_proxy_endpoint": "0019_proxy_endpoint.sql",
+  "20261214095145_codex_models": "0020_codex_models.sql"
 }

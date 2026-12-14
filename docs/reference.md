@@ -7,7 +7,7 @@
 - [Teleproxy](#teleproxy) · [Review agent usage](#review-agent-usage) · [See activity](#see-activity)
 - [Develop](#develop) · [Publish release notes](#publish-release-notes) · [Deploy](#deploy) · [Self-host](#self-host)
 
-This reference covers the repository version. The hosted app and CLI can differ. Use the commands shown in your workspace for pairing and sync. Some configuration keys, paths and commands still use the original name, `Loadout`.
+This reference covers the repository version. The hosted app and CLI can differ. Use the commands shown in your workspace for pairing and sync. Everyplace still recognizes older configuration keys, paths and commands.
 
 ## Workspaces
 
@@ -104,7 +104,7 @@ When switching watchers, keep the same home and pairing data folder, and repeat 
 
 The CLI keeps `loadout` as an alias. If you use `npx`, replace `everyplace` in the examples with the full command prefix shown in your workspace. Run `everyplace --help` to see which commands your version supports.
 
-For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and, for a foreground watcher, `npx --yes everyplace sync --watch`. The offline archive keeps the npm name `loadout` so global installations can upgrade in place.
+For the hosted service, you can also use the [npm package](../cli/README.md): run `npx --yes everyplace pair` and, for a foreground watcher, `npx --yes everyplace sync --watch`. The offline archive at `/everyplace.tgz` installs as `everyplace`. If you installed the old package globally, use `/loadout.tgz` to upgrade it in place and keep both command names.
 
 To list peers in the app, select a paired computer and choose **Settings → Link Tailscale**. Peer sharing uses a foreground watcher; the background service does not share peers. Before running `everyplace sync --tailscale --watch` on that computer, stop any existing foreground watcher with Ctrl+C or uninstall the background service with `everyplace service uninstall --name <name>` (include `--label` on macOS if you set a custom label). Carry over the old watcher's `HOME`, `EVERYPLACE_HOME` and any `--adopt-links-from <folder>` options as described above. The workspace sees up to 100 peer names, opaque identifiers and online status. IP addresses stay on the computer. On the hosted app, select an online peer, run the suggested command on the computer that shared the list and confirm the peer before entering the code. **Disconnect** clears the list and leaves Tailscale connected.
 
@@ -146,7 +146,7 @@ Choose **Copy prompt** beside a workspace action to prepare instructions for an 
 
 Everyplace workspace operations require access to the project in ViteHub Console and a Console request that carries a verified email. If that email matches a verified Everyplace account, no link is needed. For a passkey-only account, connect a provider with the same email in Account, then sign out and back in through that provider to verify it.
 
-If your verified addresses differ, open **Account → ViteHub Console** in Everyplace and request a link to your Console email. Within ten minutes, accept from that Console account with `loadout.link-console` in ViteHub MCP. The link gives the Console account access to all your workspaces through requests that carry its verified email. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. A matching verified Everyplace account takes precedence over a link.
+If your verified addresses differ, open **Account → ViteHub Console** in Everyplace and request a link to your Console email. Within ten minutes, accept from that Console account with `everyplace.link-console` in ViteHub MCP. The link gives the Console account access to all your workspaces through requests that carry its verified email. You can cancel the request or revoke the link in Account. Your sign-in methods stay the same. A matching verified Everyplace account takes precedence over a link.
 
 From this checkout, sign in to the ViteHub CLI and inspect the commands. Workspace commands such as `workspaces` and `show` require a Console version that [forwards email verification for CLI requests](https://github.com/vite-hub/vitehub/pull/7007). Older versions omit the verification status, so Everyplace returns 403 even for a linked account. In that case, use ViteHub MCP or the signed-in browser. The standalone `everyplace` CLI uses its own pairing and skill tokens.
 
@@ -159,7 +159,9 @@ pnpm vitehub everyplace show <workspace-id> --url https://everyplace.dev
 
 With ViteHub MCP, find the app with `list_apps`, then use `list_operations`. Use `read_operation` for `everyplace.show`, `item`, `catalog`, `config`, `doctor`, `preview` and `workspaces`. For every write, including workspace creation and feedback, ask the user to approve the change, then call `run_destructive_operation` with `confirm: true`. Keep pairing codes and server URLs out of chat and logs. File selection, local indexes and the computer's sync process run on your device.
 
-In **Doctor**, choose **Run checks**. In the CLI or MCP, request the same check with the write operation `everyplace.run-doctor`, then read `everyplace.doctor` with the same workspace ID. Each paired computer checks disk space, free memory, managed files and skill links on its next sync. Offline computers respond when they reconnect. Only counts and resource measurements come back from the check. It never uploads files, runs your scripts or repairs local changes. If you were already running an older watcher, restart it with the latest `sync --watch` command above.
+Open **Home → Doctor** to compare synced and local skills, model routes, instruction files and memory counts. **Run checks** asks each paired computer to verify managed files and links and count user MCP registrations on its next sync. The check reports counts, including recognizable Executor registrations, without sending server names, addresses or credentials. Project connections are excluded. Test access separately with [connections check](skill-migration.md#check-the-selected-codex-profile). Older watchers may omit setup or MCP counts. Restart them with the current CLI.
+
+On the Everyplace OAuth connector, read the same summary with `get_doctor`. Request a fresh check with `run_doctor` (requires **Read and publish**). In ViteHub CLI or MCP, use `everyplace.run-doctor` and `everyplace.doctor`. Pass the workspace `id` for all writes. Only `get_doctor` can infer a single enabled workspace. Match the request ID to each computer’s `doctor.id`. A missing result is pending until the computer syncs. A new request replaces the last one.
 
 To edit, read `everyplace.item` first. Pass `{ "id": "<workspace-id>", "item": { ... } }` as the input to `everyplace.save`, preserving the item's id, source and version. The CLI accepts `--input @file.json`. If another edit wins, read the current version and review the difference before retrying.
 
@@ -291,14 +293,14 @@ Set each provider's ID and secret together. Configure its callback at `/api/auth
 ```sh
 pnpm lint
 pnpm test
-LOADOUT_LIVE=1 node --test test/import.test.ts
+EVERYPLACE_LIVE=1 node --test test/import.test.ts
 pnpm typecheck
-LOADOUT_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
+EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 ```
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
-The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `LOADOUT_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
+The Cloudflare build requires `zip` and includes the CLI tarball and both plugin archives. Apply the D1 migrations for OAuth and workspace access before enabling the connector. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds. The sidebar offers to reload when Nuxt detects a newer manifest.
 
 ## Publish release notes
 
@@ -329,11 +331,13 @@ pnpm exec wrangler d1 migrations list wwa-loadout --remote --config .output/serv
 
 Continue to the Worker deploy only if both commands succeed and the list shows no pending migrations. Keep secrets out of Git and build artifacts. After deployment, check the signed-out API, OAuth callbacks and Console connection on the hosted domains.
 
-For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Register both the `everyplace.dev` and `loadout.wordswithagents.com` URLs if the provider supports both on one client. A GitHub OAuth App accepts only one callback URL; register the new hosted domain for that app and use the original hostname for existing Loadout passkeys. Verify interactive sign-in on each hostname where the provider is configured to work.
+For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Register both the `everyplace.dev` and `loadout.wordswithagents.com` URLs if the provider supports both on one client. A GitHub OAuth App accepts only one callback URL; register the new hosted domain for that app and use the original hostname for passkeys created there. Verify interactive sign-in on each hostname where the provider is configured to work.
 
 ## Self-host
 
 Check the [license](../LICENSE) before deploying for a team. Each person still signs in to their own account and workspaces. Team members have separate libraries. The image is the one ViteHub writes to `.output/Dockerfile`, with SQLite in a Docker volume. Build on Linux for the architecture you plan to deploy: the Node build bundles a native SQLite library for the build platform. You need Docker Compose, `zip`, Node.js 24.15 and pnpm on the build machine, and a domain with HTTPS.
+
+If you are upgrading from the `loadout` Compose service, run `docker compose down` with the previous Compose file first. Keep the same Compose project name and volumes. The new `everyplace` service reuses them.
 
 ```sh
 git clone https://github.com/words-with-agents/everyplace && cd everyplace

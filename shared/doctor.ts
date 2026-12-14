@@ -1,8 +1,43 @@
 import { estimateTokens } from "@loadsheet/core"
+import { agents } from "./agents.ts"
 import { skillFields } from "./skill-fields.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 type Report = { revision: number; items: Item[]; machines: Machine[] }
+
+function instructionStatus(files: NonNullable<Machine["agentFiles"]>[number] | undefined) {
+  if (files?.error) return "unreadable"
+  const file = files?.instructions
+  if (!file) return
+  if (file.held) return file.held
+  if (!file.exists) return "missing"
+  return file.everyplace ? "managed" : "local"
+}
+
+export function agentSetup(machine: Machine) {
+  const { setup, agentFiles, doctor } = machine
+  return agents.flatMap(({ id, name }) => {
+    const files = agentFiles?.find(entry => entry.agent === id)
+    const skills = id === "gemini" ? undefined : setup?.skills[id]
+    const mcp = id === "gemini" ? undefined : doctor?.result?.mcp?.[id]
+    if (!files && !skills && !mcp?.configured && mcp !== null) return []
+    return [{
+      id, name, skills, mcp,
+      route: id === "claude" || id === "codex" ? setup?.routing[id] : undefined,
+      instructions: instructionStatus(files),
+      memoryFiles: files?.memory?.files,
+    }]
+  })
+}
+
+/** The same summary for Console and OAuth. Keep file contents, paths, peers and jobs out. */
+export function doctorReport(workspace: Report) {
+  const computers = workspace.machines.map(machine => {
+    const { id, name, revision, lastSeen, conflict, diskFree, memoryFree, setup, doctor } = machine
+    return { id, name, revision, lastSeen, conflict, diskFree, memoryFree, setup, doctor, agents: agentSetup(machine) }
+  })
+  return { revision: workspace.revision, computers, findings: diagnose(workspace), startup: startupCost(workspace) }
+}
 
 const GB = 1024 ** 3
 const hours = (ms: number) => {
@@ -10,7 +45,7 @@ const hours = (ms: number) => {
   return h < 1 ? `${Math.max(1, Math.round(ms / 60_000))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`
 }
 
-type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills"; action: string }
+type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills" | "instructions" | "connections"; action: string }
 export function diagnose(workspace: Report, t = Date.now()) {
   const list: Finding[] = []
   for (const m of workspace.machines) {
@@ -29,10 +64,20 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Everyplace can read its workspace folder, then run Doctor again.", view: "computers", action: "Open computers" })
     else if (result?.changed && !m.conflict)
       list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} has changes on disk`, detail: `${result.changed} ${result.changed === 1 ? "file or link differs" : "files or links differ"} from the last sync. Back up your edits before syncing again.`, view: "computers", action: "Open computers" })
+    const blocked = m.agentFiles?.filter(file => file.error || (file.instructions?.held &&
+      workspace.items.some(item => item.kind === "instruction" && !m.exclusions.some(e => e.itemId === item.id && e.agent === file.agent))))
+    const affected = agents.filter(({ id }) => blocked?.some(file => file.agent === id))
+    if (affected.length)
+      list.push({ level: "watch", icon: "i-lucide-file-text", title: `Review instructions on ${m.name}`, detail: `Everyplace left these files alone or couldn't read them. Check ${affected.map(row => row.name).join(", ")} before changing anything.`, view: "instructions", action: "Open instructions" })
+    if (result?.mcp && Object.values(result.mcp).includes(null))
+      list.push({ level: "watch", icon: "i-lucide-plug", title: `Couldn’t read MCP settings on ${m.name}`, detail: "Check the agent configuration on this computer and run Doctor again.", view: "connections", action: "Open connections" })
     if (m.diskFree != null && m.diskFree < 10 * GB)
       list.push({ level: m.diskFree < 2 * GB ? "act" : "watch", icon: "i-lucide-hard-drive", title: `${m.name} is low on disk`, detail: `${(m.diskFree / GB).toFixed(1)} GB free. Builds and caches start failing near zero.`, view: "computers", action: "Open computers" })
-    if (m.memoryFree != null && m.memoryFree < GB)
-      list.push({ level: "watch", icon: "i-lucide-memory-stick", title: `${m.name} is short on memory`, detail: `${Math.round(m.memoryFree / 1024 ** 2)} MB free when it last reported. Jobs there may wait or slow down.`, view: "computers", action: "Open computers" })
+    const pressure = m.setup?.memoryPressure
+    if (pressure ? pressure !== "normal" : m.memoryFree != null && m.memoryFree < GB) {
+      const reading = pressure ? `Memory pressure was ${pressure === "critical" ? "critical" : "elevated"}` : `${Math.round(m.memoryFree! / 1024 ** 2)} MB free`
+      list.push({ level: "watch", icon: "i-lucide-memory-stick", title: `${m.name} is short on memory`, detail: `${reading} when it last reported. Jobs there may wait or slow down.`, view: "computers", action: "Open computers" })
+    }
   }
   for (const item of workspace.items) {
     if (item.kind === "skill" && !skillFields(item.body).description.trim())

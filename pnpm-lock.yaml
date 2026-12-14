@@ -80,8 +80,8 @@ importers:
         specifier: 0.4.1
         version: 0.4.1(typescript@6.0.3)
       '@loadsheet/harnesses':
-        specifier: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@1ffab79e957ec2b0cd1507d9f248fa6fe5f5d3ec
-        version: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@1ffab79e957ec2b0cd1507d9f248fa6fe5f5d3ec(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)
+        specifier: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@7d3a92710f75de1aa5ba5fde66ee089a1fec61b3
+        version: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@7d3a92710f75de1aa5ba5fde66ee089a1fec61b3(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)
       '@nuxt/icon':
         specifier: 2.6.5
         version: 2.6.5(@nuxt/schema-nightly@5.0.0-2611241632-f471666)(confbox@0.3.2)(dotenv@16.3.1)(jiti@2.7.0)(magic-string@1.4.5)(nitro@3.0.261103-rc)(rolldown@1.4.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
@@ -191,8 +191,11 @@ importers:
         specifier: 2.11.0
         version: 2.11.0(vue@3.5.46(typescript@6.0.3))
       skillrc:
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0
+        version: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
@@ -1060,13 +1063,13 @@ packages:
     resolution: {integrity: sha512-ti7TIEa0Uu6fCnhvDnAv5po3aFqc4Hiuc0ssSQ8uHTZvEtU6N5jUVsJTCPMiqQ1qtarOX8diOvKuLtgvJzMesA==}
     engines: {node: '>=22.20.0'}
 
-  '@loadsheet/harnesses@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@1ffab79e957ec2b0cd1507d9f248fa6fe5f5d3ec':
-    resolution: {integrity: sha512-LQnBhymCD2M+bsiTt9s6r/6G6ujlKcAu6fKqwS9q0Kuaf5fxJtBnfTWDVhgEh4zejHjG0AF0E9grPZv6Kqg0Ew==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@1ffab79e957ec2b0cd1507d9f248fa6fe5f5d3ec}
+  '@loadsheet/harnesses@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@7d3a92710f75de1aa5ba5fde66ee089a1fec61b3':
+    resolution: {integrity: sha512-/mMFOKrVM4eSj6CXibIkxn3LmoUCkB/aGV7m3xZoVz43xzGq0+A6m0lz8amGBR6xmx+OAoX3GvFgfxIH2br2oQ==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@7d3a92710f75de1aa5ba5fde66ee089a1fec61b3}
     version: 0.4.1
     engines: {node: '>=22.20.0'}
 
-  '@loadsheet/kit@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@1ffab79':
-    resolution: {integrity: sha512-UloSQha9XHbrZNrIXSgRqxyOdbGqypqnlu7fcAajPBG0Tx60FfSIv4qu+1dZr/RdXd6bzs3QO1IbiipbSmqakw==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@1ffab79}
+  '@loadsheet/kit@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@7d3a927':
+    resolution: {integrity: sha512-Lsy7g572W0w58X7bdCXZ18oP6U6Msw6GV6F8Fce8ZuDB3wtc4IaPKK/4U/o0kO5Yu+UptxJbQmWDSuW1VpZiSA==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@7d3a927}
     version: 0.4.1
     engines: {node: '>=22.20.0'}
 
@@ -1074,8 +1077,8 @@ packages:
     resolution: {integrity: sha512-MvH/F9h4dVSBFEuJol09nugfWIW0XXCV3E/GIeQx/iToaKvQhdh06n0v/U1V/8w+uDCB8g8Loy+B6j28pJhsrg==}
     engines: {node: '>=22.20.0'}
 
-  '@loadsheet/schema@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@1ffab79':
-    resolution: {integrity: sha512-MvH/F9h4dVSBFEuJol09nugfWIW0XXCV3E/GIeQx/iToaKvQhdh06n0v/U1V/8w+uDCB8g8Loy+B6j28pJhsrg==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@1ffab79}
+  '@loadsheet/schema@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@7d3a927':
+    resolution: {integrity: sha512-MvH/F9h4dVSBFEuJol09nugfWIW0XXCV3E/GIeQx/iToaKvQhdh06n0v/U1V/8w+uDCB8g8Loy+B6j28pJhsrg==, tarball: https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@7d3a927}
     version: 0.4.1
     engines: {node: '>=22.20.0'}
 
@@ -5323,8 +5326,9 @@ packages:
     resolution: {integrity: sha512-Xeg0ma58PRiVJnAZKotI4Re8LKcjRIvle3ynYviPguyb7NVYgMqnhCf0zQxxkKj26vxL0ZPsC9cicDyRDeZbwA==}
     engines: {node: '>=20'}
 
-  skillrc@0.2.0:
-    resolution: {integrity: sha512-o+u0IBcaHEWe1H5JjV5FUD5h56a/TASMfkyVhNaUeP2SNSa8hFHqIqfoVt7LE90k3TOAsJAroUn8F4bzHbWbnA==}
+  skillrc@https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0:
+    resolution: {integrity: sha512-a97UCOEJD2gb48GmCk07xnff8VT9WTUWkvZBaK6k+l6J/XoZ/GjH4jDeE1d1bFCOAlbSx6LB7TPBS2XJ43XPQg==, tarball: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0}
+    version: 0.2.0
     engines: {node: '>=22.20.0'}
 
   skills@1.9.0:
@@ -6794,10 +6798,10 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@loadsheet/harnesses@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@1ffab79e957ec2b0cd1507d9f248fa6fe5f5d3ec(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)':
+  '@loadsheet/harnesses@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@7d3a92710f75de1aa5ba5fde66ee089a1fec61b3(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)':
     dependencies:
-      '@loadsheet/kit': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@1ffab79(typescript@6.0.3)
-      '@loadsheet/schema': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@1ffab79(typescript@6.0.3)
+      '@loadsheet/kit': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@7d3a927(typescript@6.0.3)
+      '@loadsheet/schema': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@7d3a927(typescript@6.0.3)
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       tinyaml: 0.1.3(yaml-eslint-parser@2.1.0)
     transitivePeerDependencies:
@@ -6807,9 +6811,9 @@ snapshots:
       - vite-doctor
       - yaml-eslint-parser
 
-  '@loadsheet/kit@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@1ffab79(typescript@6.0.3)':
+  '@loadsheet/kit@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/kit@7d3a927(typescript@6.0.3)':
     dependencies:
-      '@loadsheet/schema': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@1ffab79(typescript@6.0.3)
+      '@loadsheet/schema': https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@7d3a927(typescript@6.0.3)
     transitivePeerDependencies:
       - typescript
 
@@ -6819,7 +6823,7 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@loadsheet/schema@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@1ffab79(typescript@6.0.3)':
+  '@loadsheet/schema@https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/schema@7d3a927(typescript@6.0.3)':
     dependencies:
       valibot: 1.6.0(typescript@6.0.3)
     transitivePeerDependencies:
@@ -11081,7 +11085,7 @@ snapshots:
 
   sisteransi@2.0.1: {}
 
-  skillrc@0.2.0:
+  skillrc@https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0:
     dependencies:
       fleethosts: 0.2.0
       jsonc-parser: 3.3.1

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -109,6 +109,50 @@ test("setup counts actual skills and rechecks managed links", (t) => {
   assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 0, elsewhere: 1 })
 })
 
+test("setup counts skills from both Codex user roots without moving managed links", (context) => {
+  const home = temp(context)
+  const store = join(home, "store")
+  const installerSkill = join(home, ".codex", "skills", "installed")
+  mkdirSync(installerSkill, { recursive: true })
+  writeFileSync(join(installerSkill, "SKILL.md"), "installer skill")
+  assert.deepEqual(machineSetup(store, home, {}).skills.codex, { everyplace: 0, elsewhere: 1 })
+
+  apply({ items: [{ kind: "skill", name: "synced", body: "synced skill" }], store, home })
+  assert.deepEqual(machineSetup(store, home, {}).skills.codex, { everyplace: 1, elsewhere: 1 })
+  const profile = join(home, "custom-codex")
+  assert.deepEqual(machineSetup(store, home, { CODEX_HOME: profile }).skills.codex, { everyplace: 1, elsewhere: 0 })
+})
+
+test("setup counts nested Codex skills in the selected profile", (context) => {
+  const home = temp(context)
+  const profile = join(home, "custom-codex")
+  const skill = join(profile, "skills", "team", "review")
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, "SKILL.md"), "nested skill")
+  assert.deepEqual(machineSetup(join(home, "store"), home, { CODEX_HOME: profile }).skills.codex, { everyplace: 0, elsewhere: 1 })
+})
+
+test("setup counts a Codex skill linked into both roots once, as managed", (context) => {
+  const home = temp(context)
+  const store = join(home, "store")
+  apply({ items: [{ kind: "skill", name: "synced", body: "synced skill" }], store, home })
+  const profileSkills = join(home, ".codex", "skills")
+  mkdirSync(profileSkills, { recursive: true })
+  symlinkSync(join(home, ".agents", "skills", "synced"), join(profileSkills, "alias"), "dir")
+  assert.deepEqual(machineSetup(store, home, {}).skills.codex, { everyplace: 1, elsewhere: 0 })
+})
+
+test("setup skips bad Codex links without losing other skills", (context) => {
+  const home = temp(context)
+  const root = join(home, ".codex", "skills")
+  const skill = join(root, "healthy")
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, "SKILL.md"), "healthy skill")
+  symlinkSync("bad", join(root, "bad"), "dir")
+  symlinkSync(root, join(root, "cycle"), "dir")
+  assert.deepEqual(machineSetup(join(home, "store"), home, {}).skills.codex, { everyplace: 0, elsewhere: 1 })
+})
+
 test("sync accepts only known agents, categories and capped counts", () => {
   const poll = { applied: 0, since: 0 }
   const setup = { skills: { claude: { everyplace: 3, elsewhere: 1 } }, routing: { claude: "teleproxy", codex: "default" } }
@@ -137,7 +181,7 @@ test("a paired computer stores its latest setup for list_computers", async (t) =
   assert.equal(computer!.name, "box")
   assert.equal(computer!.online, true)
   assert.equal(computer!.primary, false)
-  assert.deepEqual(computer!.setup, {
+  assert.deepEqual({ skills: computer!.setup?.skills, routing: computer!.setup?.routing }, {
     skills: { claude: { everyplace: 1, elsewhere: 0 }, codex: { everyplace: 1, elsewhere: 0 } },
     routing: { claude: "teleproxy", codex: "default" },
   })

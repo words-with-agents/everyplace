@@ -111,7 +111,27 @@ To apply instructions and MCP settings to one trusted project, run the watcher t
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
 ```
 
-Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Everyplace uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
+Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. New servers use `everyplace_<connection-id>` as their key. Existing servers keep their keys so your saved sign-ins still work. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
+
+## Codex models
+
+Open **Models → Set up Astra** to limit the Astra family to 271,000 tokens. Choose **Add settings** for another family or enter a model ID such as `gpt-6.3-astra`. You can also set auto-compaction, reasoning effort, verbosity and the token limit for a tool result. Leave a field blank to keep its provider default. A model ID takes precedence over a family. A computer override replaces the workspace settings for the same selection. Choose **Use local defaults** to opt that computer out.
+
+Run `everyplace sync` on each computer. New Codex threads pick up the synced limits without a restart. To keep the conversation history, fork the thread after sync. A loaded thread keeps its original limits, even if you switch away and reopen it. Once Codex unloads the thread, resuming it picks up the new limits.
+
+**Models** shows the last limits reported by each computer, including overrides in `config.toml`. A 271,000-token window at 95% leaves 257,450 usable tokens. Codex caps ordinary auto-compaction at 243,900 in that window. A local `model_auto_compact_token_limit = 200000` still takes precedence. Project and session settings can also change the result. These client settings can’t guarantee a billing limit.
+
+With `everyplace sync --watch` running, Everyplace checks for new provider models every five minutes, even when the workspace hasn’t changed. A one-off sync checks when the catalog is due. The check uses Codex’s local cache and a temporary Codex home that does not use your saved sign-in. If the provider is offline, sync keeps the last list. While the managed catalog is installed, restarting Codex alone does not fetch models that require your saved sign-in.
+
+### Refresh a signed-in model list
+
+1. Stop `everyplace sync --watch` on the computer. In `config.toml` in your usual Codex home (`~/.codex` unless you set `CODEX_HOME`), temporarily comment out only Everyplace’s `model_catalog_json` line pointing to `everyplace-models.json`. Leave the catalog file in place.
+2. With the same Codex home and your usual Codex sign-in, run `codex debug models` outside any project. Check that the output includes the new model and that Codex updated `models_cache.json` in that home.
+3. Restore the exact catalog line, even if the refresh did not succeed. Then run `everyplace sync` or resume watch. Sync uses the updated native cache and reapplies your rules. If the new model is still missing from the picker, restart Codex or its app server after sync.
+
+Compatible rules still apply when other models are absent or don’t support the selected settings. **Models** lists missing selections and incompatible models separately. Only selected model IDs or families, limits, effort, verbosity and sync status go to the workspace. The catalog and configuration stay on the computer.
+
+Everyplace leaves an existing `model_catalog_json`, links and local edits alone. Removing the last setting or running `everyplace unpair` removes its own catalog line and unchanged file in the active Codex home. If you use multiple `CODEX_HOME` directories, sync with the settings removed in each one before unpairing. Removing a computer remotely stops future syncs and leaves files in place.
 
 ## Accounts and apps
 
@@ -137,7 +157,7 @@ For [Wispr Flow](https://github.com/Wispr-AI/wispr-flow-plugin), check the accou
 
 If you import a Wispr Flow, OpenSEO or ViteHub app from Executor, choose the hosted server manually in Connections or enter your own address.
 
-For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use the local entry, not the synced `loadout_<connection-id>` entry, so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
+For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use `superx_local` instead of the synced entry so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
 
 For [Landingfolio](https://www.landingfolio.com/mcp), get a token from your Landingfolio dashboard. Replace `YOUR_LANDINGFOLIO_TOKEN` in the copied `Authorization: Bearer` header in your MCP client, or set the bearer token through your client's credential settings. Keep the token out of the server address and the synced workspace.
 
@@ -176,6 +196,6 @@ Use the OAuth server at `https://everyplace.dev/mcp`. Register a client, use PKC
 3. Before `create_skill` or `update_skill`, show the proposed SKILL.md, any attachments being added, changed or removed, and the destination and effect on paired computers. Ask for approval. Both tools accept `files`, a map of relative path to text for `references/` and `scripts/`, with the limits of `everyplace skills publish` (64 files, 512 KiB). `update_skill` with `files` replaces the whole folder, so start from the files `get_skill` returned. Without `files`, `update_skill` edits only a skill that has none. Supply the existing item ID and version for edits. Fetch again on conflict. For shared skills, read `get_skill_proposal_base` first and submit the full revised folder with `propose_skill` and the workspace `id`.
 4. Distinguish a copied prompt, a successful tool call, a published revision and a confirmed computer sync. Report only the step you verified. Never ask for secrets in chat.
 
-## Moving from Loadout
+## Switching domains
 
 Existing MCP clients can keep using `https://loadout.wordswithagents.com/mcp`. If you switch to `https://everyplace.dev/mcp`, reconnect so your client authorizes the new resource URL.

@@ -6,6 +6,7 @@ import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { syncModels } from "./models.mjs"
 import { HOSTED_ORIGIN, isHostedOrigin } from "./origin.mjs"
 import { hash, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
@@ -48,6 +49,7 @@ Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Sync writes your workspace instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
 inside a marked block, and shares which instruction and memory files each agent has, with sizes only.
+Models in the workspace configure a local Codex catalog. Sync reports the selected model IDs and limits.
 Add --share-agent-files to also share their text and each memory index; files that look like they hold
 a secret are withheld. Omit the flag to stop sharing the text.
 Add --sidecars-from <trusted directory> to sync once to keep the full skill folders there on this computer,
@@ -117,20 +119,30 @@ function fleetJobs() {
   })
 }
 
+// macOS uses spare RAM for caches, so few free pages alone don't mean pressure.
+function macMemoryPressure() {
+  return new Promise(resolve => {
+    execFile("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"], { timeout: 1000 }, (error, stdout) => {
+      resolve(error ? undefined : ({ 1: "normal", 2: "warning", 4: "critical" })[stdout.trim()])
+    })
+  })
+}
+
 async function machineState(home, jobs) {
   let diskFree = null
   try {
     const stats = statfsSync(home)
     diskFree = stats.bavail * stats.bsize
   } catch {}
-  return { diskFree, memoryFree: freemem(), jobs: jobs ? await fleetJobs() : [] }
+  const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
+  return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs() : [] }
 }
 
 /** One poll. Returns the workspace revision now on disk. */
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = { ...await machineState(home, jobs), setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, jobs), modelSettings: true, setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
@@ -153,7 +165,12 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     }
   }
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  if (!res.items && !res.doctorId) return res.revision
+  const modelReport = res.modelRules && syncModels(where, res.modelRules)
+  const digest = JSON.stringify(modelReport)
+  if (!res.items && !res.doctorId && digest === where.lastModelReport) return res.revision
+  if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
+  if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
+  if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
   if (res.items) {
     const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
@@ -162,8 +179,10 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   }
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
+  const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
   const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  where.lastModelReport = digest
   after.sent?.()
   return revision
 }
@@ -448,6 +467,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (existsSync(where.store)) {
       const backup = join(where.data, "backup-" + crypto.randomUUID())
+      if (syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
       detach(where.store, where.home, where.agentEnv)
       renameSync(where.store, backup)
       log(`Files kept in ${backup}`)
