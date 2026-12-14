@@ -36,6 +36,7 @@ const reports = computed(() => props.workspace.machines.map(machine => {
     id: machine.id, name: machine.name, warning,
     message: waiting ? "Waiting for sync" : report ? status[report.status] : "Sync with the latest Everyplace CLI",
     missing: !waiting && report?.unmatchedTargets?.map(label).join(", "),
+    incompatible: !waiting && report?.incompatibleModels?.join(", "),
     models: !waiting && report ? reported(report.models, machine.id) : [],
   }
 }))
@@ -83,6 +84,7 @@ const reports = computed(() => props.workspace.machines.map(machine => {
           <UiIcon name="i-lucide-triangle-alert" class="mt-0.5 shrink-0" />
           <span class="wrap-anywhere">{{ report.warning ? report.message : '' }} {{ report.missing ? `Missing from this catalog: ${report.missing}` : '' }}</span>
         </p>
+        <p v-if="report.incompatible" class="mt-2 text-sm text-error wrap-anywhere">Selected settings not supported by: {{ report.incompatible }}</p>
         <div v-if="report.models.length" class="mt-3 grid grid-cols-2 gap-x-4 text-xs tabular-nums sm:grid-cols-3 lg:grid-cols-6">
           <div v-for="m in report.models" :key="m.slug" class="col-span-full grid grid-cols-subgrid gap-y-2 border-b border-default py-3 last:border-none">
             <strong class="order-first col-span-full font-mono font-medium wrap-anywhere">{{ m.slug }}</strong>

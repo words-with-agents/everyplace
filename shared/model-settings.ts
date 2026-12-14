@@ -49,5 +49,6 @@ export const ModelReport = v.strictObject({
   status: v.picklist(["off", "applied", "missing", "conflict", "unavailable", "unsupported"]),
   models: v.pipe(v.array(ReportedModel), v.maxLength(maxReportedModels)),
   unmatchedTargets: v.optional(v.pipe(v.array(ModelTarget), v.maxLength(128))),
+  incompatibleModels: v.optional(v.pipe(v.array(ModelId), v.maxLength(maxReportedModels))),
 })
 export type ModelStatus = v.InferOutput<typeof ModelReport>

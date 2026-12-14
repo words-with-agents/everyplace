@@ -1,19 +1,29 @@
 import { spawnSync } from "node:child_process"
-import { lstatSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
-import { join } from "node:path"
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { join, relative } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
 import { agentLocations } from "@loadsheet/harnesses/locations"
 import { codexModelSettings } from "@loadsheet/harnesses/codex-models"
 import { codexModelWith } from "skillrc/definitions"
 import { lockFile, manageTomlString, readText, readToml, replaceIfUnchanged } from "skillrc/io"
 import * as v from "valibot"
-import { maxReportedModels, ModelDefaults, modelRuleFor, ModelTarget, ReportedModel } from "../../shared/model-settings.ts"
+import { maxReportedModels, ModelDefaults, ModelId, modelRuleFor, ModelTarget, ReportedModel } from "../../shared/model-settings.ts"
 import { hash, writeFile } from "./files.mjs"
 
 const places = standardPlaces("everyplace")
 const result = status => ({ status, models: [] })
 const stat = file => lstatSync(file, { throwIfNoEntry: false })
 const rulesSchema = v.record(ModelTarget, v.nullable(ModelDefaults))
+
+function readModels(text) {
+  try {
+    const models = JSON.parse(text)?.models
+    if (Array.isArray(models) && models.length && models.every(model => typeof model?.slug === "string")) return models
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+  }
+}
 
 function reportModel(model, config) {
   if (!v.is(ReportedModel.entries.slug, model.slug)) return
@@ -25,7 +35,7 @@ function reportModel(model, config) {
 
 // Codex treats model_catalog_json as authoritative, even for "debug models".
 // Give just the refresh process a private home without our line. The user's
-// active config, credentials and provider cache stay in place.
+// active config, persistent credentials and provider cache stay in place.
 function providerModels(home, snapshot, settings) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
@@ -39,17 +49,23 @@ function providerModels(home, snapshot, settings) {
   const dir = mkdtempSync(join(home, ".everyplace-refresh-"))
   try {
     writeFile(join(dir, "config.toml"), settings)
-    const auth = join(home, "auth.json")
-    if (stat(auth)) symlinkSync(auth, join(dir, "auth.json"), "file")
-    const run = spawnSync("codex", ["debug", "models"], {
+    const probe = (...args) => spawnSync("codex", ["debug", "models", "-c", 'cli_auth_credentials_store="ephemeral"', ...args], {
       cwd: dir, env: { ...process.env, CODEX_HOME: dir }, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
       timeout: 8000, stdio: ["ignore", "pipe", "ignore"],
     })
-    // Offline Codex can exit successfully with bundled models. Only a new
-    // provider cache can supersede an existing list (including private models).
-    const fetched = run.status === 0 ? readText(join(dir, "models_cache.json")) : undefined
-    const fresh = fetched && JSON.parse(fetched).models
-    const models = fresh?.length ? fresh : source?.models ?? (run.status === 0 && JSON.parse(run.stdout).models)
+    const run = probe()
+    const stdout = run.status === 0 ? readModels(run.stdout) : undefined
+    let models = run.status === 0 ? readModels(readText(join(dir, "models_cache.json"))) : undefined
+    if (!models && stdout) {
+      if (!source?.models?.length) models = stdout
+      else {
+        const bundled = probe("--bundled")
+        const fallback = bundled.status === 0 ? readModels(bundled.stdout) : undefined
+        if (fallback && !isDeepStrictEqual(new Map(fallback.map(model => [model.slug, model])),
+          new Map(stdout.map(model => [model.slug, model])))) models = stdout
+      }
+    }
+    models ??= source?.models
     if (!models?.length) throw new Error("No Codex catalog")
     writeFile(snapshot, JSON.stringify({ checkedAt: Date.now(), models }))
     return models
@@ -60,8 +76,9 @@ function providerModels(home, snapshot, settings) {
 
 function buildCatalog(source, rules, config) {
   const effective = []
+  const incompatible = new Set()
   const pending = new Set(Object.keys(rules).filter(key => rules[key]))
-  let applied = false
+  let applied = false, rejected = false
   const models = source.map(model => {
     const { slug } = model
     if (!slug.startsWith("gpt-")) return model
@@ -69,7 +86,15 @@ function buildCatalog(source, rules, config) {
     pending.delete(slug)
     const defaults = modelRuleFor(rules, slug)
     if (!defaults) return model
-    const updated = codexModelWith(model, defaults)
+    let updated
+    try {
+      updated = codexModelWith(model, defaults)
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      rejected = true
+      if (incompatible.size < maxReportedModels && v.is(ModelId, slug)) incompatible.add(slug)
+      return model
+    }
     applied = true
     if (effective.length < maxReportedModels) {
       const report = reportModel(updated, config)
@@ -79,10 +104,12 @@ function buildCatalog(source, rules, config) {
   })
   return {
     text: applied ? JSON.stringify({ models }) : undefined,
+    keepPrevious: !applied && rejected,
     report: {
-      status: applied ? "applied" : pending.size ? "unsupported" : "off",
+      status: applied ? "applied" : pending.size || rejected ? "unsupported" : "off",
       models: effective,
       ...(pending.size && { unmatchedTargets: [...pending].sort() }),
+      ...(incompatible.size && { incompatibleModels: [...incompatible].sort() }),
     },
   }
 }
@@ -95,8 +122,10 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
   try {
     if (!v.is(rulesSchema, rules)) return result("unsupported")
     const at = agentLocations("codex", { home, env: agentEnv, cwd: home })
-    const file = at.mcp.files[0]
-    const path = join(at.home, "everyplace-models.json")
+    const folder = stat(at.home)
+    const codexHome = folder?.isDirectory() ? realpathSync(at.home) : at.home
+    const file = join(codexHome, relative(at.home, at.mcp.files[0]))
+    const path = join(codexHome, "everyplace-models.json")
     const id = hash(path)
     const receipt = join(store, `codex-models-${id}.json`)
     const snapshot = join(store, `codex-provider-${id}.json`)
@@ -105,7 +134,6 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     const scopedEntry = stat(receipt)
     const legacyEntry = !scopedEntry && stat(legacy)
     if (!enabled && !scopedEntry && !legacyEntry) return off
-    const folder = stat(at.home)
     if (!folder) return result("missing")
     if (!folder.isDirectory() || (scopedEntry && !scopedEntry.isFile()) || (legacyEntry && !legacyEntry.isFile()) || [file, path].some(name => {
       const entry = stat(name)
@@ -127,7 +155,8 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     if (enabled && previous !== undefined && !current) return conflict
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return conflict
-    const { text, report } = enabled ? buildCatalog(providerModels(at.home, snapshot, original.text), rules, config) : { report: off }
+    const { text, keepPrevious, report } = enabled ? buildCatalog(providerModels(codexHome, snapshot, original.text), rules, config) : { report: off }
+    if (keepPrevious) return report
     const edit = text === undefined ? original : manageTomlString(before ?? "", "model_catalog_json", path, true)
     if ("refused" in edit) return conflict
     if (text !== undefined) {
@@ -141,8 +170,8 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     }
     if (migrate) rmSync(legacy, { force: true })
     return report
-  } catch (error) {
-    return result(error instanceof RangeError ? "unsupported" : "unavailable")
+  } catch {
+    return result("unavailable")
   } finally {
     release?.()
   }
