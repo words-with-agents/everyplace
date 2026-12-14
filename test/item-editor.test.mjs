@@ -1,0 +1,161 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+import { transformSync } from "esbuild"
+import { InlineEdit } from "vite-hub/ui"
+import * as vue from "vue"
+import { compileScript, parse } from "vue/compiler-sfc"
+import * as itemRules from "../shared/item-rules.ts"
+import * as skillFields from "../shared/skill-fields.ts"
+
+const filename = "ItemEditor.vue"
+const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
+const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true })
+const { code } = transformSync(`import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+const stub = { render: () => null }
+const modules = {
+  vue,
+  "@vueuse/core": { useEventListener() {}, useTimeAgo: () => vue.ref("") },
+  "vite-hub/ui": { InlineEdit },
+  "../../../shared/item-rules": itemRules,
+  "../../../shared/skill-fields": skillFields,
+  "../../utils/skill-import": {},
+}
+const load = name => modules[name] ?? (name.endsWith(".vue") ? stub : undefined)
+
+class Element {
+  constructor() { vue.markRaw(this) }
+  props = {}
+  children = []
+  dataset = {}
+  style = {}
+  closest = () => null
+  ownerDocument = { body: this, createElement: () => new Element() }
+  append = child => this.children.push(child)
+  setAttribute = (name, value) => { this.props[name] = value }
+  addEventListener() {}
+  removeEventListener() {}
+}
+
+function mountEditor(t, { kind = "script", id = "", save = request => request } = {}) {
+  const globals = { HTMLInputElement: Element, HTMLElement: Element, window: {}, requestAnimationFrame: () => 0 }
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { value, configurable: true })
+  }
+  const requests = []
+  const module = { exports: {} }
+  const item = { id, name: kind === "skill" ? "old-skill" : "new-script.sh", kind, body: "", source: "", version: 1 }
+  const workspace = { id: "workspace", items: [{ id: "other", kind, name: "taken.sh" }], machines: [] }
+  const fetch = async (_url, { body }) => {
+    requests.push(body)
+    return save({ ...item, ...body, id: "saved", version: 2 })
+  }
+  new Function("require", "module", "useToast", "useRouter", "$fetch", code)(load, module, () => ({ add() {} }), () => ({ beforeEach: () => () => {} }), fetch)
+  const renderer = vue.createRenderer({
+    createElement: () => new Element(), createText: () => new Element(), createComment: () => new Element(),
+    setText() {}, setElementText() {},
+    patchProp: (element, prop, _previous, next) => element.setAttribute(prop, next),
+    insert(child, parent, anchor) {
+      if (child.parent) child.parent.children = child.parent.children.filter(node => node !== child)
+      const index = anchor ? parent.children.indexOf(anchor) : -1
+      parent.children.splice(index < 0 ? parent.children.length : index, 0, child)
+      child.parent = parent
+    },
+    remove(child) { if (child.parent) child.parent.children = child.parent.children.filter(node => node !== child) },
+    parentNode: node => node?.parent,
+    nextSibling: node => node?.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+  })
+  const button = { props: ["label", "disabled"], render() { return vue.h("button", { label: this.label, disabled: this.disabled }) } }
+  const app = renderer.createApp(module.exports.default, { item, workspace })
+  for (const component of ["UiIcon", "UiBadge", "UiModal", "UiTextarea"]) app.component(component, stub)
+  app.component("UiButton", button)
+  const root = new Element()
+  const instance = app.mount(root)
+  t.after(() => {
+    app.unmount()
+    for (const key of Object.keys(globals)) delete globalThis[key]
+  })
+  function find(predicate, node = root) {
+    if (predicate(node.props)) return node
+    for (const child of node.children) {
+      const match = find(predicate, child)
+      if (match) return match
+    }
+  }
+  const field = () => find(props => props["data-slot"] === "inline-edit-field")
+  async function type(value) {
+    const input = field()
+    input.value = value
+    const event = { target: input }
+    input.props.onInput(event)
+    input.parent.parent.props.onInput?.(event)
+    await vue.nextTick()
+  }
+  return { requests, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
+}
+
+test("clicking Publish directly rejects a duplicate draft and saves a corrected name", async t => {
+  const editor = mountEditor(t)
+  await editor.type("taken.sh")
+  editor.field().props.onBlur()
+  await editor.button("Publish").props.onClick()
+  assert.deepEqual(editor.requests, [])
+  assert.equal(editor.field().props["aria-invalid"], "true")
+
+  await editor.type("renamed.sh")
+  await editor.button("Publish").props.onClick()
+  assert.deepEqual(editor.requests.map(request => request.name), ["renamed.sh"])
+})
+
+test("a name-only edit enables Publish changes before the field blurs", async t => {
+  const editor = mountEditor(t, { id: "script-id" })
+  assert.equal(editor.button("Publish changes").props.disabled, true)
+  await editor.type("renamed.sh")
+  const button = editor.button("Publish changes")
+  assert.equal(button.props.disabled, false)
+  editor.field().props.onBlur()
+  await button.props.onClick()
+  assert.deepEqual(editor.requests.map(request => request.name), ["renamed.sh"])
+})
+
+test("inline Retry resubmits a failed automatic rename", async t => {
+  let attempts = 0
+  const editor = mountEditor(t, {
+    kind: "skill",
+    id: "skill-id",
+    save(request) {
+      if (++attempts === 1) throw { statusCode: 503 }
+      return request
+    },
+  })
+  await editor.type("renamed-skill")
+  editor.field().props.onBlur()
+  await new Promise(resolve => setImmediate(resolve))
+  const retry = editor.find(props => props["data-slot"] === "inline-edit-retry")
+  assert.ok(retry)
+  await retry.props.onClick()
+  assert.deepEqual(editor.requests.map(request => request.name), ["renamed-skill", "renamed-skill"])
+})
+
+for (const outcome of ["saved", "failed", "newer draft"]) {
+  test(`navigation during a blur-triggered rename: ${outcome}`, async t => {
+    const response = Promise.withResolvers()
+    const editor = mountEditor(t, {
+      kind: "skill",
+      id: "skill-id",
+      async save(request) {
+        await response.promise
+        return request
+      },
+    })
+    await editor.type("renamed-skill")
+    editor.field().props.onBlur()
+    const navigation = editor.finishEditing()
+    if (outcome === "newer draft") await editor.type("newer-name")
+    if (outcome === "failed") response.reject({ statusCode: 409 })
+    else response.resolve()
+
+    assert.equal(await navigation, outcome === "saved")
+    assert.deepEqual(editor.requests.map(request => request.name), ["renamed-skill"])
+  })
+}

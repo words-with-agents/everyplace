@@ -3,6 +3,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the workspace. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
+import { InlineEdit } from "vite-hub/ui"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
 import { importFailure, importSkills } from "../../utils/skill-import"
@@ -17,10 +18,13 @@ import SkillComputers from "./SkillComputers.vue"
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail; updateVersion?: number }>()
 const emit = defineEmits<{ saved: [item: Item]; deleted: []; refresh: []; close: [] }>()
 const setup = ref<InstanceType<typeof ChatSetup>>()
+const nameEditor = ref<InstanceType<typeof InlineEdit>>()
 const toast = useToast()
 
 const draft = ref(props.item.body)
 const name = ref(props.item.name)
+const typedName = ref<string>()
+const namePending = computed(() => typedName.value !== undefined && typedName.value !== name.value)
 const base = shallowRef(props.item)
 const isNew = computed(() => !props.item.id)
 const dirty = computed(() => isNew.value || draft.value !== base.value.body || name.value !== base.value.name)
@@ -28,7 +32,7 @@ const outdated = computed(() => base.value.version < props.item.version)
 watch(
   () => props.item,
   item => {
-    if (dirty.value || (!item.shared && item.version <= base.value.version)) return
+    if (dirty.value || namePending.value || (!item.shared && item.version <= base.value.version)) return
     draft.value = item.body
     name.value = item.name
     base.value = item
@@ -50,14 +54,22 @@ const content = computed({
   },
 })
 
-const nameError = computed(() => {
-  if (!name.value.trim()) return "Give it a name"
-  if (isSkill.value && !SKILL_NAME.test(name.value)) return "Use lowercase words joined by dashes, like meeting-notes"
+function checkName(value: string) {
+  if (!value.trim()) return "Give it a name"
+  if (isSkill.value && !SKILL_NAME.test(value)) return "Use lowercase words joined by dashes, like meeting-notes"
   const taken = props.workspace.items.some(
-    (other) => other.kind === props.item.kind && other.name === name.value && other.id !== props.item.id,
+    (other) => other.kind === props.item.kind && other.name === value && other.id !== props.item.id,
   )
   return taken ? "Another one already has this name" : ""
-})
+}
+const nameError = computed(() => checkName(name.value))
+function trackNameInput(event: Event) {
+  if (event.target instanceof HTMLInputElement) typedName.value = event.target.value.trim()
+}
+function acceptName(value: string) {
+  if (typedName.value === value) typedName.value = undefined
+  name.value = value
+}
 
 const tab = ref<"edit" | "source" | "computers">("edit")
 const mode = ref<"visual" | "markdown">("visual")
@@ -70,20 +82,27 @@ const tabs = computed(() => [
 const reviewing = ref(false)
 const automatic = computed(() => isSkill.value && !isNew.value && !props.item.managed && !props.item.shared && !reviewing.value)
 const failed = ref(false)
+const failure = ref("")
 const publishing = shallowRef<Promise<boolean>>()
+let savingName: Promise<boolean> | undefined
 let timer: ReturnType<typeof setTimeout>
-function publish() {
+function publish(nextName = name.value) {
   clearTimeout(timer)
   if (publishing.value) return publishing.value
-  if (!dirty.value || nameError.value || outdated.value) return Promise.resolve(false)
-  publishing.value = save().finally(() => { publishing.value = undefined })
+  if ((!dirty.value && nextName === base.value.name) || checkName(nextName) || outdated.value) return Promise.resolve(false)
+  publishing.value = save(nextName).finally(() => { publishing.value = undefined })
   return publishing.value
 }
-async function save() {
+async function publishFromFooter() {
+  if (nameEditor.value && !await nameEditor.value.commit()) return
+  if (!namePending.value && dirty.value) await publish()
+}
+async function save(submittedName: string) {
   failed.value = false
+  failure.value = ""
   const submitted = draft.value
-  const rename = name.value !== base.value.name
-  const body = isSkill.value && !props.item.managed && (rename || !automatic.value) ? withField(submitted, "name", name.value) : submitted
+  const rename = submittedName !== base.value.name
+  const body = isSkill.value && !props.item.managed && (rename || !automatic.value) ? withField(submitted, "name", submittedName) : submitted
   try {
     if (props.item.managed) {
       const current = base.value
@@ -104,7 +123,7 @@ async function save() {
       body: {
         ...(isNew.value ? {} : { id: props.item.id, version: base.value.version }),
         kind: props.item.kind,
-        name: name.value.trim(),
+        name: submittedName.trim(),
         body,
         source: props.item.source,
       },
@@ -121,29 +140,42 @@ async function save() {
   } catch (error: unknown) {
     failed.value = true
     const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string } }
+    failure.value = status === 409 ? "Someone published a newer version" : "Couldn't publish"
     toast.add(
       status === 409
-        ? { title: "Someone published a newer version", description: "Copy your edits before loading the new version.", color: "warning" }
-        : { title: "Couldn't publish", description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
+        ? { title: failure.value, description: "Copy your edits before loading the new version.", color: "warning" }
+        : { title: failure.value, description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
     )
     if (status === 409) emit("refresh")
     return false
   }
 }
-watch([draft, name, publishing, automatic], () => {
+async function saveName(value: string) {
+  if (!automatic.value) return acceptName(value)
+  savingName = publishName(value).finally(() => { savingName = undefined })
+  if (!await savingName) throw new Error(outdated.value ? "A newer version is available" : failure.value || "Couldn't publish")
+}
+async function publishName(value: string) {
+  if (publishing.value) await publishing.value
+  if (!await publish(value)) return false
+  acceptName(value)
+  return true
+}
+watch([draft, publishing, automatic], () => {
   clearTimeout(timer)
   if (automatic.value && !publishing.value && dirty.value && !failed.value && !outdated.value && !nameError.value) {
     timer = setTimeout(publish, 500)
   }
 })
 async function finishEditing(): Promise<boolean> {
+  if (savingName && !await savingName) return false
   if (publishing.value && !await publishing.value) return false
-  if (!dirty.value) return true
-  if (!automatic.value || nameError.value || outdated.value || failed.value) {
+  if (!dirty.value && !namePending.value) return true
+  if (namePending.value || !automatic.value || nameError.value || outdated.value || failed.value) {
     toast.add({ title: "Save or discard your edits before leaving.", color: "warning" })
     return false
   }
-  return await publish() && !dirty.value
+  return await publish() && !dirty.value && !namePending.value
 }
 defineExpose({ finishEditing })
 const router = useRouter()
@@ -151,7 +183,7 @@ let unregister: (() => void) | undefined
 onMounted(() => {
   unregister = router.beforeEach(() => finishEditing())
   useEventListener(window, "beforeunload", event => {
-    if (dirty.value || publishing.value) event.preventDefault()
+    if (dirty.value || namePending.value || publishing.value) event.preventDefault()
   })
 })
 onBeforeUnmount(() => {
@@ -159,6 +191,7 @@ onBeforeUnmount(() => {
   unregister?.()
 })
 function discard() {
+  nameEditor.value?.cancel()
   if (isNew.value) return emit("close")
   if (outdated.value) base.value = props.item
   draft.value = base.value.body
@@ -226,18 +259,20 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         :name="item.kind === 'script' ? 'i-lucide-square-terminal' : item.kind === 'instruction' ? 'i-lucide-scroll-text' : 'i-lucide-book-open'"
         class="shrink-0 text-muted"
       />
-      <div class="min-w-32 flex-1">
-        <input
-          v-model="name"
-          :readonly="item.managed || (isSkill && !fields.editable.name)"
-          class="w-full truncate rounded-sm bg-transparent text-base font-semibold placeholder:text-dimmed"
+      <div class="min-w-32 flex-1" @input="trackNameInput">
+        <InlineEdit
+          ref="nameEditor"
+          :model-value="name"
+          :save="saveName"
+          :validate="checkName"
+          :readonly="item.managed || item.shared || (isSkill && !fields.editable.name)"
+          class="text-base font-semibold"
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
-          :aria-label="`Name of this ${kindLabel}`"
-          :aria-invalid="!!nameError"
-          spellcheck="false"
+          :label="`Name of this ${kindLabel}`"
+          @cancel="typedName = undefined"
         />
-        <p v-if="nameError && dirty" class="text-xs text-error">{{ nameError }}</p>
+        <p v-if="nameError && dirty && !name.trim()" class="text-xs text-error">{{ nameError }}</p>
       </div>
       <UiBadge v-if="!isNew" :label="`v${base.version}`" variant="subtle" size="sm" class="rounded-full font-mono" />
       <UiBadge v-if="isNew" label="Draft" variant="outline" size="sm" class="rounded-full" />
@@ -397,7 +432,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         size="sm"
         icon="i-lucide-trash-2"
         label="Remove"
-        :disabled="!!publishing || dirty"
+        :disabled="!!publishing || dirty || namePending"
         @click="confirmDelete = true"
       />
       <template v-if="!dirty && item.kind !== 'script'">
@@ -407,15 +442,15 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       </template>
       <div v-if="!item.shared" class="ml-auto flex flex-wrap items-center justify-end gap-2">
         <CopyPrompt v-if="!item.managed" :action="isNew ? item.kind : 'edit'" :workspace="workspace" :item="item" />
-        <UiButton v-if="dirty && (!automatic || failed || nameError || outdated)" :disabled="!!publishing" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
+        <UiButton v-if="(dirty || namePending) && (!automatic || failed || nameError || outdated)" :disabled="!!publishing" class="rounded-full" variant="ghost" size="sm" :label="isNew ? 'Cancel' : 'Discard'" @click="discard" />
         <UiButton
           v-if="!automatic || failed"
           class="rounded-full"
           size="sm"
           :label="failed ? 'Retry save' : isNew ? 'Publish' : 'Publish changes'"
-          :disabled="!dirty || !!nameError || outdated"
+          :disabled="(!dirty && !namePending) || outdated"
           :loading="!!publishing"
-          @click="publish"
+          @click="publishFromFooter"
         />
       </div>
     </footer>
