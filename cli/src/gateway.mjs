@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
 import { isExecutorUrl, withCodexMcp } from "./connections.mjs"
 import { plannedInput, use, validUse } from "./gateway-plan.mjs"
@@ -174,7 +175,24 @@ function catalog(servers, allowed) {
   return available
 }
 
-export async function serveGateway({ env, home, allowed = [], promptGrants = [], manifest, skillFiles = false, input, output }) {
+// Netlify groups lists with operations that expose environment variables and forms.
+// A scoped gateway accepts exactly these two inputs, including the selected team slug.
+function netlifyLists(scope) {
+  const match = /^(netlify-[a-z0-9_-]+):([a-z0-9][a-z0-9-]*)$/.exec(scope)
+  if (!match) throw new Error("Provide a distinct netlify-<profile> alias and team slug as --netlify-team <alias>:<slug>.")
+  const [, alias, teamSlug] = match
+  return new Map([
+    [`${alias}.netlify-team-services-reader`, { selectSchema: { operation: "get-teams" } }],
+    [`${alias}.netlify-project-services-reader`, { selectSchema: { operation: "get-projects", params: { teamSlug } } }],
+  ])
+}
+
+export async function serveGateway({ env, home, netlifyTeam, allowed = [], promptGrants = [], manifest, skillFiles = false, input, output }) {
+  const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
+  if (lists) {
+    if (allowed.length || promptGrants.length || manifest !== undefined) throw new Error("Use --netlify-team without other grants.")
+    allowed = [...lists.keys()]
+  }
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
   if (skillFiles && manifest === undefined) throw new Error("--skill-files requires --skills-from.")
   if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || (!allowed.length && !promptGrants.length) ||
@@ -227,6 +245,14 @@ export async function serveGateway({ env, home, allowed = [], promptGrants = [],
     try {
       return await withCodexMcp(profile, home, async (servers, invoke) => {
         const available = catalog(servers, allowed)
+        if (lists) {
+          for (const [path, target] of available) {
+            const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
+            if (httpOrigin !== "https://mcp.netlify.com" || (httpUrl != null && httpUrl !== "https://mcp.netlify.com/mcp")
+                || authStatus !== "oAuth" || pluginId != null) available.delete(path)
+            else target.inputSchema = { type: "object", const: lists.get(path) }
+          }
+        }
         if (name === "search") {
           const query = args.query?.toLowerCase() ?? ""
           return json(Array.from(available, ([path, { description }]) => ({ path, description }))
@@ -239,6 +265,8 @@ export async function serveGateway({ env, home, allowed = [], promptGrants = [],
           const { description, inputSchema } = available.get(args.path)
           return json({ path: args.path, description, inputSchema })
         }
+        if (lists && calls.some(call => call.use !== undefined || !isDeepStrictEqual(call.input, lists.get(call.path))))
+          return failure("Only the configured Netlify lists are available. No reads were made.")
         if (batch && calls.some(call => available.get(call.path).watch))
           return failure("Use call for the Drop watch prompt. No reads were made.")
         const results = []
