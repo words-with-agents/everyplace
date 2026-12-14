@@ -144,6 +144,15 @@ test("transcript resumes from the continuation marker after --max-chunks", async
   assert.equal([...first.out.slice(0, 2), ...rest.out].map(line => line.text).join(""), transcript)
 })
 
+test("transcript rejects an oversized character limit before opening the gateway", async t => {
+  const { personal, exec, calls } = profiles(t)
+  const result = await exec(["transcript", "--codex-home", personal, "--meeting", "m-1", "--char-limit", "40001", "--everyplace", join(personal, "nope")])
+  assert.equal(result.code, EXIT.usage)
+  assert.equal(result.out[0].status, "usage")
+  assert.match(result.out[0].reason, /--char-limit.*40000/)
+  assert.deepEqual(calls(personal), [])
+})
+
 test("search, changed schemas, withheld reads and broken profiles stay distinct", async t => {
   const { personal, profile, exec, calls } = profiles(t)
   const found = await exec(["search", "--codex-home", personal, "--input", '{"query":"sync"}'])

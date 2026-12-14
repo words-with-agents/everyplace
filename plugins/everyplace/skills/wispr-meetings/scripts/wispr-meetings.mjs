@@ -111,9 +111,12 @@ export function readChunk(result) {
   return marker ? { text: body.slice(0, marker.index), nextOffset: Number(marker[1]) } : { text: body, nextOffset: null }
 }
 
-function integer(value, name, min) {
+function integer(value, name, min, max = Number.MAX_SAFE_INTEGER) {
   const number = Number(value)
-  if (!Number.isInteger(number) || number < min) throw new Stop(EXIT.usage, { status: "usage", reason: `--${name} needs an integer of at least ${min}.` })
+  if (!Number.isSafeInteger(number) || number < min || number > max) {
+    const range = max === Number.MAX_SAFE_INTEGER ? `of at least ${min}` : `between ${min} and ${max}`
+    throw new Stop(EXIT.usage, { status: "usage", reason: `--${name} needs an integer ${range}.` })
+  }
   return number
 }
 
@@ -134,6 +137,7 @@ export async function run(argv, { env = process.env, write = line => process.std
         !/^[a-z0-9_-]+$/i.test(values.server) || !["ready", "unavailable"].includes(values.expect)) {
       throw new Stop(EXIT.usage, { status: "usage", reason: usage })
     }
+    const limit = command === "transcript" ? integer(values["char-limit"], "char-limit", 1, 40000) : undefined
     if (!statSync(home, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Stop(EXIT.profile, { status: "profile-unavailable", reason: "The profile directory does not exist." })
     }
@@ -166,7 +170,6 @@ export async function run(argv, { env = process.env, write = line => process.std
     }
 
     if (!values.meeting) throw new Stop(EXIT.usage, { status: "usage", reason: "transcript needs --meeting <id>." })
-    const limit = integer(values["char-limit"], "char-limit", 1)
     const max = integer(values["max-chunks"], "max-chunks", 1)
     let offset = integer(values.offset, "offset", 0)
     for (let chunk = 1; chunk <= max; chunk++) {
