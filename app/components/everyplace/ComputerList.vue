@@ -9,12 +9,9 @@ const props = defineProps<{
   selected: string | null
   sessions: ComputerSession[]
   needsInput: boolean
-  searchable?: boolean
 }>()
 const emit = defineEmits<{ select: [id: string | null]; inbox: []; add: [] }>()
 const now = useClock(15_000)
-const query = ref("")
-const machines = computed(() => props.workspace.machines.filter(m => m.name.toLowerCase().includes(query.value.trim().toLowerCase())))
 const waiting = computed(() => props.sessions.filter(s => s.status === "waiting").length)
 const running = computed(() => {
   const counts = new Map<string, number>()
@@ -23,30 +20,21 @@ const running = computed(() => {
   }
   return counts
 })
-function first(event: KeyboardEvent) {
-  if (!event.isComposing && machines.value[0]) emit("select", machines.value[0].id)
-}
 </script>
 
 <template>
   <nav aria-label="Computers" class="computer-list flex min-w-0 flex-col gap-0.5">
-    <UiInput
-      v-if="searchable" v-model="query" autofocus type="search" aria-label="Computer name" placeholder="Search computers"
-      icon="i-lucide-search" class="mb-3" @keydown.enter.prevent="first"
-    />
-    <template v-if="!query">
-      <button type="button" class="everyplace-nav" :aria-current="!selected && !needsInput ? 'page' : undefined" @click="emit('select', null)">
-        <UiIcon name="i-lucide-layers" /> All computers
-        <span class="ml-auto text-xs text-muted">{{ workspace.machines.length }}</span>
-      </button>
-      <button v-if="waiting || needsInput" type="button" class="everyplace-nav" :aria-current="needsInput ? 'page' : undefined" @click="emit('inbox')">
-        <UiIcon name="i-lucide-inbox" /> Needs input
-        <span class="ml-auto rounded bg-amber-500/20 px-1.5 text-xs text-highlighted">{{ waiting }}</span>
-      </button>
-      <h2 class="mt-5 mb-1 px-2.5 text-[11.5px] font-medium text-muted">Computers</h2>
-    </template>
+    <button type="button" class="everyplace-nav" :aria-current="!selected && !needsInput ? 'page' : undefined" @click="emit('select', null)">
+      <UiIcon name="i-lucide-layers" /> All computers
+      <span class="ml-auto text-xs text-muted">{{ workspace.machines.length }}</span>
+    </button>
+    <button v-if="waiting || needsInput" type="button" class="everyplace-nav" :aria-current="needsInput ? 'page' : undefined" @click="emit('inbox')">
+      <UiIcon name="i-lucide-inbox" /> Needs input
+      <span class="ml-auto rounded bg-amber-500/20 px-1.5 text-xs text-highlighted">{{ waiting }}</span>
+    </button>
+    <h2 class="mt-5 mb-1 px-2.5 text-[11.5px] font-medium text-muted">Computers</h2>
     <button
-      v-for="m in machines" :key="m.id" type="button" class="everyplace-nav group min-h-[52px]" :title="m.name"
+      v-for="m in workspace.machines" :key="m.id" type="button" class="everyplace-nav group min-h-[52px]" :title="m.name"
       :aria-current="selected === m.id ? 'page' : undefined" @click="emit('select', m.id)"
     >
       <span class="relative shrink-0" aria-hidden="true">
@@ -59,7 +47,6 @@ function first(event: KeyboardEvent) {
       <span>{{ m.name }}</span>
       <span v-if="running.has(m.id)" class="ml-auto shrink-0 text-xs text-muted" :aria-label="`${running.get(m.id)} running`">{{ running.get(m.id) }}</span>
     </button>
-    <p v-if="query && !machines.length" class="p-3 text-sm text-muted">No matching computers.</p>
     <button type="button" class="everyplace-nav mt-2" @click="emit('add')">
       <UiIcon name="i-lucide-plus" class="mx-2.5 max-[831px]:mx-1.5" /> Add computer
     </button>

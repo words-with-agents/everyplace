@@ -1,4 +1,4 @@
-import { isHostedOrigin } from "../../shared/origin.ts"
+import { HOSTED_ORIGIN, isHostedOrigin } from "../../shared/origin.ts"
 import { viewPath } from "../../shared/workspace-routes.ts"
 
 const tasks = {
@@ -55,28 +55,41 @@ export function supportsTailscalePairing(origin: string) {
 
 export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`
 
-function shareCommand(kind: "usage" | "activity", origin: string, workspaceId: string, archive?: string) {
+const syncFlags = {
+  library: "--watch",
+  tailscale: "--tailscale --watch",
+  files: "--watch --share-agent-files",
+  usage: "--watch --share-usage",
+  activity: "--share-activity",
+}
+
+export function syncCommand(kind: keyof typeof syncFlags, origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-  return `${cliPrefix(origin, archive)} sync${kind === "usage" ? " --watch" : ""} --share-${kind} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
+  return `${cliPrefix(origin, archive)} sync ${syncFlags[kind]} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
 }
 
 export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
-  return shareCommand("usage", origin, workspaceId, archive)
+  return syncCommand("usage", origin, workspaceId, archive)
 }
 
 export function activityShareCommand(origin: string, workspaceId: string, archive?: string) {
-  return shareCommand("activity", origin, workspaceId, archive)
+  return syncCommand("activity", origin, workspaceId, archive)
 }
 
-export function pairingCommand(origin: string, tailscale?: boolean, peerId?: string) {
+export function pairedSyncCommand(origin: string, workspaceId: string, tailscale: boolean, archive?: string) {
+  // pair --tailscale always installs the CLI from Everyplace's current hosted origin.
+  return syncCommand("library", tailscale && supportsTailscalePairing(origin) ? HOSTED_ORIGIN : origin, workspaceId, archive)
+}
+
+export function pairingCommand(origin: string, archive?: string, tailscale?: boolean, peerId?: string) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)
     ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
     : `--server ${origin}`
-  return `${cliPrefix(origin)} pair ${args}`
+  return `${cliPrefix(origin, archive)} pair ${args}`
 }
 
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
-export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string) {
+export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string, archive?: string) {
   const [page, task] = tasks[action]
   const link = new URL(viewPath(item?.id ? pages[item.kind] : page), origin)
   if (workspace) link.searchParams.set("workspace", workspace.id)
@@ -84,13 +97,18 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   if (machineId) link.searchParams.set("machineId", machineId)
   if (appId) link.searchParams.set("appId", appId)
   const target = `${task} at ${link.href}`
-  if (action === "pair")
-    return `${target} using \`${pairingCommand(origin, tailscale, peerId)}\`. Confirm the target and let me enter the code privately.`
+  if (action === "pair") {
+    const sync = workspace ? ` After confirming the workspace with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
+    return `${target} using \`${pairingCommand(origin, archive, tailscale, peerId)}\`. Confirm the target and let me enter a fresh one-use code only at the terminal prompt.${sync}`
+  }
   if (["home", "doctor", "usage", "feedback"].includes(action)) return target
   const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"
-  return `${target}. ${version} for my approval before making changes.`
+  const sync = action === "tailscale" && workspace ? ` Run \`${syncCommand("tailscale", origin, workspace.id, archive)}\` on the chosen computer and verify sharing.` : ""
+  return `${target}. ${version} for my approval before making changes.${sync}`
 }
 
+export const migrationGuidePath = "/guides/migrate-from-executor/SKILL.md"
+
 export function migrationPrompt(origin: string, profile: string) {
-  return `Help me migrate from Executor to Everyplace with import profile ${JSON.stringify(profile)} using ${origin}/guides/migrate-from-executor/SKILL.md`
+  return `Help me migrate from Executor to Everyplace with import profile ${JSON.stringify(profile)} using ${origin}${migrationGuidePath}`
 }

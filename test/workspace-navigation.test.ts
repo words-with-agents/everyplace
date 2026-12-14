@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import type { RouteLocationRaw, Router } from "vue-router"
-import { navigateWorkspace, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
+import { createMemoryHistory, createRouter, type RouteLocationRaw, type Router } from "vue-router"
+import { actionPrompt } from "../app/utils/action-prompt.ts"
+import { initialComputerId } from "../app/utils/computer.ts"
+import { linkedConnection } from "../app/utils/connection-migration.ts"
+import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
 import type { View } from "../shared/workspace-routes.ts"
 
 function harness(start: string) {
@@ -62,6 +65,37 @@ function harness(start: string) {
     completeSkill: (workspace: string, itemId: string) => replaceWithCreatedSkill(router, workspace, itemId),
   }
 }
+
+const origin = "https://example.test"
+
+test("a copied computer action opens the linked machine, not the primary", () => {
+  const workspace = { id: "work", primaryMachineId: "desktop", machines: [{ id: "desktop" }, { id: "laptop" }] }
+  const prompt = actionPrompt({ action: "primary", workspace, machineId: "laptop" }, origin)
+  const route = new URL(prompt.match(/ at (https:\/\/\S+)\. /)![1]!)
+  const query = Object.fromEntries(route.searchParams)
+  const select = (current: typeof workspace) => initialComputerId(current, linkedTargetId(current.id, query.workspace, query.machineId))
+  assert.equal(select(workspace), "laptop")
+  assert.equal(select({ ...workspace, machines: [{ id: "desktop" }] }), null)
+  assert.equal(select({ ...workspace, id: "personal" }), null)
+  assert.equal(initialComputerId(workspace), "desktop")
+  assert.equal(workspaceDestination({ query }, "computers", "personal").query.machineId, undefined)
+})
+
+test("a copied app action resolves the exact catalog entry once loaded", () => {
+  const prompt = actionPrompt({ action: "connection", workspace: { id: "work" }, appId: "work-mail" }, origin)
+  const route = new URL(prompt.match(/ at (https:\/\/\S+)\. /)![1]!)
+  const query = Object.fromEntries(route.searchParams)
+  const app = { id: "work-mail", name: "Mail", category: "Productivity" }
+  const other = { ...app, id: "personal-mail" }
+  const id = linkedTargetId("work", query.workspace, query.appId)
+  assert.equal(linkedConnection(id, []), undefined)
+  assert.equal(linkedConnection(id, [], [other]), undefined)
+  assert.equal(linkedConnection(id, [], [other, app])?.app, app)
+  assert.equal(linkedConnection(linkedTargetId("personal", query.workspace, query.appId), [], [app]), undefined)
+  const row = { app: { slug: app.id, name: app.name, accounts: [], status: "pending" as const }, items: [], setup: { ...app, url: "https://mail.example.test/mcp" } }
+  assert.deepEqual(linkedConnection(id, [row], [app]), { row, app: row.setup })
+  assert.equal(workspaceDestination({ query }, "connections", "personal").query.appId, undefined)
+})
 
 test("switching workspaces keeps both the section and its workspace in history", async () => {
   const app = harness("/?changelog=1")
@@ -124,4 +158,30 @@ test("cancelling Add skill restores the original item deep link", async () => {
   await app.go("add-skill", "personal")
   assert.equal(await app.go("skills", "personal"), "back")
   assert.equal(app.current(), "/skills?workspace=personal&item=original")
+})
+
+test("reselecting a linked workspace item requests a replay without adding history", async () => {
+  const history = createMemoryHistory()
+  const router = createRouter({ history, routes: ["/", "/connections", "/skills", "/scripts", "/instructions"]
+    .map(path => ({ path, component: {} })) })
+  await router.push("/?workspace=personal")
+  for (const view of ["connections", "skills", "scripts", "instructions"] as const) {
+    assert.equal(await openWorkspaceItem(router, view, "personal", "saved"), false)
+    const link = `/${view}?workspace=personal&item=saved`
+    assert.equal(history.location, link)
+    assert.equal(await openWorkspaceItem(router, view, "personal", "saved"), true)
+    assert.equal(history.location, link)
+    history.go(-1, false)
+    assert.equal(history.location, "/?workspace=personal")
+    await router.replace(history.location)
+  }
+})
+
+test("replaying a linked item respects navigation guards", async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/skills", component: {} }] })
+  await router.push("/skills?workspace=personal&item=saved")
+  let guarded = false
+  router.beforeEach(() => { guarded = true; return false })
+  assert.equal(await openWorkspaceItem(router, "skills", "personal", "saved"), false)
+  assert.equal(guarded, true)
 })

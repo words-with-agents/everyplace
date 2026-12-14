@@ -1,0 +1,144 @@
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import * as v from "valibot"
+// @ts-expect-error plain JavaScript package
+import { apply } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { codexBaseUrl, machineSetup, routeOf } from "../cli/src/setup.mjs"
+import { setAgentAccess, agentLibrary } from "../server/utils/agent-library.ts"
+import { createPairing, initializeWorkspaces, saveItem } from "../server/utils/everyplace.ts"
+import { SyncBody } from "../server/utils/everyplace-schemas.ts"
+import { deviceServer, testDb } from "./helpers.ts"
+
+const temp = (t: TestContext) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-setup-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  return home
+}
+
+test("model routes become categories", () => {
+  assert.equal(routeOf(undefined), "default")
+  assert.equal(routeOf(""), "default")
+  assert.equal(routeOf("http://127.0.0.1:8318"), "teleproxy")
+  assert.equal(routeOf("http://localhost:8318/v1"), "teleproxy")
+  assert.equal(routeOf("http://[::1]:8318"), "teleproxy")
+  assert.equal(routeOf("http://127.0.0.1:4000"), "local-proxy")
+  assert.equal(routeOf("http://localhost"), "local-proxy")
+  assert.equal(routeOf("https://proxy.example.com:8318"), "remote-proxy")
+  assert.equal(routeOf("not a url"), "remote-proxy")
+})
+
+test("Codex routing reads model_provider and that provider's base_url only", () => {
+  const toml = `# comment
+model = "gpt-5"
+model_provider = "teleproxy"
+
+[model_providers.other]
+base_url = "https://other.example"
+
+[model_providers.teleproxy]
+name = "Teleproxy"
+base_url = 'http://127.0.0.1:8318/v1'
+`
+  assert.equal(codexBaseUrl(toml), "http://127.0.0.1:8318/v1")
+  assert.equal(codexBaseUrl(toml.replace('model_provider = "teleproxy"', "")), undefined)
+  assert.equal(codexBaseUrl('[profiles.x]\nmodel_provider = "teleproxy"\n[model_providers."teleproxy"]\nbase_url = "http://localhost:9"'), undefined)
+  assert.equal(codexBaseUrl('model_provider = "lab"\n[model_providers."lab"]\nbase_url = "http://localhost:9"'), "http://localhost:9")
+})
+
+test("Codex reads the OpenAI override only for its built-in provider", () => {
+  const override = 'openai_base_url = "http://127.0.0.1:8318/v1"'
+  assert.equal(routeOf(codexBaseUrl(override)), "teleproxy")
+  assert.equal(routeOf(codexBaseUrl(`model_provider = 'openai'\n${override}`)), "teleproxy")
+  assert.equal(codexBaseUrl(`${override}\nmodel_provider = 'other'\n[model_providers.other]\nbase_url = 'https://other.example'`), "https://other.example")
+  assert.equal(codexBaseUrl(`[profiles.work]\n${override}`), undefined)
+})
+
+test("setup reports defaults without config files and prefers Claude settings over the environment", (t) => {
+  const home = temp(t)
+  const store = join(home, "store")
+  assert.deepEqual(machineSetup(store, home, {}), { skills: {}, routing: { claude: "default", codex: "default" } })
+  assert.equal(machineSetup(store, home, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8318" }).routing.claude, "teleproxy")
+
+  mkdirSync(join(home, ".claude", "skills", "mine"), { recursive: true })
+  writeFileSync(join(home, ".claude", "skills", "mine", "SKILL.md"), "local skill")
+  mkdirSync(join(home, ".gemini"), { recursive: true })
+  mkdirSync(join(home, ".codex"), { recursive: true })
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example" } }))
+  writeFileSync(join(home, ".codex", "config.toml"), 'model_provider = "local"\n[model_providers.local]\nbase_url = "http://localhost:4000"\n')
+  const setup = machineSetup(store, home, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8318" })
+  assert.deepEqual(setup, { skills: { claude: { everyplace: 0, elsewhere: 1 } }, routing: { claude: "remote-proxy", codex: "local-proxy" } })
+  assert.doesNotMatch(JSON.stringify(setup), /example|localhost|4000/)
+
+  writeFileSync(join(home, ".claude", "settings.json"), "{ not json")
+  assert.equal(machineSetup(store, home, {}).routing.claude, "default")
+})
+
+test("setup reads alternate agent config homes and omits unavailable skill folders", (t) => {
+  const home = temp(t)
+  const claudeHome = join(home, "claude-profile")
+  const codexHome = join(home, "codex-profile")
+  mkdirSync(join(claudeHome, "skills", "work"), { recursive: true })
+  writeFileSync(join(claudeHome, "skills", "work", "SKILL.md"), "work skill")
+  mkdirSync(codexHome)
+  mkdirSync(join(home, ".gemini", "config"), { recursive: true })
+  writeFileSync(join(home, ".gemini", "config", "skills"), "not a directory")
+  writeFileSync(join(claudeHome, "settings.json"), '{"env":{"ANTHROPIC_BASE_URL":"http://localhost:8318"}}')
+  writeFileSync(join(codexHome, "config.toml"), 'openai_base_url = "https://other.example"')
+  assert.deepEqual(machineSetup(join(home, "store"), home, { CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome }), {
+    skills: { claude: { everyplace: 0, elsewhere: 1 } }, routing: { claude: "teleproxy", codex: "remote-proxy" },
+  })
+})
+
+test("setup counts actual skills and rechecks managed links", (t) => {
+  const home = temp(t)
+  const store = join(home, "store")
+  apply({ items: [{ kind: "skill", name: "pdf-tools", body: "pdf" }], store, home })
+  assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 1, elsewhere: 0 })
+  const skills = join(home, ".claude", "skills")
+  rmSync(join(skills, "pdf-tools"))
+  mkdirSync(join(skills, "pdf-tools"))
+  assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 0, elsewhere: 0 })
+  writeFileSync(join(skills, "pdf-tools", "SKILL.md"), "replacement skill")
+  writeFileSync(join(skills, "README.md"), "not a skill")
+  assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 0, elsewhere: 1 })
+})
+
+test("sync accepts only known agents, categories and capped counts", () => {
+  const poll = { applied: 0, since: 0 }
+  const setup = { skills: { claude: { everyplace: 3, elsewhere: 1 } }, routing: { claude: "teleproxy", codex: "default" } }
+  assert.deepEqual(v.parse(SyncBody, { ...poll, setup }).setup, setup)
+  for (const bad of [
+    { ...setup, routing: { claude: "http://127.0.0.1:8318", codex: "default" } },
+    { ...setup, routing: { ...setup.routing, gemini: "default" } },
+    { ...setup, skills: { cursor: { everyplace: 0, elsewhere: 0 } } },
+    { ...setup, skills: { claude: { everyplace: 100_001, elsewhere: 0 } } },
+    { ...setup, skills: { claude: { everyplace: 1, elsewhere: 0, dir: "~/.claude/skills" } } },
+  ]) assert.equal(v.safeParse(SyncBody, { ...poll, setup: bad }).success, false)
+})
+
+test("a paired computer stores its latest setup for list_computers", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "skill", name: "pdf-tools", body: "pdf" })
+  await setAgentAccess(db, "u1", ws!.id, "read")
+  const home = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), ANTHROPIC_BASE_URL: "http://localhost:8318", PATH: "" }
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  const { code } = await createPairing(db, "u1", ws!.id)
+  assert.equal(await main(["pair", code, "--name", "box", "--server", server.url], { env, log() {} }), 0)
+  const [computer] = await agentLibrary(db, "u1").computers(ws!.id)
+  assert.equal(computer!.name, "box")
+  assert.equal(computer!.online, true)
+  assert.equal(computer!.primary, false)
+  assert.deepEqual(computer!.setup, {
+    skills: { claude: { everyplace: 1, elsewhere: 0 }, codex: { everyplace: 1, elsewhere: 0 } },
+    routing: { claude: "teleproxy", codex: "default" },
+  })
+})

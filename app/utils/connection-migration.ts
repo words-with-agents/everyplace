@@ -40,6 +40,14 @@ export type ConnectionRow<T extends Connection> = {
   setup?: CatalogApp
 }
 
+export function linkedConnection<T extends Connection>(id: string | null | undefined, rows: ConnectionRow<T>[], catalog?: CatalogApp[]) {
+  if (!id) return
+  const row = rows.find(row => row.app?.slug === id)
+  if (row) return { row, app: row.setup }
+  const app = catalog?.find(app => app.id === id)
+  if (app) return { app }
+}
+
 export function connectionRows<T extends Connection>(items: T[], inventory: ConnectionInventoryApp[] = [], catalog: CatalogApp[]) {
   const saved = new Set(items.map(item => new URL(item.body).href))
   const names = new Set(items.map(item => item.name.toLowerCase()))
@@ -79,7 +87,10 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
   return rows
 }
 
-export function matchesConnection({ app, catalogName, items }: ConnectionRow<Connection>, term: string) {
-  const fields = [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])]
-  return fields.join(" ").toLowerCase().includes(term.toLowerCase())
+export function connectionSearchText({ app, catalogName, items }: ConnectionRow<Connection>) {
+  return [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])].join(" ")
+}
+
+export function matchesConnection(row: ConnectionRow<Connection>, term: string) {
+  return connectionSearchText(row).toLowerCase().includes(term.toLowerCase())
 }

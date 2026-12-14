@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defineHandler } from "h3"
+import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
+import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
-import { createWorkspace, saveItem } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
+import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner") {
@@ -47,6 +50,7 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   await setAgentAccess(db, "owner", id, "publish")
   const rpc = client(db)
   const { tools } = await rpc("tools/list")
+  assert.doesNotMatch(JSON.stringify(tools), /teleproxy/i)
   const byName = Object.fromEntries(tools.map((tool: { name: string }) => [tool.name, tool]))
   for (const tool of tools) {
     assert.ok(tool.title, tool.name)
@@ -54,16 +58,85 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   }
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
-    "create_skill", "get_skill", "get_skill_proposal_base", "get_usage", "list_connections",
+    "create_skill", "get_skill", "get_skill_proposal_base", "get_usage", "list_computers", "list_connections",
     "list_workspaces", "propose_skill", "search_skills", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  assert.deepEqual(connections.inputSchema.required, ["id"])
+  for (const name of ["list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage"])
+    assert.ok(!byName[name].inputSchema.required?.includes("id"))
+  for (const name of ["create_skill", "update_skill", "propose_skill"])
+    assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
   assert.match(invalidDate.content[0].text, /Invalid input: day/)
+})
+
+test("MCP infers only the caller's single enabled workspace and only for reads", async () => {
+  const db = testDb()
+  const personal = await createWorkspace(db, "owner", "Personal")
+  const work = await createWorkspace(db, "owner", "Work")
+  const other = await createWorkspace(db, "other", "Other")
+  await setAgentAccess(db, "other", other.id, "read")
+  await saveItem(db, "owner", personal.id, { kind: "connection", name: "Drive", body: "https://private.example" })
+  const rpc = client(db)
+  const call = (name: string, args = {}) => rpc("tools/call", { name, arguments: args })
+  assert.match((await call("list_connections")).content[0].text, /enable/i)
+  await setAgentAccess(db, "owner", personal.id, "publish")
+  assert.match((await call("list_connections")).content[0].text, /Drive/)
+  assert.equal((await call("create_skill", { name: "example", body: "Hello" })).isError, true)
+  await setAgentAccess(db, "owner", work.id, "read")
+  const ambiguous = await call("list_connections")
+  assert.equal(ambiguous.isError, true)
+  assert.match(ambiguous.content[0].text, /list_workspaces/)
+  assert.doesNotMatch(ambiguous.content[0].text, /Drive/)
+  assert.equal((await call("list_connections", { id: work.id })).content[0].text, "[]")
+  await setAgentAccess(db, "owner", personal.id, "off")
+  assert.equal((await call("list_connections")).content[0].text, "[]")
+})
+
+test("implicit reads keep item and usage permissions", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const skill = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "Summarize" })
+  await setAgentAccess(db, "owner", id, "read")
+  const rpc = client(db)
+  const call = (name: string, args = {}) => rpc("tools/call", { name, arguments: args })
+  assert.match((await call("search_skills", { query: "note" })).content[0].text, /notes/)
+  assert.match((await call("get_skill", { itemId: skill.id })).content[0].text, /Summarize/)
+  assert.equal((await call("get_skill", {})).isError, true)
+  const second = await createWorkspace(db, "owner", "Work")
+  await setAgentAccess(db, "owner", second.id, "publish")
+  assert.equal((await call("get_skill_proposal_base", { itemId: skill.id })).isError, true)
+  assert.equal((await call("get_skill_proposal_base", { id, itemId: skill.id })).isError, true)
+  await setAgentAccess(db, "owner", second.id, "off")
+  assert.equal((await call("get_usage")).isError, true)
+  await setAgentUsageAccess(db, "owner", id, true)
+  assert.deepEqual(JSON.parse((await call("get_usage")).content[0].text), { snapshot: null, nextPage: null })
+})
+
+test("usage pagination stays with the workspace selected on the first page", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const work = await createWorkspace(db, "owner", "Work")
+  await setAgentAccess(db, "owner", id, "read")
+  await setAgentUsageAccess(db, "owner", id, true)
+  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const now = Date.now()
+  for (const updatedAt of [now - 86_400_000, now])
+    await saveUsage(db, machineId, { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, rows: [] }, now)
+  const rpc = client(db)
+  const usage = (args = {}) => rpc("tools/call", { name: "get_usage", arguments: args })
+  const first = JSON.parse((await usage()).content[0].text)
+  assert.equal(first.id, id)
+  assert.equal(first.nextPage, 2)
+  assert.equal((await usage({ id: first.id, page: first.nextPage })).isError, false)
+  await setAgentAccess(db, "owner", id, "off")
+  await setAgentAccess(db, "owner", work.id, "read")
+  await setAgentUsageAccess(db, "owner", work.id, true)
+  assert.equal((await usage({ page: first.nextPage })).isError, true)
+  assert.equal((await usage({ id: first.id, page: first.nextPage })).isError, true)
 })
 
 test("MCP checks the caller and workspace permissions on every call", async () => {
@@ -96,4 +169,147 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   const edit = { ...skill, itemId: item.id, version: 1, body: "Updated" }
   assert.equal(JSON.parse((await call("update_skill", edit)).content[0].text).version, 2)
   assert.equal((await call("update_skill", edit)).isError, true)
+})
+
+test("list_computers shows each computer's setup only to agents with access", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const pair = async (name: string) => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, name)
+    return machineFromToken(db, `Bearer ${token}`)
+  }
+  const current = await pair("current")
+  const older = await pair("older")
+  const setup = { skills: { claude: { everyplace: 4, elsewhere: 0 } }, routing: { claude: "teleproxy" as const, codex: "remote-proxy" as const } }
+  await deviceSync(db, current, { applied: 0, since: 0, setup })
+  await deviceSync(db, older, { applied: 0, since: 0 })
+  await setPrimary(db, "owner", id, current.id, null)
+  const call = (user = "owner") => client(db, user)("tools/call", { name: "list_computers", arguments: { id } })
+  assert.equal((await call()).content[0].text, "[]")
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await call("other")).content[0].text, "[]")
+  const implicit = await client(db)("tools/call", { name: "list_computers", arguments: {} })
+  assert.equal(implicit.content[0].text, (await call()).content[0].text)
+  const computers = JSON.parse(implicit.content[0].text)
+  assert.deepEqual(computers.map(({ lastSeen, ...rest }: { lastSeen: string }) => (assert.ok(Date.parse(lastSeen)), rest)), [
+    { id: current.id, name: "current", setup, online: true, primary: true },
+    { id: older.id, name: "older", setup: null, online: true, primary: false },
+  ])
+})
+
+const folder = (step: string) => ({
+  name: "checkout",
+  body: `---\nname: checkout\ndescription: Check orders\n---\n${step}`,
+  files: { "references/test.md": `Test ${step}`, "scripts/run.sh": "echo ok" },
+})
+
+async function folderSpace() {
+  const db = testDb()
+  await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
+  const { id } = await createWorkspace(db, "owner", "First")
+  await setAgentAccess(db, "owner", id, "publish")
+  return { db, id }
+}
+
+test("MCP publishes, reads and edits a whole skill folder that reaches paired computers", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const call = async (name: string, args: object) => {
+    const response = await rpc("tools/call", { name, arguments: args })
+    return { ...response, data: response.isError ? response.content[0].text : JSON.parse(response.content[0].text) }
+  }
+  const created = await call("create_skill", { id, ...folder("one") })
+  assert.equal(created.isError, false, String(created.data))
+  assert.equal(created.data.version, 1)
+  const read = await call("get_skill", { id, itemId: created.data.id })
+  assert.deepEqual(read.data.files, folder("one").files)
+
+  const { code } = await createPairing(db, "owner", id)
+  const machine = await machineFromToken(db, `Bearer ${(await claimPairing(db, code, "Home")).token}`)
+  const synced = await deviceSync(db, machine, { since: -1, applied: -1, skillTargets: true, skillFiles: true })
+  assert.deepEqual(synced.items?.[0]?.files, folder("one").files)
+
+  const edit = { id, itemId: created.data.id, version: 1, ...folder("two") }
+  assert.equal((await call("update_skill", edit)).data.version, 2)
+  assert.deepEqual((await call("get_skill", { id, itemId: created.data.id })).data.files, folder("two").files)
+  assert.equal((await call("update_skill", edit)).isError, true)
+  // A body-only edit never drops the files of a skill that has them.
+  assert.equal((await call("update_skill", { id, itemId: created.data.id, version: 2, name: "checkout", body: "Plain" })).isError, true)
+  assert.deepEqual((await call("get_skill", { id, itemId: created.data.id })).data.files, folder("two").files)
+  const plain = await call("create_skill", { id, name: "plain-skill", body: "Hello" })
+  assert.deepEqual((await call("get_skill", { id, itemId: plain.data.id })).data.files, {})
+})
+
+test("MCP describes folder files as a path-to-text map", async () => {
+  const { db } = await folderSpace()
+  const { tools } = await client(db)("tools/list")
+  for (const name of ["create_skill", "update_skill", "propose_skill"]) {
+    const schema = tools.find((tool: { name: string }) => tool.name === name).inputSchema
+    assert.equal(schema.properties.files.type, "object")
+    assert.deepEqual(schema.properties.files.additionalProperties, { type: "string" })
+    assert.equal(schema.required.includes("files"), name === "propose_skill")
+  }
+})
+
+test("MCP reports duplicate folder names as a conflict", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const create = () => rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one") } })
+  assert.equal((await create()).isError, false)
+  const conflict = await create()
+  assert.equal(conflict.isError, true)
+  assert.match(conflict.content[0].text, /skill name .* already in use/i)
+})
+
+test("MCP updates shared skills only through proposals, even with a publish grant", async () => {
+  const { db, id } = await folderSpace()
+  await db.insert(user).values({ id: "guest", name: "guest", email: "guest@example.org", emailVerified: true })
+  const guestSpace = await createWorkspace(db, "guest", "Guest")
+  await setAgentAccess(db, "guest", guestSpace.id, "publish")
+  const owner = await skillLibrary(db, "owner", id)
+  const guest = await skillLibrary(db, "guest", guestSpace.id)
+  const { itemId } = await owner.run({ action: "publish", ...folder("one") })
+  await owner.run({ action: "share", itemId, email: "guest@example.org", role: "publish" })
+  const invitation = (await guest.list()).invitations[0]!
+  const { itemId: installed } = await guest.run({ action: "accept", invitationId: invitation.id, version: 1 })
+  const rpc = client(db, "guest")
+  const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
+  const edit = { id: guestSpace.id, itemId: installed, version: 1, ...folder("two") }
+  const { files, ...bodyEdit } = edit
+  for (const args of [edit, bodyEdit]) {
+    const rejected = await call("update_skill", args)
+    assert.equal(rejected.isError, true)
+    assert.match(rejected.content[0].text, /propose_skill/)
+  }
+  const base = await call("get_skill_proposal_base", { itemId: installed })
+  assert.deepEqual(JSON.parse(base.content[0].text), { ...folder("one"), itemId: installed, version: 1 })
+  assert.equal((await call("propose_skill", { ...folder("two"), itemId: installed, version: 1 })).isError, true)
+  assert.equal((await call("propose_skill", { ...bodyEdit, files })).isError, false)
+  const original = await owner.show(itemId)
+  assert.equal(original.latest, 1)
+  assert.equal(original.history.length, 1)
+  assert.equal(original.release.body, folder("one").body)
+  assert.deepEqual(original.release.files, folder("one").files)
+  assert.equal(original.proposals.length, 1)
+})
+
+test("MCP rejects skill files the CLI publish would reject", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const create = async (files: Record<string, string>) =>
+    (await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), files } })).isError
+  assert.equal(await create({ "../escape.md": "x" }), true)
+  assert.equal(await create({ "/etc/passwd": "x" }), true)
+  assert.equal(await create({ "references/a.md": "x".repeat(300 * 1024), "references/b.md": "x".repeat(300 * 1024) }), true)
+  assert.equal(await create(Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`references/${i}.md`, "x"]))), true)
+  assert.equal(await create({ "SKILL.md": "x" }), true)
+  assert.equal(await create({ "references/a.md": "<!-- private -->" }), true)
+  assert.equal((await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), files: { "references/a.md": 1 } } })).isError, true)
+  assert.equal(await create(folder("one").files), false)
+  await setAgentAccess(db, "owner", id, "read")
+  const { tools } = await rpc("tools/list")
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "create_skill"))
+  const second = await createWorkspace(db, "owner", "Work")
+  await setAgentAccess(db, "owner", second.id, "publish")
+  assert.equal((await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), name: "other-skill", body: folder("one").body.replace("name: checkout", "name: other-skill") } })).isError, true)
 })

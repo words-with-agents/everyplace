@@ -11,7 +11,23 @@ function rememberSkillsOrigin(browser: BrowserHistory, workspace: string) {
 }
 
 export function workspaceDestination(route: Pick<RouteLocationNormalized, "query">, next: View, workspaceId: string | null) {
-  return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, view: undefined, item: undefined } }
+  return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, view: undefined, item: undefined, machineId: undefined, appId: undefined } }
+}
+
+export function linkedTargetId(workspaceId: string | undefined, workspaceQuery: unknown, targetQuery: unknown) {
+  if (targetQuery === undefined) return undefined
+  return workspaceId && workspaceId === workspaceQuery && typeof targetQuery === "string" && targetQuery ? targetQuery : null
+}
+
+export async function openWorkspaceItem(router: Router, next: View, workspaceId: string | null, itemId: string) {
+  const current = router.currentRoute.value
+  const destination = workspaceDestination(current, next, workspaceId)
+  const target = { ...destination, query: { ...destination.query, item: itemId } }
+  if (router.resolve(target).fullPath !== current.fullPath) {
+    await router.push(target)
+    return false
+  }
+  return !await router.push({ ...target, force: true, replace: true })
 }
 
 export function replaceWithCreatedSkill(router: Router, workspaceId: string, itemId: string) {

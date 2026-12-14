@@ -35,6 +35,7 @@ try {
   // Modules that import packages the CLI doesn't install get those packages bundled in.
   const entries = [
     { entry: "skill-folder.mjs", external: ["./skill-files.mjs"] },
+    { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
     { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
   ]
   const packages = new Set()
@@ -51,7 +52,7 @@ try {
   }
   const notices = [...packages].map(dir => {
     const { name, version } = manifest(dir)
-    const license = readFileSync(join(dir, "LICENSE"), "utf8")
+    const license = readFileSync(join(dir, name === "valibot" ? "LICENSE.md" : "LICENSE"), "utf8")
     const bundled = name === "confbox" ? gunzipSync(readFileSync(join(dir, "dist/THIRD-PARTY-LICENSES.md.gz"))) : ""
     return `${name}@${version}\n${license}\n${bundled}`
   })

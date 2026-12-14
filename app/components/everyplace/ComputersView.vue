@@ -2,7 +2,7 @@
 import { useDocumentVisibility, useIntervalFn, useTimeAgo } from "@vueuse/core"
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
-import { online, syncStatus } from "../../utils/computer"
+import { initialComputerId, online, syncStatus } from "../../utils/computer"
 import ComputerActivity from "./ComputerActivity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import ComputerEdit from "./ComputerEdit.vue"
@@ -13,9 +13,10 @@ import CopyPrompt from "./CopyPrompt.vue"
 import JobMap from "./JobMap.vue"
 import PairModal from "./PairModal.vue"
 
-const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
+const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void>; machineId?: string; linkedMachineId?: string | null }>()
 defineEmits<{ home: [] }>()
-const selected = ref<string | null>(props.workspace.primaryMachineId ?? props.workspace.machines[0]?.id ?? null)
+const linkedSelection = computed(() => initialComputerId(props.workspace, props.linkedMachineId))
+const selected = ref(linkedSelection.value)
 const machine = computed(() => props.workspace.machines.find(m => m.id === selected.value) ?? null)
 const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
@@ -25,14 +26,10 @@ const tabs = computed(() => ["overview", "sessions", "sync", machine.value ? "se
 const tab = ref<keyof typeof labels>("overview")
 const content = ref<HTMLElement>()
 const editing = ref(false)
-const searching = ref(false)
-function search() {
-  searching.value = true
-}
-defineExpose({ search })
+const choosing = ref(false)
 
 function select(id: string | null, inbox = false) {
-  searching.value = false
+  choosing.value = false
   selected.value = id
   if (inbox) tab.value = "sessions"
   else if (needsInput.value || !tabs.value.includes(tab.value)) tab.value = "overview"
@@ -45,14 +42,34 @@ watch(machine, current => {
   }
 })
 watch([tab, selected, needsInput], () => content.value?.scrollTo(0, 0))
+watch([() => props.linkedMachineId, linkedSelection], ([id]) => {
+  if (id !== undefined) select(linkedSelection.value)
+})
+// The search opens a computer through ?item=. Clearing it once applied lets the same choice select it again.
+const route = useRoute()
+const router = useRouter()
+function openRequested(id?: string) {
+  if (!id) return
+  if (props.linkedMachineId !== undefined) return
+  select(id)
+  void router.replace({ query: { ...route.query, item: undefined } })
+}
+onMounted(() => openRequested(props.machineId))
+watch(() => props.machineId, openRequested)
 
 const pairing = ref(false)
 const target = shallowRef<{ peer: TailscalePeer; source: string }>()
 function pair(peer?: TailscalePeer, source = "") {
-  searching.value = false
+  choosing.value = false
   target.value = peer ? { peer, source } : undefined
   pairing.value = true
 }
+
+function showSessions() {
+  select(null)
+  tab.value = "sessions"
+}
+defineExpose({ pair, showSessions })
 
 const { data, error, status, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
   `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
@@ -84,7 +101,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
       <header class="shrink-0 border-b border-default px-[22px] max-[831px]:px-[14px] max-[661px]:px-[var(--pad)]">
         <div class="flex items-center min-[661px]:hidden">
           <slot />
-          <button type="button" class="flex min-w-0 items-center gap-1.5 text-[13px]" aria-label="Choose computer" @click="search">
+          <button type="button" class="flex min-w-0 items-center gap-1.5 text-[13px]" aria-label="Choose computer" @click="choosing = true">
             <span class="truncate">{{ machine?.name ?? (needsInput ? "Needs input" : "All computers") }}</span>
             <UiIcon name="i-lucide-chevron-down" />
           </button>
@@ -100,6 +117,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 
       <div ref="content" class="min-h-0 flex-1 overflow-y-auto px-[var(--pad)] pt-[38px] pb-12 max-[831px]:py-[26px]">
         <div class="mx-auto max-w-[780px]">
+          <p v-if="linkedMachineId !== undefined && !linkedSelection" role="status" class="mb-4 text-sm text-muted">The linked computer is unavailable.</p>
           <div v-if="!workspace.machines.length" class="everyplace-empty">
             <h1 class="computer-heading">Computers</h1>
             <p class="text-sm text-muted">Add your first computer to keep its skills, scripts and instructions in sync.</p>
@@ -150,9 +168,9 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
       </div>
     </div>
 
-    <UiModal v-model:open="searching" title="Find a computer" :description="workspace.name">
+    <UiModal v-model:open="choosing" title="Choose a computer" :description="workspace.name">
       <template #body>
-        <ComputerList v-bind="list" searchable @select="select" @inbox="select(null, true)" @add="pair()" />
+        <ComputerList v-bind="list" @select="select" @inbox="select(null, true)" @add="pair()" />
       </template>
     </UiModal>
     <ComputerEdit v-if="editing && machine" :workspace="workspace" :machine="machine" @close="editing = false" @refresh="refresh()" />

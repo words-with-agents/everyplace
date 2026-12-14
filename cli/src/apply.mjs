@@ -1,8 +1,9 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
-import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { adoptableTarget, regularFile, skillDestinations, hash, manifestFile, lexists, readLink, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
@@ -109,17 +110,20 @@ export function plan(items, enabled = () => true) {
 /**
  * Writes items into `store`, links skills into the agents' folders under `home` and puts the
  * instructions in each agent's global instruction file. It only replaces or removes a file it wrote
- * and nobody changed since; anything else is kept and reported. `env` holds the variables that move
- * agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
+ * and nobody changed since; anything else is kept and reported. A link into one of the `adopt`
+ * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
+ * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, store, home, env = {}, project, sidecars }) {
+export function apply({ items, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  // The server only knows claude and codex; Antigravity follows codex.
+  const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
   const destinations = Object.entries(skillDestinations(home))
-  const enabled = name => destinations.some(([agent]) => !disabled.get(name)?.includes(agent))
+  const enabled = name => destinations.some(([agent]) => !off(name, agent))
   const { files, skills, skipped, published } = plan(items, enabled)
-  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [], held: [] }
+  const report = { written: [], removed: [], kept: [], local: [], linked: [], adopted: [], skipped, conflicts: [], held: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
   const managedSkills = new Set()
@@ -183,7 +187,7 @@ export function apply({ items, store, home, env = {}, project, sidecars }) {
   }
   const links = destinations.flatMap(([agent, dir]) =>
     skills.flatMap(name => {
-      if (disabled.get(name)?.includes(agent)) return []
+      if (off(name, agent)) return []
       const link = join(dir, name)
       const target = join(store, "skills", name)
       if (linkable.has(name)) return [[link, target]]
@@ -267,10 +271,23 @@ export function apply({ items, store, home, env = {}, project, sidecars }) {
   }
 
   const nextLinks = {}
+  let adopted
   for (const [link, target, projectLink] of links) {
     if (!lexists(target)) continue
     if (lexists(link)) {
-      if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) nextLinks[link] = target
+      const current = readLink(link)
+      const old = !projectLink && adoptedFile ? adoptableTarget(link, current, target, manifest.links[link], adopt) : undefined
+      if (old !== undefined) {
+        adopted ??= JSON.parse(readOrNull(adoptedFile) ?? "{}")
+        if (typeof adopted !== "object" || Array.isArray(adopted) || !adopted) throw new Error("Invalid adopted links record.")
+        adopted[link] = old
+        writeFile(adoptedFile, JSON.stringify(adopted, null, 2) + "\n")
+        const staged = join(dirname(link), `.everyplace-${randomUUID()}`)
+        symlinkSync(target, staged, "dir")
+        try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
+        nextLinks[link] = target
+        report.adopted.push([link, old])
+      } else if (current === target) nextLinks[link] = target
       else if (projectLink && !manifest.links[link]) report.local.push(link)
       else report.kept.push(link)
       continue
@@ -305,6 +322,55 @@ export function checkInstallation(store) {
   }
 }
 
+/** Puts back the links `apply` replaced, wherever nothing has taken their place. */
+export function restoreAdopted(adoptedFile, log) {
+  const record = readOrNull(adoptedFile)
+  if (!record) return
+  for (const [link, old] of Object.entries(JSON.parse(record))) {
+    if (lexists(link)) continue
+    try {
+      mkdirSync(dirname(link), { recursive: true })
+      symlinkSync(old, link, "dir")
+    } catch (error) {
+      if (error.code === "ENOTDIR" || error.code === "EEXIST") continue
+      throw error
+    }
+    log(`restored ${link} (was ${old})`)
+  }
+  rmSync(adoptedFile)
+}
+
+/** How many skills each agent folder holds, split by whether Everyplace links them. */
+export function skillCounts(store, home, { installedOnly = false, claudeHome } = {}) {
+  let ours
+  try {
+    ours = JSON.parse(readOrNull(manifestFile(store)) ?? "null")?.links ?? {}
+  } catch {
+    return []
+  }
+  const folders = skillDestinations(home)
+  if (claudeHome) folders.claude = join(claudeHome, "skills")
+  return Object.entries(folders).flatMap(([agent, dir]) => {
+    try {
+      let mine = 0
+      let elsewhere = 0
+      for (const name of readdirSync(dir)) {
+        if (name.startsWith(".")) continue
+        const path = join(dir, name)
+        const entry = lstatSync(path, { throwIfNoEntry: false })
+        if (!entry?.isDirectory() && !entry?.isSymbolicLink()) continue
+        // Local status also reports replaced links. Only installed skills enter the shared inventory.
+        if ((installedOnly || !ours[path]) && !statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
+        if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) mine++
+        else elsewhere++
+      }
+      return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere }]
+    } catch {
+      return []
+    }
+  })
+}
+
 /** Removes the links and the global instruction blocks Everyplace made, where nobody changed them. */
 export function detach(store, home, env = {}) {
   const manifest = readOrNull(manifestFile(store))
@@ -317,7 +383,7 @@ export function detach(store, home, env = {}) {
 function removeLinks(links, nextLinks, removed) {
   for (const [link, target] of Object.entries(links)) {
     if (nextLinks[link]) continue
-    if (lexists(link) && lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) {
+    if (readLink(link) === target) {
       rmSync(link)
       removed.push(link)
     }
@@ -329,6 +395,7 @@ export function describe(report, store, home) {
   const lines = []
   for (const path of report.written) lines.push(`wrote ${show(path)}`)
   for (const path of report.linked) lines.push(`linked ${show(path)}`)
+  for (const [path, old] of report.adopted) lines.push(`adopted ${show(path)} (was ${old})`)
   for (const path of report.removed) lines.push(`removed ${show(path)}`)
   for (const path of report.local) lines.push(`using existing project settings at ${show(path)}`)
   for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Everyplace's`)

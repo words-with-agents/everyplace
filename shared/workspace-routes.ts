@@ -1,4 +1,4 @@
-export const workspaceViews = ["home", "skills", "add-skill", "connections", "teleproxy", "scripts", "instructions", "computers", "usage", "doctor", "feedback"] as const
+export const workspaceViews = ["home", "skills", "add-skill", "connections", "models", "teleproxy", "scripts", "instructions", "computers", "usage", "doctor", "feedback"] as const
 export type View = typeof workspaceViews[number]
 
 export function viewPath(view: View) {
@@ -11,9 +11,9 @@ function section(path: string) {
   return workspaceViews.find(name => viewPath(name) === path) ?? "home"
 }
 
-export function workspaceView(path: string, teleproxy: boolean) {
+export function workspaceView(path: string, allowed: readonly View[]) {
   const view = section(path)
-  return view === "teleproxy" && !teleproxy ? "home" : view
+  return allowed.includes(view) ? view : "home"
 }
 
 export function signInTarget(url: URL, failed = false) {

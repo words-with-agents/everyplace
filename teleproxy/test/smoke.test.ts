@@ -283,6 +283,8 @@ describe("teleproxy pilot smoke", () => {
     assert.equal(models.status, 200)
     assert.equal(JSON.parse(models.text).data[0].id, "mock-model")
     assert.equal(lastSeen().search, "?limit=5")
+    await call(native.url, "/v1/models?client_version=0.177.4", { method: "GET" })
+    assert.equal(lastSeen().search, "?client_version=0.177.4")
   })
 
   test("passes native Chat Completions, its SSE terminator and token counts through", async () => {

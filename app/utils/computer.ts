@@ -25,3 +25,9 @@ export function syncStatus(machine: Machine, revision: number, now: Date) {
     color: "warning" as const,
   }
 }
+
+export function initialComputerId(workspace: { primaryMachineId?: string | null; machines: readonly { id: string }[] }, linkedId?: string | null) {
+  return linkedId === undefined
+    ? workspace.primaryMachineId ?? workspace.machines[0]?.id ?? null
+    : workspace.machines.find(machine => machine.id === linkedId)?.id ?? null
+}

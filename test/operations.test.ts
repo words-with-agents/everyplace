@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { eq } from "drizzle-orm"
 import type { OperationContext } from "vite-hub/operations"
-import { actionPrompt, cliPrefix, migrationPrompt, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, cliPrefix, migrationPrompt, resolvePromptItemId, syncCommand, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
 import operations, { searchConnectionCatalog } from "../server/operations/everyplace.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
@@ -52,7 +52,7 @@ test("every action fits on one line and points to its workspace", () => {
     const prompt = actionPrompt({ action, workspace: { id: "ws_test" } }, "https://everyplace.example")
     assert.ok(prompt.includes("workspace=ws_test"), action)
     assert.doesNotMatch(prompt, /\n|list_operations|--help/)
-    assert.ok(prompt.length < 260, action)
+    if (action !== "pair" && action !== "tailscale") assert.ok(prompt.length < 260, action)
   }
   assert.equal(migrationPrompt("https://example.org", "Work"), 'Help me migrate from Executor to Everyplace with import profile "Work" using https://example.org/guides/migrate-from-executor/SKILL.md')
   const primary = actionPrompt({ action: "primary", machineId: "mc_42", workspace: { id: "ws_test" } }, "https://example.org")
@@ -81,15 +81,34 @@ test("usage commands use the current installation and its versioned CLI", () => 
   assert.equal(cliPrefix("https://preview.example"), "npx --yes --package=https://preview.example/everyplace.tgz everyplace")
 })
 
+test("dashboard sync commands check the selected workspace and server", () => {
+  const origin = "https://everyplace.dev"
+  const workspace = { id: "ws_demo" }
+  for (const [action, kind] of [["pair", "library"], ["tailscale", "tailscale"]] as const) {
+    const command = syncCommand(kind, origin, workspace.id)
+    assert.ok(command.endsWith("--workspace 'ws_demo' --server 'https://everyplace.dev'"))
+    assert.ok(actionPrompt({ action, workspace }, origin).includes(command))
+    const archive = "everyplace-cli/abc.tgz"
+    const prompt = actionPrompt({ action, workspace }, origin, archive)
+    assert.ok(prompt.includes(syncCommand(kind, origin, workspace.id, archive)))
+    assert.doesNotMatch(prompt, /everyplace\.tgz/)
+  }
+  assert.match(syncCommand("files", origin, workspace.id), /--watch --share-agent-files --workspace 'ws_demo'/)
+})
+
 test("pairing prompts use the current server and only use the hosted Tailscale shortcut", () => {
   const context = { action: "pair", tailscale: true, peerId: "abcdef0123456789abcdef0123456789" } as const
-  const selfHosted = actionPrompt(context, "https://preview.example")
+  const workspace = { id: "ws_demo" }
+  const selfHosted = actionPrompt({ ...context, workspace }, "https://preview.example")
+  assert.ok(selfHosted.includes(syncCommand("library", "https://preview.example", workspace.id)))
   assert.match(selfHosted, /everyplace pair --server https:\/\/preview\.example`/)
   assert.doesNotMatch(selfHosted, /--tailscale|--peer/)
   for (const origin of ["https://everyplace.dev", "https://loadout.wordswithagents.com"]) {
     const hosted = actionPrompt(context, origin)
     assert.ok(hosted.includes(`${cliPrefix(origin)} pair --tailscale --peer ${context.peerId}`))
     assert.doesNotMatch(hosted, /--server/)
+    assert.ok(actionPrompt({ ...context, workspace }, origin).includes(syncCommand("library", "https://everyplace.dev", workspace.id)))
+    assert.ok(actionPrompt({ action: "pair", workspace }, origin).includes(syncCommand("library", origin, workspace.id)))
   }
 })
 
