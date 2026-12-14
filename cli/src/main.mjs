@@ -40,7 +40,7 @@ from all projects on this computer with the paired workspace. Run sync --share-a
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
 Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
-Use --workspace <id> and --server <url> together to require a specific pairing for usage or activity sync.
+Use --workspace <id> and --server <url> together to require a specific pairing for sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Sync writes your workspace instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
@@ -504,8 +504,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const expectedWorkspace = values.workspace
     const expectedServer = values.server
     const bound = expectedWorkspace !== undefined || expectedServer !== undefined
-    if (bound && (!(values["share-usage"] || enable || disable) || !expectedWorkspace || !expectedServer))
-      throw new Error("Use both --workspace and --server with usage or activity sharing.")
+    if (bound && (!expectedWorkspace || !expectedServer))
+      throw new Error("Use both --workspace and --server to check the pairing.")
     const config = readConfig(where.config)
     if (!config) {
       log("Not paired. Run: everyplace pair")
