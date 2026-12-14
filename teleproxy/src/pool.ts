@@ -1,9 +1,11 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { pollClaude } from "./claude-usage.ts"
+import { replaceFile } from "./claude-launch.mjs"
 import { textChat, chatReply } from "./chat.ts"
 import { fresh, readAccounts, type Account } from "./accounts.ts"
 import { trackResponseIds, turnStateHeader } from "./continuations.ts"
-import { affinityKey, parseLimits, remaining, Router } from "./routing.ts"
+import { affinityKey, affinityTtl, parseLimits, remaining, Router, type Window } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
 const quotaBase = "https://chatgpt.com/backend-api/wham/"
@@ -31,6 +33,7 @@ export class Pool {
   readonly http: typeof fetch
   readonly #anthropicKey?: string
   readonly #owners = new Map<string, { account: Account, expires: number }>()
+  readonly #claudeChecks = new Map<string, number>()
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
   readonly stateFile: string
@@ -41,6 +44,8 @@ export class Pool {
     if (this.#anthropicKey && (!this.#anthropicKey.startsWith("sk-ant-api") || this.#anthropicKey === env.TELEPROXY_CLIENT_TOKEN))
       throw new Error("Set a dedicated Anthropic Console API key")
     this.env = {
+      TELEPROXY_CLAUDE_USAGE: env.TELEPROXY_CLAUDE_USAGE,
+      TELEPROXY_CLAUDE_WARM_MODEL: env.TELEPROXY_CLAUDE_WARM_MODEL,
       TELEPROXY_CODEX_CLIENT_ID: env.TELEPROXY_CODEX_CLIENT_ID,
       TELEPROXY_CODEX_WARM_MODEL: env.TELEPROXY_CODEX_WARM_MODEL,
       TELEPROXY_ALLOW_RESETS: env.TELEPROXY_ALLOW_RESETS, TELEPROXY_POOL_READ_ONLY: env.TELEPROXY_POOL_READ_ONLY,
@@ -103,7 +108,7 @@ export class Pool {
     if (!key) return
     this.#owners.delete(key)
     if (this.#owners.size >= 4096) this.#owners.delete(this.#owners.keys().next().value!)
-    this.#owners.set(key, { account, expires: Date.now() + 30 * 60_000 })
+    this.#owners.set(key, { account, expires: Date.now() + affinityTtl })
   }
 
   acceptWebSocket(headers: Headers, turnState: string | undefined, account: Account) {
@@ -231,25 +236,31 @@ export class Pool {
         account.checkAfter = Math.max(account.checkAfter ?? 0, now + 60_000)
       }
     }
+    await pollClaude(this, this.#claudeChecks)
+  }
+
+  reserve(id: string, week: Window, now: number) {
+    if (week.left !== 100 || (week.renews && week.renews <= now)
+      || (this.warmHours && !this.warmHours.has(new Date(now).getUTCHours()))) return false
+    const prev = this.history[id]
+    if (prev && (now - prev.at < hour || (prev.renewal ? now < prev.renewal : now - prev.at < 7 * 24 * hour))) return false
+    // Reserve the week before I/O. Never repeat an ambiguous delivery after a restart.
+    this.history[id] = { at: now, renewal: week.renews }
+    replaceFile(this.stateFile, JSON.stringify(this.history), 0o600)
+    return true
   }
 
   async warm(account: Account, now: number) {
-    if (this.warmHours && !this.warmHours.has(new Date(now).getUTCHours())) return
     const model = this.env.TELEPROXY_CODEX_WARM_MODEL
     const week = account.week
     if (!model || account.needsLogin || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > 15 * 60_000
-      || week.left !== 100 || account.busy || account.lastUsed >= account.checked || account.blockedUntil > now
-      || (week.renews && week.renews <= now) || !remaining(account, now, model).left) return
+      || !remaining(account, now, model).left) return
     await fresh(account, this.env, this.http)
-    const prev = this.history[account.id]
-    if (prev && (now - prev.at < hour || (prev.renewal ? now < prev.renewal : now - prev.at < 7 * 24 * hour))) return
+    if (account.busy || account.lastUsed >= account.checked || account.blockedUntil > now || account.week !== week
+      || !this.reserve(account.id, week, now)) return
     const { target, headers } = this.upstream(account, "/v1/responses",
       new Headers({ "content-type": "application/json" }), new URLSearchParams())
-    const body = { model, instructions: "Reply with one word.", input: [{ role: "user", content: "hey" }], store: false, stream: true }
-    // Reserve the week before I/O. Never repeat an ambiguous delivery after a restart.
-    this.history[account.id] = { at: now, renewal: week.renews }
-    writeFileSync(this.stateFile + ".tmp", JSON.stringify(this.history), { mode: 0o600 })
-    renameSync(this.stateFile + ".tmp", this.stateFile)
+    const body = { model, reasoning: { effort: "low" }, instructions: "Reply with one word.", input: [{ role: "user", content: "hey" }], store: false, stream: true }
     const response = await this.http(target, { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(30000) })
     if (response.ok && response.body) {
       const reader = response.body.getReader()

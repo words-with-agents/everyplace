@@ -50,6 +50,7 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
   const accounts = pool.accounts
   const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week }) => ({
     id: "claude-" + name, provider: "claude", name, checked, session, week,
+    lastWarmAttempt: pool.history?.["claude-" + name]?.at,
     state: session || week ? "ready" : "untracked",
   }))
   if (path === "/status") return [...accounts.map(a => ({

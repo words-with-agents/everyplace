@@ -47,6 +47,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
   everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
+  everyplace posthog-events --check <server> <project-id> <project-name>  check the active PostHog project without querying events
+  everyplace stripe-access <bindings.json>  check local Stripe registration settings without connecting
 
 Gateway --skill-files shares eligible synced files with this local MCP client, including files installed
 via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.
@@ -305,6 +307,10 @@ async function uploadReports(where, config, usageDays, activity) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+  if (argv[0] === "stripe-access") {
+    const { stripeAccess } = await import("./stripe-access.mjs")
+    return stripeAccess(argv.slice(1), { log })
+  }
   if (argv[0] === "posthog-events") {
     const { posthogEvents } = await import("./posthog-events.mjs")
     return posthogEvents(argv.slice(1), { env, input, log })

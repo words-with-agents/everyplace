@@ -15,6 +15,7 @@ export interface ClaudeProfile {
   registration: string
   session?: Window
   week?: Window
+  models?: Map<string, Window>
   checked?: number
 }
 
@@ -30,7 +31,8 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
     const file = lstatSync(executable, { throwIfNoEntry: false })
     if (!file?.isFile()) return []
     const registration = createHash("sha256").update(JSON.stringify([entry.name, file.ino, file.birthtimeMs])).digest("hex")
-    return [{ name: entry.name, home, executable, registration, ...quota(home, now) }]
+    const { models, ...limits } = quota(home, now)
+    return [{ name: entry.name, home, executable, registration, ...limits, models: new Map<string, Window>(Object.entries(models ?? {})) }]
   }).sort((a, b) => {
     const x = remaining(a, now), y = remaining(b, now)
     return Number(!x.left) - Number(!y.left) || x.reset - y.reset || a.name.localeCompare(b.name)
@@ -74,7 +76,8 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
   const settings = join(home, "settings.json")
   if (action === "login" && !existsSync(settings)) {
     const statusLine = { type: "command", command: quote(executable) + " --teleproxy-status-line" }
-    const config = { forceLoginMethod: "claudeai", autoContinueAtUsageLimit: true, statusLine }
+    const config = { forceLoginMethod: "claudeai", autoContinueAtUsageLimit: true, statusLine,
+      promptCacheTtl: "1h", subagentPromptCacheTtl: "1h" }
     writeFileSync(settings, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
   }
   const auth = action === "login" ? ["auth", "login", "--claudeai"] : ["auth", "logout"]

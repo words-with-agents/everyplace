@@ -54,10 +54,10 @@ async function save() {
 </script>
 
 <template>
-  <UiModal :open="true" title="Library settings" description="Change your private library’s name, logo and agent access." @update:open="emit('close')">
+  <UiModal :open="true" title="Library settings" description="Name, logo and agent access for your private library." hide-description @update:open="emit('close')">
     <template #body>
       <form id="edit-workspace" class="flex flex-col gap-2" @submit.prevent="save">
-        <div class="mb-3 flex flex-wrap items-center gap-2">
+        <div class="mb-4 flex flex-wrap items-center gap-2">
           <UiAvatar :src="logo ?? undefined" :alt="name" size="lg" class="rounded-lg" />
           <UiButton variant="outline" :label="logo ? 'Change logo' : 'Upload logo'" :disabled="busy" @click="choose()" />
           <UiButton v-if="logo" variant="ghost" label="Remove logo" :disabled="busy" @click="logo = null" />
@@ -66,10 +66,10 @@ async function save() {
         <UiInput id="workspace-name" v-model="name" autofocus maxlength="60" required />
         <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
       </form>
-      <section class="mt-5 border-t border-default pt-4 text-sm">
-        <p id="workspace-access-help" class="mb-2 text-muted">Agent access applies to every agent you authorize. Changes save immediately; Cancel only discards name and logo edits.</p>
+      <section class="mt-6 flex flex-col gap-2 border-t border-default pt-4 text-sm">
         <AgentAccessSelect v-if="agentAccess !== undefined" description-id="workspace-access-help" :workspace-id="workspace.id" :access="agentAccess" @saved="emit('access')" />
         <p v-else role="status" class="text-muted">The current Agent access level is unavailable.</p>
+        <p id="workspace-access-help" class="text-xs text-muted">Access changes apply immediately to all authorized agents. Cancel only discards name and logo edits.</p>
       </section>
     </template>
     <template #footer>

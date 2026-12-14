@@ -3,7 +3,7 @@ import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN } from "../../../shared/origin"
 import { signInTarget } from "../../../shared/workspace-routes"
 
 const { providers } = defineProps<{ providers?: AuthProviders | null }>()
-const emit = defineEmits<{ signedIn: [] }>()
+const emit = defineEmits<{ signedIn: []; passkeyIntent: [] }>()
 
 const $auth = useAuthClient()
 const url = useRequestURL()
@@ -91,6 +91,8 @@ const signUp = () =>
           label="Sign in with a passkey"
           :disabled="!webauthn || (pending !== null && pending !== 'passkey')"
           :loading="pending === 'passkey'"
+          @pointerenter="emit('passkeyIntent')"
+          @focus="emit('passkeyIntent')"
           @click="withPasskey"
         />
         <p v-if="mounted && !webauthn" class="mt-2 text-center text-xs text-muted">
@@ -101,7 +103,7 @@ const signUp = () =>
         </p>
       </div>
 
-      <form v-else class="space-y-4" @submit.prevent="signUp">
+      <form v-else class="space-y-4" @focusin="emit('passkeyIntent')" @submit.prevent="signUp">
         <UiFormField label="Name">
           <UiInput v-model="name" class="w-full" autocomplete="name" placeholder="Ada Lovelace" required />
         </UiFormField>
