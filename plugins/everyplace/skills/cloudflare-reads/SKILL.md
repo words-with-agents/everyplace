@@ -22,7 +22,7 @@ Use the absolute path of the selected profile for `$profile`. Run the first comm
 
 ### Full catalog for clients that can load it
 
-The user does this once per Cloudflare account, outside any project checkout. Do not sign in or create tokens for them. Use a user-owned API token restricted to the chosen account. Grant User Details Read and Account Settings Read for the `whoami` identity checks, and only the product read permissions needed: Workers Observability Read for errors, Workers CI Read for Builds, and D1 Read for database reads. Do not grant Edit or Write. [Builds requires a user principal](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#create-an-api-token); an account-owned token can be used for errors or D1, but not Builds.
+The user does this once per Cloudflare account, outside any project checkout. Do not sign in or create tokens for them. Use a user-owned API token restricted to the chosen account. Grant User Details Read and Account Settings Read for the `whoami` identity checks, and only the product read permissions needed: [Workers Metadata Read-Only at the Workers product scope](https://developers.cloudflare.com/workers/authorization/workers/) (or an existing Workers Observability Read grant) for errors, Workers CI Read for Builds, and D1 Read for database reads. Do not grant Edit or Write. [Builds requires a user principal](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#create-an-api-token); an account-owned token can be used for errors or D1, but not Builds.
 
 ```sh
 profile="$HOME/.local/share/everyplace/cloudflare-<account>"

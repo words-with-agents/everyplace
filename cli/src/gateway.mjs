@@ -128,8 +128,8 @@ function toolPrompt(path, { description, inputSchema }) {
   })), _meta: { "everyplace/backing": "tool" } }
 }
 
-function promptMessages(target, content, structuredContent) {
-  const blocks = readResult(target.name, content, structuredContent).content
+function promptMessages(target, input, content, structuredContent) {
+  const blocks = readResult(target, input, content, structuredContent)?.content
   if (!Array.isArray(blocks) || !blocks.length || blocks.length > MAX_BLOCKS) return
   if (!blocks.every(block => block?.type === "text" && typeof block.text === "string")) return
   if (blocks.reduce((total, block) => total + block.text.length, 0) > MAX_TEXT) return
@@ -200,7 +200,7 @@ export async function serveGateway({ env, home, allowed = [], promptGrants = [],
           || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
       const { content, structuredContent, isError } = await invoke(target.server, target.name, args)
       if (isError) return promptFailure("The prompt read failed.")
-      const messages = promptMessages(target, content, structuredContent)
+      const messages = promptMessages(target, args, content, structuredContent)
       if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
       return { result: { description: target.description, messages } }
     }),
