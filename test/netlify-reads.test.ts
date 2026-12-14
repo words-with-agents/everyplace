@@ -41,10 +41,12 @@ const tools = Object.fromEntries(Object.entries(contract).map(([name, { readOnly
   annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly },
 }]))
 
-const skill = readFileSync("plugins/everyplace/skills/netlify-reads/SKILL.md", "utf8")
+const skill = readFileSync(new URL("../plugins/everyplace/skills/netlify-reads/SKILL.md", import.meta.url), "utf8")
 const grantBlock = skill.match(/```sh grant\n([\s\S]*?)```/)![1]!
 const granted = ["netlify-work.netlify-team-services-reader", "netlify-work.netlify-project-services-reader"]
-const examples: Call[] = [...skill.matchAll(/```json call\n([\s\S]*?)```/g)].map(match => JSON.parse(match[1]!))
+const examplesFor = (alias: string): Call[] => [...skill.matchAll(/```json call\n([\s\S]*?)```/g)]
+  .map(match => JSON.parse(match[1]!.replace("<alias>", alias)))
+const examples = examplesFor("netlify-work")
 const LISTS = { "netlify-work.netlify-team-services-reader": "get-teams", "netlify-work.netlify-project-services-reader": "get-projects" }
 
 function violations(schema: Schema, value: unknown, at = "input"): string[] {
@@ -62,16 +64,17 @@ function violations(schema: Schema, value: unknown, at = "input"): string[] {
 }
 
 test("the grant names the two grouped readers and keeps writers, identity and Executor out", () => {
-  assert.match(grantBlock, /--netlify-team "netlify-work:\$teamSlug"/)
+  assert.match(grantBlock, /--netlify-team "\$netlifyAlias:\$teamSlug"/)
   assert.doesNotMatch(grantBlock, /--allow|--prompt/)
   for (const path of granted) assert.equal(contract[path.replace(/^netlify-work\./, "") as Name].readOnly, true, path)
   assert.doesNotMatch(grantBlock, /updater|user-services|deploy|executor|execute/i)
-  assert.match(skill, /codex mcp add netlify-work --url https:\/\/mcp\.netlify\.com\/mcp\n/)
+  assert.match(skill, /codex mcp add "\$netlifyAlias" --url https:\/\/mcp\.netlify\.com\/mcp\n/)
   assert.match(skill, /Executor is out of scope/)
   assert.match(skill, /previously synced Everyplace workspace/)
   assert.match(skill, /cd -- "\$profile" && EVERYPLACE_HOME="\$everyplaceHome"/)
-  assert.match(skill, /codex mcp logout netlify-work/)
-  assert.match(skill, /codex mcp login netlify-work/)
+  assert.match(skill, /codex mcp logout "\$netlifyAlias"/)
+  assert.match(skill, /codex mcp login "\$netlifyAlias"/)
+  assert.equal(skill.match(/netlify-work/g)?.length, 1, "netlify-work is only a setup example")
 })
 
 test("every example selects only a list operation and matches Netlify's schema", () => {
@@ -100,7 +103,7 @@ const projects = [{ id: "site-1", name: "example-site" }]
 const reply = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 
 // A Codex profile whose Netlify server can change state between requests, like a sign-out and renewal.
-function profile(t: TestContext) {
+function profile(t: TestContext, alias = "netlify-work") {
   const root = mkdtempSync(join(tmpdir(), "netlify-reads-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const home = join(root, "profile")
@@ -108,13 +111,13 @@ function profile(t: TestContext) {
   mkdirSync(home)
   writeFileSync(join(root, "workspace", "connections.json"), JSON.stringify([{ name: "Netlify", url: NETLIFY_URL }]))
   const set = (state: State, responses: Record<string, unknown> = {}) => writeFileSync(join(root, "state.json"), JSON.stringify({
-    server: { name: "netlify-work", httpOrigin: "https://mcp.netlify.com", httpUrl: NETLIFY_URL, environmentId: "scope", tools, ...state }, responses,
+    server: { name: alias, httpOrigin: "https://mcp.netlify.com", httpUrl: NETLIFY_URL, environmentId: "scope", tools, ...state }, responses,
   }))
   writeFileSync(join(root, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
 const { server, responses } = JSON.parse(fs.readFileSync(${JSON.stringify(join(root, "state.json"))}, "utf8"))
 if (process.argv.slice(2).join(" ") === "mcp list --json") {
-  console.log(JSON.stringify([{ name: "netlify-work", enabled: true, transport: { type: "streamable_http", url: ${JSON.stringify(NETLIFY_URL)} } }]))
+  console.log(JSON.stringify([{ name: server.name, enabled: true, transport: { type: "streamable_http", url: ${JSON.stringify(NETLIFY_URL)} } }]))
   process.exit(0)
 }
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
@@ -131,7 +134,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 })
 `, { mode: 0o700 })
   const env = { PATH: root, EVERYPLACE_HOME: root, CODEX_HOME: home }
-  const gateway = async (requests: object[], args = ["--netlify-team", "netlify-work:example-team"]) => {
+  const gateway = async (requests: object[], args = ["--netlify-team", `${alias}:example-team`]) => {
     const input = Readable.from(requests.map((request, id) => JSON.stringify({ jsonrpc: "2.0", id, ...request }) + "\n"))
     const output = new PassThrough()
     let text = ""
@@ -140,15 +143,18 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
     return text.trim().split("\n").map(line => JSON.parse(line).result)
   }
-  const connection = async () => {
+  const report = async () => {
     const lines: string[] = []
     const code = await main(["connections", "check", "--json"], { env, log: (line: string) => lines.push(line) })
-    const { executor, connections } = JSON.parse(lines.join("\n"))
-    const row = connections.find((entry: { server: string }) => entry.server === "netlify-work")
+    return { code, ...JSON.parse(lines.join("\n")) }
+  }
+  const connection = async () => {
+    const { code, executor, connections } = await report()
+    const row = connections.find((entry: { server: string }) => entry.server === alias)
     return { code, executor, status: row.status, auth: row.auth }
   }
   const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line))
-  return { set, gateway, connection, calls }
+  return { set, gateway, connection, calls, report }
 }
 
 const request = (name: string, args: object) => ({ method: "tools/call", params: { name, arguments: args } })
@@ -176,6 +182,35 @@ async function check(netlify: ReturnType<typeof profile>) {
 }
 
 const responses = { "get-teams": reply(teams), "get-projects": reply(projects) }
+test("the documented call templates work with a distinct configured alias", async t => {
+  const alias = "netlify-personal"
+  const calls = examplesFor(alias)
+  const expectedPaths = Object.keys(LISTS).map(path => path.replace("netlify-work", alias))
+  assert.deepEqual(calls.map(call => call.path), expectedPaths)
+  const netlify = profile(t, alias)
+  netlify.set(signedIn, responses)
+  calls[1]!.input.selectSchema.params = { teamSlug: "example-team" }
+  const [search, teamList, projectList, wrongAlias] = await netlify.gateway([
+    request("search", {}), ...calls.map(call => request("call", call)), request("call", examples[0]!),
+  ])
+  assert.deepEqual(paths(search), expectedPaths)
+  assert.deepEqual(JSON.parse(teamList.content[0].text), teams)
+  assert.deepEqual(JSON.parse(projectList.content[0].text), projects)
+  assert.match(wrongAlias.content[0].text, unavailable)
+})
+
+test("a runtime with only httpOrigin reports a separate workspace hint for the same alias", async t => {
+  const netlify = profile(t)
+  for (const [state, expected] of [[signedIn, "discovered"], [{ runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn" }, "login-required"]] as const) {
+    netlify.set({ ...state, httpUrl: undefined })
+    const { connections } = await netlify.report()
+    assert.deepEqual(connections.map(({ origin, server, status }: { origin: string; server: string; status: string }) => [origin, server, status]), [
+      ["workspace", "netlify-work", "unavailable"],
+      ["local", "netlify-work", expected],
+    ])
+  }
+})
+
 const bounded = {
   connection: { code: 0, executor: false, status: "discovered", auth: "oAuth" }, paths: granted,
   teams: ["team-1", "team-2"], projects: 1, denied: [true, true],
@@ -275,7 +310,7 @@ test("scoped mode refuses broader grants, unsafe slugs and other servers", async
   await assert.rejects(netlify.gateway(search, ["--netlify-team", "netlify-work:../other"]), /team slug/)
   netlify.set(signedIn)
   assert.deepEqual(paths((await netlify.gateway(search, ["--netlify-team", "netlify-personal:example-team"]))[0]), [])
-  for (const change of [{ httpOrigin: "https://example.com" }, { httpUrl: "https://mcp.netlify.com/other" }, { authStatus: "bearerToken" }]) {
+  for (const change of [{ httpOrigin: undefined }, { httpOrigin: "https://example.com" }, { httpUrl: "https://mcp.netlify.com/other" }, { authStatus: "bearerToken" }]) {
     netlify.set({ ...signedIn, ...change })
     assert.deepEqual(paths((await netlify.gateway(search))[0]), [])
   }

@@ -7,17 +7,19 @@ Read Netlify team and project lists through `everyplace gateway` and the hosted 
 
 ## Grant
 
-The user registers the server once per profile, outside any project checkout, and signs in themselves. Use the absolute path of the selected profile for `$profile`. Pick a distinct lowercase alias per profile, such as `netlify-work`. Use that same alias throughout. Codex can share a login across profiles that use the same alias and URL through the OS keyring. If another profile shares this alias, stop before login or logout.
+The user registers the server once per profile, outside any project checkout, and signs in themselves. Use the absolute path of the selected profile for `$profile`. Pick a distinct lowercase `netlify-` alias per profile, such as `netlify-work`. Set `$netlifyAlias` to the exact alias registered in the selected profile and use it throughout. Codex can share a login across profiles that use the same alias and URL through the OS keyring. If another profile shares this alias, stop before login or logout.
+
+Use a Codex CLI whose MCP status reports `httpOrigin`; the gateway needs it to verify the Netlify origin.
 
 ```sh
-CODEX_HOME="$profile" codex mcp add netlify-work --url https://mcp.netlify.com/mcp
-CODEX_HOME="$profile" codex mcp login netlify-work
+CODEX_HOME="$profile" codex mcp add "$netlifyAlias" --url https://mcp.netlify.com/mcp
+CODEX_HOME="$profile" codex mcp login "$netlifyAlias"
 ```
 
 Register this command as a local stdio MCP server with the chosen team's slug in `$teamSlug`. The plugin's hosted skill library alone cannot run it. If this CLI lacks the flag, stop and report that the scoped gateway is unavailable. Never substitute whole-tool grants.
 
 ```sh grant
-everyplace gateway --codex-home "$profile" --netlify-team "netlify-work:$teamSlug"
+everyplace gateway --codex-home "$profile" --netlify-team "$netlifyAlias:$teamSlug"
 ```
 
 The scoped gateway rejects other operations and pins the project list to the configured slug. Only these two inputs are allowed.
@@ -38,18 +40,18 @@ Keep these out of the grant, even when asked:
 
 Stop at the first failure. Make dependent reads one `call` at a time.
 
-1. Ask the user which profile and which Netlify team to read, by team slug and name. Make sure the gateway you call was registered with that profile. Never choose a team yourself.
-2. Call `search` with `{}`. It must list exactly `netlify-work.netlify-team-services-reader` and `netlify-work.netlify-project-services-reader`. An empty list means the profile is signed out, needs sign-in again or is not connected. It does not mean missing permissions.
+1. Ask the user which profile and which Netlify team to read, by team slug and name. Confirm that the gateway was registered with that profile and its exact Netlify alias. In the paths and calls below, replace `<alias>` with that alias, not an alias inferred from `search`. Never choose a team yourself.
+2. Call `search` with `{}`. It must list exactly `<alias>.netlify-team-services-reader` and `<alias>.netlify-project-services-reader`. If the list is empty, check the selected profile, alias, sign-in and whether Codex reports `httpOrigin`. An empty list does not establish missing Netlify permissions.
 3. Run `describe` on both paths. Each `inputSchema.const` must match the corresponding example input after substituting the chosen team slug. If either is missing or different, stop. List the teams. Exactly one entry must have the chosen `slug`, and its `name` must match the one the user gave. Matching team IDs establish the same team access. Two different accounts can belong to the same teams. Netlify's identity read is not granted, because it returns an email address.
 
 ```json call
-{ "path": "netlify-work.netlify-team-services-reader", "input": { "selectSchema": { "operation": "get-teams" } } }
+{ "path": "<alias>.netlify-team-services-reader", "input": { "selectSchema": { "operation": "get-teams" } } }
 ```
 
 4. List that team's projects. Pass the confirmed slug on every project list. Without it Netlify lists projects from every team the account belongs to.
 
 ```json call
-{ "path": "netlify-work.netlify-project-services-reader", "input": { "selectSchema": { "operation": "get-projects", "params": { "teamSlug": "<team slug>" } } } }
+{ "path": "<alias>.netlify-project-services-reader", "input": { "selectSchema": { "operation": "get-projects", "params": { "teamSlug": "<team slug>" } } } }
 ```
 
 Use these calls only when the user asks for a team or project list. Don't poll them, and don't use them to find other data.
@@ -64,7 +66,7 @@ Renewal checks require a previously synced Everyplace workspace with `workspace/
 (cd -- "$profile" && EVERYPLACE_HOME="$everyplaceHome" CODEX_HOME="$profile" everyplace connections check --json)
 ```
 
-Require exactly one row with `server` equal to the selected alias (`netlify-work` here). The display name alone cannot identify the registration.
+Match rows by `server` equal to `$netlifyAlias`, never by display name. If there is a matching `origin: "local"` row, use it and ignore matching workspace hints: Codex can report the origin without the full URL, so the workspace hint has no live status. Otherwise use the matching `origin: "workspace"` row. Require exactly one row after selecting the origin.
 
 The gateway gives the same result for a stored sign-in and a new one, and Codex reports both as `oAuth`. Codex also refreshes an expired token on its own without signing in again. A check that passes only after the user says they signed in proves nothing. The protocol therefore requires one observed signed-out state between two checks in the same profile.
 
@@ -72,8 +74,8 @@ The gateway gives the same result for a stored sign-in and a new one, and Codex 
    - The selected row shows `discovered` with `oAuth`, and the report shows `"executor": false`. The command exits with 2 when any connection in the profile is not `discovered`, so read the Netlify row rather than the exit status.
    - Neither the updater nor the user reader appears in the catalog. Never attempt a write to test the grant.
    - The gateway's `execute` accepts only granted paths and no code.
-2. **Signed out.** The user ends the sign-in in their own way, for example with `CODEX_HOME="$profile" codex mcp logout netlify-work`, or waits until Netlify asks them to sign in again. In the same profile, `connections check` must show Netlify as `login-required`, and `search` with `{}` must return `[]`. Record both.
-3. **Renewal.** The user runs `CODEX_HOME="$profile" codex mcp login netlify-work` and completes Netlify's sign-in in their own browser.
+2. **Signed out.** The user ends the sign-in in their own way, for example with `CODEX_HOME="$profile" codex mcp logout "$netlifyAlias"`, or waits until Netlify asks them to sign in again. In the same profile, the selected connection row must show `login-required`, and `search` with `{}` must return `[]`. Record both.
+3. **Renewal.** The user runs `CODEX_HOME="$profile" codex mcp login "$netlifyAlias"` and completes Netlify's sign-in in their own browser.
 4. **After.** Repeat step 1 with the same profile, gateway registration and team.
 
 Report one verdict:
