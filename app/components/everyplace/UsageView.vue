@@ -12,16 +12,17 @@ import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
 import UsageActivity from "./UsageActivity.vue"
 import UsageChart from "./UsageChart.vue"
-import UsageLimits from "./UsageLimits.vue"
 import UsagePrices from "./UsagePrices.vue"
 import UsageShareBar from "./UsageShareBar.vue"
 import UsageSharing from "./UsageSharing.vue"
 
+const UsageLimits = defineAsyncComponent(() => import("./UsageLimits.vue"))
 type Metric = "cost" | "tokens" | "limits"
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()
 const preferences = useLocalStorage("everyplace:usage", { range: 30 as UsageRange, metric: "cost" as Metric, hidden: [] as UsageProvider[], prices: {} as Record<string, ModelPrice> })
 const { data: session } = useEveryplaceSession()
+const canSeeLimits = computed(() => session.value?.user?.views.includes("teleproxy"))
 const now = useClock(60_000)
 const rows = ref<UsageRow[]>()
 const failed = ref(false)
@@ -50,7 +51,7 @@ async function load() {
 onMounted(load)
 
 const range = computed({ get: () => preferences.value.range, set: (days) => { preferences.value.range = days } })
-const metric = computed({ get: () => (preferences.value.metric === "limits" && !session.value?.user?.teleproxy ? "cost" : preferences.value.metric), set: (value) => { preferences.value.metric = value } })
+const metric = computed({ get: () => (preferences.value.metric === "limits" && !canSeeLimits.value ? "cost" : preferences.value.metric), set: (value) => { preferences.value.metric = value } })
 const prices = computed({ get: () => preferences.value.prices, set: (value) => { preferences.value.prices = value } })
 const hidden = computed(() => preferences.value.hidden)
 const hasRows = computed(() => !!rows.value?.length)
@@ -66,7 +67,7 @@ const selectedModel = computed(() => merged.value.models.find(m => `${m.provider
 const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "session" : "sessions"}`
 
 const periodOptions = [{ days: 7, label: "7 days" }, { days: 30, label: "30 days" }] as const
-const metricOptions = computed<{ value: Metric; label: string }[]>(() => [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }, ...(session.value?.user?.teleproxy ? [{ value: "limits" as const, label: "Limits" }] : [])])
+const metricOptions = computed<{ value: Metric; label: string }[]>(() => [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }, ...(canSeeLimits.value ? [{ value: "limits" as const, label: "Limits" }] : [])])
 const computerLabel = computed(() => (!machineId.value ? "All computers" : machines.value.find(m => m.id === machineId.value)?.name ?? "All computers"))
 const providerLabel = computed(() => {
   const visible = PROVIDER_ORDER.filter(p => !hidden.value.includes(p))

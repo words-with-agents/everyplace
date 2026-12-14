@@ -35,7 +35,6 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
-Use everyplace mcp --teleproxy-usage to read local Teleproxy request totals.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired workspace. Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
@@ -66,7 +65,7 @@ export function paths(env = process.env) {
   const legacyMarker = join(legacy, UNPAIRED)
   // A test home keeps every agent's folder inside it, whatever moves them on this computer.
   return { home, agentEnv: testHome ? {} : env, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
-    config: join(data, "config.json"), adopted: join(data, "adopted-links.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
+    config: join(data, "config.json"), adopted: join(data, "adopted-links.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars"), teleproxyUsage: join(data, "usage", "teleproxy.db") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
@@ -294,8 +293,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
-    if (keyFile) log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
-    if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+    if (existsSync(where.teleproxyUsage)) log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
+    if (keyFile) {
+      log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
+      log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+    }
     return 0
   }
 
