@@ -96,6 +96,7 @@ test("the skill stays read-only, keeps the token in the client and respects acco
   for (const tool of READ_TOOLS) assert.ok(skill.includes("`" + tool + "`"), tool)
   assert.ok(skill.includes(`Do not call ${WRITE_TOOLS.map(tool => "`" + tool + "`").join(" or ")}.`))
   for (const { tool } of examples) assert.ok(READ_TOOLS.includes(tool), tool)
+  assert.doesNotMatch(skill, /follow .*next_steps|quote the error/i)
   assert.match(skill, /Never ask for the token, put it in a URL, or save it in the workspace/)
   assert.doesNotMatch(skill, /Bearer|YOUR_LANDINGFOLIO_TOKEN/)
   assert.match(skill, /unless the user asks for their own collection in this conversation/)
