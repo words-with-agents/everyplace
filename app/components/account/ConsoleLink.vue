@@ -32,7 +32,7 @@ async function changeAccess() {
       <p v-if="link.connected" class="break-all text-sm">ViteHub Console access granted to {{ link.email }}.</p>
       <p v-else class="text-sm text-muted">
         In ViteHub MCP, sign in as <strong>{{ link.email }}</strong> and approve
-        <code>loadout.link-console</code> for <strong>{{ user.email }}</strong>
+        <code>everyplace.link-console</code> for <strong>{{ user.email }}</strong>
         before {{ new Date(link.expiresAt).toLocaleTimeString() }}.
       </p>
       <div class="flex gap-2">

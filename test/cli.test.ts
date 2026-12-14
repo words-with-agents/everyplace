@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -368,14 +369,58 @@ test("project sync links only requested settings, preserves local files and deta
   const report = apply({ items, store, home, project })
   assert.deepEqual(report.local, [join(project, "CLAUDE.md")])
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Brief")
-  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."loadout_docs"]\nurl = "https://example.org/mcp"\n')
-  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.loadout_docs.url, "https://example.org/mcp")
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."everyplace_docs"]\nurl = "https://example.org/mcp"\n')
+  assert.equal(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers.everyplace_docs.url, "https://example.org/mcp")
   apply({ items: [item("instruction", "style.md", "Updated")], store, home, project })
   assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Updated")
   assert.ok(!existsSync(join(project, ".mcp.json")))
   apply({ items, store, home })
   assert.ok(!existsSync(join(project, "AGENTS.md")))
   assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "local")
+})
+
+test("project sync preserves original MCP keys across upgrades and names new connections everyplace", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  const old = item("connection", "docs", "https://example.org/mcp")
+  const added = item("connection", "wiki", "https://example.net/mcp")
+  const config = '[mcp_servers."loadout_docs"]\nurl = "https://example.org/mcp"\n'
+  const rel = "project/.codex/config.toml"
+  mkdirSync(dirname(join(store, rel)), { recursive: true })
+  writeFileSync(join(store, rel), config)
+  writeFileSync(join(store, ".everyplace-manifest.json"), JSON.stringify({
+    files: { [rel]: createHash("sha256").update(config).digest("hex") }, links: {},
+  }))
+  for (const name of ["docs", "renamed"]) {
+    apply({ items: [{ ...old, name }, added], store, home, project })
+    const json = JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8"))
+    assert.deepEqual(Object.keys(json.mcpServers), ["loadout_docs", "everyplace_wiki"])
+    assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"),
+      config + '\n[mcp_servers."everyplace_wiki"]\nurl = "https://example.net/mcp"\n')
+  }
+})
+
+test("project sync retries detecting legacy MCP keys after a managed config is restored", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  const docs = { ...item("connection", "docs", "https://example.org/mcp"), disabledAgents: ["codex"] }
+  const rel = "project/.mcp.json"
+  const path = join(store, rel)
+  const original = JSON.stringify({ mcpServers: { loadout_docs: { type: "http", url: docs.body } } }, null, 2) + "\n"
+  const edited = original + "\n"
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, edited)
+  writeFileSync(join(store, ".everyplace-manifest.json"), JSON.stringify({
+    files: { [rel]: createHash("sha256").update(original).digest("hex") }, links: {},
+  }))
+
+  apply({ items: [docs], store, home, project })
+  assert.equal(readFileSync(path, "utf8"), edited)
+
+  writeFileSync(path, original)
+  const wiki = { ...item("connection", "wiki", "https://example.net/mcp"), disabledAgents: ["codex"] }
+  apply({ items: [docs, wiki], store, home, project })
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, "utf8")).mcpServers), ["loadout_docs", "everyplace_wiki"])
 })
 
 test("project sync writes each connection only for the agents it is enabled for", t => {
@@ -386,8 +431,8 @@ test("project sync writes each connection only for the agents it is enabled for"
   const wiki = item("connection", "wiki", "https://example.net/mcp")
   const servers = () => Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers)
   apply({ items: [{ ...docs, disabledAgents: ["codex"] }, { ...wiki, disabledAgents: ["claude"] }], store, home, project })
-  assert.deepEqual(servers(), ["loadout_docs"])
-  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."loadout_wiki"]\nurl = "https://example.net/mcp"\n')
+  assert.deepEqual(servers(), ["everyplace_docs"])
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."everyplace_wiki"]\nurl = "https://example.net/mcp"\n')
   apply({ items: [{ ...docs, disabledAgents: ["codex", "claude"] }, { ...wiki, disabledAgents: ["claude"] }], store, home, project })
   assert.ok(!existsSync(join(project, ".mcp.json")))
   assert.ok(existsSync(join(project, ".codex/config.toml")))
@@ -404,7 +449,7 @@ test("project sync leaves a redirected Codex configuration directory alone", t =
   const report = apply({ items, store, home, project })
   assert.deepEqual(report.local, [join(project, ".codex")])
   assert.equal(existsSync(join(home, "config.toml")), false)
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["loadout_it_drive"])
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers), ["everyplace_it_drive"])
 })
 
 test("project servers have distinct stable keys and valid URLs even when display names collide", t => {
@@ -413,7 +458,7 @@ test("project servers have distinct stable keys and valid URLs even when display
   const items = ["github", "Google Drive", "Google-Drive-it_two"].map((name, i) => ({
     ...item("connection", name, "https://example.org/a\u007fb"), id: ["it_one", "it_two", "it_three"][i],
   }))
-  const keys = ["loadout_it_one", "loadout_it_two", "loadout_it_three"]
+  const keys = ["everyplace_it_one", "everyplace_it_two", "everyplace_it_three"]
   for (const name of ["github", "renamed"]) {
     items[0]!.name = name
     apply({ items, store, home, project })

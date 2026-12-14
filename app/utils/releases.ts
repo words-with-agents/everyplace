@@ -11,7 +11,7 @@ export const releases = [
     title: "Run the Everyplace CLI",
     changes: [
       "Use everyplace skills --help to share a skill or everyplace sync to update this computer.",
-      "Existing pairings and loadout scripts keep working. Use pnpm vitehub everyplace for workspace operations.",
+      "Existing pairings and CLI scripts keep working. Use pnpm vitehub everyplace for workspace operations.",
     ],
   },
   {

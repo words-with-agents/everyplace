@@ -34,7 +34,7 @@ function send(origin, path, { method = "GET", body } = {}) {
 
 const failures = []
 let server
-const data = local ? mkdtempSync(join(tmpdir(), "loadout-smoke-")) : undefined
+const data = local ? mkdtempSync(join(tmpdir(), "everyplace-smoke-")) : undefined
 try {
   if (local) {
     const env = { ...process.env, WRANGLER_SEND_METRICS: "false" }

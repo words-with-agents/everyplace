@@ -1,5 +1,5 @@
 {
-  "name": "@loadout/teleproxy",
+  "name": "@everyplace/teleproxy",
   "version": "0.0.0",
   "private": true,
   "description": "Loopback pilot that forwards Anthropic Messages and OpenAI Responses requests to one upstream and can route between them.",

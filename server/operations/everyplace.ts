@@ -36,7 +36,7 @@ export async function searchConnectionCatalog({ query = "", category = "All cate
 
 export default [
   defineOperation({
-    name: "loadout.link-console", section, kind: "destructive",
+    name: "everyplace.link-console", section, kind: "destructive",
     description: "Accept a pending Console link requested in Account. Confirm the verified Everyplace email with the owner first.",
     input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: false,
     async run({ email }, context) {

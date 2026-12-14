@@ -111,7 +111,7 @@ To apply instructions and MCP settings to one trusted project, run the watcher t
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --project .
 ```
 
-Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Everyplace uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
+Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. New servers use `everyplace_<connection-id>` as their key. Existing servers keep their keys so your saved sign-ins still work. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
 
 ## Codex models
 
@@ -157,7 +157,7 @@ For [Wispr Flow](https://github.com/Wispr-AI/wispr-flow-plugin), check the accou
 
 If you import a Wispr Flow, OpenSEO or ViteHub app from Executor, choose the hosted server manually in Connections or enter your own address.
 
-For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use the local entry, not the synced `loadout_<connection-id>` entry, so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
+For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use `superx_local` instead of the synced entry so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
 
 For [Landingfolio](https://www.landingfolio.com/mcp), get a token from your Landingfolio dashboard. Replace `YOUR_LANDINGFOLIO_TOKEN` in the copied `Authorization: Bearer` header in your MCP client, or set the bearer token through your client's credential settings. Keep the token out of the server address and the synced workspace.
 
@@ -196,6 +196,6 @@ Use the OAuth server at `https://everyplace.dev/mcp`. Register a client, use PKC
 3. Before `create_skill` or `update_skill`, show the proposed SKILL.md, any attachments being added, changed or removed, and the destination and effect on paired computers. Ask for approval. Both tools accept `files`, a map of relative path to text for `references/` and `scripts/`, with the limits of `everyplace skills publish` (64 files, 512 KiB). `update_skill` with `files` replaces the whole folder, so start from the files `get_skill` returned. Without `files`, `update_skill` edits only a skill that has none. Supply the existing item ID and version for edits. Fetch again on conflict. For shared skills, read `get_skill_proposal_base` first and submit the full revised folder with `propose_skill` and the workspace `id`.
 4. Distinguish a copied prompt, a successful tool call, a published revision and a confirmed computer sync. Report only the step you verified. Never ask for secrets in chat.
 
-## Moving from Loadout
+## Switching domains
 
 Existing MCP clients can keep using `https://loadout.wordswithagents.com/mcp`. If you switch to `https://everyplace.dev/mcp`, reconnect so your client authorizes the new resource URL.

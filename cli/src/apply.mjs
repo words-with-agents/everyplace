@@ -117,6 +117,16 @@ export function plan(items, enabled = () => true) {
 export function apply({ items, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
+  // Clients associate credentials with server keys. Retry detection if a locally edited config is restored.
+  const legacyServerIds = new Set(manifest.legacyServerIds)
+  for (const rel of ["project/.mcp.json", "project/.codex/config.toml"]) {
+    if (!manifest.files[rel] || !regularFile(store, rel)) continue
+    const config = readFileSync(join(store, rel), "utf8")
+    if (hash(config) !== manifest.files[rel]) continue
+    for (const { kind, id } of items) {
+      if (kind === "connection" && config.includes(JSON.stringify(`loadout_${id}`))) legacyServerIds.add(id)
+    }
+  }
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
   // The server only knows claude and codex; Antigravity follows codex.
   const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
@@ -171,7 +181,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
       preserveSkill(name, previous)
-      // Loadout tracked the installed files before manifests recorded sidecar requirements.
+      // Older manifests tracked installed files without recording sidecar requirements.
       const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
       const installed = requiredFiles?.length && previous.includes(skillPath) && regularFile(store, skillPath)
         && requiredFiles.every(rel => regularFile(store, prefix + rel))
@@ -204,7 +214,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: `loadout_${id}`, url: new URL(body.trim()).href,
+      name: legacyServerIds.has(id) ? `loadout_${id}` : `everyplace_${id}`, url: new URL(body.trim()).href,
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)
@@ -298,7 +308,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal }, null, 2) + "\n")
+  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n")
   return report
 }
 
