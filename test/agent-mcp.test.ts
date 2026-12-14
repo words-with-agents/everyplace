@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { defineHandler } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
+import { setAgentUsageAccess } from "../server/utils/usage.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
@@ -54,10 +55,52 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  assert.deepEqual(connections.inputSchema.required, ["id"])
+  for (const name of ["list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage"])
+    assert.ok(!byName[name].inputSchema.required?.includes("id"))
+  for (const name of ["create_skill", "update_skill", "propose_skill"])
+    assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
   assert.match(invalidDate.content[0].text, /Invalid input: day/)
+})
+
+test("MCP infers only the caller's single enabled workspace and only for reads", async () => {
+  const db = testDb()
+  const personal = await createWorkspace(db, "owner", "Personal")
+  const work = await createWorkspace(db, "owner", "Work")
+  const other = await createWorkspace(db, "other", "Other")
+  await setAgentAccess(db, "other", other.id, "read")
+  await saveItem(db, "owner", personal.id, { kind: "connection", name: "Drive", body: "https://private.example" })
+  const rpc = client(db)
+  const call = (name: string, args = {}) => rpc("tools/call", { name, arguments: args })
+  assert.match((await call("list_connections")).content[0].text, /enable/i)
+  await setAgentAccess(db, "owner", personal.id, "publish")
+  assert.match((await call("list_connections")).content[0].text, /Drive/)
+  assert.equal((await call("create_skill", { name: "example", body: "Hello" })).isError, true)
+  await setAgentAccess(db, "owner", work.id, "read")
+  const ambiguous = await call("list_connections")
+  assert.equal(ambiguous.isError, true)
+  assert.match(ambiguous.content[0].text, /list_workspaces/)
+  assert.doesNotMatch(ambiguous.content[0].text, /Drive/)
+  assert.equal((await call("list_connections", { id: work.id })).content[0].text, "[]")
+  await setAgentAccess(db, "owner", personal.id, "off")
+  assert.equal((await call("list_connections")).content[0].text, "[]")
+})
+
+test("implicit reads keep item and usage permissions", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const skill = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "Summarize" })
+  await setAgentAccess(db, "owner", id, "read")
+  const rpc = client(db)
+  const call = (name: string, args = {}) => rpc("tools/call", { name, arguments: args })
+  assert.match((await call("search_skills", { query: "note" })).content[0].text, /notes/)
+  assert.match((await call("get_skill", { itemId: skill.id })).content[0].text, /Summarize/)
+  assert.equal((await call("get_skill", {})).isError, true)
+  assert.equal((await call("get_skill_proposal_base", { itemId: skill.id })).isError, true)
+  assert.equal((await call("get_usage")).isError, true)
+  await setAgentUsageAccess(db, "owner", id, true)
+  assert.deepEqual(JSON.parse((await call("get_usage")).content[0].text), { snapshot: null, nextPage: null })
 })
 
 test("MCP checks the caller and workspace permissions on every call", async () => {
