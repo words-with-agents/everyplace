@@ -84,6 +84,7 @@ const automatic = computed(() => isSkill.value && !isNew.value && !props.item.ma
 const failed = ref(false)
 const failure = ref("")
 const publishing = shallowRef<Promise<boolean>>()
+let savingName: Promise<boolean> | undefined
 let timer: ReturnType<typeof setTimeout>
 function publish(nextName = name.value) {
   clearTimeout(timer)
@@ -150,9 +151,15 @@ async function save(submittedName: string) {
   }
 }
 async function saveName(value: string) {
-  if (!automatic.value) return
+  if (!automatic.value) return acceptName(value)
+  savingName = publishName(value).finally(() => { savingName = undefined })
+  if (!await savingName) throw new Error(outdated.value ? "A newer version is available" : failure.value || "Couldn't publish")
+}
+async function publishName(value: string) {
   if (publishing.value) await publishing.value
-  if (!await publish(value)) throw new Error(outdated.value ? "A newer version is available" : failure.value || "Couldn't publish")
+  if (!await publish(value)) return false
+  acceptName(value)
+  return true
 }
 watch([draft, publishing, automatic], () => {
   clearTimeout(timer)
@@ -161,13 +168,14 @@ watch([draft, publishing, automatic], () => {
   }
 })
 async function finishEditing(): Promise<boolean> {
+  if (savingName && !await savingName) return false
   if (publishing.value && !await publishing.value) return false
   if (!dirty.value && !namePending.value) return true
   if (namePending.value || !automatic.value || nameError.value || outdated.value || failed.value) {
     toast.add({ title: "Save or discard your edits before leaving.", color: "warning" })
     return false
   }
-  return await publish() && !dirty.value
+  return await publish() && !dirty.value && !namePending.value
 }
 defineExpose({ finishEditing })
 const router = useRouter()
@@ -262,7 +270,6 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
           :label="`Name of this ${kindLabel}`"
-          @update:model-value="acceptName"
           @cancel="typedName = undefined"
         />
         <p v-if="nameError && dirty && !name.trim()" class="text-xs text-error">{{ nameError }}</p>

@@ -70,7 +70,7 @@ function mountEditor(t, { kind = "script", id = "", save = request => request } 
   for (const component of ["UiIcon", "UiBadge", "UiModal", "UiTextarea"]) app.component(component, stub)
   app.component("UiButton", button)
   const root = new Element()
-  app.mount(root)
+  const instance = app.mount(root)
   t.after(() => {
     app.unmount()
     for (const key of Object.keys(globals)) delete globalThis[key]
@@ -91,7 +91,7 @@ function mountEditor(t, { kind = "script", id = "", save = request => request } 
     input.parent.parent.props.onInput?.(event)
     await vue.nextTick()
   }
-  return { requests, field, type, find, button: label => find(props => props.label === label) }
+  return { requests, field, type, find, finishEditing: instance.finishEditing, button: label => find(props => props.label === label) }
 }
 
 test("clicking Publish directly rejects a duplicate draft and saves a corrected name", async t => {
@@ -136,3 +136,26 @@ test("inline Retry resubmits a failed automatic rename", async t => {
   await retry.props.onClick()
   assert.deepEqual(editor.requests.map(request => request.name), ["renamed-skill", "renamed-skill"])
 })
+
+for (const outcome of ["saved", "failed", "newer draft"]) {
+  test(`navigation during a blur-triggered rename: ${outcome}`, async t => {
+    const response = Promise.withResolvers()
+    const editor = mountEditor(t, {
+      kind: "skill",
+      id: "skill-id",
+      async save(request) {
+        await response.promise
+        return request
+      },
+    })
+    await editor.type("renamed-skill")
+    editor.field().props.onBlur()
+    const navigation = editor.finishEditing()
+    if (outcome === "newer draft") await editor.type("newer-name")
+    if (outcome === "failed") response.reject({ statusCode: 409 })
+    else response.resolve()
+
+    assert.equal(await navigation, outcome === "saved")
+    assert.deepEqual(editor.requests.map(request => request.name), ["renamed-skill"])
+  })
+}
