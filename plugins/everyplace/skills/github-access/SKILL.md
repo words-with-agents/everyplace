@@ -26,7 +26,7 @@ Then the user signs in with `CODEX_HOME="$profile" codex mcp login github`, or a
    CODEX_HOME="$profile" node <this skill's folder>/check.mjs github <login> <owner/repo>
    ```
 
-3. Exit 0 prints `ok: true` with the login, the repository's exact name, `visibility`, `archived` and `fork`. Exit 1 prints `outcome` and `reason`. Report them and stop at the first failure.
+3. Exit 0 prints `ok: true` with the login, the repository's exact name, `visibility`, `archived` and `fork`. If GitHub omits `visibility`, it is reported as `null` (unknown); repository access is still confirmed. Exit 1 prints `outcome` and `reason`. Report them and stop at the first failure.
 
 The grant is in the script, `--allow github.get_me --allow github.search_repositories` for a registration named `github`. Do not add tools to it, register a wider gateway, or call GitHub tools directly to get more detail.
 
@@ -41,10 +41,11 @@ The gateway hides GitHub's own error messages, so the outcomes only go as far as
 | `connection_unavailable` | Neither tool showed up: the server is not connected, the sign-in was refused when it started, or it offers neither read. | Check `codex mcp list` in that profile and sign in again. |
 | `tool_absent` | The server is connected but one of the reads is missing. | GitHub no longer offers it read-only at this URL. Do not switch URLs or tools. |
 | `identity_failed` | The login check failed. The cause could be an expired credential, a rate limit or an outage. | Report the uncertainty and stop. |
-| `repo_failed` | GitHub can reject a `repo:` search for a missing or inaccessible repository with HTTP 422. The gateway hides the status, so credential errors, rate limits and outages are also possible. | Check the repository name and whether the credential covers it. Stop without retrying or changing access. |
+| `repo_failed` | The gateway identified the repository search as the failed read. GitHub can reject a `repo:` search for a missing or inaccessible repository with HTTP 422. The gateway hides the status, so credential errors, rate limits and outages are also possible. | Check the repository name and whether the credential covers it. Stop without retrying or changing access. |
 | `wrong_identity` | Another account is signed in, or the account changed during the check. | Sign in as the expected account. Never continue as the other one. |
 | `repo_not_visible` | Signed in as the expected account, but the search found no such repository. It does not exist, the credential cannot read it, or GitHub has not indexed it yet. | Check the name, then the token's repository list or the app's organization access. |
 | `withheld` | The gateway found something that looks like a secret in the result. | Report it. Don't read it another way. |
-| `grant_widened`, `unexpected_result`, `gateway_failed` | The gateway or GitHub did something the check doesn't expect. | Report it and stop. |
+| `gateway_failed` | The gateway did not complete the check and did not identify a failed read. | Check Codex and the selected profile. Do not infer a repository access issue. |
+| `grant_widened`, `unexpected_result` | The gateway or GitHub did something the check doesn't expect. | Report it and stop. |
 
 A rate limit can't be told apart from a refused credential through the gateway. Never call it a rate limit without other evidence, and never fall back to `gh`, another profile, another registration or another account to get an answer. A pass in one profile proves nothing about another. A pass proves the account can see the repository's metadata. It doesn't prove what else the credential can read or write.

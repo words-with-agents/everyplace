@@ -169,8 +169,8 @@ test("GitHub errors stay undifferentiated because the gateway withholds their ca
   assert.equal(repo.result.outcome, "repo_failed")
   assert.match(repo.result.reason, /repository name.*credential.*rate limit/)
   const hidden = await check([both, text(me("octo-a")), error("Could not complete the read. Check the selected Codex profile and its connections.")])
-  assert.equal(hidden.result.outcome, "repo_failed")
-  assert.match(hidden.result.reason, /repository name/)
+  assert.equal(hidden.result.outcome, "gateway_failed")
+  assert.doesNotMatch(hidden.result.reason, /repository name/)
   assert.match(skill, /repo_failed.*HTTP 422.*repository name/)
   const recheck = await check([both, text(me("octo-a")), error("Read 2 failed. No further calls were made.")])
   assert.equal(recheck.result.outcome, "identity_failed")
@@ -200,8 +200,17 @@ test("an empty or different search result means the repository is not visible to
   }
   const { result } = await check([both, text(me("octo-a")), batch(text({ message: "odd" }), text(me("octo-a")))])
   assert.equal(result.outcome, "unexpected_result")
-  const publicFork = await check([both, text(me("octo-a")), batch(text(found("Acme/Widgets", { private: false, visibility: undefined, fork: true })), text(me("octo-a")))])
+  const publicFork = await check([both, text(me("octo-a")), batch(text(found("Acme/Widgets", { private: false, visibility: "public", fork: true })), text(me("octo-a")))])
   assert.deepEqual([publicFork.result.repo, publicFork.result.visibility, publicFork.result.fork], ["Acme/Widgets", "public", true])
+})
+
+test("repository access is confirmed without guessing omitted visibility", async () => {
+  for (const [privateFlag, visibility, expected] of [[true, undefined, null], [false, undefined, null], [true, "internal", "internal"]] as const) {
+    const search = found("Acme/Widgets", { private: privateFlag, visibility })
+    const { result } = await check([both, text(me("octo-a")), batch(text(search), text(me("octo-a")))])
+    assert.equal(result.ok, true)
+    assert.equal(result.visibility, expected)
+  }
 })
 
 // End to end: this script, the real `everyplace gateway`, and a fake `codex` that plays GitHub's remote server per profile.
@@ -213,7 +222,7 @@ function fakeComputer(t: TestContext) {
   const log = join(root, "codex.log")
   writeFileSync(join(bin, "everyplace"), `#!${process.execPath}\nimport(${JSON.stringify(resolve("cli/bin/everyplace.mjs"))})\n`, { mode: 0o700 })
   writeFileSync(join(bin, "codex"), `#!${process.execPath}
-const { appendFileSync, createReadStream, readFileSync, writeSync } = require("node:fs")
+const { appendFileSync, createReadStream, readFileSync, realpathSync, writeSync } = require("node:fs")
 const home = process.env.CODEX_HOME
 const profile = JSON.parse(readFileSync(home + "/fake.json", "utf8"))
 const record = entry => appendFileSync(${JSON.stringify(log)}, JSON.stringify({ home, ...entry }) + "\\n")
@@ -221,7 +230,7 @@ const reply = value => writeSync(1, JSON.stringify(value) + "\\n")
 const text = value => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 const tool = name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })
 if (process.argv.slice(2).join(" ") === "mcp list --json") {
-  if (process.cwd() !== home || process.env.EVERYPLACE_GATEWAY !== "1") process.exit(2)
+  if (process.cwd() !== realpathSync(home) || process.env.EVERYPLACE_GATEWAY !== "1") process.exit(2)
   record({ command: "list" })
   reply([{ name: "github", enabled: true, auth_status: "o_auth", transport: { type: "streamable_http", url: ${JSON.stringify(READONLY_URL)} } },
     { name: "github-other", enabled: true, auth_status: "o_auth", transport: { type: "streamable_http", url: ${JSON.stringify(READONLY_URL)} } }])

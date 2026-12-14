@@ -52,15 +52,17 @@ function document(result) {
 
 // The gateway returns only these messages on failure. It withholds GitHub's own error, so
 // a rejected credential, a rate limit and an outage look the same here.
-function gatewayFailure(result, step) {
+function gatewayFailure(result, ...steps) {
   const text = result?.content?.[0]?.text ?? ""
-  if (text.startsWith("Stopped before returning potentially sensitive")) return fail("withheld", `The gateway withheld the ${step} result.`)
-  if (text.startsWith("Tool unavailable")) return fail("connection_unavailable", `The ${step} tool disappeared between calls.`)
+  if (text.startsWith("Stopped before returning potentially sensitive")) return fail("withheld", "The gateway withheld the read result.")
+  if (text.startsWith("Tool unavailable")) return fail("connection_unavailable", "A required tool disappeared between calls.")
+  const [, position] = /^Read (\d+) failed\b/.exec(text) ?? []
+  const step = steps[Number(position) - 1]
   if (step === "repo") {
     return fail("repo_failed", "The gateway hid the failure. Check the repository name and whether the credential can see it. A rejected credential, a rate limit or an outage can also cause this error.")
   }
-  if (/^Read \d+ failed/.test(text)) {
-    return fail(`${step}_failed`, `GitHub returned an error for ${step}. The gateway hides the cause: a rejected or expired credential, a rate limit or an outage.`)
+  if (step === "identity") {
+    return fail("identity_failed", "GitHub returned an error for the identity check. The gateway hides the cause: a rejected or expired credential, a rate limit or an outage.")
   }
   return fail("gateway_failed", "The gateway could not run the read. Check Codex and the selected profile.")
 }
@@ -88,10 +90,7 @@ async function verify({ server, login, repo }, gateway) {
     { path: `${server}.search_repositories`, input: repoQuery(repo) },
     { path: `${server}.get_me`, input: {} },
   ] })
-  if (batch?.isError) {
-    const text = batch.content?.[0]?.text ?? ""
-    return gatewayFailure(batch, text.startsWith("Read 2") ? "identity" : "repo")
-  }
+  if (batch?.isError) return gatewayFailure(batch, "repo", "identity")
   const [found, again] = document(batch) ?? []
   const rechecked = document(again)
   if (typeof rechecked?.login !== "string" || !rechecked.login) return fail("unexpected_result", "GitHub did not confirm the login after the search.")
@@ -112,7 +111,7 @@ async function verify({ server, login, repo }, gateway) {
   }
   return {
     ok: true, server, login, repo: item.full_name,
-    visibility: item.visibility ?? (item.private ? "private" : "public"), archived: item.archived === true, fork: item.fork === true,
+    visibility: item.visibility ?? null, archived: item.archived === true, fork: item.fork === true,
     grants: granted,
   }
 }
