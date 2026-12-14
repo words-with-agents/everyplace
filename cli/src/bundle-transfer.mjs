@@ -1,9 +1,9 @@
 import { createHmac } from "node:crypto"
 import { readFileSync, readdirSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { hostProblem, sshRun, standardPlaces } from "fleethosts"
 import { linkOnPath } from "skillrc/io"
-import { hash, lexists, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
+import { hash, lexists, PRIVATE_BUNDLES, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 import { folderFiles, inspect, install, destinations } from "./bundles.mjs"
 
 const MACHINE = /^mc_[a-z0-9]{1,40}$/
@@ -83,8 +83,8 @@ async function receive(where, config, request, log) {
   }
   const bundle = inspect(files)
   if (readFileSync(request, "utf8") !== saved || bundle.digest !== revision || pairing(where).token !== config.token) throw new Error("Bundle or pairing changed.")
-  const dir = join(where.data, "private/bundles", name)
-  if (linkOnPath(where.data, "private/bundles/" + name)) throw new Error("Unsafe bundle directory.")
+  const dir = resolve(where.data, PRIVATE_BUNDLES, name)
+  if (linkOnPath(where.data, PRIVATE_BUNDLES + "/" + name)) throw new Error("Unsafe bundle directory.")
   install(dir, bundle, destinations(where, dir, bundle, log, true))
   rmSync(request)
   log("Restored " + name)

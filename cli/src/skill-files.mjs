@@ -13,19 +13,26 @@ export function checkPublishedName(name) {
   }
 }
 
-function checkContent(file, text) {
-  if (/^<{7}( |$)/m.test(text)) throw new Error(`Resolve conflict markers in ${file} before publishing.`)
-  if (containsSecret(text) || /<!--\s*private\b/i.test(text)) throw new Error(`Check ${file} for private content before publishing.`)
+function checkContent(file, text, { local = false } = {}) {
+  const action = local ? "importing" : "publishing"
+  if (/^<{7}( |$)/m.test(text)) throw new Error(`Resolve conflict markers in ${file} before ${action}.`)
+  if (containsSecret(text) || (!local && /<!--\s*private\b/i.test(text))) throw new Error(`Check ${file} for private content before ${action}.`)
+}
+
+export function validateSkillBody(body, options) {
+  if (typeof body !== "string" || body.includes("\0") || !body.isWellFormed()) throw new Error("Expected UTF-8 text in SKILL.md.")
+  const bytes = Buffer.byteLength(body)
+  if (bytes > MAX_BODY) throw new Error("A skill can have up to 64 files and a 256 KiB SKILL.md.")
+  checkContent("SKILL.md", body, options)
+  return bytes
 }
 
 /** Check the whole tree before any of it reaches the network or the workspace. */
 export function releaseFiles({ name, body, files }) {
   if (name) checkPublishedName(name)
   const entries = Object.entries(files)
-  if (typeof body !== "string" || body.includes("\0") || !body.isWellFormed()) throw new Error("Expected UTF-8 text in SKILL.md.")
-  let bytes = Buffer.byteLength(body)
-  if (bytes > MAX_BODY || entries.length >= 64) throw new Error("A skill can have up to 64 files and a 256 KiB SKILL.md.")
-  checkContent("SKILL.md", body)
+  if (entries.length >= 64) throw new Error("A skill can have up to 64 files and a 256 KiB SKILL.md.")
+  let bytes = validateSkillBody(body)
   const paths = new Set(Object.keys(files).map(nameKey))
   if (paths.size !== entries.length) throw new Error("Invalid skill file: two paths have the same name.")
   for (const [path, text] of entries) {
