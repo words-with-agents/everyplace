@@ -49,6 +49,24 @@ test("an opted-in read lists the files of one revision and returns each as text"
   }
 })
 
+test("identical skills still require their own revisions", t => {
+  const { manifest } = store(t, {
+    ...skill,
+    ...Object.fromEntries(Object.entries(skill).map(([key, data]) => [key.replace("deploy", "preview"), data])),
+  })
+  const { revision } = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  const other = profileSkills(manifest, { name: "preview", file: "references/steps.md", revision }, { attachments: true })
+  assert.ok(failed(other))
+})
+
+test("reads preserve the synced UTF-8 text including its byte order mark", t => {
+  const body = "\uFEFF# Instructions"
+  const { manifest } = store(t, { "skills/deploy/SKILL.md": body })
+  assert.equal(parsed(profileSkills(manifest, { name: "deploy" })).body, body)
+  const { revision } = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  assert.equal(parsed(profileSkills(manifest, { name: "deploy", file: "SKILL.md", revision }, { attachments: true })).content, body)
+})
+
 test("a changed reference or SKILL.md makes the earlier revision stale", t => {
   const { root, manifest, recorded, save } = store(t, skill)
   const { revision } = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
@@ -83,6 +101,8 @@ test("files outside the skill, links, untracked, binary and sensitive files are 
     "skills/deploy/image.png": Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]),
     "skills/deploy/latin1.txt": Buffer.from([0xe9, 0x41]),
     "skills/deploy/node_modules/pkg/index.js": "module.exports = 1",
+    "skills/deploy/NODE_MODULES/pkg/index.js": "module.exports = 2",
+    "skills/deploy/bad\nname.md": "invalid path",
     "skills/deploy/extra.md": "not in the manifest",
     "skills/other/SKILL.md": "Other skill",
     "skills/other/shared.md": "Shared from another skill",
@@ -100,7 +120,7 @@ test("files outside the skill, links, untracked, binary and sensitive files are 
   assert.deepEqual(files, ["SKILL.md", "references/steps.md", "scripts/check.sh"])
   for (const file of [
     ".hidden/notes.md", ".env", "config/credentials.json", "notes/leak.md", "image.png", "latin1.txt",
-    "node_modules/pkg/index.js", "extra.md", "linked/shared.md", "folder/shared.md", "../other/shared.md",
+    "node_modules/pkg/index.js", "NODE_MODULES/pkg/index.js", "bad\nname.md", "extra.md", "linked/shared.md", "folder/shared.md", "../other/shared.md",
     "../../outside.md", "/etc/passwd", "shared.md", "references\\steps.md", "", "references/",
   ]) assert.ok(failed(profileSkills(manifest, { name: "deploy", file, revision }, { attachments: true })), file)
   // Another skill's revision does not open this skill's files.

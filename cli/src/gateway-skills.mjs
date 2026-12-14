@@ -1,11 +1,11 @@
 import { lstatSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { isRecord, linkOnPath } from "skillrc/io"
+import { isRecord, linkOnPath, nameKey, segmentProblem } from "skillrc/io"
 import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
 const REVISION = /^[a-f0-9]{64}$/
-const decoder = new TextDecoder("utf-8", { fatal: true })
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 export function skillsTool(attachments) {
   const name = { type: "string" }
@@ -30,10 +30,10 @@ export function skillsTool(attachments) {
 
 // A path the manifest may list, relative to the skill folder: no dot folders, links out or private names.
 const safePath = rel => typeof rel === "string" && rel.length <= 1024 && !containsSecret(rel) &&
-  rel.split("/").every(part => /^[^\\\0]+$/.test(part) && !part.startsWith(".") && part !== "node_modules" && !SENSITIVE_FILE.test(part))
+  rel.split("/").every(part => !segmentProblem(part) && nameKey(part) !== "node_modules" && !SENSITIVE_FILE.test(part))
 
 // The revision covers every file the manifest records for the skill, so any change to one of them changes it.
-const revisionOf = entries => hash(JSON.stringify(entries))
+const revisionOf = (name, entries) => hash(JSON.stringify([name, entries]))
 
 function readVerified(store, key, digest) {
   if (linkOnPath(store, key)) return
@@ -88,7 +88,7 @@ export function profileSkills(manifest, args, { attachments = false } = {}) {
     const current = instructions(name)
     if (!current) return unavailable
     if (!attachments) return json({ name, body: current.body })
-    const now = revisionOf(current.entries)
+    const now = revisionOf(name, current.entries)
     if (file === undefined) {
       const listed = current.entries.filter(([rel, digest]) => rel === "SKILL.md" || (safePath(rel) && read(name, rel, digest) !== undefined))
       return json({ name, revision: now, body: current.body, files: listed.map(([rel]) => rel) })
