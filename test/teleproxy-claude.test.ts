@@ -101,8 +101,13 @@ if (env.AUTO_TEST) {
       if (frame.type === "control_request") {
         if (frame.request.subtype === "initialize") initialized = true
         const errors = frame.request.subtype === "mcp_set_servers" && env.MCP_RESTORE_ERRORS
-          ? { offline: "Already unavailable", ...(resume !== -1 && env.MCP_RESTORE_ERRORS === "new" ? { ready: "Restore failed" } : {}) }
+          ? { offline: "Already unavailable", ...(resume !== -1 && env.MCP_RESTORE_ERRORS !== "existing" ? { ready: "Restore failed" } : {}) }
           : undefined
+        if (resume !== -1 && initialized && frame.request.subtype === "mcp_set_servers" && env.MCP_RESTORE_ERRORS === "late") {
+          success("continued before restore")
+          setTimeout(() => send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { errors } } }), 30)
+          return
+        }
         send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { errors } } })
         if (resume !== -1 && initialized && frame.request.subtype === "mcp_set_servers") success("continued")
       } else if (frame.type === "control_response") {
@@ -371,15 +376,20 @@ test("SDK continuation stops when a prompt hook adds context", { skip: process.p
   assert.deepEqual(await closed, [0, null])
 })
 
-test("SDK continuation surfaces a newly failing MCP server during restore", { skip: process.platform !== "linux" }, async t => {
-  const { child, closed, lines, prompt, stderr } = await sdkFixture(t, { MCP_RESTORE_ERRORS: "new" })
-  prompt("blocked")
-  const result = await lines.next()
-  child.stdin.end()
-  assert.equal(result.done, true, result.value)
-  assert.deepEqual(await closed, [1, null])
-  assert.match(stderr(), /could not restore the SDK MCP configuration/)
-})
+for (const [mode, reason] of [
+  ["new", /could not restore the SDK MCP configuration/],
+  ["late", /resumed the SDK turn before restoring its configuration/],
+] as const) {
+  test(`SDK continuation returns the original quota failure on ${mode} MCP restore failure`, { skip: process.platform !== "linux" }, async t => {
+    const { closed, lines, receive, prompt, stderr } = await sdkFixture(t, { MCP_RESTORE_ERRORS: mode })
+    prompt("blocked")
+    assert.equal((await receive()).error, "rate_limit")
+    assert.equal((await receive()).api_error_status, 429)
+    assert.deepEqual(await closed, [1, null])
+    assert.match(stderr(), reason)
+    assert.equal((await lines.next()).done, true)
+  })
+}
 
 test("an open SDK stream releases a limited profile only after the terminal result", { skip: process.platform !== "linux" }, async t => {
   const { dir, launch, launcher, env } = await rotation(t)

@@ -263,8 +263,16 @@ function sdkSession() {
   const pending = new Map()
   const promptHooks = new Set()
   const mcpErrors = response => Object.keys(response?.response?.errors ?? {})
+  const isRestoreTraffic = event => {
+    if (["system", "control_response"].includes(event?.type)) return true
+    if (event?.type !== "control_request") return false
+    const request = event.request
+    return (request?.subtype === "mcp_message" && request.message?.method !== "tools/call")
+      || (request?.subtype === "hook_callback" && request.input?.hook_event_name === "SessionStart")
+  }
   const input = createInterface({ input: process.stdin })
   let restorable = true, busy = false, unanswered = false, cancelled = false
+  let quotaFailure = ""
   input.on("line", line => {
     const frame = parseFrame(line)
     if (frame?.type === "user") {
@@ -296,28 +304,31 @@ function sdkSession() {
         child.stdin.write(JSON.stringify({ ...entry.frame, request_id }) + "\n")
       }
       process.stdin.pipe(child.stdin)
+      async function failRestore(message) {
+        child.kill()
+        await new Promise(resolve => process.stdout.write(quotaFailure, resolve))
+        throw new Error(message)
+      }
       let held = "", next
       for await (const line of createInterface({ input: child.stdout })) {
         if (next) continue
         const event = parseFrame(line)
+        if (restoring.size && !isRestoreTraffic(event))
+          await failRestore("Claude resumed the SDK turn before restoring its configuration")
         const limited = observe(event)
         if (event?.type === "control_response") {
           const { request_id, subtype } = event.response
           const entry = restoring.get(request_id)
           if (entry) {
             restoring.delete(request_id)
-            if (subtype !== "success") {
-              child.kill()
-              throw new Error("Claude could not restore the SDK configuration")
-            }
+            if (subtype !== "success") await failRestore("Claude could not restore the SDK configuration")
             if (entry.failedServers) {
               const failedServers = mcpErrors(event.response)
-              if (failedServers.some(name => !entry.failedServers.has(name))) {
-                child.kill()
-                throw new Error("Claude could not restore the SDK MCP configuration")
-              }
+              if (failedServers.some(name => !entry.failedServers.has(name)))
+                await failRestore("Claude could not restore the SDK MCP configuration")
               entry.failedServers = new Set(failedServers)
             }
+            if (!restoring.size) quotaFailure = ""
             continue
           }
           const frame = pending.get(request_id)
@@ -349,6 +360,7 @@ function sdkSession() {
               if (restorable && unanswered && setup.has("initialize") && !pending.size && !restoring.size
                 && !promptHooks.size && event.num_turns <= 1) {
                 next = hash("session", event.session_id)
+                quotaFailure = held + line + "\n"
                 unanswered = false
                 continue
               }
@@ -361,6 +373,7 @@ function sdkSession() {
         if (!process.stdout.write(held + line + "\n")) await once(process.stdout, "drain")
         held = ""
       }
+      if (restoring.size && !cancelled) await failRestore("Claude exited before restoring the SDK configuration")
       if (!next && held) process.stdout.write(held)
       if (!cancelled) return next
     },
