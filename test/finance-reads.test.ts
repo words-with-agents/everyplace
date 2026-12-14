@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -19,9 +19,8 @@ const current = {
     { path: `tools["personal-finance"].add_transactions`, signature: `(input: { account?: string, rows: Array<unknown> }) => Promise<unknown>` },
   ],
 }
-// A hypothetical provider that could enforce the scope: a read-only grant bound to one account, a closed schema and field selection.
-const capable = {
-  items: [{ path: `tools["finance-readonly"].search_transactions`, signature: `(input: { account: string, from: string, to: string, limit?: number, fields?: Array<string>, scope?: "me" }) => Promise<{ rows: Array<{ date: string }> }>` }],
+const narrow = {
+  items: [{ path: `tools["personal-finance"].search_transactions`, signature: `(input: { account: string, from: string, to: string, limit?: number, fields?: Array<string>, scope?: "me" }) => Promise<{ rows: Array<{ date: string }> }>` }],
 }
 const optIn = { enabled: true, profile: "personal", account: "acc-1" }
 const request = { profile: "personal", account: "acc-1", from: "2026-11-01", to: "2026-11-30" }
@@ -39,15 +38,32 @@ test("the current provider contract can't enforce restricted reads, so they stay
   assert.match(plan.reason, /can't enforce restricted reads yet/)
 })
 
-test("reads are denied by default, even on a capable provider", () => {
-  const missing = checkProvider(capable)
-  assert.deepEqual(missing, [])
+test("a required account and a short tool list cannot establish the grant", () => {
+  const missing: string[] = checkProvider(narrow)
+  assert.ok(missing.some((reason: string) => reason.includes("read-only grant")))
+  assert.ok(missing.some((reason: string) => reason.includes("account-bound grant")))
+  assert.equal(planRead(optIn, missing, request).ok, false)
+})
+
+test("only the full Finance input signature describes the request", () => {
+  const path = current.items[0]!.path
+  const items = [{ path, input: "summary" }, { path, signature: "(input: { account?: string }) => Promise<{ fields: string[] }>" }]
+  assert.ok(checkProvider({ items }).some((reason: string) => reason.includes("field selection")))
+  assert.ok(checkProvider({ items: [items[0], ...narrow.items] }).every((reason: string) => !reason.includes("field selection")))
+  assert.match(checkProvider({ items: [{ path: "tools.other.search_transactions" }] })[0]!, /no search_transactions/)
+})
+
+test("reads are denied by default even if prerequisites were independently verified", () => {
+  const missing: string[] = []
   for (const config of [undefined, {}, { enabled: false, profile: "personal", account: "acc-1" }, { enabled: "true", profile: "personal", account: "acc-1" }]) {
     const plan = planRead(config, missing, request)
     assert.equal(plan.ok, false)
     assert.match(plan.reason, /off/)
   }
   assert.equal(planRead({ enabled: true }, missing, request).ok, false)
+  for (const empty of [{ account: "" }, { profile: " " }]) {
+    assert.equal(planRead({ ...optIn, ...empty }, missing, { ...request, ...empty }).ok, false)
+  }
 })
 
 test("an opted-in read is one bounded, read-only search on the opted-in account", () => {
@@ -73,6 +89,12 @@ test("filters must be explicit and bounded", () => {
     { from: undefined },
     { to: undefined },
     { from: "2026-11" },
+    { from: "2026-02-30", to: "2026-03-03" },
+    { from: "2026-11-01", to: "2026-12-02" },
+    { q: { nested: true } },
+    { q: "a".repeat(201) },
+    { cursor: ["x"] },
+    { category: 123 },
     { from: "2026-12-01", to: "2026-11-01" },
     { from: "2026-01-01", to: "2026-12-31" },
     { limit: 26 },
@@ -95,17 +117,18 @@ test("results keep only the minimal fields and fail on rows from another account
   assert.throws(() => minimize([{ ...rows[0], account: "acc-2" }], "acc-1"), /another account/)
 })
 
-test("the check exits non-zero and names the missing prerequisites", () => {
+test("the check exits non-zero and names the missing prerequisites", t => {
   const dir = mkdtempSync(join(tmpdir(), "finance-reads-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, "current.json"), JSON.stringify(current))
-  writeFileSync(join(dir, "capable.json"), JSON.stringify(capable))
+  writeFileSync(join(dir, "narrow.json"), JSON.stringify(narrow))
   assert.throws(() => execFileSync(process.execPath, [script, join(dir, "current.json")], { encoding: "utf8" }), (error: { status: number, stdout: string }) => {
     assert.equal(error.status, 1)
     assert.match(error.stdout, /stay disabled/)
     assert.match(error.stdout, /account-bound grant/)
     return true
   })
-  assert.match(execFileSync(process.execPath, [script, join(dir, "capable.json")], { encoding: "utf8" }), /can enforce restricted reads/)
+  assert.throws(() => execFileSync(process.execPath, [script, join(dir, "narrow.json")]), { status: 1 })
 })
 
 test("the skill keeps reads off and doesn't rely on the prompt for safety", () => {
