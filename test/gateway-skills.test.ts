@@ -173,12 +173,12 @@ test("the file grant covers installed local sidecars only when opted in", async 
 
 test("the gateway serves files only with --skill-files and never runs them", async t => {
   const { root, manifest } = store(t, skill)
-  const run = async (flags: string[], requests: object[]) => {
+  const run = async (flags: string[], requests: object[], grant = "--allow") => {
     const input = Readable.from(requests.map((params, id) => JSON.stringify({ jsonrpc: "2.0", id, ...params }) + "\n"))
     const output = new PassThrough()
     let text = ""
     output.on("data", chunk => text += chunk)
-    assert.equal(await main(["gateway", "--codex-home", root, "--allow", "docs.read", "--skills-from", manifest, ...flags],
+    assert.equal(await main(["gateway", "--codex-home", root, grant, "docs.read", "--skills-from", manifest, ...flags],
       { env: { PATH: root }, input, output }), 0)
     return text.trim().split("\n").map(line => JSON.parse(line))
   }
@@ -195,6 +195,12 @@ test("the gateway serves files only with --skill-files and never runs them", asy
   const [script] = await run(["--skill-files"], [call({ name: "deploy", file: "scripts/check.sh", revision })])
   assert.equal(parsed(script).content, skill["skills/deploy/scripts/check.sh"])
   assert.equal(existsSync(join(root, "ran")), false)
+
+  const [init, promptOnlyRead] = await run(["--skill-files"], [
+    { method: "initialize", params: {} }, call({ name: "deploy", file: "scripts/check.sh", revision }),
+  ], "--prompt")
+  assert.ok(init.result.capabilities.prompts)
+  assert.equal(parsed(promptOnlyRead).content, skill["skills/deploy/scripts/check.sh"])
 
   await assert.rejects(main(["gateway", "--codex-home", root, "--allow", "docs.read", "--skill-files"],
     { env: { PATH: root }, input: Readable.from([]), output: new PassThrough() }), /--skill-files requires --skills-from/)
