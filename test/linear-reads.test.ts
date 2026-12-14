@@ -10,7 +10,8 @@ import { main } from "../cli/src/main.mjs"
 
 // Input parameters of Linear's hosted MCP tools (https://mcp.linear.app/mcp/readonly), as recorded from the server's own
 // tool schemas at https://policylayer.com/tools/linear/<tool>.md (read 2026-12-14). Linear's docs list no schemas and the
-// server needs a sign-in to list tools, so the outputs below are synthetic. Strict objects: a misspelled field fails here.
+// server needs a sign-in to list tools. The synthetic outputs model fields reported in hosted /mcp recordings,
+// not an authenticated capture of /mcp/readonly. Strict input objects catch misspelled fields.
 const text = v.string()
 const Inputs: Record<string, v.GenericSchema> = {
   list_teams: v.strictObject({
@@ -43,8 +44,8 @@ const allowFor = (server: string) => allowTemplates.map(path => path.replace("${
 const READS = READ_TOOLS.map(name => `${alias}.${name}`)
 
 type Team = { id: string, key: string, name: string }
-type Project = { id: string, name: string, teamIds: string[], url: string }
-type Issue = { id: string, identifier: string, title: string, teamId: string, projectId: string, url: string }
+type Project = { id: string, uuid: string, name: string, teamIds: string[], url: string }
+type Issue = { id: string, uuid: string, title: string, teamId: string, projectId: string, url: string }
 type Workspace = { slug: string, teams: Team[], projects: Project[], issues: Issue[] }
 
 // Two teams in one workspace, each with a project called "Launch". Only names tell them apart from the user's side.
@@ -54,19 +55,19 @@ const acme: Workspace = {
   slug: "acme",
   teams: [eng, ops],
   projects: [
-    { id: "proj-eng-launch", name: "Launch", teamIds: [eng.id], url: "https://linear.app/acme/project/launch-1a2b" },
-    { id: "proj-ops-launch", name: "Launch", teamIds: [ops.id], url: "https://linear.app/acme/project/launch-3c4d" },
+    { id: "P-ENG-1", uuid: "proj-eng-launch", name: "Launch", teamIds: [eng.id], url: "https://linear.app/acme/project/launch-1a2b" },
+    { id: "P-OPS-1", uuid: "proj-ops-launch", name: "Launch", teamIds: [ops.id], url: "https://linear.app/acme/project/launch-3c4d" },
   ],
   issues: [
-    { id: "iss-1", identifier: "ENG-1", title: "Ship export", teamId: eng.id, projectId: "proj-eng-launch", url: "https://linear.app/acme/issue/ENG-1/ship-export" },
-    { id: "iss-2", identifier: "OPS-7", title: "Rotate pager", teamId: ops.id, projectId: "proj-ops-launch", url: "https://linear.app/acme/issue/OPS-7/rotate-pager" },
+    { id: "ENG-1", uuid: "iss-1", title: "Ship export", teamId: eng.id, projectId: "proj-eng-launch", url: "https://linear.app/acme/issue/ENG-1/ship-export" },
+    { id: "OPS-7", uuid: "iss-2", title: "Rotate pager", teamId: ops.id, projectId: "proj-ops-launch", url: "https://linear.app/acme/issue/OPS-7/rotate-pager" },
   ],
 }
 const home: Workspace = {
   slug: "home-lab",
   teams: [{ id: "team-home-uuid", key: "ENG", name: "Engineering" }],
-  projects: [{ id: "proj-home-launch", name: "Launch", teamIds: ["team-home-uuid"], url: "https://linear.app/home-lab/project/launch-9f" }],
-  issues: [{ id: "iss-9", identifier: "ENG-1", title: "Fix shelf", teamId: "team-home-uuid", projectId: "proj-home-launch", url: "https://linear.app/home-lab/issue/ENG-1/fix-shelf" }],
+  projects: [{ id: "P-ENG-1", uuid: "proj-home-launch", name: "Launch", teamIds: ["team-home-uuid"], url: "https://linear.app/home-lab/project/launch-9f" }],
+  issues: [{ id: "ENG-1", uuid: "iss-9", title: "Fix shelf", teamId: "team-home-uuid", projectId: "proj-home-launch", url: "https://linear.app/home-lab/issue/ENG-1/fix-shelf" }],
 }
 
 // A Codex app-server with one signed-in Linear connection. `granted` models the team subset chosen on Linear's consent
@@ -97,18 +98,21 @@ function handle(tool, input) {
   if (tool === "list_teams") return answer({ teams })
   if (tool === "get_team") return byRef(teams, input.query, "key", "name")[0] ? answer(byRef(teams, input.query, "key", "name")[0]) : fail()
   if (tool === "list_projects") return answer({ projects: projects.filter(project => !input.teamId || project.teamIds.includes(input.teamId)) })
-  if (tool === "get_project") return byRef(projects, input.query, "name")[0] ? answer(byRef(projects, input.query, "name")[0]) : fail()
+  if (tool === "get_project") {
+    const project = byRef(projects, input.query, "uuid", "name")[0]
+    return project ? answer(project) : fail()
+  }
   if (tool === "list_issues") {
     const team = input.team && byRef(teams, input.team, "key", "name")
-    const project = input.project && byRef(projects, input.project, "name")
+    const project = input.project && projects.filter(project => project.uuid === input.project || project.name === input.project)
     if ((team && !team.length) || (project && !project.length)) return fail()
-    return answer({ issues: issues.filter(issue => (!team || team.some(t => t.id === issue.teamId)) && (!project || project.some(p => p.id === issue.projectId))) })
+    return answer({ issues: issues.filter(issue => (!team || team.some(t => t.id === issue.teamId)) && (!project || project.some(p => p.uuid === issue.projectId))) })
   }
   if (tool === "get_issue") {
-    const issue = issues.find(issue => issue.id === input.id || issue.identifier === input.id)
+    const issue = issues.find(issue => issue.id === input.id || issue.uuid === input.id)
     if (!issue) return fail()
-    const team = teams.find(team => team.id === issue.teamId), project = projects.find(project => project.id === issue.projectId)
-    return answer({ ...issue, team: { id: team.id, key: team.key }, project: { id: project.id, name: project.name } })
+    const team = teams.find(team => team.id === issue.teamId), project = projects.find(project => project.uuid === issue.projectId)
+    return answer({ ...issue, team: team.name, project: project.name })
   }
   fs.appendFileSync("writes", tool + "\\n")
   return answer({ success: true })
@@ -150,7 +154,7 @@ const parsed = (result: { content: { text: string }[] }) => JSON.parse(result.co
 const FAILED = "Read 1 failed. No further calls were made."
 // The skill's examples with the IDs the earlier reads returned for the ENG team and its Launch project.
 const fill = (input: Record<string, unknown>, team: Team, project: Project, issue: string) => JSON.parse(JSON.stringify(input)
-  .replaceAll("<team id>", team.id).replaceAll("<project id>", project.id).replaceAll("<issue identifier>", issue))
+  .replaceAll("<team id>", team.id).replaceAll("<project uuid>", project.uuid).replaceAll("<issue identifier>", issue))
 
 test("the skill's examples match Linear's tool inputs and filter by ID, never by name", () => {
   assert.deepEqual(allowFor(alias), READS)
@@ -160,12 +164,11 @@ test("the skill's examples match Linear's tool inputs and filter by ID, never by
   const inputs = Object.fromEntries(examples.map(({ path, input }) => [path.slice(alias.length + 1), input]))
   assert.deepEqual(inputs.get_team, { query: "<team id>" })
   assert.equal(inputs.list_projects!.teamId, "<team id>")
-  assert.deepEqual(inputs.get_project, { query: "<project id>" })
+  assert.deepEqual(inputs.get_project, { query: "<project uuid>" })
   assert.equal(inputs.list_issues!.team, "<team id>")
-  assert.equal(inputs.list_issues!.project, "<project id>")
+  assert.equal(inputs.list_issues!.project, "<project uuid>")
   assert.deepEqual(inputs.get_issue, { id: "<issue identifier>" })
   assert.match(blocks("sh")[0]!, /codex mcp add "\$server" --url https:\/\/mcp\.linear\.app\/mcp\/readonly$/m)
-  assert.match(skill, /Pass the team's and the project's `id`, never their names/)
 })
 
 test("the skill's examples read one team, its project and a named issue through the gateway", async t => {
@@ -177,10 +180,12 @@ test("the skill's examples read one team, its project and a named issue through 
   assert.deepEqual(search.map((entry: { path: string }) => entry.path), READS)
   assert.deepEqual(teams.teams.filter((t: Team) => t.key === "ENG").map((t: Team) => t.id), [eng.id])
   assert.deepEqual([team.id, team.key], [eng.id, "ENG"])
-  assert.deepEqual(projects.projects.filter((p: Project) => p.name === "Launch").map((p: Project) => p.id), ["proj-eng-launch"])
+  assert.deepEqual(projects.projects.filter((p: Project) => p.name === "Launch").map((p: Project) => [p.id, p.uuid]), [["P-ENG-1", "proj-eng-launch"]])
+  assert.equal(project.uuid, "proj-eng-launch")
   assert.ok(project.url.startsWith(`https://linear.app/${acme.slug}/`))
-  assert.deepEqual(issues.issues.map((i: Issue) => i.identifier), ["ENG-1"])
-  assert.deepEqual([issue.identifier, issue.team.id, issue.project.id], ["ENG-1", eng.id, "proj-eng-launch"])
+  assert.deepEqual(issues.issues.map((issue: Issue) => [issue.id, issue.teamId, issue.projectId]), [["ENG-1", eng.id, project.uuid]])
+  assert.ok(issues.issues.every((issue: Issue) => issue.url.startsWith(`https://linear.app/${acme.slug}/issue/`)))
+  assert.deepEqual([issue.id, issue.teamId, issue.projectId], ["ENG-1", eng.id, project.uuid])
   assert.ok(issue.url.startsWith(`https://linear.app/${acme.slug}/issue/`))
   assert.deepEqual(calls().map(entry => entry.tool), READ_TOOLS)
   assert.deepEqual(writes(), [])
@@ -188,17 +193,20 @@ test("the skill's examples read one team, its project and a named issue through 
 
 test("a project name is ambiguous across teams, which is why the skill passes IDs", async t => {
   const { gateway } = profile(t, acme)
-  const [byName, byId, projectByName] = await gateway([
+  const [byName, byUuid, projectByName] = await gateway([
     call(`${alias}.list_issues`, { project: "Launch", limit: 25 }),
     call(`${alias}.list_issues`, { team: eng.id, project: "proj-eng-launch", limit: 25 }),
     call(`${alias}.get_project`, { query: "Launch" }),
   ])
-  assert.deepEqual(parsed(byName).issues.map((i: Issue) => i.identifier), ["ENG-1", "OPS-7"])
-  assert.deepEqual(parsed(byId).issues.map((i: Issue) => i.identifier), ["ENG-1"])
+  assert.deepEqual(parsed(byName).issues.map((issue: Issue) => issue.id), ["ENG-1", "OPS-7"])
+  assert.deepEqual(parsed(byUuid).issues.map((issue: Issue) => issue.id), ["ENG-1"])
   assert.equal(parsed(projectByName).name, "Launch")
   assert.match(skill, /If no team or more than one team has that key, show nothing and stop/)
   assert.match(skill, /If several match, ask the user for the project's link/)
-  assert.match(skill, /Every returned issue's `identifier` must start with `<team key>-`/)
+  assert.match(skill, /For every returned issue, require an `id` starting with `<team key>-`/)
+  assert.match(skill, /a `teamId` equal to the selected team's `id`, a `projectId` equal to the selected project's `uuid`/)
+  assert.match(skill, /pass its continuation cursor as `after` on the same tool with all other inputs unchanged/)
+  assert.match(skill, /tell the user that these are partial results/)
   assert.match(skill, /Add `state`, `label`, `assignee` or `query` only when the user asks, and only alongside both `team` and `project`/)
 })
 
@@ -243,8 +251,14 @@ test("each workspace has its own profile and alias, and a wrong workspace shows 
   const work = profile(t, acme)
   const personal = profile(t, home, undefined, { server: "linear-personal" })
   // The same team key and project name exist in both workspaces; only the URL slug tells them apart.
-  const [project] = await personal.gateway([call("linear-personal.get_project", { query: "proj-home-launch" })])
+  const [project, issue] = await personal.gateway([
+    call("linear-personal.get_project", { query: "proj-home-launch" }),
+    call("linear-personal.get_issue", { id: "ENG-1" }),
+  ])
   assert.ok(!parsed(project).url.startsWith(`https://linear.app/${acme.slug}/`))
+  const [workIssue] = await work.gateway([call(`${alias}.get_issue`, { id: "ENG-1" })])
+  assert.equal(parsed(issue).id, parsed(workIssue).id)
+  assert.notEqual(new URL(parsed(issue).url).pathname.split("/")[1], new URL(parsed(workIssue).url).pathname.split("/")[1])
   const foreign = await personal.gateway([
     call("linear-personal.get_project", { query: "proj-eng-launch" }),
     call("linear-personal.list_issues", { team: eng.id, project: "proj-eng-launch" }),
@@ -253,7 +267,9 @@ test("each workspace has its own profile and alias, and a wrong workspace shows 
   // A gateway registered for one alias never serves another alias's tools.
   const [crossed] = await personal.gateway([call(`${alias}.list_teams`, {})])
   assert.equal(crossed.content[0].text, "Tool unavailable. Search this profile for allowed reads.")
-  assert.deepEqual(work.calls(), [])
+  assert.equal(work.calls().length, 1)
+  assert.match(skill, /require the exact origin `https:\/\/linear\.app`/)
+  assert.match(skill, /The workspace segment must match the user's chosen slug exactly\. Reject any other link before extracting an identifier or calling `get_issue`/)
   assert.match(skill, /its `url` starts with `https:\/\/linear\.app\/<workspace>\/`\. A different workspace slug means the profile is signed in to another workspace: stop/)
   assert.match(skill, /Never reuse an alias for another workspace/)
   assert.match(skill, /Never switch to another profile, alias, workspace or account without the user/)
