@@ -79,6 +79,7 @@ test("long threads page both lists by cursor until has_more is false", () => {
   assert.equal(comments.page.has_more, false)
   assert.ok(skill.includes("`GET /threads/{thread_id}/messages`") && skill.includes("`GET /threads/{thread_id}/comments`"))
   assert.match(skill, /Pass each page's `page.cursor` until `has_more` is false/)
+  assert.match(skill, /cursor is missing or repeats.*report the history as incomplete/)
   assert.match(skill, /don't assume it has none until the list tool confirms it/)
 })
 
@@ -98,7 +99,7 @@ test("denied or missing access stops with a diagnostic and never widens access",
   }
   for (const code of rows.keys()) assert.ok((ERROR_CODES as readonly string[]).includes(code), `${code} is not a Productlane error code`)
   assert.match(rows.get("scope_required")!, /workspace admin creates a Custom key with `threads:read`/)
-  assert.match(skill, /Stop at the first error\. Report the code, the message and the `request_id`/)
+  assert.match(skill, /Stop at the first error\. Report the code and the `request_id`/)
   assert.match(skill, /A missing scope is a prerequisite for the user, not something to fix/)
   assert.match(skill, /Don't create, widen or rotate keys, OAuth grants or Linear permissions, and don't edit the client's MCP config/)
   assert.doesNotMatch(skill, /codex mcp (add|login)|--allow productlane|threads:write/)
