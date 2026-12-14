@@ -61,9 +61,9 @@ function profile(t: TestContext, org: Org, live = connected, server = alias, wor
   const home = mkdtempSync(join(tmpdir(), "openseo-reads-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const data = join(home, "everyplace-data")
-  const syncWorkspace = () => {
+  const syncWorkspace = (names = ["OpenSEO"]) => {
     mkdirSync(join(data, "workspace"), { recursive: true })
-    writeFileSync(join(data, "workspace", "connections.json"), JSON.stringify([{ name: "OpenSEO", url: "https://app.openseo.so/mcp" }]))
+    writeFileSync(join(data, "workspace", "connections.json"), JSON.stringify(names.map(name => ({ name, url: "https://app.openseo.so/mcp" }))))
   }
   if (workspaceSynced) syncWorkspace()
   writeFileSync(join(home, "codex"), `#!${process.execPath}
@@ -124,13 +124,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     assert.equal(await main(["gateway", ...flags], { env: { PATH: home, CODEX_HOME: "/wrong" }, input, output }), 0)
     return text.trim().split("\n").map(line => JSON.parse(line).result)
   }
-  const check = async () => {
+  const checkRows = async () => {
     const out: string[] = []
     await main(["connections", "check", "--json"], { env, log: (line: string) => out.push(line) })
-    return JSON.parse(out.join("\n")).connections.find((row: { server: string }) => row.server === alias)
+    return JSON.parse(out.join("\n")).connections.filter((row: { server: string }) => row.server === alias)
   }
   return {
-    gateway, check, syncWorkspace,
+    gateway, check: async () => (await checkRows())[0], checkRows, syncWorkspace,
     calls: () => lines("calls").map(line => JSON.parse(line) as { tool: string, input: Record<string, unknown> }),
     spent: () => lines("spent"),
   }
@@ -192,6 +192,20 @@ test("the connection check requires synced workspace data even with the OpenSEO 
   await assert.rejects(check, { message: "Cannot read connections.json. Sync this workspace first." })
   syncWorkspace()
   assert.equal((await check()).status, "discovered")
+  assert.deepEqual(calls(), [])
+})
+
+test("workspace entries sharing a URL can describe the same healthy gateway alias", async t => {
+  const { checkRows, syncWorkspace, gateway, calls } = profile(t, acme)
+  const names = ["OpenSEO Acme", "OpenSEO Other"]
+  syncWorkspace(names)
+  const rows = await checkRows()
+  assert.deepEqual(rows.map(({ name }: { name: string }) => name), names)
+  assert.deepEqual(rows.map(({ status, auth, executor }: { status: string, auth: string, executor: boolean }) => [status, auth, executor]), [
+    ["discovered", "oAuth", false], ["discovered", "oAuth", false],
+  ])
+  const [search] = await gateway([tool("search", {})])
+  assert.deepEqual(parsed(search).map((entry: { path: string }) => entry.path), READS)
   assert.deepEqual(calls(), [])
 })
 

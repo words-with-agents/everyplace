@@ -38,7 +38,9 @@ Ask the user for the profile, the organization and one project in it, by project
 ```sh
 (cd -- "$profile" && EVERYPLACE_HOME="$everyplaceHome" CODEX_HOME="$profile" everyplace connections check --json)
 ```
-If the command does not produce a valid JSON report, stop and report a discovery blocker, not a missing OpenSEO registration. If it says `Cannot read connections.json`, ask the user to pair or sync the workspace as needed and verify `EVERYPLACE_HOME`. If it says `Cannot check MCP servers`, ask them to check Codex and the selected `CODEX_HOME`. Require exactly one row whose `server` matches the alias. Stop on duplicate rows, a disabled server or an unknown status. A nonzero exit code can come from another connection, so use the row to decide.
+If the command does not produce a valid JSON report, stop and report a discovery blocker, not a missing OpenSEO registration. If it says `Cannot read connections.json`, ask the user to pair or sync the workspace as needed and verify `EVERYPLACE_HOME`. If it says `Cannot check MCP servers`, ask them to check Codex and the selected `CODEX_HOME`.
+
+Select only rows whose `server` exactly matches the alias. Several workspace entries can share a URL and produce several rows for one registration. Treat matching rows as one result only if they agree on `status`, `auth` and `executor`; if they disagree, stop and report a discovery blocker. Stop on a disabled server or an unknown status. A nonzero exit code can come from another connection, so use the selected result to decide.
 
 | Row | Blocker | Tell the user |
 | --- | --- | --- |
@@ -49,7 +51,7 @@ If the command does not produce a valid JSON report, stop and report a discovery
 | `no-tools` | Discovery | The server listed no tools. Report it. |
 | `discovered` | None | Continue. |
 
-2. Call `search` with `{}` on the gateway. It must list exactly the six reads for this alias. A missing read means the server changed the tool or its annotations. Report it as a discovery blocker. An empty list does not prove that permissions are missing. Report the failed discovery and stop.
+2. Call `search` with `{}` on the gateway. It must list exactly the six reads for this alias. The gateway only exposes these reads when the runtime alias is unique. If any read is missing or the list is empty, stop and report a discovery blocker; this does not prove that permissions are missing.
 3. Call `list_projects` with the project's actual website domain in place of `example.com`. In all examples, replace `openseo-acme` with the alias and `proj_acme` with the project ID the user gave. Use that ID in later reads only after the project check succeeds.
 
 ```json call
