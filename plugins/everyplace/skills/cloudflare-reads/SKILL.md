@@ -22,7 +22,7 @@ Use the absolute path of the selected profile for `$profile`. Run the first comm
 
 ### Full catalog for clients that can load it
 
-The user does this once per Cloudflare account, outside any project checkout. Do not sign in or create tokens for them. Use a user-owned API token restricted to the chosen account. Grant Account Settings Read and only the product read permissions needed: Workers Observability for errors, Workers Builds for Builds, and D1 for database reads. Do not grant Edit or Write. [Builds requires a user principal](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#create-an-api-token); an account-owned token can be used for errors or D1, but not Builds.
+The user does this once per Cloudflare account, outside any project checkout. Do not sign in or create tokens for them. Use a user-owned API token restricted to the chosen account. Grant User Details Read and Account Settings Read for the `whoami` identity checks, and only the product read permissions needed: Workers Observability Read for errors, Workers CI Read for Builds, and D1 Read for database reads. Do not grant Edit or Write. [Builds requires a user principal](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#create-an-api-token); an account-owned token can be used for errors or D1, but not Builds.
 
 ```sh
 profile="$HOME/.local/share/everyplace/cloudflare-<account>"
@@ -129,6 +129,6 @@ Keep each query small:
 
 - The gateway runs each request in an ephemeral session without retries. A failed read returns no details. Check the profile, its sign-in and the account ID, then tell the user. Do not switch tools or accounts to get around it.
 - The gateway withholds results that look like secrets. Report the read as withheld and don't try to recover the data another way.
-- For structured D1 Studio results from Cloudflare, the gateway omits the duplicate account ID from the database metadata and still screens the rows and all remaining fields.
+- For structured D1 Studio results from Cloudflare, the gateway omits the duplicate account ID from the database metadata and screens all rows and remaining fields. Text previews show at most 20 rows per result and 300 characters per cell; the structured result retains all screened rows.
 - Some results arrive only as JSON text. Make dependent reads one `call` at a time.
 - Results can hold private data. Summarize them in the reply. Never paste rows of personal data, or copy results into files, logs, commits, issues or shared documents.

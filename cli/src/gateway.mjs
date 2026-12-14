@@ -83,9 +83,40 @@ function d1Document(target, input, document) {
   return { ...document, database }
 }
 
+function d1OutcomeContainsSecret(outcome) {
+  if (!Array.isArray(outcome?.columns) || !Array.isArray(outcome.rows)) return false
+  return outcome.rows.some(row => Array.isArray(row) && outcome.columns.some((column, index) =>
+    typeof column === "string" && containsSecret(JSON.stringify({ [column]: row[index] }))))
+}
+
+function d1StepContainsSecret(step) {
+  return d1OutcomeContainsSecret(step?.outcome) || (Array.isArray(step?.steps) && step.steps.some(d1StepContainsSecret))
+}
+
+function d1PreviewStep(step) {
+  if (!isRecord(step)) return step
+  const preview = { ...step }
+  const outcome = step.outcome
+  if (Array.isArray(outcome?.columns) && Array.isArray(outcome.rows)) {
+    preview.outcome = { ...outcome, rows: outcome.rows.slice(0, 20).map(row =>
+      Array.isArray(row) ? row.map(cell => {
+        const text = typeof cell === "string" ? cell : JSON.stringify(cell)
+        return text.length > 300 ? text.slice(0, 299) + "…" : cell
+      }) : row) }
+  }
+  if (Array.isArray(step.steps)) preview.steps = step.steps.map(d1PreviewStep)
+  return preview
+}
+
 function readResult(target, input, content, structuredContent) {
   const d1 = d1Document(target, input, structuredContent)
-  if (d1) return { content: [{ type: "text", text: JSON.stringify(d1) }], structuredContent: d1 }
+  if (d1) {
+    if (containsSecret(JSON.stringify(d1)) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
+    const preview = d1PreviewStep(d1)
+    if (isRecord(d1.answer)) preview.answer = d1PreviewStep(d1.answer)
+    if (Array.isArray(d1.tables)) preview.tables = d1.tables.slice(0, 20)
+    return { content: [{ type: "text", text: JSON.stringify(preview) }], structuredContent: d1 }
+  }
   if (target.name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
     return { content, structuredContent }
   }
@@ -202,6 +233,7 @@ export async function serveGateway({ env, home, allowed, manifest, input, output
           if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
           if (target.watch) return watchResult(target.server.httpOrigin, content)
           const result = readResult(target, input, content, structuredContent)
+          if (!result) return sensitive
           const sensitiveText = Array.isArray(result.content) && result.content.some(block =>
             block?.type === "text" && typeof block.text === "string" && containsSecret(block.text))
           if (sensitiveText || containsSecret(JSON.stringify(result))) return sensitive

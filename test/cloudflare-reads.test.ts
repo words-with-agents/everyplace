@@ -167,6 +167,12 @@ const accountId = "a".repeat(32)
 const database = { id: "00000000-0000-4000-8000-000000000001", name: "example", accountId }
 const d1Input = { account_id: accountId, database_id: database.id }
 const toolResult = (data: object) => ({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data })
+const queryOutcome = (column: string, rows: string[][]) => ({ kind: "rows", columns: [column], rows })
+
+test("the full catalog documents the identity and Builds read permissions", () => {
+  assert.match(skill, /User Details Read and Account Settings Read/)
+  assert.match(skill, /Workers CI Read for Builds/)
+})
 
 test("the small catalog grant reads D1 without giving the client Code Mode or discovery tools", async t => {
   assert.match(skill, /one account with Account Settings Read and D1 Read/)
@@ -196,6 +202,10 @@ test("the gateway still withholds sensitive D1 rows, mismatched account metadata
   for (const [label, result, origin] of [
     ["secret row", toolResult({ database, rows: [{ password: "not-a-real-password" }] }), undefined],
     ["account ID row", toolResult({ database, rows: [{ accountId }] }), undefined],
+    ["answer column", toolResult({ database, answer: { outcome: queryOutcome("password", [["example-value"]]) } }), undefined],
+    ["step column outside the preview", toolResult({ database, steps: [{ outcome: queryOutcome("accountId", [
+      ...Array.from({ length: 20 }, () => [""]), [accountId],
+    ]) }] }), undefined],
     ["wrong account", toolResult({ database: { ...database, accountId: "b".repeat(32) } }), undefined],
     ["other provider", toolResult({ database }), "https://example.com"],
   ] as const) {
@@ -203,5 +213,22 @@ test("the gateway still withholds sensitive D1 rows, mismatched account metadata
     const [read] = await run([request("call", { path: "cloudflare.d1_studio", input: d1Input })], ["d1_studio"])
     assert.equal(read.result.isError, true, label)
     assert.match(read.result.content[0].text, /potentially sensitive data/, label)
+  }
+})
+
+test("the gateway bounds D1 text but retains the screened structured results", async t => {
+  const rows = [["x".repeat(400)], ...Array.from({ length: 20 }, (_, index) => [`example-${index}`])]
+  const answer = { outcome: queryOutcome("name", rows) }
+  const { run } = gateway(t, { d1_studio: toolResult({ database, answer, steps: [answer] }) })
+  const [read] = await run([request("call", { path: "cloudflare.d1_studio", input: d1Input })], ["d1_studio"])
+  assert.equal(read.result.isError, undefined)
+  const preview = JSON.parse(read.result.content[0].text)
+  assert.deepEqual(read.result.structuredContent.answer.outcome.rows, rows)
+  assert.deepEqual(read.result.structuredContent.steps[0].outcome.rows, rows)
+  for (const { outcome } of [preview.answer, ...preview.steps]) {
+    assert.deepEqual(outcome.columns, ["name"])
+    assert.equal(outcome.rows.length, 20)
+    assert.ok(outcome.rows[0][0].length <= 300)
+    assert.deepEqual(outcome.rows.slice(1), rows.slice(1, 20))
   }
 })
