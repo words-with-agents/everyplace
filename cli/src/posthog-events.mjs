@@ -56,6 +56,7 @@ export function checkQuery(input) {
 }
 
 export const projectGet = { command: "call --json project-get {}", context: "Verify the active project for an event count" }
+export const projectCheck = { ...projectGet, context: "Verify the signed-in PostHog project" }
 
 function jsonResult(result) {
   if (!isObject(result) || result.isError) return null
@@ -79,47 +80,87 @@ function countSeries(result, series) {
   return counts
 }
 
-async function readEvents(env, cwd, server, id, name, input, { list, connect }) {
+function pinnedRegistration(configured) {
+  return configured.length === 1 && configured[0].enabled === true && configured[0].transport?.type === "streamable_http"
+    && configured[0].transport.url === endpoint
+}
+
+// Returns null for a usable runtime, "signed-out" when Codex reports no PostHog login, and "unsafe" otherwise.
+function runtimeProblem(matches) {
+  const [live] = matches
+  if (matches.length !== 1 || live.pluginId != null || live.httpOrigin !== origin
+      || (live.httpUrl != null && live.httpUrl !== endpoint)) return "unsafe"
+  if (live.authStatus === "notLoggedIn") return "signed-out"
+  if (live.runtimeStatus !== "connected" || live.authStatus !== "oAuth" || live.toolsError
+      || !Object.hasOwn(live.tools ?? {}, "exec")) return "unsafe"
+  return null
+}
+
+async function withPinnedRuntime(env, cwd, server, { list, connect }, onRegistration, use) {
+  const configured = (await list(env, cwd)).filter(row => row.name === server)
+  if (!pinnedRegistration(configured)) return onRegistration
+  const overrides = ["-c", `mcp_servers.${server}.url=${JSON.stringify(endpoint)}`]
+  return connect(env, cwd, (servers, invoke) => {
+    const matches = servers.filter(row => row.name === server)
+    return use(matches, runtimeProblem(matches), invoke)
+  }, { overrides, waitFor: server })
+}
+
+async function readEvents(env, cwd, server, id, name, input, deps) {
   const checked = checkQuery(input)
   if (!checked.ok) return checked
   const { query, days } = checked
   try {
-    const configured = (await list(env, cwd)).filter(row => row.name === server)
-    if (configured.length !== 1 || configured[0].enabled !== true || configured[0].transport?.type !== "streamable_http"
-        || configured[0].transport.url !== endpoint) return fail("Expected one enabled registration at the hosted PostHog MCP URL.")
-
-    const overrides = ["-c", `mcp_servers.${server}.url=${JSON.stringify(endpoint)}`]
-    return await connect(env, cwd, async (servers, invoke) => {
-      const matches = servers.filter(row => row.name === server)
-      const [live] = matches
-      if (matches.length !== 1 || live.pluginId != null || live.httpOrigin !== origin
-          || (live.httpUrl != null && live.httpUrl !== endpoint) || live.runtimeStatus !== "connected"
-          || live.authStatus !== "oAuth" || live.toolsError || !Object.hasOwn(live.tools ?? {}, "exec")) {
-        return fail("The selected runtime did not discover a direct PostHog OAuth connection with exec.")
-      }
-      const activeProject = async () => projectMatches(jsonResult(await invoke(live, "exec", projectGet)), id, name)
-      if (!await activeProject()) return fail("Could not verify the active PostHog project before the query.")
-      const result = await invoke(live, "exec", {
-        command: `call --json query-trends ${JSON.stringify(query)}`, context: input.context,
+    return await withPinnedRuntime(env, cwd, server, deps,
+      fail("Expected one enabled registration at the hosted PostHog MCP URL."), async ([live], problem, invoke) => {
+        if (problem) return fail("The selected runtime did not discover a direct PostHog OAuth connection with exec.")
+        const activeProject = async () => projectMatches(jsonResult(await invoke(live, "exec", projectGet)), id, name)
+        if (!await activeProject()) return fail("Could not verify the active PostHog project before the query.")
+        const result = await invoke(live, "exec", {
+          command: `call --json query-trends ${JSON.stringify(query)}`, context: input.context,
+        })
+        if (!await activeProject()) return fail("Could not reverify the active PostHog project; counts discarded.")
+        const counts = countSeries(jsonResult(result), query.series)
+        if (!counts) return fail("PostHog did not return recognizable Trends counts.")
+        return { ok: true, project: { id: Number(id), name }, days, interval: query.interval, filterTestAccounts: query.filterTestAccounts, counts }
       })
-      if (!await activeProject()) return fail("Could not reverify the active PostHog project; counts discarded.")
-      const counts = countSeries(jsonResult(result), query.series)
-      if (!counts) return fail("PostHog did not return recognizable Trends counts.")
-      return { ok: true, project: { id: Number(id), name }, days, interval: query.interval, filterTestAccounts: query.filterTestAccounts, counts }
-    }, { overrides, waitFor: server })
   } catch {
     return fail("Could not complete the checked PostHog read. Check Codex and the selected profile.")
   }
 }
 
-export async function posthogEvents([server, id, name, ...extra], {
+const refuse = (code, reason) => ({ ok: false, code, reason })
+
+// Identity only: one project-get in the pinned runtime. No query, project switch or login.
+async function checkIdentity(env, cwd, server, id, name, deps) {
+  try {
+    return await withPinnedRuntime(env, cwd, server, deps,
+      refuse("unregistered", "Expected one enabled registration at the hosted PostHog MCP URL."), async ([live], problem, invoke) => {
+        if (problem === "signed-out") return refuse("signed-out", "This profile is not signed in to PostHog. Sign in from Codex in this profile, then check again.")
+        if (problem) return refuse("unsafe-runtime", "The selected runtime did not discover a direct PostHog OAuth connection with exec.")
+        const active = jsonResult(await invoke(live, "exec", projectCheck))
+        if (projectMatches(active, id, name)) return { ok: true, check: "identity", project: { id: Number(id), name } }
+        if (isObject(active) && Number.isSafeInteger(active.id) && typeof active.name === "string") {
+          return refuse("project-mismatch", "The signed-in PostHog project is not the expected project.")
+        }
+        return refuse("unverified", "PostHog did not return a recognizable active project.")
+      })
+  } catch {
+    return refuse("unavailable", "Could not complete the PostHog identity check. Check Codex and the selected profile.")
+  }
+}
+
+export async function posthogEvents(argv, {
   env, input, log, list = configuredMcpServers, connect = withCodexMcp,
 }) {
+  const check = argv[0] === "--check"
+  const [server, id, name, ...extra] = check ? argv.slice(1) : argv
   const result = await (async () => {
     if (extra.length || typeof server !== "string" || !/^[A-Za-z0-9_-]+$/.test(server) || !expectedProject(id, name)) {
-      return fail("Run everyplace posthog-events <server> <project-id> <project-name> with an exec input on stdin.")
+      return fail("Run everyplace posthog-events [--check] <server> <project-id> <project-name>, with an exec input on stdin unless --check.")
     }
     if (!isAbsolute(env.CODEX_HOME ?? "")) return fail("Set CODEX_HOME to the absolute path of the selected Codex profile.")
+    if (check) return checkIdentity(env, process.cwd(), server, id, name, { list, connect })
     let request
     try { request = JSON.parse(await new Response(input).text()) } catch { return fail("stdin is not JSON.") }
     return readEvents(env, process.cwd(), server, id, name, request, { list, connect })
