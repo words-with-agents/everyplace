@@ -54,7 +54,7 @@ async function save() {
 </script>
 
 <template>
-  <UiModal :open="true" title="Edit workspace" description="Change the name and logo in your sidebar." @update:open="emit('close')">
+  <UiModal :open="true" title="Library settings" description="Change your private library’s name, logo and agent access." @update:open="emit('close')">
     <template #body>
       <form id="edit-workspace" class="flex flex-col gap-2" @submit.prevent="save">
         <div class="mb-3 flex flex-wrap items-center gap-2">

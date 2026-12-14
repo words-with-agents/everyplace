@@ -72,13 +72,13 @@ everyplace migrate --json
 
 A blocked skill stops the run before anything is written. The file holds up to 1 MiB and 200 skills as `{ "kind": "skill", "name", "body" }` entries, the format of **Import from Executor**.
 
-Open Personal or Work in Everyplace, choose **Connections → Import from Executor** and open the file. Review each skill and select the ones to save. Existing items stay untouched. Paired computers then receive them through sync. Everyplace keeps any existing local skill folder with the same name, so remove or rename the old copy once the synced one works.
+Open your private library in Everyplace, choose **Connections → Import from Executor** and open the file. Review each skill and select the ones to save. Existing items stay untouched. Paired computers then receive them through sync. Everyplace keeps any existing local skill folder with the same name, so remove or rename the old copy once the synced one works.
 
 To undo, delete the imported skills in Everyplace. Local folders, links and agent config were never changed.
 
 ## Split skills between profiles
 
-Save a local `profiles.json` with a list of skill folder names for each destination. Use the exact **Executor profile** shown in the destination workspace’s import dialog, both as the key in `profiles.json` and as the `--profile` argument. Renaming a workspace does not change its Executor profile.
+If you already have several private workspaces, save a local `profiles.json` with a list of skill folder names for each destination. Use the exact **Executor profile** shown in the destination workspace’s import dialog, both as the key in `profiles.json` and as the `--profile` argument. Renaming a workspace does not change its Executor profile.
 
 ```json
 {

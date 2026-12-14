@@ -168,7 +168,7 @@ function submit(body: string, action: "publish" | "propose") {
           </section>
           <section v-if="detail.grantId && !editing" class="space-y-2 border-t border-default pt-4">
             <template v-if="confirm === 'leave'">
-              <p>This removes the skill from your workspace and synced computers. {{ item.source.startsWith('org:') ? 'You can install it again in Organizations.' : 'You’ll need another invitation to get it back.' }}</p>
+              <p>This removes the skill from your workspace and synced computers. {{ item.source.startsWith('org:') ? 'Switch to the organization to install it again.' : 'You’ll need another invitation to get it back.' }}</p>
               <UiButton label="Cancel" variant="ghost" @click="confirm = ''" />
               <UiButton label="Confirm leaving" color="error" @click="leave(detail.grantId)" />
             </template>

@@ -41,14 +41,14 @@ const features = [
   ["Skills", "Save how you write a weekly update so each agent can follow the same steps."],
   ["Instructions", "Set your tone and preferred format once for the agents you use."],
   ["Connections", "Save app addresses once. Sync them to linked projects and sign in to each app yourself."],
-  ["Agent settings", "Choose whether agents can read your skills or publish changes too. Set access separately for Work and Personal."],
+  ["Agent settings", "Choose whether agents can read your skills or publish changes too. Access starts off."],
 ]
 const questions = [
   ["What syncs automatically?", "Turn on automatic sync on each paired computer to get published changes. Offline machines catch up when they reconnect. Web chats don’t refresh automatically."],
   ["What can my agents see?", "Every agent you authorize through the Everyplace connector can read published skills, instructions and connection names in every workspace you enable, including workspaces you enable later. Copilot sees only what you paste."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs connection details. You still decide which apps each agent can access."],
-  ["How can my team use one source for a skill?", "Publish a skill once and invite your teammates. Each person can follow updates or keep a specific version on their computers."],
+  ["How can my team use one source for a skill?", "Create an organization, invite teammates and publish a skill. Each member chooses a version and which computers receive it."],
   ["What if a teammate updates a skill on GitHub?", "GitHub import and refresh only work with public repositories. Open the imported skill’s Source tab to review what changed, then decide when to publish the update to your paired computers."],
 ]
 
@@ -109,10 +109,10 @@ useHead({
           </g>
         </svg>
         <button type="button" class="switch"
-          :aria-label="personal ? 'Switch to Work workspace' : 'Switch to Personal workspace'" @click="choice = !personal">
+          :aria-label="personal ? 'Switch to the organization example' : 'Switch to the Personal example'" @click="choice = !personal">
           <span :key="`tab-${personal}`" class="tab-slot" aria-hidden="true">
             <span class="switch-tab">
-              <span>{{ personal ? "Work" : "Personal" }}</span>
+              <span>{{ personal ? "Acme" : "Personal" }}</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path v-if="personal" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
                 <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>

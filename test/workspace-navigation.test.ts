@@ -206,3 +206,14 @@ test("replaying a linked item respects navigation guards", async () => {
   assert.equal(await openWorkspaceItem(router, "skills", "personal", "saved"), false)
   assert.equal(guarded, true)
 })
+
+test("switching to Personal clears organization navigation and Back restores it", async () => {
+  const org = "/dashboard?org=quiver&tab=Members"
+  const app = harness(org)
+  await app.go("home", "personal")
+  assert.equal(app.current(), "/?workspace=personal")
+  app.traverse(-1)
+  assert.equal(app.current(), org)
+  await openWorkspaceItem(app.router, "skills", "personal", "installed")
+  assert.equal(app.current(), "/skills?workspace=personal&item=installed")
+})

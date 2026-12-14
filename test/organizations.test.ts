@@ -4,11 +4,11 @@ import type { OrganizationAction, OrganizationList, OrganizationMembers, Organiz
 import type { SkillAction } from "../shared/skill-releases.ts"
 import { user } from "../server/databases/default/auth.ts"
 import { getWorkspace, initializeWorkspaces, deleteItem } from "../server/utils/everyplace.ts"
-import { organizationRequest } from "../server/utils/organizations.ts"
+import { organizationDirectory, organizationRequest } from "../server/utils/organizations.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { publicReleases } from "../server/utils/skill-catalog.ts"
 import { organizationCliUser, readAgentRelease, skillToken } from "../server/utils/skill-access.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const slug = "design"
 const folder = (name = "review") => ({
@@ -19,7 +19,7 @@ async function setup() {
   async function account(id: string, emailVerified = true) {
     const email = id + "@example.org"
     await db.insert(user).values({ id, name: id, email, emailVerified })
-    const [first, second] = await initializeWorkspaces(db, id)
+    const [first, second] = await privateWorkspaces(db, id)
     const run = (input: OrganizationAction, workspaceId = first!.id) => organizationRequest(db, id, workspaceId, input)
     return { id, email, run, workspace: first!.id, other: second!.id, personal: await skillLibrary(db, id, first!.id),
       list: () => run({ action: "list" }) as Promise<OrganizationList>,
@@ -39,6 +39,20 @@ async function setup() {
   }
   return { db, owner, guest, join, account }
 }
+
+test("the switcher separates verified invitations, memberships and private libraries", async () => {
+  const { db, owner, guest } = await setup()
+  await owner.run({ action: "invite", slug, email: guest.email, role: "member" })
+  assert.deepEqual(await organizationDirectory(db, guest.id, null), { organizations: [], invitations: [] })
+  await assert.rejects(guest.run({ action: "create", slug }), { status: 409 })
+  const directory = () => organizationDirectory(db, guest.id, guest.email.toUpperCase())
+  const { organizations, invitations } = await directory()
+  assert.deepEqual(organizations, [])
+  assert.equal(invitations[0]?.slug, slug)
+  await guest.run({ action: "accept", invitationId: invitations[0]!.id })
+  assert.deepEqual(await directory(), { organizations: [{ slug, role: "member" }], invitations: [] })
+  assert.deepEqual((await initializeWorkspaces(db, guest.id)).map(w => w.name), ["Personal", "Work"])
+})
 
 test("only the verified recipient can join and an admin cannot replace the last owner", async () => {
   const { owner, guest, account } = await setup()
@@ -165,4 +179,27 @@ test("CLI tokens manage one workspace and agent tokens only read selected releas
   await assert.rejects(readAgentRelease(db, auth, ref, 1), { status: 401 })
   await assert.rejects(readAgentRelease(db, auth, itemId, 1), { status: 401 })
   await assert.rejects(organizationCliUser(db, cliAuth, owner.workspace, list), { status: 401 })
+})
+
+test("one private computer syncs selected releases from two organizations independently", async () => {
+  const { db, owner, guest, join } = await setup()
+  const { claimPairing, createPairing, machineFromToken, deviceSync } = await import("../server/utils/everyplace.ts")
+  const memberId = await join()
+  await owner.publish()
+  await guest.run({ action: "create", slug: "studio" })
+  await guest.run({ action: "skills", slug: "studio", input: { action: "publish", ...folder("notes") } })
+  const { code } = await createPairing(db, guest.id, guest.workspace)
+  const { token } = await claimPairing(db, code, "Laptop")
+  const computer = await machineFromToken(db, "Bearer " + token)
+  const sync = async () => (await deviceSync(db, computer, {
+    since: -1, applied: -1, skillTargets: true, skillFiles: true,
+  })).items?.map(item => item.name).sort()
+  await guest.run({ action: "install", slug, name: "review" })
+  await guest.run({ action: "install", slug: "studio", name: "notes" })
+  assert.deepEqual(await sync(), [])
+  for (const { itemId } of (await guest.personal.list()).skills)
+    await guest.personal.run({ action: "target", itemId, machineId: computer.id, agent: "claude", enabled: true })
+  assert.deepEqual(await sync(), ["notes", "review"])
+  await owner.run({ action: "remove", slug, memberId })
+  assert.deepEqual(await sync(), ["notes"])
 })

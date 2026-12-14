@@ -9,7 +9,7 @@ import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { scrubEvent } from "../server/utils/telemetry.ts"
 import { agentLibrary, setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess, usagePage, workspaceUsage } from "../server/utils/usage.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const now = Date.parse("2026-12-12T12:00:00Z")
 const tool = { kind: "tool", name: "Bash", server: "", calls: 4, errors: 1, timed: 3, durationMs: 900 } as const
@@ -85,7 +85,7 @@ test("only the last 30 UTC days are accepted, returned and kept", async () => {
 
 test("usage stays with its own user, workspace and computer, and leaves with the computer", async () => {
   const db = testDb()
-  const [ws, work] = await initializeWorkspaces(db, "owner")
+  const [ws, work] = await privateWorkspaces(db, "owner")
   const [strangerWs] = await initializeWorkspaces(db, "stranger")
   const laptop = await pair(db, "owner", ws!.id, "Laptop")
   const office = await pair(db, "owner", ws!.id, "Office")

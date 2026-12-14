@@ -3,11 +3,11 @@ import { test } from "node:test"
 import { setAgentAccess, listAgentAccess } from "../server/utils/agent-library.ts"
 import { initializeWorkspaces, listWorkspaces } from "../server/utils/everyplace.ts"
 import { answerConsent, nothingEnabled, type Access } from "../app/utils/consent-access.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 async function consentPage(accept: boolean, choices: Record<string, Access>) {
   const db = testDb()
-  const [personal, work] = await initializeWorkspaces(db, "owner")
+  const [personal, work] = await privateWorkspaces(db, "owner")
   await setAgentAccess(db, "owner", work!.id, "read")
   const workspaces = await listAgentAccess(db, "owner")
   const answers: boolean[] = []
@@ -71,12 +71,12 @@ test("Listing consent access only reads the signed-in user's existing workspaces
   assert.deepEqual(await listWorkspaces(db, "owner"), [])
 })
 
-test("A first-time user can set access for default workspaces before approving", async () => {
+test("A first-time user can set access for Personal before approving", async () => {
   const db = testDb()
   assert.deepEqual(await listAgentAccess(db, "owner"), [])
   await initializeWorkspaces(db, "owner")
   const workspaces = await listAgentAccess(db, "owner")
-  assert.deepEqual(workspaces.map(({ name, access }) => [name, access]), [["Personal", "off"], ["Work", "off"]])
+  assert.deepEqual(workspaces.map(({ name, access }) => [name, access]), [["Personal", "off"]])
   const result = await answerConsent({
     accept: true,
     workspaces,
@@ -84,7 +84,7 @@ test("A first-time user can set access for default workspaces before approving",
     save: (id, access) => setAgentAccess(db, "owner", id, access),
     consent: async (accept) => {
       assert.equal(accept, true)
-      assert.deepEqual((await listAgentAccess(db, "owner")).map(({ access }) => access), ["read", "off"])
+      assert.deepEqual((await listAgentAccess(db, "owner")).map(({ access }) => access), ["read"])
       return "approved"
     },
   })

@@ -145,7 +145,7 @@ async function restoreFocusAndSelect() {
         @close-auto-focus.prevent="restoreFocusAndSelect"
       >
         <DialogTitle class="sr-only">Search</DialogTitle>
-        <DialogDescription class="sr-only">Find a page, computer, skill, connection, script or instruction in {{ workspace?.name ?? "this workspace" }}.</DialogDescription>
+        <DialogDescription class="sr-only">Find a page, switch libraries or choose an action.</DialogDescription>
         <ListboxRoot ref="listbox" class="flex min-h-0 flex-col" highlight-on-hover>
           <div class="flex items-center gap-2 border-b border-default px-4">
             <UiIcon name="i-lucide-search" class="shrink-0 text-dimmed" />
@@ -153,7 +153,7 @@ async function restoreFocusAndSelect() {
               v-model="query"
               auto-focus
               class="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-dimmed pointer-coarse:text-base"
-              placeholder="Search pages, actions, skills and computers"
+              :placeholder="workspace ? 'Search pages, actions, skills and computers' : 'Search organizations and actions'"
               aria-label="Search"
             />
             <kbd class="hidden rounded border border-default px-1.5 font-mono text-[11px] text-dimmed sm:block">Esc</kbd>

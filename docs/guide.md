@@ -1,6 +1,8 @@
 ## Getting started
 
-An Everyplace workspace keeps the skills, instructions and app connections you use together. Start in **Personal** or switch to **Work** at the bottom of the sidebar. Choose the pencil beside the workspace name to rename it or upload a logo. Each workspace has its own library, permissions and computers.
+Start in **Personal**. This is your private library of skills, instructions and app connections. Choose **Personal → Library settings** at the top of the sidebar to change the name, logo or agent access.
+
+To share skills with a team, choose **Personal → New organization**. Name it, then invite people under **Members**. They can accept in the same sidebar menu after verifying their email. Switch to an organization to review its skills. Installing a skill in Personal keeps your computers, connections and usage private.
 
 Suppose you turn meeting transcripts into action lists. Open [Skills → Add skill](/skills/new), enter “Meeting notes” as the task and “When I paste a transcript” as the trigger. In **Steps**, ask for decisions first, an owner and deadline for each action, and a flag for missing dates. Choose **Create skill**. You’ll see `meeting-notes` in your library. You can try it in a web chat without pairing a computer.
 
@@ -42,7 +44,7 @@ If your provider supports custom skills, select a single skill, paste the prompt
 
 ## Connect an agent
 
-When you authorize an agent, the consent page lists your workspaces with an **Agent access** choice for each. If you have no workspaces yet, choose **Set up workspaces** to create Personal and Work. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every workspace is Off, the agent sees nothing until you enable one. You can change this later: open the workspace's **Edit workspace** (pencil beside its name) and set **Agent access**. The same choice is under **Connect for live access** in either chat option on Home. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
+When you authorize an agent, the consent page lists your workspaces with an **Agent access** choice for each. On your first visit, choose **Set up Personal** if prompted. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every workspace is Off, the agent sees nothing until you enable one. To change this later, open **Library settings → Agent access**. The same choice is under **Connect for live access** in either chat option on Home. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
 
 - **Off** is the default. The connector cannot see this workspace. Copying a prompt and syncing computers still work.
 - **Read only** lets agents read published skills, instructions, connection names and paired computer details. Computer details include names, online and last-seen status, which computer is primary, skill counts and model routing categories. This also applies to existing read grants. To give your authorized connectors access to shared daily totals, opt in separately on the **Usage** page.

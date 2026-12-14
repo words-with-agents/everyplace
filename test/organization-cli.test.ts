@@ -41,19 +41,19 @@ function accounts(t: TestContext) {
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     assert.equal(url.origin, "https://test.example.org")
     const workspace = /^\/api\/workspaces\/(ws_[a-z0-9]+)\/organizations$/.exec(url.pathname)?.[1]
-    assert.ok(workspace)
+    if (!workspace) assert.equal(url.pathname, "/api/organizations")
     assert.equal(init.redirect, "error")
     const input = parse(OrganizationActionBody, JSON.parse(String(init.body)))
     const auth = new Headers(init.headers).get("authorization")
-    const { userId } = await organizationCliUser(db, auth, workspace, input)
-    return Response.json(await organizationRequest(db, userId, workspace, input))
+    const { userId, workspaceId } = await organizationCliUser(db, auth, workspace, input)
+    return Response.json(await organizationRequest(db, userId, workspaceId, input))
   })
-  return async (id: string) => {
+  return async (id: string, explicitWorkspace = false) => {
     await db.insert(user).values({ id, name: id, email: id + "@example.org", emailVerified: true })
     const [workspace] = await initializeWorkspaces(db, id)
     const issued = await organizationRequest(db, id, workspace!.id, { action: "cli-token" })
     assert.ok("token" in issued)
-    const env = { EVERYPLACE_WORKSPACE: workspace!.id, EVERYPLACE_SERVER: "https://test.example.org", EVERYPLACE_ORG_TOKEN: issued.token }
+    const env = { ...(explicitWorkspace && { EVERYPLACE_WORKSPACE: workspace!.id }), EVERYPLACE_SERVER: "https://test.example.org", EVERYPLACE_ORG_TOKEN: issued.token }
     return cli(env)
   }
 }
@@ -111,7 +111,7 @@ test("reserved attachment keys are rejected before publishing or parsing away fi
 
 test("a pending invitation can be canceled before the recipient joins", async t => {
   const account = accounts(t)
-  const owner = await account("owner")
+  const owner = await account("owner", true)
   const guest = await account("guest")
   await owner("org", "create", "quiver", "--yes")
   await owner("org", "invite", "guest@example.org", "admin", "--org", "quiver", "--yes")

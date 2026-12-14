@@ -528,7 +528,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const out = resolve(values.out)
       const next = report.profile
         ? "Choose the destination workspace in Everyplace, then open the file in Import from Executor."
-        : "Open it in Everyplace → Import from Executor in Personal or Work."
+        : "Open it in your private library under Import from Executor."
       log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. ${next}`)
       return 0
     }

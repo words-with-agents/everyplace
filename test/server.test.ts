@@ -19,7 +19,7 @@ import {
   updateWorkspace,
 } from "../server/utils/everyplace.ts"
 import { ItemBody, SyncBody, WorkspaceSettings } from "../server/utils/everyplace-schemas.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const skill = { kind: "skill" as const, name: "pdf-tools", body: "---\nname: pdf-tools\n---\nUse it." }
 const rejects = (promise: Promise<unknown>, status: number) => assert.rejects(promise, (error: any) => error.status === status)
@@ -31,15 +31,15 @@ test("listing workspaces before setup leaves a new account empty", async () => {
   assert.deepEqual((await listWorkspaces(db, "u1")).map(w => w.name), ["Personal"])
 })
 
-test("each account starts with Personal and Work, once", async () => {
+test("each account starts with Personal, once", async () => {
   const db = testDb()
   const first = await initializeWorkspaces(db, "u1")
-  assert.deepEqual(first.map((w) => [w.name, w.personal]), [["Personal", true], ["Work", false]])
+  assert.deepEqual(first.map((w) => [w.name, w.personal]), [["Personal", true]])
   assert.deepEqual(await initializeWorkspaces(db, "u1"), first)
   await createWorkspace(db, "u1", "Side")
-  assert.equal((await initializeWorkspaces(db, "u1")).length, 3)
+  assert.equal((await initializeWorkspaces(db, "u1")).length, 2)
   await rejects(createWorkspace(db, "u1", "Side"), 409)
-  assert.deepEqual((await initializeWorkspaces(db, "u2")).map((w) => w.name), ["Personal", "Work"])
+  assert.deepEqual((await initializeWorkspaces(db, "u2")).map((w) => w.name), ["Personal"])
 })
 
 test("workspace names and logos belong to the owner and stay out of agent listings", async () => {
@@ -51,6 +51,7 @@ test("workspace names and logos belong to the owner and stay out of agent listin
   assert.equal(v.is(WorkspaceSettings, { name: "Studio", logo: "https://example.com/image.png" }), false)
   assert.equal(v.is(WorkspaceSettings, { name: "Studio", logo: logo.repeat(1000) }), false)
   await rejects(updateWorkspace(db, "u2", mine!.id, settings), 404)
+  await createWorkspace(db, "u1", "Work")
   await rejects(updateWorkspace(db, "u1", mine!.id, { name: "Work", logo }), 409)
   await updateWorkspace(db, "u1", mine!.id, settings)
   assert.deepEqual((await initializeWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio", logo, personal: true })
@@ -166,7 +167,7 @@ test("Teleproxy only authorizes the current primary of an enabled account", asyn
 
 test("the owner selects one paired primary and a stale choice cannot replace it", async () => {
   const db = testDb()
-  const [personal, work] = await initializeWorkspaces(db, "u1")
+  const [personal, work] = await privateWorkspaces(db, "u1")
   const id = personal!.id
   const pair = async (workspace: string) => (await claimPairing(db, (await createPairing(db, "u1", workspace)).code, "Laptop")).machineId
   const first = await pair(id)
@@ -193,7 +194,7 @@ test("the owner selects one paired primary and a stale choice cannot replace it"
 
 test("Doctor requests stay in the owner's workspace and accept each device's current result once", async () => {
   const db = testDb()
-  const [work, other] = await initializeWorkspaces(db, "u1")
+  const [work, other] = await privateWorkspaces(db, "u1")
   const id = work!.id
   const pair = async (ws: string, name: string) => {
     const { code } = await createPairing(db, "u1", ws)

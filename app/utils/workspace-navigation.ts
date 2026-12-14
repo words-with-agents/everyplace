@@ -11,7 +11,7 @@ function rememberSkillsOrigin(browser: BrowserHistory, workspace: string) {
 }
 
 export function workspaceDestination(route: Pick<RouteLocationNormalized, "query">, next: View, workspaceId: string | null) {
-  return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, view: undefined, item: undefined, machineId: undefined, appId: undefined } }
+  return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, org: undefined, tab: undefined, view: undefined, item: undefined, machineId: undefined, appId: undefined } }
 }
 
 export function linkedTargetId(workspaceId: string | undefined, workspaceQuery: unknown, targetQuery: unknown) {
@@ -51,7 +51,7 @@ export async function navigateWorkspace(router: Router, browser: BrowserHistory,
     return
   }
   const copiedTarget = from.query.appId !== undefined || from.query.machineId !== undefined
-  if (!copiedTarget && workspaceId && from.query.workspace !== workspaceId) {
+  if (!from.query.org && !copiedTarget && workspaceId && from.query.workspace !== workspaceId) {
     const scoped = { path: from.path, query: { ...from.query, workspace: workspaceId }, hash: from.hash }
     await router.replace(scoped)
     if (router.currentRoute.value.fullPath !== router.resolve(scoped).fullPath) return
