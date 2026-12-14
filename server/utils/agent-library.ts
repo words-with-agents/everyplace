@@ -21,9 +21,12 @@ export function agentLibrary(db: Db, userId: string) {
   const visible = and(eq(spaces.userId, userId), ne(spaces.agentAccess, "off"))
   const summary = { id: items.id, kind: items.kind, name: items.name, version: items.version }
   const inSpace = (id: string) => and(visible, eq(spaces.id, id))
-  async function proposalLibrary(id: string) {
+  async function requirePublishing(id: string) {
     const workspace = await ownWorkspace(db, userId, id)
     if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })
+  }
+  async function proposalLibrary(id: string) {
+    await requirePublishing(id)
     return skillLibrary(db, userId, id)
   }
   return {
@@ -37,21 +40,28 @@ export function agentLibrary(db: Db, userId: string) {
       const [item] = await db.select({ ...summary, body: items.body, files: items.files }).from(items)
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
-      return item
+      return item && { ...item, files: item.files ?? {} }
     },
     proposalBase: async (id: string, itemId: string) => (await proposalLibrary(id)).proposalBase(itemId),
     propose: async (id: string, proposal: SkillFolder & { itemId: string; version: number }) =>
       (await proposalLibrary(id)).run({ ...proposal, action: "propose" }),
-    async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }) {
-      const workspace = await ownWorkspace(db, userId, id)
-      if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })
-      const input = v.parse(ItemBody, { kind: "skill", name, body, id: edit?.itemId, version: edit?.version })
+    async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }, files?: Record<string, string>) {
+      await requirePublishing(id)
+      let source: string | undefined
       if (edit) {
-        const [skill] = await db.select({ source: items.source }).from(items)
+        const [skill] = await db.select({ source: items.source, grantId: items.grantId }).from(items)
           .where(and(eq(items.workspaceId, id), eq(items.id, edit.itemId), eq(items.kind, "skill")))
         if (!skill) throw new HTTPError({ status: 404, message: "Skill unavailable." })
-        input.source = skill.source
+        if (skill.grantId) throw new HTTPError({ status: 403, message: "Use propose_skill to edit a shared skill." })
+        source = skill.source
       }
+      if (files) {
+        const library = await skillLibrary(db, userId, id)
+        const { itemId } = await library.request({ action: "publish", name, body, files, ...edit })
+        return { id: itemId, name, version: edit ? edit.version + 1 : 1 }
+      }
+      const input = v.parse(ItemBody, { kind: "skill", name, body, id: edit?.itemId, version: edit?.version })
+      if (edit) input.source = source
       const saved = await saveItem(db, userId, id, input)
       return { id: saved.id, name: saved.name, version: saved.version }
     },

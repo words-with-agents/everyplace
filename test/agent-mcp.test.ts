@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defineHandler } from "h3"
+import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
-import { createWorkspace, saveItem } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem } from "../server/utils/everyplace.ts"
+import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner") {
@@ -81,4 +83,113 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   const edit = { ...skill, itemId: item.id, version: 1, body: "Updated" }
   assert.equal(JSON.parse((await call("update_skill", edit)).content[0].text).version, 2)
   assert.equal((await call("update_skill", edit)).isError, true)
+})
+
+const folder = (step: string) => ({
+  name: "checkout",
+  body: `---\nname: checkout\ndescription: Check orders\n---\n${step}`,
+  files: { "references/test.md": `Test ${step}`, "scripts/run.sh": "echo ok" },
+})
+
+async function folderSpace() {
+  const db = testDb()
+  await db.insert(user).values({ id: "owner", name: "owner", email: "owner@example.org", emailVerified: true })
+  const { id } = await createWorkspace(db, "owner", "First")
+  await setAgentAccess(db, "owner", id, "publish")
+  return { db, id }
+}
+
+test("MCP publishes, reads and edits a whole skill folder that reaches paired computers", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const call = async (name: string, args: object) => {
+    const response = await rpc("tools/call", { name, arguments: args })
+    return { ...response, data: response.isError ? response.content[0].text : JSON.parse(response.content[0].text) }
+  }
+  const created = await call("create_skill", { id, ...folder("one") })
+  assert.equal(created.isError, false, String(created.data))
+  assert.equal(created.data.version, 1)
+  const read = await call("get_skill", { id, itemId: created.data.id })
+  assert.deepEqual(read.data.files, folder("one").files)
+
+  const { code } = await createPairing(db, "owner", id)
+  const machine = await machineFromToken(db, `Bearer ${(await claimPairing(db, code, "Home")).token}`)
+  const synced = await deviceSync(db, machine, { since: -1, applied: -1, skillTargets: true, skillFiles: true })
+  assert.deepEqual(synced.items?.[0]?.files, folder("one").files)
+
+  const edit = { id, itemId: created.data.id, version: 1, ...folder("two") }
+  assert.equal((await call("update_skill", edit)).data.version, 2)
+  assert.deepEqual((await call("get_skill", { id, itemId: created.data.id })).data.files, folder("two").files)
+  assert.equal((await call("update_skill", edit)).isError, true)
+  // A body-only edit never drops the files of a skill that has them.
+  assert.equal((await call("update_skill", { id, itemId: created.data.id, version: 2, name: "checkout", body: "Plain" })).isError, true)
+  assert.deepEqual((await call("get_skill", { id, itemId: created.data.id })).data.files, folder("two").files)
+  const plain = await call("create_skill", { id, name: "plain-skill", body: "Hello" })
+  assert.deepEqual((await call("get_skill", { id, itemId: plain.data.id })).data.files, {})
+})
+
+test("MCP describes folder files as a path-to-text map", async () => {
+  const { tools } = await client()("tools/list")
+  for (const name of ["create_skill", "update_skill", "propose_skill"]) {
+    const schema = tools.find((tool: { name: string }) => tool.name === name).inputSchema
+    assert.equal(schema.properties.files.type, "object")
+    assert.deepEqual(schema.properties.files.additionalProperties, { type: "string" })
+    assert.equal(schema.required.includes("files"), name === "propose_skill")
+  }
+})
+
+test("MCP reports duplicate folder names as a conflict", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const create = () => rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one") } })
+  assert.equal((await create()).isError, false)
+  const conflict = await create()
+  assert.equal(conflict.isError, true)
+  assert.match(conflict.content[0].text, /skill name .* already in use/i)
+})
+
+test("MCP updates shared skills only through proposals, even with a publish grant", async () => {
+  const { db, id } = await folderSpace()
+  await db.insert(user).values({ id: "guest", name: "guest", email: "guest@example.org", emailVerified: true })
+  const guestSpace = await createWorkspace(db, "guest", "Guest")
+  await setAgentAccess(db, "guest", guestSpace.id, "publish")
+  const owner = await skillLibrary(db, "owner", id)
+  const guest = await skillLibrary(db, "guest", guestSpace.id)
+  const { itemId } = await owner.run({ action: "publish", ...folder("one") })
+  await owner.run({ action: "share", itemId, email: "guest@example.org", role: "publish" })
+  const invitation = (await guest.list()).invitations[0]!
+  const { itemId: installed } = await guest.run({ action: "accept", invitationId: invitation.id, version: 1 })
+  const rpc = client(db, "guest")
+  const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
+  const edit = { id: guestSpace.id, itemId: installed, version: 1, ...folder("two") }
+  const { files, ...bodyEdit } = edit
+  for (const args of [edit, bodyEdit]) {
+    const rejected = await call("update_skill", args)
+    assert.equal(rejected.isError, true)
+    assert.match(rejected.content[0].text, /propose_skill/)
+  }
+  assert.equal((await call("propose_skill", { ...bodyEdit, files })).isError, false)
+  const original = await owner.show(itemId)
+  assert.equal(original.latest, 1)
+  assert.equal(original.history.length, 1)
+  assert.equal(original.release.body, folder("one").body)
+  assert.deepEqual(original.release.files, folder("one").files)
+  assert.equal(original.proposals.length, 1)
+})
+
+test("MCP rejects skill files the CLI publish would reject", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const create = async (files: Record<string, string>) =>
+    (await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), files } })).isError
+  assert.equal(await create({ "../escape.md": "x" }), true)
+  assert.equal(await create({ "/etc/passwd": "x" }), true)
+  assert.equal(await create({ "references/a.md": "x".repeat(300 * 1024), "references/b.md": "x".repeat(300 * 1024) }), true)
+  assert.equal(await create(Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`references/${i}.md`, "x"]))), true)
+  assert.equal(await create({ "SKILL.md": "x" }), true)
+  assert.equal(await create({ "references/a.md": "<!-- private -->" }), true)
+  assert.equal((await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), files: { "references/a.md": 1 } } })).isError, true)
+  assert.equal(await create(folder("one").files), false)
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), name: "other-skill", body: folder("one").body.replace("name: checkout", "name: other-skill") } })).isError, true)
 })
