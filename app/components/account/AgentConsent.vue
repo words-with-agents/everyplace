@@ -8,6 +8,8 @@ const clientId = params.get("client_id")
 const valid = clientId && target && params.has("sig")
 const mounted = useMounted()
 const pending = ref(false)
+const settingUp = ref(false)
+const setupFailed = ref(false)
 const failed = ref(false)
 const saveFailed = ref(false)
 const accessMayHaveChanged = ref(false)
@@ -16,8 +18,22 @@ const workspaces = computed(() => status.value === "success" ? listed.value?.wor
 const choices = ref<Record<string, Access>>({})
 const choice = (workspace: ConsentWorkspace) => choices.value[workspace.id] ?? workspace.access
 
+async function setUpWorkspaces() {
+  if (pending.value || settingUp.value || workspaces.value?.length !== 0) return
+  settingUp.value = true
+  setupFailed.value = false
+  try {
+    await $fetch("/api/workspaces/initialize", { method: "POST" })
+    await refresh()
+  } catch {
+    setupFailed.value = true
+  } finally {
+    settingUp.value = false
+  }
+}
+
 async function answer(accept: boolean) {
-  if (pending.value || (accept && !workspaces.value)) return
+  if (pending.value || settingUp.value || (accept && !workspaces.value?.length)) return
   pending.value = true
   saveFailed.value = false
   try {
@@ -58,7 +74,7 @@ async function answer(accept: boolean) {
         <p>Return to <strong>{{ target?.host || target?.protocol }}</strong></p>
         <p class="text-xs text-muted">Client ID {{ clientId }}</p>
       </div>
-      <p>This agent can read skills, instructions and connection names in every workspace you enable, now or later. It can read shared daily totals only where you also allow connector usage access. Where you allow publishing, it can create and edit skills on all paired computers.</p>
+      <p>This agent can read skills, instructions, connection names and paired computer details in every workspace where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts and model routing categories. It can read shared daily totals only where you also allow connector usage access. Where you allow publishing, it can create and edit skills on all paired computers.</p>
       <fieldset v-if="workspaces?.length" class="space-y-2" :disabled="pending">
         <legend class="font-medium">Agent access by workspace</legend>
         <p class="text-muted">Access is set per workspace and applies to every agent you authorize, including ones you connect later. Your choices save when you click Allow access.</p>
@@ -70,17 +86,21 @@ async function answer(accept: boolean) {
         </label>
         <p v-if="nothingEnabled(workspaces, choices)" class="text-muted">Every workspace is off, so the agent will see nothing until you enable one.</p>
       </fieldset>
-      <p v-else-if="workspaces" class="text-muted">You don’t have any workspaces yet. The agent won’t see any until you enable access in a workspace.</p>
+      <div v-else-if="workspaces" class="space-y-2">
+        <p class="text-muted">Set up Personal and Work to choose their agent access. Both start with access off.</p>
+        <p v-if="setupFailed" role="alert">Couldn’t set up workspaces. Try again before allowing access.</p>
+        <UiButton label="Set up workspaces" variant="outline" :disabled="!mounted || pending || settingUp" :loading="settingUp" @click="setUpWorkspaces" />
+      </div>
       <p v-else-if="status === 'pending'">Loading workspace access…</p>
       <div v-else>
         <p role="alert">Couldn’t load workspace access. Try again before allowing access.</p>
-        <UiButton label="Retry" variant="outline" :disabled="!mounted || pending" @click="refresh()" />
+        <UiButton label="Retry" variant="outline" :disabled="!mounted || pending || settingUp" @click="refresh()" />
       </div>
       <p v-if="saveFailed" role="alert">The agent was not authorized. Some changes may already be in effect for agents you previously authorized. Review the current levels before trying again.</p>
       <p class="text-muted">This can include profile access and access while signed out. Disconnect the agent in Account.</p>
       <div class="flex justify-end gap-2">
-        <UiButton label="Deny" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
-        <UiButton label="Allow access" :disabled="!mounted || !workspaces" :loading="pending" @click="answer(true)" />
+        <UiButton label="Deny" variant="outline" :disabled="!mounted || pending || settingUp" @click="answer(false)" />
+        <UiButton label="Allow access" :disabled="!mounted || pending || settingUp || !workspaces?.length" :loading="pending" @click="answer(true)" />
       </div>
     </template>
     <a class="underline" href="/">Back to Everyplace</a>

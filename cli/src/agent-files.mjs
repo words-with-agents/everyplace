@@ -21,7 +21,7 @@ const MAX_SHARED = 25 * 1024
 const MAX_SHARED_TOTAL = 100 * 1024
 const MAX_MEMORY_FILES = 20
 
-const locations = (agent, home, env = {}) => agentLocations(AGENTS[agent], { home, env, cwd: home })
+export const locations = (agent, home, env = {}) => agentLocations(AGENTS[agent], { home, env, cwd: home })
 
 /** The block Everyplace wrote in each file, by hash; `null` where the user removed it. */
 export function managedBlocks(store) {

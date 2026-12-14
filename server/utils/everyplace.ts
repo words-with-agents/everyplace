@@ -1,7 +1,8 @@
+import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, MachineBody, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { skillAgents } from "../../shared/agents.ts"
 import { canUseTeleproxy } from "./access.ts"
@@ -40,11 +41,12 @@ export interface Machine {
   memoryFree: number | null
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
+  modelReport: typeof everyplaceMachines.$inferSelect.modelReport
   agentFiles: AgentFiles | null
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
 export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
-  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "primaryMachineId"
+  "id" | "name" | "importProfile" | "revision" | "agentAccess" | "agentUsageAccess" | "primaryMachineId" | "modelRules"
 > & {
   items: Item[] | null
   machines: Machine[]
@@ -86,7 +88,10 @@ export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i
 
 export function listWorkspaces(db: Db, userId: string, includeLogos = false) {
   return db
-    .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && { logo: everyplaceWorkspaces.logo }) })
+    .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && {
+      logo: everyplaceWorkspaces.logo,
+      personal: sql<boolean>`${everyplaceWorkspaces.importProfile} = 'Personal'`.mapWith(Boolean),
+    }) })
     .from(everyplaceWorkspaces)
     .where(eq(everyplaceWorkspaces.userId, userId))
     .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
@@ -193,6 +198,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
     agentAccess: workspace.agentAccess,
     agentUsageAccess: workspace.agentUsageAccess,
     primaryMachineId: workspace.primaryMachineId,
+    modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machines.some(m => m.id === rule.machineId)) ?? null,
     items,
     machines: machines.map(
       (m): Machine => ({
@@ -210,11 +216,33 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         memoryFree: m.memoryFree,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
+        modelReport: m.modelReport,
         agentFiles: m.agentFiles,
         tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
       }),
     ),
   }
+}
+
+export async function saveModelRule(db: Db, userId: string, workspaceId: string, edit: InferOutput<typeof ModelEdit>) {
+  const workspace = await ownWorkspace(db, userId, workspaceId)
+  const { machineId, target, defaults, remove } = edit
+  const { revision } = workspace
+  const stale = () => new HTTPError({ status: 409, message: "The workspace changed. Reload your settings and try again." })
+  if (revision !== edit.revision) throw stale()
+  const machines = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId))
+  const paired = new Set(machines.map(m => m.id))
+  if (machineId && !paired.has(machineId)) throw new HTTPError({ status: 404, message: "No computer with that id." })
+  const rules = (workspace.modelRules ?? []).filter(rule =>
+    (!rule.machineId || paired.has(rule.machineId)) && (rule.machineId !== machineId || rule.target !== target))
+  if (!remove) rules.push({ machineId, target, defaults })
+  if (rules.length > 128) throw new HTTPError({ status: 400, message: "A workspace can have up to 128 model settings." })
+  const [updated] = await db.update(everyplaceWorkspaces)
+    .set({ modelRules: rules, revision: revision + 1 })
+    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.revision, revision)))
+    .returning({ revision: everyplaceWorkspaces.revision })
+  if (!updated) throw stale()
+  return updated
 }
 
 /** An unchanged library still needs a fresh revision to make watchers reapply missing files. */
@@ -410,7 +438,7 @@ export async function requestDoctor(db: Db, userId: string, workspaceId: string)
  * workspace moved past `since`. A computer sends `since: -1` on start and after a lost connection.
  */
 export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inferSelect, report: DeviceReport) {
-  const [workspace] = await db.select({ revision: everyplaceWorkspaces.revision }).from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, machine.workspaceId))
+  const [workspace] = await db.select({ revision: everyplaceWorkspaces.revision, modelRules: everyplaceWorkspaces.modelRules }).from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, machine.workspaceId))
   const revision = workspace!.revision
   await db
     .update(everyplaceMachines)
@@ -425,11 +453,17 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       memoryFree: report.memoryFree ?? null,
       jobs: JSON.stringify(report.jobs ?? []),
       // A poll without them means nothing changed since the last report.
+      ...(report.modelReport && { modelReport: report.modelReport }),
       ...(report.agentFiles && { agentFiles: report.agentFiles }),
+      setup: report.setup ?? null,
     })
     .where(eq(everyplaceMachines.id, machine.id))
   const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report)
-  const response = machine.discoveryId ? { revision, items, discoveryId: machine.discoveryId } : { revision, items }
+  const response = {
+    revision, items,
+    ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
+    ...(report.modelSettings && { modelRules: deviceRules(workspace!.modelRules ?? [], machine.id) }),
+  }
   const check = machine.doctor
   if (!check || check.result) return response
   if (report.doctor?.id !== check.id) return { ...response, doctorId: check.id }

@@ -16,5 +16,8 @@
   "20261213164043_teleproxy_readers": "0014_teleproxy_readers.sql",
   "20261213181300_computer_activity": "0015_computer_activity.sql",
   "20261214064325_connection_targets": "0016_connection_targets.sql",
-  "20261214080638_agent_files": "0017_agent_files.sql"
+  "20261214080638_agent_files": "0017_agent_files.sql",
+  "20261214082111_machine-setup": "0018_machine-setup.sql",
+  "20261214092701_proxy_endpoint": "0019_proxy_endpoint.sql",
+  "20261214095145_codex_models": "0020_codex_models.sql"
 }

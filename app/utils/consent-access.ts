@@ -20,7 +20,7 @@ export async function answerConsent<Result>(input: {
   consent: (accept: boolean) => Promise<Result>
 }) {
   if (input.accept) {
-    if (!input.workspaces) return "load-failed" as const
+    if (!input.workspaces?.length) return "load-failed" as const
     const changed = input.workspaces.filter(workspace => (input.choices[workspace.id] ?? workspace.access) !== workspace.access)
     const saved = await Promise.allSettled(changed.map(workspace => input.save(workspace.id, input.choices[workspace.id]!)))
     if (saved.some(result => result.status === "rejected")) return "save-failed" as const

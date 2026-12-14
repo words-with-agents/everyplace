@@ -6,12 +6,14 @@ import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { syncModels } from "./models.mjs"
+import { HOSTED_ORIGIN, isHostedOrigin } from "./origin.mjs"
 import { hash, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
+import { machineSetup } from "./setup.mjs"
 
-const DEFAULT_SERVER = "https://everyplace.dev"
 const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -40,11 +42,12 @@ from all projects on this computer with the paired workspace. Run sync --share-a
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
 Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
-Use --workspace <id> and --server <url> together to require a specific pairing for usage or activity sync.
+Use --workspace <id> and --server <url> together to require a specific pairing for sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Sync writes your workspace instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
 inside a marked block, and shares which instruction and memory files each agent has, with sizes only.
+Models in the workspace configure a local Codex catalog. Sync reports the selected model IDs and limits.
 Add --share-agent-files to also share their text and each memory index; files that look like they hold
 a secret are withheld. Omit the flag to stop sharing the text.
 Add --sidecars-from <trusted directory> to sync once to keep the full skill folders there on this computer,
@@ -69,6 +72,12 @@ export function paths(env = process.env) {
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
+
+function pairingOrigin(server) {
+  const { origin } = new URL(server)
+  return isHostedOrigin(origin) ? HOSTED_ORIGIN : origin
+}
+
 function writeConfig(file, config) {
   mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
   writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
@@ -118,10 +127,10 @@ async function machineState(home, jobs) {
 }
 
 /** One poll. Returns the workspace revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [] }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = { ...await machineState(home, jobs), skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, jobs), modelSettings: true, setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
@@ -144,7 +153,12 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     }
   }
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  if (!res.items && !res.doctorId) return res.revision
+  const modelReport = res.modelRules && syncModels(where, res.modelRules)
+  const digest = JSON.stringify(modelReport)
+  if (!res.items && !res.doctorId && digest === where.lastModelReport) return res.revision
+  if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
+  if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
+  if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
   if (res.items) {
     const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
@@ -154,7 +168,8 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
   const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state, agentFiles: after.agentFiles }, config.token)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  where.lastModelReport = digest
   after.sent?.()
   return revision
 }
@@ -359,12 +374,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, server: DEFAULT_SERVER, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
       throw new Error("Already paired. Run everyplace unpair before switching workspaces.")
     }
-    const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || DEFAULT_SERVER
+    const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || HOSTED_ORIGIN
     let code = arg
     if (!code) {
       const rl = createInterface({ input, output })
@@ -376,7 +391,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName }
     writeConfig(where.config, config)
     log(`Paired ${name} with ${paired.workspaceName}.`)
-    const revision = await syncOnce({ config, where, since: -1, applied: -1, log })
+    const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
     if (revision < 0) return 2
     log("Keep it in sync with: everyplace sync --watch")
     return 0
@@ -427,6 +442,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (existsSync(where.store)) {
       const backup = join(where.data, "backup-" + crypto.randomUUID())
+      if (syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
       detach(where.store, where.home, where.agentEnv)
       renameSync(where.store, backup)
       log(`Files kept in ${backup}`)
@@ -511,14 +527,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const expectedWorkspace = values.workspace
     const expectedServer = values.server
     const bound = expectedWorkspace !== undefined || expectedServer !== undefined
-    if (bound && (!(values["share-usage"] || enable || disable) || !expectedWorkspace || !expectedServer))
-      throw new Error("Use both --workspace and --server with usage or activity sharing.")
+    if (bound && (!expectedWorkspace || !expectedServer))
+      throw new Error("Use both --workspace and --server to check the pairing.")
     const config = readConfig(where.config)
     if (!config) {
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    if (bound && (config.workspaceId !== expectedWorkspace || new URL(config.server).origin !== new URL(expectedServer).origin))
+    if (bound && (config.workspaceId !== expectedWorkspace || pairingOrigin(config.server) !== pairingOrigin(expectedServer)))
       throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
     if (values.project) where.project = resolve(values.project)
     const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))
@@ -540,7 +556,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     while (true) {
       try {
         if (!consentOnly)
-          applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
+          applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
         failures = 0
         try {
           const sharing = activity.enabled()

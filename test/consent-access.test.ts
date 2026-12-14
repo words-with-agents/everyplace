@@ -50,7 +50,7 @@ test("Allow does not authorize the agent after a partial save", async () => {
   assert.deepEqual(applied, ["b"])
 })
 
-test("A failed listing blocks Allow but not Deny; a loaded empty listing permits Allow", async () => {
+test("An unavailable or empty listing blocks Allow but not Deny", async () => {
   const answers: boolean[] = []
   const inputs = {
     choices: {},
@@ -59,8 +59,9 @@ test("A failed listing blocks Allow but not Deny; a loaded empty listing permits
   }
   assert.equal(await answerConsent({ ...inputs, accept: true, workspaces: undefined }), "load-failed")
   await answerConsent({ ...inputs, accept: false, workspaces: undefined })
-  await answerConsent({ ...inputs, accept: true, workspaces: [] })
-  assert.deepEqual(answers, [false, true])
+  assert.equal(await answerConsent({ ...inputs, accept: true, workspaces: [] }), "load-failed")
+  await answerConsent({ ...inputs, accept: false, workspaces: [] })
+  assert.deepEqual(answers, [false, false])
 })
 
 test("Listing consent access only reads the signed-in user's existing workspaces", async () => {
@@ -68,6 +69,26 @@ test("Listing consent access only reads the signed-in user's existing workspaces
   await initializeWorkspaces(db, "other")
   assert.deepEqual(await listAgentAccess(db, "owner"), [])
   assert.deepEqual(await listWorkspaces(db, "owner"), [])
+})
+
+test("A first-time user can set access for default workspaces before approving", async () => {
+  const db = testDb()
+  assert.deepEqual(await listAgentAccess(db, "owner"), [])
+  await initializeWorkspaces(db, "owner")
+  const workspaces = await listAgentAccess(db, "owner")
+  assert.deepEqual(workspaces.map(({ name, access }) => [name, access]), [["Personal", "off"], ["Work", "off"]])
+  const result = await answerConsent({
+    accept: true,
+    workspaces,
+    choices: { [workspaces[0]!.id]: "read" },
+    save: (id, access) => setAgentAccess(db, "owner", id, access),
+    consent: async (accept) => {
+      assert.equal(accept, true)
+      assert.deepEqual((await listAgentAccess(db, "owner")).map(({ access }) => access), ["read", "off"])
+      return "approved"
+    },
+  })
+  assert.equal(result, "approved")
 })
 
 test("the page warns only when every workspace is off", () => {
