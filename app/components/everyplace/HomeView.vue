@@ -23,22 +23,10 @@ const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
 const checked = computed(() => machines.value.filter(m => m.doctor?.result).length)
 const count = (kind: string) => props.workspace.items.filter((item) => item.kind === kind).length
 
-const steps = computed(() => [
-  {
-    done: count("skill") > 0,
-    title: "Add a skill",
-    text: "Write one or import one you already use.",
-    view: "add-skill" as const,
-  },
-  {
-    done: count("connection") > 0,
-    title: "Connect an app",
-    text: "Choose an app or paste a connection address.",
-    view: "connections" as const,
-  },
-])
-const remaining = computed(() => steps.value.filter((step) => !step.done).length)
-
+const pending = computed(() => [
+  { done: count("skill") > 0, title: "Add a skill", view: "add-skill" as const },
+  { done: count("connection") > 0, title: "Connect an app", view: "connections" as const },
+].filter((step) => !step.done))
 const stats = computed(() => [
   {
     label: "Computers",
@@ -52,8 +40,8 @@ const stats = computed(() => [
     hint: `Revision ${props.workspace.revision}`,
     view: "computers" as const,
   },
-  { label: "Skills", value: count("skill"), hint: "In your library", view: "skills" as const },
-  { label: "Connections", value: count("connection"), hint: "Saved apps", view: "connections" as const },
+  { label: "Skills", value: count("skill"), view: "skills" as const },
+  { label: "Connections", value: count("connection"), view: "connections" as const },
 ])
 </script>
 
@@ -73,18 +61,33 @@ const stats = computed(() => [
       >
         <span class="text-sm text-muted">{{ stat.label }}</span>
         <span class="text-2xl font-semibold tabular-nums tracking-tight">{{ stat.value }}</span>
-        <span class="text-xs text-dimmed">{{ stat.hint }}</span>
+        <span v-if="stat.hint" class="text-xs text-dimmed">{{ stat.hint }}</span>
       </button>
     </div>
 
     <button v-if="machines.length" type="button" class="everyplace-row gap-3 border-y border-default py-3" @click="emit('go', 'doctor')">
       <UiIcon name="i-mingcute-stethoscope-line" :class="findings.length ? 'text-warning' : 'text-muted'" />
-      <span class="flex-1 text-sm">
-        <span class="block font-medium">Doctor · {{ checked }} of {{ machines.length }} checked</span>
-        <span class="text-muted">{{ findings[0]?.title ?? "Compare skills, model routes and MCP settings" }}</span>
+      <span class="min-w-0 flex-1">
+        <span class="block font-medium tabular-nums">Doctor · {{ checked }} of {{ machines.length }} checked</span>
+        <span v-if="findings[0]" class="block text-muted wrap-anywhere">{{ findings[0].title }}</span>
       </span>
       <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
     </button>
+
+    <section v-show="pending.length" class="flex flex-col gap-2">
+      <h2 class="text-lg font-semibold">Getting started</h2>
+      <ul>
+        <li v-for="step in pending" :key="step.title">
+          <button type="button" class="everyplace-row gap-3 py-3 font-medium text-action" @click="emit('go', step.view)">
+            <span class="flex-1">{{ step.title }}</span>
+            <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
+          </button>
+        </li>
+      </ul>
+      <div v-show="!count('connection')" class="border-t border-default pt-4">
+        <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
+      </div>
+    </section>
 
     <section v-if="machines.length" class="flex flex-col gap-3">
       <div class="flex items-baseline justify-between">
@@ -100,37 +103,8 @@ const stats = computed(() => [
       </ul>
     </section>
 
-    <section v-show="remaining" class="flex flex-col gap-3">
-      <div class="flex items-baseline justify-between gap-4">
-        <h2 class="text-lg font-semibold">Getting started</h2>
-        <span class="text-xs text-muted tabular-nums">{{ steps.length - remaining }} of {{ steps.length }} done</span>
-      </div>
-      <ol>
-        <li v-for="(step, index) in steps" :key="step.title">
-          <button type="button" class="everyplace-row gap-4 py-3" @click="emit('go', step.view)">
-            <span class="grid size-7 shrink-0 place-items-center rounded-full bg-elevated text-sm font-medium tabular-nums">
-              <template v-if="step.done">
-                <UiIcon name="i-lucide-check" class="text-success" />
-                <span class="sr-only">Done</span>
-              </template>
-              <span v-else aria-hidden="true">{{ index + 1 }}</span>
-            </span>
-            <span class="min-w-0 flex-1">
-              <span class="block font-semibold" :class="step.done ? 'text-muted' : 'text-action'">{{ step.title }}</span>
-              <span class="mt-0.5 block text-sm text-dimmed">{{ step.text }}</span>
-            </span>
-            <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
-          </button>
-        </li>
-      </ol>
-      <div v-show="!count('connection')" class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
-        <p class="text-sm text-muted">Already using Executor? Bring over your apps and skills.</p>
-        <ExecutorImport :workspace="workspace" @refresh="emit('refresh')" />
-      </div>
-    </section>
-
-    <section>
-      <div class="mb-3 flex items-center justify-between gap-2">
+    <section class="flex flex-col gap-3">
+      <div class="flex items-center justify-between gap-2">
         <h2 class="text-lg font-semibold">Use your library</h2>
         <a href="/docs" class="text-sm text-muted underline underline-offset-4">How sync works</a>
       </div>
@@ -138,7 +112,7 @@ const stats = computed(() => [
         <li v-for="(chat, name) in chats" :key="name">
           <button type="button" class="everyplace-row gap-3 py-3 font-medium" @click="setup?.open(name)">
             <UiIcon :name="chat.icon" class="size-5" />
-            Use in {{ name }}
+            <span><span class="sr-only">Use in </span>{{ name }}</span>
             <UiIcon name="i-lucide-arrow-right" class="ml-auto text-muted" />
           </button>
         </li>
@@ -146,7 +120,7 @@ const stats = computed(() => [
           <UiIcon name="i-lucide-monitor" class="size-5 shrink-0" />
           <div class="min-w-0 flex-1 text-sm">
             <h3 class="font-medium">Claude Code &amp; Codex</h3>
-            <p class="text-muted">Sync files on paired computers.</p>
+            <p class="text-xs text-muted">Sync files on paired computers.</p>
           </div>
           <SyncButton v-if="machines.length" :workspace-id="workspace.id" @refresh="emit('refresh')" />
           <UiButton v-else class="rounded-full" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />

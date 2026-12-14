@@ -26,6 +26,12 @@ export default defineNuxtConfig({
   colorMode: { classSuffix: "" },
   icon: { serverBundle: { collections: ["lucide", "simple-icons", "mingcute"] } },
   vite: { plugins: [tailwindcss()] },
+  hooks: {
+    // Keep Nuxt from fetching the editor and every other lazy chunk on idle.
+    "build:manifest": (manifest) => {
+      for (const resource of Object.values(manifest)) resource.prefetch = false
+    },
+  },
   css: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "~/assets/css/main.css"],
   app: {
     head: {
