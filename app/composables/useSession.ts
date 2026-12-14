@@ -1,9 +1,11 @@
+import type { View } from "../../shared/workspace-routes"
+
 export interface SessionUser {
   id: string
   name: string
   email: string
   image?: string | null
-  teleproxy: boolean
+  views: readonly View[]
 }
 
 export interface AuthProviders {

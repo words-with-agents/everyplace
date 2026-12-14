@@ -38,7 +38,7 @@ async function remove() {
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default py-5">
       <div class="min-w-0 flex-[1_1_16rem]">
         <h2 class="text-[15px] font-semibold">Primary computer</h2>
-        <p class="mt-1.5 wrap-anywhere text-[13px] text-muted">Open this computer first in {{ workspace.name }}. Teleproxy also uses the primary computer when enabled.</p>
+        <p class="mt-1.5 wrap-anywhere text-[13px] text-muted">Open this computer first in {{ workspace.name }}.</p>
       </div>
       <div class="flex flex-wrap items-center gap-1">
         <CopyPrompt :action="primary ? 'clear-primary' : 'primary'" :workspace="workspace" :machine-id="machine.id" />

@@ -67,8 +67,8 @@ async function save() {
         <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
       </form>
       <section class="mt-5 border-t border-default pt-4 text-sm">
-        <AgentAccessSelect :workspace-id="workspace.id" :access="agentAccess" @saved="emit('access')" />
-        <p class="mt-2 text-muted">Controls what agents you authorize, such as Claude or ChatGPT, can read or publish in this workspace. Off by default.</p>
+        <p id="workspace-access-help" class="mb-2 text-muted">Agent access applies to every agent you authorize. Changes save immediately; Cancel only discards name and logo edits.</p>
+        <AgentAccessSelect description-id="workspace-access-help" :workspace-id="workspace.id" :access="agentAccess" @saved="emit('access')" />
       </section>
     </template>
     <template #footer>

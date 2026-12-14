@@ -10,12 +10,14 @@ const mounted = useMounted()
 const pending = ref(false)
 const failed = ref(false)
 const saveFailed = ref(false)
-const { data: listed } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
-const workspaces = computed(() => listed.value?.workspaces ?? [])
+const accessMayHaveChanged = ref(false)
+const { data: listed, status, refresh } = await useFetch<{ workspaces: ConsentWorkspace[] }>("/api/workspaces/access")
+const workspaces = computed(() => status.value === "success" ? listed.value?.workspaces : undefined)
 const choices = ref<Record<string, Access>>({})
 const choice = (workspace: ConsentWorkspace) => choices.value[workspace.id] ?? workspace.access
 
 async function answer(accept: boolean) {
+  if (pending.value || (accept && !workspaces.value)) return
   pending.value = true
   saveFailed.value = false
   try {
@@ -23,11 +25,18 @@ async function answer(accept: boolean) {
       accept,
       workspaces: workspaces.value,
       choices: choices.value,
-      save: (id, access) => $fetch(`/api/workspaces/${id}/access`, { method: "POST", body: { access } }),
+      save: (id, access) => {
+        accessMayHaveChanged.value = true
+        return $fetch(`/api/workspaces/${id}/access`, { method: "POST", body: { access } })
+      },
       consent: accept => auth.oauth2.consent({ accept }),
     })
-    if (result === "save-failed") saveFailed.value = true
-    else if (result.error || !result.data?.url) failed.value = true
+    if (result === "load-failed") return
+    if (result === "save-failed") {
+      saveFailed.value = true
+      choices.value = {}
+      await refresh()
+    } else if (result.error || !result.data?.url) failed.value = true
   } catch {
     failed.value = true
   } finally {
@@ -39,7 +48,10 @@ async function answer(accept: boolean) {
 <template>
   <main class="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-5 px-6 text-sm leading-relaxed">
     <h1 class="text-2xl font-semibold">Connect an agent to Everyplace</h1>
-    <p v-if="!valid || failed" role="alert">This request is invalid or has expired. Start again from your agent.</p>
+    <template v-if="!valid || failed">
+      <p role="alert">This request is invalid or has expired. Start again from your agent.</p>
+      <p v-if="accessMayHaveChanged">Workspace access changes may already be in effect for agents you previously authorized. Review Agent access under Edit workspace.</p>
+    </template>
     <template v-else>
       <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Only continue if you started this request and trust the destination.</p>
       <div class="rounded-lg bg-muted p-4 break-all">
@@ -47,7 +59,7 @@ async function answer(accept: boolean) {
         <p class="text-xs text-muted">Client ID {{ clientId }}</p>
       </div>
       <p>This agent can read skills, instructions and connection names in every workspace you enable, now or later. It can read shared daily totals only where you also allow connector usage access. Where you allow publishing, it can create and edit skills on all paired computers.</p>
-      <fieldset v-if="workspaces.length" class="space-y-2" :disabled="pending">
+      <fieldset v-if="workspaces?.length" class="space-y-2" :disabled="pending">
         <legend class="font-medium">Agent access by workspace</legend>
         <p class="text-muted">Access is set per workspace and applies to every agent you authorize, including ones you connect later. Your choices save when you click Allow access.</p>
         <label v-for="workspace in workspaces" :key="workspace.id" class="flex flex-wrap items-center justify-between gap-2">
@@ -58,11 +70,17 @@ async function answer(accept: boolean) {
         </label>
         <p v-if="nothingEnabled(workspaces, choices)" class="text-muted">Every workspace is off, so the agent will see nothing until you enable one.</p>
       </fieldset>
-      <p v-if="saveFailed" role="alert">Couldn’t save your access choices, so the agent was not authorized. Try again.</p>
+      <p v-else-if="workspaces" class="text-muted">You don’t have any workspaces yet. The agent won’t see any until you enable access in a workspace.</p>
+      <p v-else-if="status === 'pending'">Loading workspace access…</p>
+      <div v-else>
+        <p role="alert">Couldn’t load workspace access. Try again before allowing access.</p>
+        <UiButton label="Retry" variant="outline" :disabled="!mounted || pending" @click="refresh()" />
+      </div>
+      <p v-if="saveFailed" role="alert">The agent was not authorized. Some changes may already be in effect for agents you previously authorized. Review the current levels before trying again.</p>
       <p class="text-muted">This can include profile access and access while signed out. Disconnect the agent in Account.</p>
       <div class="flex justify-end gap-2">
         <UiButton label="Deny" variant="outline" :disabled="!mounted || pending" @click="answer(false)" />
-        <UiButton label="Allow access" :disabled="!mounted" :loading="pending" @click="answer(true)" />
+        <UiButton label="Allow access" :disabled="!mounted || !workspaces" :loading="pending" @click="answer(true)" />
       </div>
     </template>
     <a class="underline" href="/">Back to Everyplace</a>
