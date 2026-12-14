@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { mockEvent } from "h3"
+import { canUseTeleproxy, dashboardRole } from "../server/utils/access.ts"
 import links from "../server/middleware/workspace-links.ts"
 import { signInTarget, viewPath, workspaceView, workspaceViews } from "../shared/workspace-routes.ts"
 
@@ -9,7 +10,7 @@ const url = (path: string) => new URL(path, "https://example.test")
 test("each section has its own reloadable path and a compatible legacy link", async () => {
   for (const view of workspaceViews) {
     const path = viewPath(view)
-    assert.equal(workspaceView(path, true), view)
+    assert.equal(workspaceView(path, workspaceViews), view)
     const result = await links(mockEvent(url("/?view=" + view)))
     assert.equal(result?.headers.get("location"), path)
     assert.equal(await links(mockEvent(url(path))), undefined)
@@ -17,8 +18,21 @@ test("each section has its own reloadable path and a compatible legacy link", as
   }
   assert.equal(viewPath("home"), "/")
   assert.equal(viewPath("add-skill"), "/skills/new")
-  assert.equal(workspaceView("/teleproxy", false), "home")
-  assert.equal(workspaceView("/unknown", true), "home")
+  assert.equal(workspaceView("/unknown", workspaceViews), "home")
+})
+
+test("dashboard links and Teleproxy endpoints follow the same account grants", () => {
+  for (const users of ["", "other", "me-too", "*", " , "]) {
+    const views = dashboardRole("me", users).statements.dashboard
+    assert.equal(canUseTeleproxy("me", users), false)
+    assert.equal(workspaceView("/teleproxy", views), "home")
+    for (const view of ["skills", "add-skill", "connections", "instructions", "computers", "usage"] as const)
+      assert.equal(workspaceView(viewPath(view), views), view)
+  }
+  const users = "other, me "
+  assert.equal(canUseTeleproxy("me", users), true)
+  assert.equal(workspaceView("/teleproxy", dashboardRole("me", users).statements.dashboard), "teleproxy")
+  assert.equal(workspaceView("/skills/new", ["home", "skills"]), "home")
 })
 
 test("legacy links keep workspace, item and dialog state without redirecting other routes", async () => {
