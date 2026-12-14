@@ -103,7 +103,7 @@ export function createTeleproxy(
       if (config.route === "responses-via-messages") return finish(501)
       if (config.pool) {
         const session = req.headers.session_id
-        const account = await config.pool.select("codex", {}, typeof session === "string" ? session : undefined)
+        const account = await config.pool.select({}, typeof session === "string" ? session : undefined)
         if (!account) return finish(503)
         const headers = nativeHeaders(req)
         const target = config.pool.upstream(account, path, headers, new URLSearchParams())

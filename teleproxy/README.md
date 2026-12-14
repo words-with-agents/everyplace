@@ -13,9 +13,9 @@ pnpm build
 
 The development dependency pins the [ai-protocols preview](https://github.com/onmax/ai-protocols/pull/2) by commit on pkg.pr.new. To update it, copy the new commit URL into `package.json`, run `pnpm install` and commit the updated lockfile. The offline archive packs the installed copy. Its runner only needs Node.js and npm.
 
-## Run a native subscription pool
+## Run a native Codex pool
 
-Choose a Linux account to own the pool. Use a private, absolute directory outside projects and synced folders. Each sign-in creates one owner-only subscription file. Only use subscriptions that allow the requested API and client. A successful sign-in or usage check does not guarantee inference permission. Teleproxy returns a provider refusal to the caller. It never switches to API billing.
+Choose a Linux account to own the pool. Use a private, absolute directory outside projects and synced folders. Each sign-in creates one owner-only subscription file. Only use subscriptions that allow the requested API and client. A successful sign-in or usage check does not guarantee inference permission. Teleproxy returns a permission refusal to the caller.
 
 Start on a spare port. Keep the existing route until the clients, quota report and renewal work. Set the client token from a secret store and omit all upstream variables.
 
@@ -31,25 +31,30 @@ In a second private terminal as the same user, set the same `TELEPROXY_POOL_DIR`
 ```sh
 export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
 node dist/src/cli.js login codex studio
-node dist/src/cli.js login claude laptop
 node dist/src/cli.js status
 ```
 
-Sign-in runs the installed Codex or Claude CLI in an isolated home. Choose a unique, non-sensitive name using lowercase letters, digits, underscores or hyphens. Status shows the local ID, account name, remaining limits and renewal times in Unix milliseconds. Use `node dist/src/cli.js logout <id>` to remove one session from this pool. This removes its local grant, leaves other logins alone and does not revoke access at the provider. Use the provider's account settings for revocation.
+Sign-in runs the installed Codex CLI in an isolated home. Choose a unique, non-sensitive name using lowercase letters, digits, underscores or hyphens. Status shows the local ID, account name, remaining limits and renewal times in Unix milliseconds. Use `node dist/src/cli.js logout <id>` to remove one session from this pool. This removes its local grant, leaves other logins alone and does not revoke access at the provider. Use the provider's account settings for revocation.
 
-For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` and `TELEPROXY_CLAUDE_CLIENT_ID` to the registered OAuth client IDs that issued those grants. Without a matching client ID, sign in again when the session expires. Never run two refresh owners for the same grant.
+For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` to the registered OAuth client ID that issued the grant. Without a matching client ID, sign in again when the session expires. Never run two refresh owners for the same grant.
 
-For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `claude-*.json` and `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
+For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
 
+### Claude access
+
+For a Claude subscription, sign in directly to the unmodified Claude Code app. The native pool ignores Claude subscription files and does not sign in, refresh, check quota or send scheduled messages for Claude. See [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
+
+Messages and token counting return a local 403 by default. To enable them, explicitly set TELEPROXY_ANTHROPIC_API_KEY to a dedicated Anthropic Console API key on the primary. Requests use the key owner’s API budget. Only share the local client token with authorized users. Teleproxy ignores ambient Anthropic credentials and never retries a refused Anthropic request with a different account.
+
 ### Routing and quota
 
-- Codex uses Responses over HTTP or WebSocket and the model catalog. Claude uses Messages and token counting. For non-streaming text-only Chat Completions, set `TELEPROXY_PULLFROG_MODEL` to resolve the optional `pullfrog` alias. An effort suffix such as `(high)` sets the Responses reasoning effort. Tool calls, streaming chat and unsupported options are rejected.
-- New requests prefer the earliest active reset with capacity. A shared prompt cache key, session ID or Claude user identifier keeps requests on the same eligible account for 30 minutes. The in-memory map holds up to 4,096 hashes. It stores no prompts. The router is also available as `@everyplace/teleproxy/routing`.
+- Codex uses Responses over HTTP or WebSocket and the model catalog. For non-streaming text-only Chat Completions, set `TELEPROXY_PULLFROG_MODEL` to resolve the optional `pullfrog` alias. An effort suffix such as `(high)` sets the Responses reasoning effort. Tool calls, streaming chat and unsupported options are rejected.
+- New requests prefer the earliest active reset with capacity. A shared prompt cache key or session ID keeps requests on the same eligible account for 30 minutes. The in-memory map holds up to 4,096 hashes. It stores no prompts. The router is also available as `@everyplace/teleproxy/routing`.
 - A rate limit puts the account on cooldown. Only an explicit HTTP 429 before streaming can select another eligible account. Continuations, ambiguous failures and WebSocket frames are never replayed.
 - Usage is checked at startup and every 15 minutes by default. Run `everyplace teleproxy share --watch` with the same pool directory on the paired primary to update Everyplace. To enable reviewed Codex resets, set `TELEPROXY_ALLOW_RESETS=1` on the service and pass `--allow-resets` to the sharing command. The existing credit preview, confirmation, recheck and pending marker still apply. The proxy cannot change provider reset dates.
-- Weekly messages are off by default. Set `TELEPROXY_CODEX_WARM_MODEL` or `TELEPROXY_CLAUDE_WARM_MODEL` to opt in per provider. Optionally set `TELEPROXY_WARM_HOURS_UTC=8,12,16` to restrict checks to those hours. A fresh unused weekly allowance and available session quota permit one small `hey` request. It uses real quota. The pool saves the attempt before sending, skips active accounts and waits a week when no renewal time exists.
+- Weekly messages are off by default. Set `TELEPROXY_CODEX_WARM_MODEL` to opt in for Codex. Optionally set `TELEPROXY_WARM_HOURS_UTC=8,12,16` to restrict checks to those hours. A fresh unused weekly allowance and available session quota permit one small `hey` request. It uses real quota. The pool saves the attempt before sending, skips active accounts and waits a week when no renewal time exists.
 
 ## Run with one upstream
 

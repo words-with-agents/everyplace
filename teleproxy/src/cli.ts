@@ -16,7 +16,7 @@ if (command) {
     console.log(await client(dir, "/reload"))
   } else if (command === "status") console.log(await client(dir, "/status"))
   else if (command === "logout" && provider) console.log(await client(dir, "/logout", provider))
-  else throw new Error("Use login <claude|codex> <name>, logout <id>, or status")
+  else throw new Error("Use login codex <name>, logout <id>, or status")
   process.exit(0)
 }
 

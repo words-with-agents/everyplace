@@ -337,7 +337,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (existsSync(where.teleproxyUsage)) log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
     if (keyFile || poolDir) {
       log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
-      if (poolDir) log("  teleproxy-pilot login <claude|codex> <name> | status | logout <id>")
+      if (poolDir) log("  teleproxy-pilot login codex <name> | status | logout <id>")
       else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
     return 0
@@ -357,7 +357,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "teleproxy" || (command === "pool" && poolKey)) {
     const sharing = command === "teleproxy" && arg === "share" && positionals.length === 2
-    if (poolDir && !sharing && command === "teleproxy") throw new Error("Use teleproxy-pilot login <claude|codex> <name> on the primary.")
+    if (poolDir && !sharing && command === "teleproxy") throw new Error("Use teleproxy-pilot login codex <name> on the primary.")
     if (!sharing && (arg !== "login" || positionals.length !== 3)) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
     if (command === "teleproxy") {
       const config = readConfig(where.config)

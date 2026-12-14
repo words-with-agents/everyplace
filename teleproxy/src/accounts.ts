@@ -2,19 +2,20 @@ import { createHash, randomUUID } from "node:crypto"
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { spawnSync } from "node:child_process"
-import type { Candidate, Provider } from "./routing.ts"
+import type { Candidate } from "./routing.ts"
 
 type Credentials = {
-  type: Provider
+  type: "codex"
   access_token: string
   refresh_token: string
   expired: string
-  account_id?: string
+  account_id: string
   disabled?: boolean
   localName?: string
 }
 
 export type Account = Candidate & {
+  provider: "codex"
   path: string
   credentials: Credentials
   refreshing?: Promise<void>
@@ -42,15 +43,15 @@ function read(path: string): Credentials {
   } catch {
     throw new Error("Unreadable subscription record")
   }
-  if (!data || !["claude", "codex"].includes(data.type) || !data.access_token || !data.refresh_token
-    || !Date.parse(data.expired) || (data.type === "codex" && !data.account_id))
+  if (!data || data.type !== "codex" || !data.access_token || !data.refresh_token
+    || !Date.parse(data.expired) || !data.account_id)
     throw new Error("Invalid subscription")
   if (typeof data.localName !== "string" || !/^[a-z0-9_-]{1,48}$/.test(data.localName)) delete data.localName
   return data
 }
 
 export function readAccounts(dir: string): Account[] {
-  return readdirSync(privateDirectory(dir)).sort().filter(file => /^(claude|codex)-.+\.json$/.test(file)).flatMap(file => {
+  return readdirSync(privateDirectory(dir)).sort().filter(file => /^codex-.+\.json$/.test(file)).flatMap(file => {
     const path = join(dir, file)
     const credentials = read(path)
     if (credentials.disabled) return []
@@ -60,25 +61,20 @@ export function readAccounts(dir: string): Account[] {
 }
 
 export function login(dir: string, provider: string, name: string) {
+  if (provider !== "codex" || !name || !/^[a-z0-9_-]{1,48}$/.test(name))
+    throw new Error("Use login codex <name>. Claude subscriptions stay in Claude Code.")
   if (process.platform !== "linux" || !process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error("Sign in on a private Linux terminal")
-  if (!["claude", "codex"].includes(provider) || !/^[a-z0-9_-]{1,48}$/.test(name))
-    throw new Error("Use login <claude|codex> <name>")
   const folder = mkdtempSync(join(privateDirectory(dir), ".login-"))
-  const codex = provider === "codex"
   try {
-    const args = codex ? ["login", "--device-auth"] : ["auth", "login", "--claudeai"]
-    const env = { HOME: folder, CODEX_HOME: folder, CLAUDE_CONFIG_DIR: folder, PATH: process.env.PATH, TERM: process.env.TERM }
-    const result = spawnSync(provider, args, { stdio: "inherit", env, cwd: folder })
+    const env = { HOME: folder, CODEX_HOME: folder, PATH: process.env.PATH, TERM: process.env.TERM }
+    const result = spawnSync("codex", ["login", "--device-auth"], { stdio: "inherit", env, cwd: folder })
     if (result.status !== 0) throw new Error("Sign-in cancelled")
-    const session = JSON.parse(readFileSync(join(folder, codex ? "auth.json" : ".credentials.json"), "utf8"))
-    const oauth = codex ? session.tokens : session.claudeAiOauth
-    const expired = codex ? JSON.parse(Buffer.from(oauth.access_token.split(".")[1], "base64url").toString()).exp * 1000 : oauth.expiresAt
-    const credentials = {
+    const { tokens } = JSON.parse(readFileSync(join(folder, "auth.json"), "utf8"))
+    const expired = JSON.parse(Buffer.from(tokens.access_token.split(".")[1], "base64url").toString()).exp * 1000
+    const credentials: Credentials = {
       type: provider, localName: name, expired: new Date(expired).toISOString(),
-      access_token: codex ? oauth.access_token : oauth.accessToken,
-      refresh_token: codex ? oauth.refresh_token : oauth.refreshToken,
-      account_id: codex ? oauth.account_id : undefined,
+      access_token: tokens.access_token, refresh_token: tokens.refresh_token, account_id: tokens.account_id,
     }
     const staged = join(folder, "new.json")
     writeFileSync(staged, JSON.stringify(credentials), { flag: "wx", mode: 0o600 })
@@ -94,13 +90,12 @@ export function login(dir: string, provider: string, name: string) {
 // Only the primary owns refresh. Never redeem the same rotating grant in two workers.
 async function renew(account: Account, clientId: string, http: typeof fetch) {
   const current = account.credentials
-  const codex = account.provider === "codex"
-  const endpoint = codex ? "https://auth.openai.com/oauth/token" : "https://platform.claude.com/v1/oauth/token"
+  const endpoint = "https://auth.openai.com/oauth/token"
   const fields = { grant_type: "refresh_token", client_id: clientId, refresh_token: current.refresh_token }
   const response = await http(endpoint, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
-    headers: { "content-type": codex ? "application/x-www-form-urlencoded" : "application/json" },
-    body: codex ? new URLSearchParams(fields) : JSON.stringify(fields),
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields),
   })
   if (!response.ok) {
     if ([400, 401, 403].includes(response.status)) account.needsLogin = true
@@ -121,7 +116,7 @@ export async function fresh(account: Account, env: NodeJS.ProcessEnv, http: type
   if (account.needsLogin) throw new Error("Sign in again")
   const expires = Date.parse(account.credentials.expired)
   if (expires > Date.now() + 60_000) return
-  const id = env["TELEPROXY_" + account.provider.toUpperCase() + "_CLIENT_ID"]
+  const id = env.TELEPROXY_CODEX_CLIENT_ID
   if (!id || env.TELEPROXY_POOL_READ_ONLY === "1") {
     if (expires > Date.now()) return
     account.needsLogin = true

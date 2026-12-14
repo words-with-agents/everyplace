@@ -2,31 +2,18 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { textChat, chatReply } from "./chat.ts"
 import { fresh, readAccounts, type Account } from "./accounts.ts"
-import { affinityKey, parseLimits, remaining, Router, type Provider } from "./routing.ts"
+import { affinityKey, parseLimits, remaining, Router } from "./routing.ts"
 
-const api = {
-  claude: "https://api.anthropic.com",
-  codex: "https://chatgpt.com/backend-api/codex",
-}
-const quotaBase = {
-  claude: api.claude + "/api/oauth/",
-  codex: "https://chatgpt.com/backend-api/wham/",
-}
+const codexApi = "https://chatgpt.com/backend-api/codex"
+const quotaBase = "https://chatgpt.com/backend-api/wham/"
 const hour = 3600_000
 type Tick = { at: number, renewal: number | null }
-type ModelBody = { model?: string, prompt_cache_key?: string, metadata?: { user_id?: string }, previous_response_id?: string }
+type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_id?: string }
 
 function auth(account: Account, input?: Headers) {
   const headers = new Headers(input)
   headers.set("authorization", "Bearer " + account.credentials.access_token)
-  if (account.provider === "codex") {
-    headers.set("chatgpt-account-id", account.credentials.account_id!)
-  } else {
-    headers.set("anthropic-version", headers.get("anthropic-version") || "2023-06-01")
-    const betas = new Set((headers.get("anthropic-beta") || "").split(",").filter(Boolean))
-    betas.add("oauth-2025-04-20")
-    headers.set("anthropic-beta", [...betas].join(","))
-  }
+  headers.set("chatgpt-account-id", account.credentials.account_id)
   return headers
 }
 
@@ -41,14 +28,19 @@ export class Pool {
   readonly dir: string
   readonly env: NodeJS.ProcessEnv
   readonly http: typeof fetch
+  readonly #anthropicKey?: string
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
   readonly stateFile: string
   constructor(dir: string, env: NodeJS.ProcessEnv, http: typeof fetch = fetch) {
     this.dir = dir
+    // A proxy must not reuse a Claude Code subscription or silently enable API billing.
+    this.#anthropicKey = env.TELEPROXY_ANTHROPIC_API_KEY
+    if (this.#anthropicKey && (!this.#anthropicKey.startsWith("sk-ant-api") || this.#anthropicKey === env.TELEPROXY_CLIENT_TOKEN))
+      throw new Error("Set a dedicated Anthropic Console API key")
     this.env = {
-      TELEPROXY_CLAUDE_CLIENT_ID: env.TELEPROXY_CLAUDE_CLIENT_ID, TELEPROXY_CODEX_CLIENT_ID: env.TELEPROXY_CODEX_CLIENT_ID,
-      TELEPROXY_CLAUDE_WARM_MODEL: env.TELEPROXY_CLAUDE_WARM_MODEL, TELEPROXY_CODEX_WARM_MODEL: env.TELEPROXY_CODEX_WARM_MODEL,
+      TELEPROXY_CODEX_CLIENT_ID: env.TELEPROXY_CODEX_CLIENT_ID,
+      TELEPROXY_CODEX_WARM_MODEL: env.TELEPROXY_CODEX_WARM_MODEL,
       TELEPROXY_ALLOW_RESETS: env.TELEPROXY_ALLOW_RESETS, TELEPROXY_POOL_READ_ONLY: env.TELEPROXY_POOL_READ_ONLY,
       TELEPROXY_PULLFROG_MODEL: env.TELEPROXY_PULLFROG_MODEL,
     }
@@ -64,7 +56,6 @@ export class Pool {
   }
 
   async quota(account: Account, operation = "usage", requestId?: string) {
-    const { provider } = account
     const reset = operation === "rate-limit-reset-credits/consume"
     if (reset && (!requestId || this.env.TELEPROXY_ALLOW_RESETS !== "1" || this.env.TELEPROXY_POOL_READ_ONLY === "1"))
       throw new Error("Reset disabled")
@@ -73,7 +64,7 @@ export class Pool {
     await fresh(account, this.env, this.http)
     const headers = auth(account)
     headers.set("content-type", "application/json")
-    const response = await this.http(quotaBase[provider] + operation, {
+    const response = await this.http(quotaBase + operation, {
       method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
       body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
     })
@@ -83,7 +74,7 @@ export class Pool {
     const value = await response.json()
     if (operation === "usage") {
       account.checkAfter = undefined
-      const limits = parseLimits(provider, value, now)
+      const limits = parseLimits("codex", value, now)
       account.session = limits.session
       account.week = limits.week
       account.models = limits.models
@@ -96,11 +87,11 @@ export class Pool {
     return value
   }
 
-  async select(provider: Provider, payload: ModelBody, session?: string, exclude = new Set<string>()) {
+  async select(payload: ModelBody, session?: string, exclude = new Set<string>()) {
     const model = payload.model || ""
-    const key = affinityKey(provider, model, payload.prompt_cache_key || session || payload.metadata?.user_id)
+    const key = affinityKey("codex", model, payload.prompt_cache_key || session)
     for (;;) {
-      const account = this.router.choose(this.accounts.filter(a => !a.needsLogin && !exclude.has(a.id)), provider, model, key, Date.now())
+      const account = this.router.choose(this.accounts.filter(a => !a.needsLogin && !exclude.has(a.id)), "codex", model, key, Date.now())
       if (!account) return
       try {
         await fresh(account, this.env, this.http)
@@ -112,15 +103,25 @@ export class Pool {
   }
 
   upstream(account: Account, endpoint: string, requestHeaders: Headers, query: URLSearchParams) {
-    const codex = account.provider === "codex"
-    const target = new URL(api[account.provider] + (codex ? endpoint.slice(3) : endpoint))
+    const target = new URL(codexApi + endpoint.slice(3))
     target.search = query.toString()
     const headers = auth(account, requestHeaders)
     return { target, headers }
   }
 
   async request(endpoint: string, query: URLSearchParams, input: Headers, body: Buffer | undefined, signal: AbortSignal) {
-    const provider = endpoint.startsWith("/v1/messages") ? "claude" : "codex"
+    if (endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens") {
+      if (!this.#anthropicKey) return Response.json({
+        type: "error", error: { type: "permission_error", message: "Anthropic API access is disabled. Use Claude Code directly for subscription access." },
+      }, { status: 403 })
+      const target = new URL(endpoint, "https://api.anthropic.com")
+      target.search = query.toString()
+      const headers = new Headers(input)
+      headers.delete("authorization")
+      headers.set("x-api-key", this.#anthropicKey)
+      headers.set("anthropic-version", headers.get("anthropic-version") || "2023-06-01")
+      return this.http(target, { method: "POST", headers, body: body && new Uint8Array(body), redirect: "manual", signal })
+    }
     let payload: ModelBody = {}
     const chat = endpoint === "/v1/chat/completions"
     if (body) {
@@ -144,7 +145,7 @@ export class Pool {
     const excluded = new Set<string>()
     const session = input.get("session_id") || undefined
     for (;;) {
-      const account = await this.select(provider, payload, session, excluded)
+      const account = await this.select(payload, session, excluded)
       if (!account) return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
       const { target, headers } = this.upstream(account, endpoint, input, query)
       account.busy++
@@ -159,7 +160,7 @@ export class Pool {
       account.blockedUntil = retryAt(result.headers.get("retry-after"), Date.now())
       excluded.add(account.id)
       // No replay of a continuation, a network failure, or a started stream.
-      if (payload.previous_response_id || !this.accounts.some(a => a.provider === provider && !a.needsLogin && !excluded.has(a.id)
+      if (payload.previous_response_id || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
         && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) return result
       await result.body?.cancel()
     }
@@ -182,7 +183,7 @@ export class Pool {
 
   async warm(account: Account, now: number) {
     if (this.warmHours && !this.warmHours.has(new Date(now).getUTCHours())) return
-    const model = this.env["TELEPROXY_" + account.provider.toUpperCase() + "_WARM_MODEL"]
+    const model = this.env.TELEPROXY_CODEX_WARM_MODEL
     const week = account.week
     if (!model || account.needsLogin || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > 15 * 60_000
       || week.left !== 100 || account.busy || account.lastUsed >= account.checked || account.blockedUntil > now
@@ -190,11 +191,9 @@ export class Pool {
     await fresh(account, this.env, this.http)
     const prev = this.history[account.id]
     if (prev && (now - prev.at < hour || (prev.renewal ? now < prev.renewal : now - prev.at < 7 * 24 * hour))) return
-    const claude = account.provider === "claude"
-    const { target, headers } = this.upstream(account, claude ? "/v1/messages" : "/v1/responses",
+    const { target, headers } = this.upstream(account, "/v1/responses",
       new Headers({ "content-type": "application/json" }), new URLSearchParams())
-    const body = claude ? { model, max_tokens: 1, messages: [{ role: "user", content: "hey" }] }
-      : { model, instructions: "Reply with one word.", input: [{ role: "user", content: "hey" }], store: false, stream: true }
+    const body = { model, instructions: "Reply with one word.", input: [{ role: "user", content: "hey" }], store: false, stream: true }
     // Reserve the week before I/O. Never repeat an ambiguous delivery after a restart.
     this.history[account.id] = { at: now, renewal: week.renews }
     writeFileSync(this.stateFile + ".tmp", JSON.stringify(this.history), { mode: 0o600 })

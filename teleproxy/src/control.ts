@@ -54,7 +54,7 @@ export async function manage(pool: Pool, path: string, input: { auth_index?: str
   if (path === "/auth-files") return { files: accounts.map(a => ({
     id: a.id, provider: a.provider, auth_index: a.id, unavailable: !!a.needsLogin || a.blockedUntil > Date.now(),
     note: a.credentials.localName && "alias: " + a.credentials.localName,
-    id_token: a.provider === "codex" ? { chatgpt_account_id: a.id } : undefined,
+    id_token: { chatgpt_account_id: a.id },
   })) }
   if (path === "/reload" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") {
     const added = readAccounts(pool.dir).filter(a => !accounts.some(b => b.id === a.id))
@@ -71,7 +71,7 @@ export async function manage(pool: Pool, path: string, input: { auth_index?: str
   if (path === "/reset-quota") return {} // A confirmed redemption already cleared the cooldown.
   if (path !== "/api-call") throw new Error()
   const operation = input.operation
-  const allowed = account.provider === "claude" ? ["usage", "profile"] : ["usage", "rate-limit-reset-credits", "rate-limit-reset-credits/consume"]
+  const allowed = ["usage", "rate-limit-reset-credits", "rate-limit-reset-credits/consume"]
   if (!operation || !allowed.includes(operation)) throw new Error()
   if (operation.endsWith("/consume") && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.requestId ?? "")) throw new Error()
   try {

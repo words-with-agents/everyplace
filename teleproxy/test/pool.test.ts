@@ -8,23 +8,67 @@ import type { AddressInfo } from "node:net"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
 import { Pool } from "../src/pool.ts"
-import { fresh } from "../src/accounts.ts"
+import { fresh, login } from "../src/accounts.ts"
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "subscriptions-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  for (const [provider, name] of [["claude", "a"], ["codex", "b"], ["codex", "c"]]) {
-    writeFileSync(join(dir, provider + "-" + name + ".json"), JSON.stringify({
-      type: provider, account_id: "acct-" + name, access_token: "private-" + name, refresh_token: "refresh-" + name,
+  for (const name of ["b", "c"]) {
+    writeFileSync(join(dir, "codex-" + name + ".json"), JSON.stringify({
+      type: "codex", account_id: "acct-" + name, access_token: "private-" + name, refresh_token: "refresh-" + name,
       expired: new Date(Date.now() + 3600000).toISOString(),
     }), { mode: 0o600 })
   }
   return dir
 }
 
-const week = (at: number) => ({ seven_day: { utilization: 0, resets_at: new Date(at).toISOString() } })
+const week = (at: number) => ({ rate_limit: {
+  primary_window: { used_percent: 0, reset_at: at / 1000, limit_window_seconds: 604800 },
+} })
 
-test("native requests use only the selected account and fail over only on an explicit refusal", async t => {
+test("Claude subscriptions stay outside the pool and ambient credentials cannot enable API billing", async t => {
+  const dir = fixture(t)
+  writeFileSync(join(dir, "claude-old.json"), "must never be opened")
+  assert.throws(() => login(dir, "claude", "personal"), /Claude Code/)
+  const calls: string[] = []
+  const pool = new Pool(dir, {
+    ANTHROPIC_API_KEY: "ambient", ANTHROPIC_AUTH_TOKEN: "ambient", TELEPROXY_CLAUDE_WARM_MODEL: "ignored",
+  }, async url => {
+    calls.push(String(url))
+    return Response.json(week(Date.now() + 604800000))
+  })
+  await pool.tick()
+  assert.equal(pool.accounts.length, 2)
+  assert.ok(calls.every(url => url === "https://chatgpt.com/backend-api/wham/usage"))
+  calls.length = 0
+  for (const path of ["/v1/messages", "/v1/messages/count_tokens"]) {
+    const reply = await pool.request(path, new URLSearchParams(), new Headers(), Buffer.from("{}"), AbortSignal.timeout(1000))
+    assert.equal(reply.status, 403)
+    assert.match((await reply.json()).error.message, /disabled/)
+  }
+  assert.deepEqual(calls, [])
+  assert.throws(() => new Pool(dir, { TELEPROXY_ANTHROPIC_API_KEY: "subscription" }), /Console/)
+})
+
+test("Messages and token counting use the explicit Console key once, including on denials and limits", async t => {
+  const calls: string[] = []
+  const pool = new Pool(fixture(t), { TELEPROXY_ANTHROPIC_API_KEY: "sk-ant-api-fixture" }, async (url, opts) => {
+    const headers = new Headers(opts?.headers)
+    assert.equal(headers.get("x-api-key"), "sk-ant-api-fixture")
+    assert.equal(headers.has("authorization"), false)
+    assert.equal(headers.has("anthropic-beta"), false)
+    assert.equal(opts?.redirect, "manual")
+    calls.push(String(url))
+    return new Response(null, { status: calls.length === 1 ? 403 : 429 })
+  })
+  const headers = new Headers({ authorization: "Bearer client", "x-api-key": "client" })
+  const send = (path: string) => pool.request(path, new URLSearchParams(), headers, Buffer.from("{}"), AbortSignal.timeout(1000))
+  assert.equal((await send("/v1/messages")).status, 403)
+  assert.equal((await send("/v1/messages/count_tokens")).status, 429)
+  assert.deepEqual(calls, ["https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/messages/count_tokens"])
+})
+
+test("native Codex requests use only the selected account and retry on rate limits", async t => {
   const dir = fixture(t)
   const calls: string[] = []
   const pool = new Pool(dir, {}, async (url, options) => {
@@ -32,14 +76,9 @@ test("native requests use only the selected account and fail over only on an exp
     const auth = headers.get("authorization")!
     assert.ok(!auth.includes("client"))
     assert.equal(headers.get("cookie"), null)
-    if (String(url).startsWith("https://api.anthropic.com/")) {
-      assert.equal(auth, "Bearer private-a")
-      assert.ok(headers.get("anthropic-beta")?.includes("oauth-"))
-    } else {
-      assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses")
-      assert.equal(headers.get("chatgpt-account-id"), "acct-" + auth.slice(-1))
-      assert.equal(headers.get("session_id"), "session")
-    }
+    assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses")
+    assert.equal(headers.get("chatgpt-account-id"), "acct-" + auth.slice(-1))
+    assert.equal(headers.get("session_id"), "session")
     calls.push(auth)
     if (calls.length === 1) return new Response("limited", { status: 429, headers: { "retry-after": "120" } })
     return new Response("ok")
@@ -57,8 +96,8 @@ test("native requests use only the selected account and fail over only on an exp
   const send = (path: string) => fetch(base + path, { method: "POST", headers, body: JSON.stringify({ model: "test" }) })
   assert.equal((await send("/auth-files")).status, 404)
   assert.equal(await (await send("/v1/responses")).text(), "ok")
-  assert.equal(await (await send("/v1/messages")).text(), "ok")
-  assert.equal(calls.length, 3)
+  assert.equal((await send("/v1/messages")).status, 403)
+  assert.equal(calls.length, 2)
   assert.notEqual(calls[0], calls[1])
   assert.doesNotMatch(lines.join(""), /private|refresh|client|secret/)
 })
@@ -88,7 +127,7 @@ test("login records stay private, control uses opaque handles, logout removes on
   await assert.rejects(manage(pool, "/api-call", { auth_index: pool.accounts[0].id, operation: "https://example.org" }))
   await assert.rejects(client(dir, "/logout", "../"))
   await client(dir, "/logout", pool.accounts[0].id)
-  assert.equal(new Pool(dir, {}).accounts.length, 2)
+  assert.equal(new Pool(dir, {}).accounts.length, 1)
   chmodSync(pool.accounts[0].path, 0o644)
   assert.throws(() => new Pool(dir, {}), /private/)
 })
@@ -113,19 +152,20 @@ test("concurrent renewal saves one rotated grant and no raw credential reaches s
 test("weekly warm-up requires permission and a fresh unused window, and survives restarts", async t => {
   const dir = fixture(t)
   const now = Date.now()
+  rmSync(join(dir, "codex-c.json"))
   let renewal = now + 604800000
   let sent = 0
   const env: NodeJS.ProcessEnv = {}
   const http: typeof fetch = async (target, options) => {
     if (String(target).endsWith("/usage")) return Response.json(week(renewal))
-    assert.equal(JSON.parse(String(options?.body)).messages[0].content, "hey")
+    assert.equal(JSON.parse(String(options?.body)).input[0].content, "hey")
     sent++
     return new Response("ok")
   }
   const pool = new Pool(dir, env, http)
   await pool.tick()
   assert.equal(sent, 0)
-  env.TELEPROXY_CLAUDE_WARM_MODEL = "small"
+  env.TELEPROXY_CODEX_WARM_MODEL = "small"
   await new Pool(dir, env, http).tick()
   assert.equal(sent, 1)
   await new Pool(dir, env, http).tick()
@@ -177,7 +217,7 @@ test("read-only trials cannot mutate subscriptions, renew, spend a credit or sen
   const dir = fixture(t)
   let calls = 0
   const pool = new Pool(dir, {
-    TELEPROXY_POOL_READ_ONLY: "1", TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_CLAUDE_WARM_MODEL: "small",
+    TELEPROXY_POOL_READ_ONLY: "1", TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_CODEX_WARM_MODEL: "small",
     TELEPROXY_CODEX_CLIENT_ID: "test",
   }, async () => { calls++; return Response.json({}) })
   const a = pool.accounts[1]
@@ -198,7 +238,7 @@ test("weekly pings honor UTC hours, suppress real activity and ignore shifting r
   const start = Date.UTC(2030, 0, 1, 15)
   const hour = 3600000
   let sent = 0
-  const pool = new Pool(dir, { TELEPROXY_CLAUDE_WARM_MODEL: "small", TELEPROXY_WARM_HOURS_UTC: "8,16,17" }, async () => {
+  const pool = new Pool(dir, { TELEPROXY_CODEX_WARM_MODEL: "small", TELEPROXY_WARM_HOURS_UTC: "8,16,17" }, async () => {
     sent++
     return new Response("ok")
   })
