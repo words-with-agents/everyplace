@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
+import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -59,7 +60,57 @@ if (env.HOOK_INPUT) {
     for (const group of hooks?.[event.hook_event_name] ?? [])
       for (const hook of group.hooks) require("node:child_process").execSync(hook.command, { input: env.HOOK_INPUT })
 }
-if (env.LIVE_SDK) {
+if (env.AUTO_TEST) {
+  const fs = require("node:fs")
+  const { join, basename } = require("node:path")
+  const id = env.AUTO_TEST
+  const profile = basename(home)
+  const folder = join(home, "projects", "test")
+  const resume = args.indexOf("--resume")
+  const settings = JSON.parse(fs.readFileSync(join(home, "settings.json"), "utf8"))
+  if (resume === -1) {
+    fs.mkdirSync(folder, { recursive: true })
+    fs.writeFileSync(join(folder, id + ".jsonl"), "history")
+  } else {
+    if (args.some(arg => arg.startsWith("--session-id")) || env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN !== "1") process.exit(8)
+    if (fs.readFileSync(args[resume + 1], "utf8") !== "history") process.exit(9)
+  }
+  if (process.stdin.isTTY) {
+    if (resume !== -1) {
+      console.log("continued on " + profile)
+      process.exit(0)
+    }
+    const extra = args.indexOf("--settings")
+    const hooks = { ...settings.hooks, ...(extra >= 0 ? JSON.parse(args[extra + 1]).hooks : {}) }
+    for (const name of ["SessionStart", "UserPromptSubmit", "StopFailure"]) {
+      if (!hooks[name]) continue
+      const input = JSON.stringify({ hook_event_name: name, prompt_id: "turn", error: "rate_limit", session_id: id, cwd: process.cwd() })
+      require("node:child_process").execSync(hooks[name][0].hooks[0].command, { input })
+    }
+    setTimeout(() => process.exit(7), 4000)
+  } else {
+    const send = frame => console.log(JSON.stringify({ session_id: id, ...frame }))
+    const success = result => send({type: "result", result, profile})
+    const limit = () => {
+      send({ type: "assistant", error: "rate_limit" })
+      send({ type: "result", is_error: true, api_error_status: 429, num_turns: 1 })
+    }
+    let initialized = false
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const frame = JSON.parse(line)
+      if (frame.type === "control_request") {
+        if (frame.request.subtype === "initialize") initialized = true
+        send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id } })
+        if (resume !== -1 && initialized && frame.request.subtype === "mcp_set_servers") success("continued")
+      } else if (frame.message.content === "blocked") {
+        limit()
+      } else if (frame.message.content === "tool") {
+        send({ type: "assistant", message: { content: [{ type: "tool_use" }] } })
+        limit()
+      } else success(frame.message.content)
+    })
+  }
+} else if (env.LIVE_SDK) {
   process.stdin.on("data", chunk => process.stdout.write(chunk))
 } else if (env.CLI_OUTPUT) {
   process.stdout.write(env.CLI_OUTPUT)
@@ -238,6 +289,56 @@ test("Claude refuses a handoff without a unique local transcript or a compatible
   await assert.rejects(launch(["--resume", id]), /requires Claude Code 2\.1\.302 or newer/)
   Object.assign(env, { CLAUDE_VERSION: "2.1.302" })
   assert.notEqual(await launch(["--resume", id], { forwarded: ["--resume", file("a")] }), first)
+})
+
+test("the interactive launcher continues a rejected prompt on a second profile without keyboard input", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launcher, env } = await rotation(t)
+  const child = spawn("script", ["-qec", '"$LAUNCHER"', "/dev/null"], {
+    cwd: dir, env: { ...env, LAUNCHER: launcher, AUTO_TEST: crypto.randomUUID() }, timeout: 10000,
+  })
+  let output = ""
+  child.stdout.on("data", chunk => { output += chunk })
+  child.stdin.end()
+  const [code] = await once(child, "close")
+  assert.equal(code, 0, output)
+  assert.match(output, /continued on two/)
+})
+
+test("one SDK query continues a rejected turn automatically and stops after tool use", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launcher, env, auth } = await rotation(t)
+  assert.equal(auth("login", "zeta").status, 0)
+  const id = crypto.randomUUID()
+  const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--session-id=" + id]
+  const child = spawn(launcher, args, { env: { ...env, AUTO_TEST: id }, cwd: dir, timeout: 10000 })
+  const closed = once(child, "close")
+  t.after(() => child.kill())
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const receive = async () => {
+    const response = await lines.next()
+    assert.equal(response.done, false)
+    const frame = JSON.parse(response.value)
+    assert.equal(frame.session_id, id)
+    return frame
+  }
+  const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + "\n")
+  for (const subtype of ["initialize", "mcp_set_servers"]) {
+    send({ type: "control_request", request_id: subtype, request: { subtype } })
+    assert.equal((await receive()).response.request_id, subtype)
+  }
+  const prompt = (content: string) => send({ type: "user", message: { role: "user", content } })
+  prompt("first")
+  assert.equal((await receive()).profile, "one")
+  prompt("blocked")
+  const resumed = await receive()
+  assert.equal(resumed.result, "continued")
+  assert.equal(resumed.profile, "two")
+  prompt("next")
+  assert.equal((await receive()).result, "next")
+  prompt("tool")
+  assert.equal((await receive()).message.content[0].type, "tool_use")
+  assert.equal((await receive()).error, "rate_limit")
+  assert.equal((await receive()).api_error_status, 429)
+  assert.deepEqual(await closed, [0, null])
 })
 
 test("an open SDK stream releases a limited profile only after the terminal result", { skip: process.platform !== "linux" }, async t => {
