@@ -20,6 +20,7 @@ test("plugin archives point at the self-hosted origin", (t) => {
   for (const zip of ["everyplace-claude.zip", "everyplace-openai.zip"]) {
     assert.equal(JSON.parse(read(zip, ".mcp.json")).mcpServers.everyplace.url, "https://everyplace.acme.test/mcp")
     assert.match(read(zip, "skills/everyplace/SKILL.md"), /https:\/\/everyplace\.acme\.test\/docs/)
+    assert.match(read(zip, "skills/drop-review/SKILL.md"), /^name: drop-review$/m)
     assert.doesNotMatch(read(zip), /everyplace\.dev/)
   }
 })
