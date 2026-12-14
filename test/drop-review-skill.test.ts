@@ -90,3 +90,16 @@ test("the skill binds preflight to the active registration and requires full rev
   assert.match(skill, /metadata alone is not source/)
   assert.match(skill, /ask for the original Markdown for that exact version/)
 })
+
+test("an unverified grant requires reauthorization and account confirmation", () => {
+  assert.ok(skill.includes('CODEX_HOME="<profile>" codex mcp login "<server>"'))
+  assert.match(skill, /the Drop consent page opened by that login shows the intended account/)
+  assert.match(skill, /If consent is skipped or the page doesn't identify the account, keep writes blocked/)
+  assert.match(skill, /confirm which account the consent page showed and which registration they authorized/)
+})
+
+test("the skill pins source reads and distinguishes publishing from thread closure", () => {
+  assert.match(skill, /`read_file` with the Drop's `\/d\/` link pinned to the version you read \(`\?v=<version>`\), not the raw `\/f\/` link/)
+  assert.match(skill, /Report closure only if Drop lists that thread in `resolved`/)
+  assert.match(skill, /If Drop lists it in `changed`, report that the revision was published but the thread wasn't closed/)
+})

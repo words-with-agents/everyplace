@@ -11,7 +11,10 @@ Do each step before the first write in a session. Stop at the first failure. Nev
 
 1. Ask the user which Codex profile and Drop account to use. Make sure the current Codex session was launched with that profile in the trusted project. If you can't confirm this, stop and ask the user to relaunch Codex there with the intended `CODEX_HOME`. Setting `CODEX_HOME` for a shell command does not change the active session.
 2. From that same project, run `CODEX_HOME=<profile> everyplace connections check --json`. The intended Drop connection must be `discovered`, with auth `oAuth` and `executor` false. Match the row's `server` registration to the active direct HTTPS Drop server and use only tools from that registration for all calls. If the registration is hidden, ambiguous or unavailable, stop rather than picking a tool by name alone.
-3. Confirm that the OAuth grant for that exact registration in the active session belongs to the intended account. Neither the check nor a Drop tool tells you which account granted access. An unrelated browser sign-in is not proof. If the grant's account can't be verified, stop and ask the user to authorize that registration with the intended account, then start a fresh session with that profile and repeat preflight. Do not sign in for them.
+3. Confirm that the OAuth grant for that exact registration in the active session belongs to the intended account. Neither the check nor a Drop tool tells you which account granted access. An unrelated browser sign-in is not proof. If the grant's account can't be verified, stop and have the user reauthorize it:
+   - From the same trusted project, have the user run `CODEX_HOME="<profile>" codex mcp login "<server>"`, substituting the profile path and exact `server` registration from step 2. Do not sign in for them.
+   - Before approving, have the user verify that the Drop consent page opened by that login shows the intended account. CLI login success alone is not proof. If consent is skipped or the page doesn't identify the account, keep writes blocked.
+   - After approving, have the user launch a fresh session from the same project with that profile and confirm which account the consent page showed and which registration they authorized. Repeat preflight before writing.
 4. Publish only when the user asks for this document in this conversation. A request for the work alone is not a request to publish it.
 
 ## Publish a private test document
@@ -35,7 +38,7 @@ Give the user the returned link and record its `id` and `version`. Do not repeat
 
 ## Publish the next version
 
-1. Call `read_drop` with the drop's `id`. Note `version` and `content`. If the result lists `inlineFigures`, the preview omits image data. Try `read_file` with the source reference returned for that version. Use it only if the client exposes the complete Markdown bytes; metadata alone is not source. If you cannot recover the complete source, stop and ask for the original Markdown for that exact version. Never publish from the filtered preview.
+1. Call `read_drop` with the drop's `id`. Note `version` and `content`. If the result lists `inlineFigures`, the preview omits image data. Call `read_file` with the Drop's `/d/` link pinned to the version you read (`?v=<version>`), not the raw `/f/` link in `fileUrl`. Use it only if the client exposes the complete Markdown bytes; metadata alone is not source. If you cannot recover the complete source, stop and ask for the original Markdown for that exact version. Never publish from the filtered preview.
 2. Edit the complete source. Keep inline `data:` figures intact and retain each `./<name>` or `/f/` image link from the source. Drop resolves `./<name>` to an image the document already has; an unknown name can silently become a broken link. Check that you retained the original image references and that any new relative image name matches a known attachment before publishing.
 3. Publish with `previous` set to the drop id and `base` set to the version you read. Leave out `share`, `lifetime`, `folder` and `slug`, so the drop keeps them.
 
@@ -67,6 +70,8 @@ Call `read_drop` and take the comment's `n` from `comments`. Reply with exactly 
 ```
 
 For an approved closure when publishing a new version, use `resolves: [{ n, updatedAt }]` with both values from the reviewed comment, and skip the reply. Never use a bare thread number or invent a timestamp. If the timestamp is unavailable or the thread changed, leave it open and review the current thread with the user before trying to close it.
+
+A successful publish does not mean the thread closed. Report closure only if Drop lists that thread in `resolved`. If Drop lists it in `changed`, report that the revision was published but the thread wasn't closed, and re-read the thread before discussing another attempt. Do not republish the revision to close it.
 
 ```json publish
 {
