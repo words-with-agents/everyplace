@@ -97,9 +97,14 @@ export const FeedbackBody = v.object({ message: v.pipe(v.string(), v.trim(), v.m
 const USAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
 const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
 const MAX_USAGE_ROWS = 256
+const TokenCount = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(10 ** 13))
+// Model rows carry token counts per agent and model, never text.
+const UsageTokens = v.strictObject({ input: TokenCount, cacheRead: TokenCount, cacheWrite: TokenCount, output: TokenCount })
 const UsageRow = v.pipe(
   v.strictObject({
-    kind: v.picklist(["session", "tool", "skill", "mcp"]),
+    kind: v.picklist(["session", "tool", "skill", "mcp", "model"]),
+    source: v.optional(v.picklist(["claude", "codex"])),
+    tokens: v.optional(UsageTokens),
     name: v.pipe(v.string(), v.regex(USAGE_NAME)),
     server: v.union([v.literal(""), v.pipe(v.string(), v.regex(USAGE_NAME))]),
     calls: v.pipe(Count, v.minValue(1)),
@@ -108,6 +113,7 @@ const UsageRow = v.pipe(
     durationMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
   }),
   v.check((row) => (row.kind === "mcp") === (row.server !== ""), "Only MCP rows name a server."),
+  v.check((row) => (row.kind === "model") === (row.source !== undefined && row.tokens !== undefined), "Only model rows carry a source and token counts."),
   v.check((row) => row.kind !== "session" || ["claude", "codex", "proxy"].includes(row.name), "Unknown session source."),
   v.check((row) => row.errors <= row.calls && row.timed <= row.calls, "Errors and timed calls are part of calls."),
   v.check((row) => row.durationMs <= row.timed * 30 * 86_400_000, "Duration exceeds the reporting window."),
@@ -130,7 +136,7 @@ export const UsageBody = v.strictObject({
   rows: v.pipe(
     v.array(UsageRow),
     v.maxLength(MAX_USAGE_ROWS),
-    v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
+    v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.source ?? ""}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
   ),
 })
 

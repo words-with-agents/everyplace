@@ -84,6 +84,7 @@ export function summarize(rows: UsageRow[], options: { range: UsageRange; machin
   let sessions = 0
   for (const row of picked) {
     const day = byDay.get(row.day)!
+    if (row.kind === "model") continue
     if (row.kind === "session") {
       day.sessions += row.calls
       sessions += row.calls
@@ -104,7 +105,7 @@ export function summarize(rows: UsageRow[], options: { range: UsageRange; machin
     builtins: rank(kind("tool"), named),
     skills: rank(kind("skill"), named, picked.length ? options.skillNames : undefined),
     totals: { sessions, activity, mcp },
-    empty: picked.length === 0,
+    empty: picked.every(row => row.kind === "model"),
   }
 }
 
