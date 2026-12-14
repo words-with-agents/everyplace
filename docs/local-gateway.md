@@ -50,3 +50,13 @@ Codex 0.177.4 can call tools but has no `prompts/get` method in its app server. 
 3. Use `call` with that path and an `input` object. The optional strings are `drops`, `folder`, `events`, `from` and `harness`. To include guest comments on one drop, set `drops` to its ID and `from` to `anyone`. Drop checks ownership and returns the instructions with a private URL. Keep it out of chat and shared artifacts.
 
 The gateway accepts one subscription URL from the connected Drop origin. It checks the rest of the response for secrets and rejects an `execute` batch containing this tool before any read starts.
+
+### Native MCP prompts
+
+When at least one `--allow` grant names `get_watch_prompt`, the gateway also advertises the MCP `prompts` capability. Clients that support prompts can use `prompts/list` and `prompts/get` instead of the tools above. The gateway still answers these through the Codex app server's tool call, so it works with app servers that have no `prompts/get`.
+
+- `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's optional string fields.
+- `prompts/get` takes that name and string arguments only. It returns one user message with the same screened text as `call`.
+- An unknown name, an unlisted argument or a non-string value is refused before any read. A failed read, a URL from another origin or any other secret becomes an error without content.
+
+Without a `get_watch_prompt` grant, the gateway advertises tools only and answers prompt requests with `Method not found`.

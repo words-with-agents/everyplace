@@ -90,6 +90,17 @@ function watchResult(origin, content) {
   return { result: { content: [{ type: "text", text }] } }
 }
 
+const promptError = message => ({ error: { code: -32602, message } })
+
+function watchPrompt(path, { description, inputSchema }) {
+  const required = Array.isArray(inputSchema?.required) ? inputSchema.required : []
+  const fields = Object.entries(isRecord(inputSchema?.properties) ? inputSchema.properties : {})
+    .filter(([, schema]) => schema?.type === "string")
+  return { name: path, description, arguments: fields.map(([name, schema]) => ({
+    name, ...typeof schema.description === "string" && { description: schema.description }, required: required.includes(name),
+  })) }
+}
+
 function catalog(servers, allowed) {
   const available = new Map()
   for (const path of allowed) {
@@ -118,6 +129,31 @@ export async function serveGateway({ env, home, allowed, manifest, input, output
     throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
+  const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
+  // Native prompts mirror the allowed Drop watch tool for clients that use prompts/get.
+  const watches = async read => {
+    try {
+      return await withCodexMcp(profile, home, async (servers, invoke) =>
+        read(new Map(Array.from(catalog(servers, allowed)).filter(([, target]) => target.watch)), invoke))
+    } catch {
+      return { error: { code: -32603, message: unavailable } }
+    }
+  }
+  const prompts = allowed.some(path => path.endsWith(".get_watch_prompt")) ? {
+    list: () => watches(available => ({ result: { prompts: Array.from(available, ([path, target]) => watchPrompt(path, target)) } })),
+    get: (name, args) => watches(async (available, invoke) => {
+      const target = available.get(name)
+      if (!target) return promptError("Prompt unavailable. List this profile's prompts.")
+      const { arguments: fields } = watchPrompt(name, target)
+      if (Object.keys(args).some(key => !fields.some(field => field.name === key))
+          || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
+      const { content, isError } = await invoke(target.server, target.name, args)
+      if (isError) return { error: { code: -32603, message: "The prompt read failed." } }
+      const { result } = watchResult(target.server.httpOrigin, content)
+      if (result.isError) return { error: { code: -32603, message: result.content[0].text } }
+      return { result: { description: target.description, messages: [{ role: "user", content: result.content[0] }] } }
+    }),
+  } : undefined
   await serveTools(input, output, "everyplace-gateway", manifest ? [...tools, skills] : tools, async ({ name }, args) => {
     if (name === "skills") return profileSkills(manifest, args.name)
     const calls = name === "execute" ? args.calls : [args]
@@ -155,8 +191,8 @@ export async function serveGateway({ env, home, allowed, manifest, input, output
         return name === "call" ? { result: results[0] } : json(results)
       })
     } catch {
-      return failure("Could not complete the read. Check the selected Codex profile and its connections.")
+      return failure(unavailable)
     }
-  })
+  }, prompts)
   return 0
 }
