@@ -9,6 +9,8 @@ The tool names, inputs and annotations below match [OpenSEO's MCP source](https:
 
 ## Set up one profile per organization
 
+The connection check needs a paired, synced Everyplace workspace. If this computer isn't paired, have the user get a pairing code from the intended workspace and run `everyplace pair` (or use the pairing command shown by their workspace for a custom server). Run `everyplace sync` and wait for it to succeed. If the pairing uses a non-default data directory, set `EVERYPLACE_HOME` to that directory for pairing, sync and the connection check. It is separate from the Codex profile selected with `CODEX_HOME`.
+
 An OpenSEO credential is bound to one organization: an OAuth grant to the organization chosen at consent, and an API key to the workspace that was active when it was created. No tool can switch it. Set up a separate Codex profile and MCP alias for each organization, outside any project checkout. Replace `<org-label>` with a short, stable label such as `acme` (letters, digits, hyphens and underscores). Never reuse an alias for another organization.
 
 ```sh
@@ -31,7 +33,7 @@ Never add `whoami` or any other OpenSEO tool. The gateway refuses tools that are
 
 Ask the user for the profile, the organization and one project in it, by project ID and website. Stop at the first failure and report which kind of blocker it is. Do not retry with another profile, alias, address, key or organization, and do not try to reach the instance some other way.
 
-1. From the user's project, run `CODEX_HOME="$profile" everyplace connections check --json` and find the row whose `server` is the alias. The exit code can come from another connection, so read the row.
+1. From the user's project, run `CODEX_HOME="$profile" everyplace connections check --json`. If the command does not produce a valid JSON report, stop and report a discovery blocker, not a missing OpenSEO registration. If it says `Cannot read connections.json`, ask the user to pair or sync the workspace as needed and verify `EVERYPLACE_HOME`. If it says `Cannot check MCP servers`, ask them to check Codex and the selected `CODEX_HOME`. With a valid report, find the row whose `server` is the alias. A nonzero exit code can come from another connection, so use the row to decide.
 
 | Row | Blocker | Tell the user |
 | --- | --- | --- |
@@ -43,17 +45,17 @@ Ask the user for the profile, the organization and one project in it, by project
 | `discovered` | None | Continue. |
 
 2. Call `search` with `{}` on the gateway. It must list exactly the six reads for this alias. A missing read means the server changed the tool or its annotations. Report it as a discovery blocker. An empty list is not proof of missing permissions; go back to step 1.
-3. Call `list_projects` with the project's website. In all examples, replace `openseo-acme` with the alias.
+3. Call `list_projects` with the project's actual website domain in place of `example.com`. In all examples, replace `openseo-acme` with the alias and `proj_acme` with the project ID the user gave. Use that ID in later reads only after the project check succeeds.
 
 ```json call
-{ "path": "openseo-acme.list_projects", "input": { "domain": "acme.example" } }
+{ "path": "openseo-acme.list_projects", "input": { "domain": "example.com" } }
 ```
 
 Exactly one project must have the ID the user gave. If it isn't there, the credential is bound to another organization, or a member account can't see that project. Stop and ask the user to check the profile and consent. Keep the other projects private.
 
 ## Read existing reports
 
-Pass the checked `projectId` on every call. List the newest reports, then read one summary. Never set `includeHtml`, since one report can run to 20,000 tokens.
+Pass the checked `projectId` on every call. List the newest reports, then read one summary using its report ID in place of `rep_1`. Never set `includeHtml`, since one report can run to 20,000 tokens. Even without HTML, an already shared report can return a public access link (`shareUrl`) to the client. Never repeat the link in the reply or copy it elsewhere.
 
 ```json call
 { "path": "openseo-acme.list_reports", "input": { "projectId": "proj_acme", "limit": 10 } }

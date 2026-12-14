@@ -36,7 +36,7 @@ const ANNOTATIONS: Record<string, object> = {
   research_keywords: { readOnlyHint: false, openWorldHint: true, destructiveHint: false },
   run_rank_tracker: { readOnlyHint: false, openWorldHint: true, destructiveHint: false },
   run_site_audit: { readOnlyHint: false, openWorldHint: true, destructiveHint: false },
-  scrape_page: { readOnlyHint: true, openWorldHint: true, destructiveHint: false },
+  scrape_page: { readOnlyHint: false, openWorldHint: true, destructiveHint: false },
   save_report: { readOnlyHint: false, openWorldHint: true, destructiveHint: true },
   delete_report: { readOnlyHint: false, openWorldHint: true, destructiveHint: true },
 }
@@ -50,18 +50,22 @@ const allowed = [...blocks("sh gateway")[0]!.matchAll(/--allow "([^"]+)"/g)].map
 
 const tracker = "6f1c9a52-3b8e-4d7a-9c1e-2a5b7d9e0f13"
 type Org = { projects: { id: string, name: string, domain: string }[] }
-const acme: Org = { projects: [{ id: "proj_acme", name: "Acme", domain: "acme.example" }, { id: "proj_blog", name: "Blog", domain: "blog.example" }] }
-const other: Org = { projects: [{ id: "proj_other", name: "Other", domain: "other.example" }] }
+const acme: Org = { projects: [{ id: "proj_acme", name: "Acme", domain: "example.com" }, { id: "proj_blog", name: "Blog", domain: "blog.example.com" }] }
+const other: Org = { projects: [{ id: "proj_other", name: "Other", domain: "other.example.com" }] }
 type Live = { runtimeStatus: string, authStatus: string }
 const connected: Live = { runtimeStatus: "connected", authStatus: "oAuth" }
 
 // A Codex profile with one OpenSEO registration. The app-server answers like OpenSEO's hosted MCP:
 // a credential reaches only its organization's projects, and project-scoped tools answer NOT_FOUND otherwise.
-function profile(t: TestContext, org: Org, live = connected, server = alias) {
+function profile(t: TestContext, org: Org, live = connected, server = alias, workspaceSynced = true) {
   const home = mkdtempSync(join(tmpdir(), "openseo-reads-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  mkdirSync(join(home, "workspace"))
-  writeFileSync(join(home, "workspace", "connections.json"), JSON.stringify([{ name: "OpenSEO", url: "https://app.openseo.so/mcp" }]))
+  const data = join(home, "everyplace-data")
+  const syncWorkspace = () => {
+    mkdirSync(join(data, "workspace"), { recursive: true })
+    writeFileSync(join(data, "workspace", "connections.json"), JSON.stringify([{ name: "OpenSEO", url: "https://app.openseo.so/mcp" }]))
+  }
+  if (workspaceSynced) syncWorkspace()
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
 const assert = require("node:assert/strict")
@@ -86,8 +90,8 @@ function handle(tool, input) {
     ? answer({ report: { id: "rep_1", title: "SEO audit", summary: "Fix titles", shareUrl: null, ...(input.includeHtml ? { html: "<html></html>" } : {}) } })
     : fail("NOT_FOUND")
   if (tool === "list_saved_keywords") return answer({ rows: [{ id: "kw_1", keyword: "acme widgets", searchVolume: 880, tags: [] }], totalCount: 1, tags: [] })
-  if (tool === "get_rank_tracker") return answer({ configs: [{ id: ${JSON.stringify(tracker)}, domain: "acme.example" }] })
-  if (tool === "get_rank_history") return answer({ trackerId: input.trackerId, domain: "acme.example", device: "desktop",
+  if (tool === "get_rank_tracker") return answer({ configs: [{ id: ${JSON.stringify(tracker)}, domain: "example.com" }] })
+  if (tool === "get_rank_history") return answer({ trackerId: input.trackerId, domain: "example.com", device: "desktop",
     runs: [{ runId: "run_1", checkedAt: "2026-12-01T00:00:00Z" }],
     rows: [{ trackingKeywordId: "kw_t1", keyword: "acme widgets", pinned: false, history: [{ runId: "run_1", checkedAt: "2026-12-01T00:00:00Z", position: 4, checked: true }] }],
     totalCount: 1, offset: 0, limit: input.limit ?? 100, nextOffset: null })
@@ -110,7 +114,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 })
 `, { mode: 0o700 })
   const lines = (file: string) => existsSync(join(home, file)) ? readFileSync(join(home, file), "utf8").trim().split("\n") : []
-  const env = { PATH: home, CODEX_HOME: home, EVERYPLACE_HOME: home }
+  const env = { PATH: home, CODEX_HOME: home, EVERYPLACE_HOME: data }
   const gateway = async (requests: object[], allow = allowed) => {
     const input = Readable.from(requests.map((request, id) => JSON.stringify({ jsonrpc: "2.0", id, ...request }) + "\n"))
     const output = new PassThrough()
@@ -126,7 +130,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     return JSON.parse(out.join("\n")).connections.find((row: { server: string }) => row.server === alias)
   }
   return {
-    gateway, check,
+    gateway, check, syncWorkspace,
     calls: () => lines("calls").map(line => JSON.parse(line) as { tool: string, input: Record<string, unknown> }),
     spent: () => lines("spent"),
   }
@@ -171,7 +175,7 @@ test("the skill's examples run through the gateway and read only the checked pro
 
 test("whoami, paid research, audits, scraping and writes stay out of the gateway even when allowed", async t => {
   const { gateway, calls, spent } = profile(t, acme)
-  const extra = ["whoami", "research_keywords", "run_rank_tracker", "run_site_audit", "save_report", "delete_report"].map(name => `${alias}.${name}`)
+  const extra = ["whoami", "research_keywords", "run_rank_tracker", "run_site_audit", "scrape_page", "save_report", "delete_report"].map(name => `${alias}.${name}`)
   const [search, ...refused] = await gateway([
     tool("search", {}),
     ...extra.map(path => tool("call", { path, input: { projectId: "proj_acme" } })),
@@ -181,6 +185,14 @@ test("whoami, paid research, audits, scraping and writes stay out of the gateway
   for (const result of refused) assert.deepEqual(result, unavailable)
   assert.deepEqual(calls(), [])
   assert.deepEqual(spent(), [])
+})
+
+test("the connection check requires synced workspace data even with the OpenSEO profile configured", async t => {
+  const { check, syncWorkspace, calls } = profile(t, acme, connected, alias, false)
+  await assert.rejects(check, { message: "Cannot read connections.json. Sync this workspace first." })
+  syncWorkspace()
+  assert.equal((await check()).status, "discovered")
+  assert.deepEqual(calls(), [])
 })
 
 test("an access denial, a missing sign-in and a missing registration are told apart before any read", async t => {
