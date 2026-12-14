@@ -11,7 +11,7 @@ This reference covers the repository version. The hosted app and CLI can differ.
 
 ## Workspaces
 
-Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one from your user menu at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers. Switch between light and dark beside your avatar. In **Settings → Appearance**, choose **System** to follow your device.
+Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or a passkey. Your account starts with Personal and Work. Use the workspace logo at the top of the sidebar to switch workspaces or create another one. Personal uses your account photo until you upload a logo. Each workspace belongs to one account and has its own library and computers. Open your account menu at the bottom for Settings, Documentation, Doctor, Feedback, What's new and the theme switch. Above it, open **Usage**, **Sessions** across all computers, or **Skill activity** to sort skills by calls. Press ⌘K (Ctrl+K on Windows and Linux) or choose **Search** in the sidebar to find a page, computer, skill, connection, script or instruction in the current workspace. Search also lets you switch workspaces, add a computer or start a new library item. In **Settings → Appearance**, choose **System** to follow your device.
 
 ## Share a skill with your team
 
@@ -62,7 +62,7 @@ Open **Skills → Add skill**. Write a task, paste a SKILL.md, upload files or p
 
 Review a skill before publishing it. The editor offers visual and Markdown views. Choose destinations in **Computers**. Shared skills start with no destinations. An offline computer fetches the latest version when sync resumes.
 
-**Connections** shows your saved servers. Choose **Add custom MCP** to enter a name and HTTPS address. Search by name or host to find a saved connection. Matching apps from the Executor catalog appear below the saved results. If you don’t see your app, choose **Add custom MCP** at the end of the results. Direct MCP apps have a prefilled address. For other apps, create a scoped connection in Executor and paste its MCP URL. Copy the configuration into your agent and sign in to the service there. Everyplace syncs the server address. Your Executor account and credentials stay with Executor. Keep tokens and private keys out of the library, including the URLs. Scripts arrive as plain files. Instructions are saved alongside them for your project to reference.
+**Connections** shows your saved servers. Choose **Add custom MCP** to enter a name and HTTPS address. Search (⌘K) finds saved connections by name, and apps from the Executor catalog under **Add a connection**. Choose an app to add it, or choose **Find … in all apps** to list every matching app in Connections, filtered by category. If you don’t see your app, choose **Add custom MCP** at the end of the results; it starts with the name or address you searched for. Direct MCP apps have a prefilled address. For other apps, create a scoped connection in Executor and paste its MCP URL. Copy the configuration into your agent and sign in to the service there. Everyplace syncs the server address. Your Executor account and credentials stay with Executor. Keep tokens and private keys out of the library, including the URLs. Scripts arrive as plain files. Instructions are saved alongside them for your project to reference.
 
 ## Import from Executor
 
@@ -78,7 +78,7 @@ For each new server, copy its configuration from **Connections** into your agent
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
-For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions, app names and shared daily usage totals when separately enabled. Publishing also lets authorized agents create and edit skills. Each authorized connector can read every workspace you enable, including workspaces enabled later. Access is off by default. Disconnect clients in Settings → Account. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](../plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
+For current data, enable **Connect for live access** in a workspace and authorize the OAuth connector at `/mcp`. Read access includes published skills, instructions, app names and shared daily usage totals when separately enabled. When exactly one workspace is enabled, one-off reads can omit `id`. Otherwise, call `list_workspaces` to choose one. Writes always require an explicit workspace `id`. Publishing lets authorized agents create skills and edit owned skills. For a shared skill, read `get_skill_proposal_base` and submit the complete edited folder with `propose_skill`. `create_skill` and `update_skill` take an optional `files` map of relative path to text, checked like `everyplace skills publish` (64 files, 512 KiB, no `..`, absolute paths or private content), and `get_skill` returns the files, so an agent can publish and round-trip a whole skill folder without a skills token. Each authorized connector can read every workspace you enable, including workspaces enabled later. Access is off by default. Disconnect clients in Settings → Account. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](../plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
 
 The repository includes Claude and Codex marketplace manifests and plugin sources under `plugins/everyplace`. The plugin targets the hosted Everyplace server. Web clients may require administrator approval or restrict plugin installation.
 
@@ -88,6 +88,8 @@ Open **Computers → Add computer**. Use Node.js 22.20 or newer. Copy both comma
 
 - **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
 - **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there. Self-hosted workspaces use this method.
+- **Take over another manager's skill links** with `everyplace sync --adopt-links-from <folder>`. Repeat it for each folder. A skill link that points into one of them is replaced with Everyplace's, and the old target is saved in `adopted-links.json` in the data folder. Regular folders and links elsewhere are left alone. `everyplace unpair` puts the old links back. Computers with `~/.gemini` also get skills in `~/.gemini/config/skills` for Antigravity, which follows the Codex setting. `everyplace status` counts the skills in each agent folder.
+  For skills with required local files, pass `--sidecars-from <folder>` in the same command. Everyplace leaves Antigravity's other skill folders (`~/.gemini/antigravity-cli/skills` and `~/.gemini/skills`) untouched; same-name skills there can still take precedence.
 
 Enter the one-time code at the terminal prompt within ten minutes. Tailscale pairing sends it over SSH on standard input. Run the second command (`everyplace sync --watch`) on the newly paired computer.
 
@@ -101,6 +103,7 @@ To list peers in the app, select a paired computer, choose **Settings → Link T
 - **Sync → Sync all** requests a fresh copy on every paired computer. Select a computer and open **Sync** to check its status and skill assignments.
 - Add `--project .` to the sync command inside a trusted project to link instructions and MCP settings for Claude Code and Codex. See [project configuration](guide.md#project-configuration) before using it. Sync without the flag to detach those project links.
 - **All computers → Capacity** compares the last reported free memory and disk space, even for offline computers. Add `--jobs` to share names of running fleetjobs projects for the job map.
+- Each sync also reports the computer's setup for the MCP tool `list_computers`: how many skills in each available agent folder (Claude Code, Codex and Antigravity) come from Everyplace or from elsewhere, and whether Claude Code and Codex use Teleproxy on port 8318, another local proxy, a remote proxy or the default endpoint. Claude Code uses `ANTHROPIC_BASE_URL` from `settings.json` or the environment. Codex uses `openai_base_url` for its built-in OpenAI provider or the selected custom provider's `base_url` from `config.toml`. Routing detection respects `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. Only counts and category names leave the computer, never URLs, hostnames or tokens.
 - `status` prints the workspace and local path. New installations use `$XDG_DATA_HOME/everyplace`, defaulting to `~/.local/share/everyplace`. Existing pairings keep their original data directory. Set `EVERYPLACE_HOME` to override it. Keep its private config file safe. The workspace folder contains skills, scripts, instructions and connections.json.
 - Published instructions go into a marked block of each installed agent's global instruction file, such as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. Text outside the block stays yours. Add `--share-agent-files` to show those files and each agent's memory index in **Instructions**. See [global instructions and memory](guide.md#global-instructions-and-memory).
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Everyplace keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
@@ -175,6 +178,32 @@ Reports and the read-only API include accounts listed by the proxy's `auth-files
 
 Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
+### Direct model endpoint
+
+In **Teleproxy settings → Direct endpoint**, enter a subdomain you control and the primary server’s IP address. A paired computer only reports a name. Check its address before publishing it in DNS. Everyplace saves the plan for this computer. Switching the primary never moves the endpoint or changes DNS, Workers or client settings.
+
+1. Open Cloudflare or Vercel from the saved plan. Add the displayed A or AAAA record in the correct DNS zone. Use **DNS only** in Cloudflare. Remove conflicting records for this hostname.
+2. Keep CLIProxyAPI on `127.0.0.1:8317`. Configure a dedicated random client key of at least 32 characters in CLIProxyAPI. Never use your management key. Follow [Set the Caddy client key](#set-the-caddy-client-key) before giving Caddy the key. Allow HTTP and HTTPS to Caddy for certificate issuance and HTTPS traffic. Use **Copy site block**, paste it into your Caddyfile and validate it before applying it.
+3. Before connecting any clients, check that HTTPS resolves to your server, that `/v1/models` requires the client key and that `/management.html` returns 404 even with that key. Use **Copy gateway URL** for `CLIPROXY_URL` and supply `CLIPROXY_API_KEY` from your client’s secret store for ViteHub’s [`cliproxy()` gateway](https://vitehub.dev/docs/gateways). This site block supports Codex and Claude Code, not Gemini. It does not forward Gemini’s `/v1beta/models/...` routes or accept `x-goog-api-key`.
+
+ViteHub CLI and MCP expose `everyplace.endpoint` with the workspace `id`. To save a plan after approval, call `everyplace.set-endpoint` with `id`, the current `machineId` and `endpoint` containing `hostname` and `address`. Pass `endpoint: null` to forget it. Keep keys out of both operations. To retire the route, also remove the DNS record and site block and revoke the client key.
+
+#### Set the Caddy client key
+
+The stock Caddy systemd service starts with `--environ`, which writes environment values to the journal. **Remove `--environ` before giving Caddy the key.** If Caddy already started with the key and `--environ`, treat that key as exposed: revoke it and generate a replacement.
+
+1. Run `sudo systemctl edit caddy` and add this drop-in for the stock Caddyfile service. If your unit uses a different binary or config path, preserve your existing start command and remove only `--environ`.
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/usr/bin/caddy run --config /etc/caddy/Caddyfile
+   EnvironmentFile=/etc/caddy/teleproxy.env
+   ```
+
+2. Run `sudo systemctl daemon-reload` and check `systemctl show -p ExecStart -p ExecReload caddy`. Neither command should use `--environ`. Only then create `/etc/caddy/teleproxy.env` as a root-owned file with mode `0600`. Set `CLIPROXY_API_KEY` to the same dedicated client key as in CLIProxyAPI. Do not put the key in the Caddyfile or the unit itself. For installs without systemd, use your service manager’s private environment configuration and disable environment logging before adding the key.
+3. With the site block in place and validated, run `sudo systemctl restart caddy`. Restart whenever you add or rotate the key so the process gets the new environment. Use `sudo systemctl reload caddy` only for Caddyfile changes when the service environment is unchanged.
+
 ### Read-only Teleproxy API
 
 Create a key in **Teleproxy settings → Read-only API**. One key per workspace follows the selected primary. Store it privately and use HTTPS. Revoking the key stops access immediately. Send `GET /api/teleproxy/v1/summary` with `Authorization: Bearer <read key>`. Invalid or revoked keys return 401. The key cannot request resets or report data.
@@ -203,7 +232,7 @@ Each sample gets an automatic assessment. `failed` means a recorded skill error.
 
 To check the instructions too, set `EVERYPLACE_SKILL_AUDITOR` before starting the CLI or local MCP server. Use the absolute path of a trusted local module exporting `audit([{ path, text }])`. It runs with your permissions and reads the current synced `SKILL.md` once per matching name on the page. The `currentSkills` results count recognized clauses, `logic.conflict` diagnostics and directives awaiting review. Missing files and names without a local match are skipped. The current file may differ from the version used in the sampled session. The agent sees the counts, while the skill text and diagnostic messages stay out of the report. Workspace sync excludes these checks.
 
-To share the last 30 UTC days, copy the sharing command from **Usage**. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** follows the layout of T3 Code's usage page: filter by computer and provider, compare 7 or 30 days, and switch between cost, tokens and limits. Sharing also sends daily token counts per model (input, cache read, cache write and output) for Claude Code and Codex, never message text. Costs are estimates from a built-in price table; models without a known price show as unpriced until you set a price in the browser. Limits need Teleproxy. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
+To share the last 30 UTC days, copy the sharing command from **Usage** above the account menu. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** follows the layout of T3 Code's usage page: filter by computer and provider, compare 7 or 30 days, and switch between cost, tokens and limits. Sharing also sends daily token counts per model (input, cache read, cache write and output) for Claude Code and Codex, never message text. Costs are estimates from a built-in price table; models without a known price show as unpriced until you set a price in the browser. Limits need Teleproxy. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
 
 If a saved watcher command still points to a versioned `/loadout-cli/` archive, copy a fresh command from **Usage** on the hostname your computer is paired with. You do not need to pair again.
 
@@ -214,7 +243,7 @@ If a saved watcher command still points to a versioned `/loadout-cli/` archive, 
 ### Query usage from an agent
 
 - For local history, configure a trusted MCP client with command `everyplace` and arguments `["mcp"]` over stdio. The `get_local_usage` tool accepts `from`, `to` and `page`, using the same dates and pagination as the CLI. The client can see the returned details and may send them to its model provider. Only starting the server with `everyplace mcp --share-usage` enables `share_usage`, which uploads changed summaries once per call to the existing pairing.
-- For shared totals, use `pnpm vitehub everyplace usage <workspace-id>` or the ViteHub MCP read operation `everyplace.usage`. On the Everyplace OAuth connector, `get_usage` requires read or publish access and a separate, default-off opt-in under **Usage → Connector access to usage**. All three take `id`, optional `machineId`, `day` and `page`. Each page holds one computer's daily snapshot. Pass `nextPage` as `page` until it is null. Hosted tools cannot read local events or enable sharing.
+- For shared totals, use `pnpm vitehub everyplace usage <workspace-id>` or the ViteHub MCP read operation `everyplace.usage`. On the Everyplace OAuth connector, `get_usage` requires read or publish access and a separate, default-off opt-in under **Usage → Connector access to usage**. All three take `id`, optional `machineId`, `day` and `page`. Each page holds one computer's daily snapshot. On the connector, resolve the workspace once with `list_workspaces` and pass the same `id` on every page. Pass `nextPage` as `page` until it is null. Hosted tools cannot read local events or enable sharing.
 
 ### Local proxy input
 

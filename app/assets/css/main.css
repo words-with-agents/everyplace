@@ -121,7 +121,7 @@ button:enabled { cursor: pointer; }
   }
 
   .everyplace-menu {
-    @apply z-60 max-h-[min(22rem,65dvh)] overflow-auto rounded-xl border border-default bg-default text-sm shadow-lg;
+    @apply z-60 max-h-[min(30rem,80dvh)] overflow-auto rounded-xl border border-default bg-default text-sm shadow-lg;
   }
   .everyplace-option {
     @apply flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 data-highlighted:bg-elevated;

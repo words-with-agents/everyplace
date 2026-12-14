@@ -3,12 +3,16 @@
 // Memory is read-only here: the agent writes it, and the computer shares its text only when asked to.
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
 import { agents, type Agent } from "../../../shared/agents"
+import { syncCommand } from "../../utils/action-prompt"
 import { bytes } from "../../utils/computer"
 
 const props = defineProps<{ machine: Machine; workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ refresh: [] }>()
 const targets = useAgentTargets(() => props.workspace, () => emit("refresh"))
 
+const origin = useRequestURL().origin
+const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
+const command = computed(() => syncCommand(props.machine.agentFiles ? "files" : "library", origin, props.workspace.id, archive))
 const named = Object.fromEntries(agents.map(agent => [agent.id, agent])) as Record<Agent, typeof agents[number]>
 const instructions = computed(() => props.workspace.items.filter(item => item.kind === "instruction"))
 const entries = computed(() => props.machine.agentFiles ?? [])
@@ -29,11 +33,11 @@ const HELD = {
       <p class="text-sm text-muted">Each agent's global instructions and memory on this computer.</p>
     </header>
     <p v-if="!machine.agentFiles" class="text-sm text-muted">
-      This computer hasn't reported its agents' files yet. Update the CLI there and run <code>everyplace sync --watch</code>.
+      This computer hasn't reported its agents' files yet. Update the CLI there and run <code class="select-all wrap-anywhere">{{ command }}</code>.
     </p>
     <p v-else-if="!entries.length" class="text-sm text-muted">No supported agent is set up on this computer.</p>
     <p v-else-if="!shared" class="rounded-lg bg-elevated px-3 py-2 text-sm text-muted">
-      Showing sizes only. To read the text here, run <code>everyplace sync --watch --share-agent-files</code> on this computer.
+      Showing sizes only. To read the text here, run <code class="select-all wrap-anywhere">{{ command }}</code> on this computer.
       Files that look like they hold a secret stay on the computer.
     </p>
     <article v-for="entry in entries" :key="entry.agent" class="rounded-xl border border-default p-4">

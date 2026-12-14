@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs"
-import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { serveTools } from "../mcp-stdio.mjs"
 import { localUsage } from "./index.mjs"
@@ -27,9 +26,8 @@ const teleproxy = {
   },
 }
 
-function requestTotals(data, promptSignals = false) {
+function requestTotals(file, promptSignals = false) {
   if (typeof promptSignals !== "boolean") throw new Error("Use a boolean for promptSignals.")
-  const file = join(data, "usage", "teleproxy.db")
   if (!existsSync(file)) return []
   const db = new DatabaseSync(file, { readOnly: true })
   try {
@@ -60,7 +58,7 @@ export async function serveUsage(input, output, where, upload, includeTeleproxy)
     try {
       let value
       if (tool === teleproxy) {
-        value = requestTotals(where.data, args.promptSignals)
+        value = requestTotals(where.teleproxyUsage, args.promptSignals)
       } else if (tool === share) {
         await upload()
         value = { synced: true }

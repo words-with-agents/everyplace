@@ -6,14 +6,15 @@ import { ItemParams, SkillTargetBody, MachineParams } from "./everyplace-schemas
 const itemId = ItemParams.entries.itemId
 const version = v.pipe(v.number(), v.integer(), v.minValue(1))
 const name = v.pipe(v.string(), v.maxLength(64), v.regex(SKILL_NAME))
+export const SkillFiles = v.pipe(
+  v.unknown(),
+  v.check(input => !input || typeof input !== "object" || Object.keys(input).every(isAttachmentKey), "Unsupported root attachment name."),
+  v.record(v.string(), v.string()),
+)
 const folder = {
   name,
   body: v.pipe(v.string(), v.maxLength(MAX_BODY)),
-  files: v.pipe(
-    v.unknown(),
-    v.check(input => !input || typeof input !== "object" || Object.keys(input).every(isAttachmentKey), "Unsupported root attachment name."),
-    v.record(v.string(), v.string()),
-  ),
+  files: SkillFiles,
 }
 const id = v.pipe(v.string(), v.minLength(1), v.maxLength(64))
 export const ProposalBody = v.strictObject({ ...folder, itemId, version })

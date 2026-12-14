@@ -1,8 +1,8 @@
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
-import type { ProxyAccount } from "../../../shared/teleproxy.ts"
+import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
-import type { AgentFiles, UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { AgentFiles, MachineSetup, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds } from "../../../shared/agents.ts"
 import { member, user } from "./auth.ts"
@@ -85,6 +85,7 @@ export const everyplaceMachines = sqliteTable(
       requestedAt: number
       result?: { completedAt: number; changed: number | null }
     }>(),
+    proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{
       checkedAt: number
@@ -94,6 +95,7 @@ export const everyplaceMachines = sqliteTable(
     /** Each agent's global instruction file and memory, as the computer last reported them. */
     modelReport: text("model_report", { mode: "json" }).$type<ModelStatus>(),
     agentFiles: text("agent_files", { mode: "json" }).$type<AgentFiles>(),
+    setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup>>(),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],

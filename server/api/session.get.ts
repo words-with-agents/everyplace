@@ -2,7 +2,7 @@
 import { defineHandler } from "h3"
 import { useAuth } from "vite-hub/auth/server"
 import { useServerEnv } from "vite-hub/env"
-import { authProviders, canUseTeleproxy } from "../utils/access"
+import { authProviders, dashboardRole } from "../utils/access"
 
 export default defineHandler(async (event) => {
   event.res.headers.set("cache-control", "private, no-store")
@@ -12,7 +12,7 @@ export default defineHandler(async (event) => {
   return {
     user: user ? {
       id: user.id, name: user.name, email: user.email, image: user.image ?? null,
-      teleproxy: canUseTeleproxy(user.id, env.everyplace.teleproxyUsers.unseal()),
+      views: dashboardRole(user.id, env.everyplace.teleproxyUsers.unseal()).statements.dashboard,
     } : null,
     providers: authProviders(env),
   }

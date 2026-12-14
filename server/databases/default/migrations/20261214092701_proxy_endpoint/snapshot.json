@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "f125f724-26c1-44eb-aa5b-5d92480491f0",
+  "id": "9f5a0eb0-def8-47da-bb37-3b53ec0a20c1",
   "prevIds": [
-    "bc203ca6-6e44-4d79-b6cf-4e9b3d071429"
+    "a97ce0e4-9e2c-4a8b-975a-506b5710a7c0"
   ],
   "ddl": [
     {
@@ -726,6 +726,16 @@
     },
     {
       "table": "loadout_machines",
+      "name": "proxy_endpoint",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_machines",
       "name": "discovery_id",
       "type": "text",
       "notNull": false,
@@ -756,7 +766,7 @@
     },
     {
       "table": "loadout_machines",
-      "name": "model_report",
+      "name": "agent_files",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -766,7 +776,7 @@
     },
     {
       "table": "loadout_machines",
-      "name": "agent_files",
+      "name": "setup",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -879,16 +889,6 @@
       "name": "user_id",
       "type": "text",
       "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "loadout_workspaces",
-      "name": "model_rules",
-      "type": "text",
-      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,

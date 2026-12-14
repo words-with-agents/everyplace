@@ -25,6 +25,8 @@ Install Node.js 22.20 or newer. Open **Computers → Add computer** and choose *
 
 Copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted. Leave the second command (`sync --watch`) running on the paired computer to pick up later edits.
 
+To replace skill links another manager made, run `everyplace sync --adopt-links-from <folder>`. `everyplace unpair` puts them back. See [Pair a computer](docs/reference.md#pair-a-computer).
+
 When **Computers** shows **Up to date**, start a new agent session and ask it to use `meeting-notes`.
 
 ## More guides

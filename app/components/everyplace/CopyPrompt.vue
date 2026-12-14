@@ -8,11 +8,12 @@ const props = defineProps<PromptContext | { action: "migrate-from-executor"; imp
 const copied = ref(false)
 const { start: resetCopied } = useTimeoutFn(() => { copied.value = false }, 1500, { immediate: false })
 const origin = useRequestURL().origin
+const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const manual = ref("")
 async function copyPrompt() {
   const prompt = props.action === "migrate-from-executor"
     ? `Help me migrate from Executor to Everyplace. The destination import profile is ${JSON.stringify(props.importProfile)}. The direct MCP options are ${[...directServers.keys()].join(", ")}. Follow this skill.\n\n${skill}`
-    : actionPrompt(props, origin)
+    : actionPrompt(props, origin, archive)
   try {
     await navigator.clipboard.writeText(prompt)
     copied.value = true

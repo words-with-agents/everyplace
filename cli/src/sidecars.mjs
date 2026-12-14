@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync } from "node:fs"
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
-import { agentSkillDirs, hash, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { adoptableTarget, agentSkillDirs, hash, lexists, manifestFile, readLink, SKILL_NAME, writeFile } from "./files.mjs"
 
 const INDEX = ".everyplace-sidecars.json"
 const LEGACY_INDEX = ".loadout-sidecars.json"
@@ -51,12 +51,14 @@ export const isAttachment = (rel, stat) => safeAttachment(rel) && stat.isFile()
 /**
  * Copies the skill folders in `from`, a folder the user trusts such as a skillrc store, into `dir`
  * on this computer. Links inside them are left out, never followed. A skill an agent folder under
- * `home` already holds, other than through Everyplace's own link, is refused: Everyplace never takes one over.
+ * `home` already holds is refused unless Everyplace owns the link or the user opted into its adoption.
  */
-export function importSidecars({ from, dir, home, store, refresh = false }) {
+export function importSidecars({ from, dir, home, store, refresh = false, adopt = [] }) {
   const root = realpathSync(from)
   if (!lstatSync(root).isDirectory()) throw new Error(`${from} is not a folder.`)
   if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("The sidecar folder must not be a link.")
+  const manifest = adopt.length ? manifestFile(store) : undefined
+  const recorded = manifest && lexists(manifest) ? JSON.parse(readFileSync(manifest, "utf8")).links : {}
   const report = { imported: [], refused: [], links: [] }
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     const name = entry.name
@@ -70,8 +72,12 @@ export function importSidecars({ from, dir, home, store, refresh = false }) {
       }
       else if (!lstatSync(join(root, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) refuse("has no SKILL.md file")
       else {
-        const taken = agentSkillDirs(home).map((agents) => join(agents, name)).find((link) =>
-          lexists(link) && !(lstatSync(link).isSymbolicLink() && readlinkSync(link) === join(store, "skills", name)))
+        const target = join(store, "skills", name)
+        const taken = agentSkillDirs(home).map((agents) => join(agents, name)).find((link) => {
+          if (!lexists(link)) return false
+          const old = readLink(link)
+          return old !== target && adoptableTarget(link, old, target, recorded[link], adopt) === undefined
+        })
         if (taken) refuse(`${taken} exists and is not Everyplace's`)
         else {
           copySkill(join(root, name), dir, name, report.links)

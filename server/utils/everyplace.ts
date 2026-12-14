@@ -88,7 +88,10 @@ export const isUniqueViolation = (error: unknown) => /UNIQUE constraint failed/i
 
 export function listWorkspaces(db: Db, userId: string, includeLogos = false) {
   return db
-    .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && { logo: everyplaceWorkspaces.logo }) })
+    .select({ id: everyplaceWorkspaces.id, name: everyplaceWorkspaces.name, ...(includeLogos && {
+      logo: everyplaceWorkspaces.logo,
+      personal: sql<boolean>`${everyplaceWorkspaces.importProfile} = 'Personal'`.mapWith(Boolean),
+    }) })
     .from(everyplaceWorkspaces)
     .where(eq(everyplaceWorkspaces.userId, userId))
     .orderBy(asc(everyplaceWorkspaces.createdAt), asc(everyplaceWorkspaces.name))
@@ -452,6 +455,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       // A poll without them means nothing changed since the last report.
       ...(report.modelReport && { modelReport: report.modelReport }),
       ...(report.agentFiles && { agentFiles: report.agentFiles }),
+      setup: report.setup ?? null,
     })
     .where(eq(everyplaceMachines.id, machine.id))
   const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report)

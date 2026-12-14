@@ -107,6 +107,14 @@ export const AgentFilesBody = v.pipe(
   v.check(entries => JSON.stringify(entries).length <= MAX_AGENT_FILES, "Agent files report is too large."),
 )
 export type AgentFiles = v.InferOutput<typeof AgentFilesBody>
+const SkillCount = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100_000))
+const SkillFolder = v.optional(v.strictObject({ everyplace: SkillCount, elsewhere: SkillCount }))
+const Route = v.picklist(["teleproxy", "local-proxy", "remote-proxy", "default"])
+/** What `everyplace sync` reports about this computer's setup: counts and categories only, never paths or URLs. */
+export const MachineSetup = v.strictObject({
+  skills: v.strictObject({ claude: SkillFolder, codex: SkillFolder, antigravity: SkillFolder }),
+  routing: v.strictObject({ claude: Route, codex: Route }),
+})
 
 export const ModelEdit = v.strictObject({
   revision: v.pipe(v.number(), v.integer(), v.minValue(0)),
@@ -133,6 +141,7 @@ export const SyncBody = v.object({
   memoryFree: v.optional(Bytes),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
   agentFiles: v.optional(AgentFilesBody),
+  setup: v.optional(MachineSetup),
 })
 
 const PrimaryId = v.nullable(Id("mc_"))
