@@ -43,7 +43,7 @@ const tools = Object.fromEntries(Object.entries(contract).map(([name, { readOnly
 
 const skill = readFileSync("plugins/everyplace/skills/netlify-reads/SKILL.md", "utf8")
 const grantBlock = skill.match(/```sh grant\n([\s\S]*?)```/)![1]!
-const granted = [...grantBlock.matchAll(/--allow (\S+)/g)].map(match => match[1]!)
+const granted = ["netlify.netlify-team-services-reader", "netlify.netlify-project-services-reader"]
 const examples: Call[] = [...skill.matchAll(/```json call\n([\s\S]*?)```/g)].map(match => JSON.parse(match[1]!))
 const LISTS = { "netlify.netlify-team-services-reader": "get-teams", "netlify.netlify-project-services-reader": "get-projects" }
 
@@ -62,7 +62,8 @@ function violations(schema: Schema, value: unknown, at = "input"): string[] {
 }
 
 test("the grant names the two grouped readers and keeps writers, identity and Executor out", () => {
-  assert.deepEqual(granted, ["netlify.netlify-team-services-reader", "netlify.netlify-project-services-reader"])
+  assert.match(grantBlock, /--netlify-team "\$teamSlug"/)
+  assert.doesNotMatch(grantBlock, /--allow|--prompt/)
   for (const path of granted) assert.equal(contract[path.replace(/^netlify\./, "") as Name].readOnly, true, path)
   assert.doesNotMatch(grantBlock, /updater|user-services|deploy|executor|execute/i)
   assert.match(skill, /codex mcp add netlify --url https:\/\/mcp\.netlify\.com\/mcp\n/)
@@ -85,7 +86,7 @@ test("the skill names every other operation the granted tools can run and forbid
       assert.match(skill, new RegExp(`Never select [^.]*\`${operation}\``), operation)
     }
   }
-  assert.match(skill, /The gateway grants whole tools, so it can't limit the operation/)
+  assert.match(skill, /The scoped gateway rejects other operations/)
 })
 
 type State = { runtimeStatus: string; authStatus: string; httpOrigin?: string; httpUrl?: string }
@@ -126,12 +127,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 })
 `, { mode: 0o700 })
   const env = { PATH: root, EVERYPLACE_HOME: root, CODEX_HOME: home }
-  const gateway = async (requests: object[], allowed = granted) => {
+  const gateway = async (requests: object[], args = ["--netlify-team", "example-team"]) => {
     const input = Readable.from(requests.map((request, id) => JSON.stringify({ jsonrpc: "2.0", id, ...request }) + "\n"))
     const output = new PassThrough()
     let text = ""
     output.on("data", chunk => text += chunk)
-    const flags = ["--codex-home", home, ...allowed.flatMap(path => ["--allow", path])]
+    const flags = ["--codex-home", home, ...args]
     assert.equal(await main(["gateway", ...flags], { env, input, output }), 0)
     return text.trim().split("\n").map(line => JSON.parse(line).result)
   }
@@ -150,15 +151,17 @@ const request = (name: string, args: object) => ({ method: "tools/call", params:
 const paths = (result: { content: { text: string }[] }) => JSON.parse(result.content[0]!.text).map((tool: { path: string }) => tool.path)
 const unavailable = /Tool unavailable/
 
+const projectsCall = { path: examples[1]!.path, input: { selectSchema: { operation: "get-projects", params: { teamSlug: "example-team" } } } }
+
 // The skill's check, as an agent would run it through the gateway.
 async function check(netlify: ReturnType<typeof profile>) {
   const [search, teamList, projectList, updater, identity] = await netlify.gateway([
     request("search", {}),
     request("call", examples[0]!),
-    request("call", examples[1]!),
+    request("call", projectsCall),
     request("call", { path: "netlify.netlify-project-services-updater", input: { selectSchema: { operation: "update-project-name", params: { siteId: "site-1", name: "x" } } } }),
     request("call", { path: "netlify.netlify-user-services-reader", input: { selectSchema: { operation: "get-user" } } }),
-  ], [...granted, "netlify.netlify-project-services-updater"])
+  ])
   return {
     connection: await netlify.connection(),
     paths: paths(search),
@@ -180,7 +183,7 @@ test("a signed-in profile lists teams and projects and refuses the updater and i
   assert.deepEqual(await check(netlify), bounded)
   assert.deepEqual(netlify.calls(), [
     { tool: "netlify-team-services-reader", arguments: examples[0]!.input },
-    { tool: "netlify-project-services-reader", arguments: examples[1]!.input },
+    { tool: "netlify-project-services-reader", arguments: projectsCall.input },
   ])
 })
 
@@ -217,7 +220,7 @@ test("before and after checks match whether or not the sign-in was renewed, so o
   assert.deepEqual(cachedRun, [bounded, bounded])
   assert.deepEqual([before, after], [bounded, bounded])
   assert.equal(gap.connection.status, "login-required")
-  assert.match(skill, /\*\*Cached\.\*\* Steps 1 and 4 passed, but step 2 was not observed/)
+  assert.match(skill, /\*\*Renewal unverified\.\*\* Steps 1 and 4 passed, but step 2 was not observed/)
   assert.match(skill, /Never sign in, enter a password, approve a passkey or fill a form for the user/)
 })
 
@@ -235,18 +238,39 @@ test("after renewal a changed boundary fails the check", async t => {
   }
 })
 
-test("the gateway refuses Executor and generic execution, and still runs a forbidden operation on a granted tool", async t => {
+test("scoped reads reject extra operations, other teams and mixed batches before calling Netlify", async t => {
   const netlify = profile(t)
-  netlify.set(signedIn, { ...responses, "get-team-env-vars": reply([{ key: "SITE_REGION", values: [{ value: "eu" }] }]) })
-  await assert.rejects(netlify.gateway([request("search", {})], ["executor.netlify"]), /direct tools only/)
-  const [batch, code, envVars] = await netlify.gateway([
-    request("execute", { calls: [examples[0]!, { path: "netlify.netlify-team-services-updater", input: {} }] }),
-    request("execute", { code: "fetch('https://api.netlify.com')" }),
-    request("call", { path: "netlify.netlify-team-services-reader", input: { selectSchema: { operation: "get-team-env-vars", params: { teamId: "team-1" } } } }),
+  netlify.set(signedIn, responses)
+  const blocked = [
+    { path: granted[0], input: { selectSchema: { operation: "get-team-env-vars", params: { teamId: "team-1" } } } },
+    { path: granted[0], input: { selectSchema: { operation: "get-team" } } },
+    { path: granted[1], input: { selectSchema: { operation: "get-forms-for-project" } } },
+    { path: granted[1], input: { selectSchema: { operation: "get-projects" } } },
+    { path: granted[1], input: { selectSchema: { operation: "get-projects", params: { teamSlug: "other" } } } },
+    { ...projectsCall, input: { ...projectsCall.input, extra: true } },
+  ]
+  const results = await netlify.gateway([
+    ...blocked.map(call => request("call", call)),
+    request("execute", { calls: [examples[0]!, blocked[0]!] }),
+    request("execute", { calls: [examples[0]!, { ...projectsCall, use: { extra: { from: 0, select: "/value" } } }] }),
   ])
-  assert.match(batch.content[0].text, unavailable)
-  assert.equal(code, undefined)
-  // The gateway can't pin operations, so this read succeeds. Only the skill keeps the agent from asking for it.
-  assert.equal(envVars.isError, undefined)
-  assert.deepEqual(netlify.calls().map(call => call.arguments.selectSchema.operation), ["get-team-env-vars"])
+  assert.equal(results.length, blocked.length + 2)
+  for (const result of results) assert.match(result.content[0].text, /Only the configured Netlify lists/)
+  assert.throws(() => netlify.calls(), /ENOENT/)
+  const [description] = await netlify.gateway([request("describe", { path: granted[1] })])
+  assert.deepEqual(JSON.parse(description.content[0].text).inputSchema.const, projectsCall.input)
+})
+
+test("scoped mode refuses broader grants, unsafe slugs and other servers", async t => {
+  const netlify = profile(t)
+  const search = [request("search", {})]
+  for (const flag of ["--allow", "--prompt", "--skills-from"]) {
+    await assert.rejects(netlify.gateway(search, ["--netlify-team", "example-team", flag, "netlify.netlify-user-services-reader"]), /without other grants/)
+  }
+  await assert.rejects(netlify.gateway(search, ["--netlify-team", "../other"]), /team slug/)
+  for (const change of [{ httpOrigin: "https://example.com" }, { httpUrl: "https://mcp.netlify.com/other" }, { authStatus: "bearerToken" }]) {
+    netlify.set({ ...signedIn, ...change })
+    assert.deepEqual(paths((await netlify.gateway(search))[0]), [])
+  }
+  assert.throws(() => netlify.calls(), /ENOENT/)
 })

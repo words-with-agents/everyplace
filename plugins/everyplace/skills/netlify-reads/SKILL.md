@@ -14,20 +14,18 @@ CODEX_HOME="$profile" codex mcp add netlify --url https://mcp.netlify.com/mcp
 CODEX_HOME="$profile" codex mcp login netlify
 ```
 
-Register this command in the client as a stdio MCP server. Grant nothing else.
+Register this command as a local stdio MCP server with the chosen team's slug in `$teamSlug`. The plugin's hosted skill library alone cannot run it. If this CLI lacks the flag, stop and report that the scoped gateway is unavailable. Never substitute whole-tool grants.
 
 ```sh grant
-everyplace gateway --codex-home "$profile" \
-  --allow netlify.netlify-team-services-reader \
-  --allow netlify.netlify-project-services-reader
+everyplace gateway --codex-home "$profile" --netlify-team "$teamSlug"
 ```
 
-Netlify groups its operations: each tool takes `selectSchema.operation` and runs that operation. The gateway grants whole tools, so it can't limit the operation. Only two are allowed:
+The scoped gateway rejects other operations and pins the project list to the configured slug. Only these two inputs are allowed.
 
 - `get-teams` on `netlify-team-services-reader`.
 - `get-projects` on `netlify-project-services-reader`, always with `params.teamSlug`.
 
-Never select `get-team`, `get-team-env-vars`, `get-project` or `get-forms-for-project`, even when asked. They run through the same granted tools, but they read team variables, form submissions and project settings, which this skill does not cover.
+Never select `get-team`, `get-team-env-vars`, `get-project` or `get-forms-for-project`, even when asked. Ordinary whole-tool grants would also permit team variables, forms and project settings.
 
 Keep these out of the grant, even when asked:
 
@@ -42,7 +40,7 @@ Stop at the first failure. Make dependent reads one `call` at a time.
 
 1. Ask the user which profile and which Netlify team to read, by team slug and name. Make sure the gateway you call was registered with that profile. Never choose a team yourself.
 2. Call `search` with `{}`. It must list exactly `netlify.netlify-team-services-reader` and `netlify.netlify-project-services-reader`. An empty list means the profile is signed out, needs sign-in again or is not connected. It does not mean missing permissions.
-3. List the teams. Exactly one entry must have the chosen `slug`, and its `name` must match the one the user gave. The team IDs in this list identify the signed-in Netlify account for this check. Netlify's identity read is not granted, because it returns an email address.
+3. Run `describe` on both paths. Each `inputSchema.const` must match the corresponding example input after substituting the chosen team slug. If either is missing or different, stop. List the teams. Exactly one entry must have the chosen `slug`, and its `name` must match the one the user gave. Matching team IDs establish the same team access. Two different accounts can belong to the same teams. Netlify's identity read is not granted, because it returns an email address.
 
 ```json call
 { "path": "netlify.netlify-team-services-reader", "input": { "selectSchema": { "operation": "get-teams" } } }
@@ -63,8 +61,8 @@ Use this when the user renews the Netlify sign-in and wants proof that the profi
 The gateway gives the same result for a stored sign-in and a new one, and Codex reports both as `oAuth`. Codex also refreshes an expired token on its own without signing in again. A check that passes only after the user says they signed in proves nothing. The protocol therefore requires one observed signed-out state between two checks in the same profile.
 
 1. **Before.** Run every step in "Check the profile, account and team". Record the profile path, the `search` paths, the sorted team IDs from the team list, the chosen team's ID, slug and name, and the number of projects returned. Then confirm the boundary:
-   - `CODEX_HOME="$profile" everyplace connections check --json` shows the Netlify connection as `discovered` with `oAuth`, and the report shows `"executor": false`. The command exits with 2 when any connection in the profile is not `discovered`, so read the Netlify row rather than the exit status.
-   - `call` on `netlify.netlify-project-services-updater` and on `netlify.netlify-user-services-reader` both return `Tool unavailable`. The gateway refuses them before contacting Netlify.
+   - `CODEX_HOME="$profile" everyplace connections check --json` run from the profile directory shows the Netlify connection as `discovered` with `oAuth`, and the report shows `"executor": false`. The command exits with 2 when any connection in the profile is not `discovered`, so read the Netlify row rather than the exit status.
+   - Neither the updater nor the user reader appears in the catalog. Never attempt a write to test the grant.
    - The gateway's `execute` accepts only granted paths and no code.
 2. **Signed out.** The user ends the sign-in in their own way, for example with `CODEX_HOME="$profile" codex mcp logout netlify`, or waits until Netlify asks them to sign in again. In the same profile, `connections check` must show Netlify as `login-required`, and `search` with `{}` must return `[]`. Record both.
 3. **Renewal.** The user runs `CODEX_HOME="$profile" codex mcp login netlify` and completes Netlify's sign-in in their own browser.
@@ -73,7 +71,7 @@ The gateway gives the same result for a stored sign-in and a new one, and Codex 
 Report one verdict:
 
 - **Renewed.** Step 1 passed, step 2 was observed, and step 4 passed with the same two paths, the same team IDs, and the same chosen team ID, slug and name. The project count may change. Report the difference without listing projects.
-- **Cached.** Steps 1 and 4 passed, but step 2 was not observed. Say that the existing sign-in still works and that renewal was not shown.
+- **Renewal unverified.** Steps 1 and 4 passed, but step 2 was not observed. A cached session could give the same result.
 - **Failed.** Any other result, including a different team list, an extra or missing tool, an updater or the user reader becoming available, or `"executor": true`. Stop and report the first difference. Don't widen the grant, switch profiles or try another route.
 
 ## Results
