@@ -26,7 +26,19 @@ Replace `$profile` with its absolute path in clients that do not expand shell va
 
 To share synced skills with the same client, add `--skills-from /absolute/path/to/workspace/.everyplace-manifest.json` to the gateway command. Choose `.loadout-manifest.json` instead if that is the manifest your existing workspace uses. Select the trusted sync manifest belonging to this profile. This grants access to all current and future skill instructions in that workspace. Omit the option to keep them private.
 
-Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script or returns attachments. The host agent may still load its own skills separately.
+Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script, and it returns attachments only with `--skill-files`. The host agent may still load its own skills separately.
+
+### Read a skill's files
+
+`--skills-from` alone grants `SKILL.md` text only. To let the client read the references and scripts the same sync installed, also add `--skill-files`. It grants every current and future synced file of those skills as text.
+
+With it, `{"name":"example"}` also returns a `revision` and a `files` list. Pass both back with one listed path to read that file from the same revision:
+
+```json
+{"name":"example","revision":"<revision from SKILL.md>","file":"references/steps.md"}
+```
+
+The result is `{"name","revision","file","content"}`. The revision changes when a sync adds, removes or changes any file of the skill. A read with an older revision fails, so read `SKILL.md` again and follow its current references. The gateway checks each file against the digest the sync recorded. It leaves out files changed or added on this computer since the sync, symbolic links, paths with a dot folder or a name that suggests a secret, installed dependencies, files over 256 KiB, files that are not UTF-8 text and text that looks like a secret. Scripts come back as text and are never run.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |

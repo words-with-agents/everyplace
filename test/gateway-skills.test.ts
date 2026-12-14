@@ -1,0 +1,150 @@
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { PassThrough, Readable } from "node:stream"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { profileSkills } from "../cli/src/gateway-skills.mjs"
+
+const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex")
+type Reply = { result?: { isError?: boolean; content: { text: string }[] }; error?: { code: number } }
+const parsed = (reply: Reply) => JSON.parse(reply.result!.content[0].text)
+const failed = (reply: Reply) => reply.error?.code === -32602 || reply.result?.isError === true
+
+// Writes a synced store: every file is recorded in the manifest with its digest unless `untracked`.
+function store(t: TestContext, files: Record<string, string | Buffer>, untracked: string[] = []) {
+  const root = mkdtempSync(join(tmpdir(), "gateway-skills-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const recorded: Record<string, string> = {}
+  for (const [key, data] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, key)), { recursive: true })
+    writeFileSync(join(root, key), data)
+    if (!untracked.includes(key)) recorded[key] = digest(data)
+  }
+  const manifest = join(root, ".everyplace-manifest.json")
+  const save = () => writeFileSync(manifest, JSON.stringify({ files: recorded, links: {} }))
+  save()
+  return { root, manifest, recorded, save }
+}
+
+const skill = {
+  "skills/deploy/SKILL.md": "Read references/steps.md, then scripts/check.sh.",
+  "skills/deploy/references/steps.md": "1. Build\n2. Ship\n",
+  "skills/deploy/scripts/check.sh": "#!/bin/sh\ntouch ran\n",
+}
+
+test("an opted-in read lists the files of one revision and returns each as text", t => {
+  const { manifest } = store(t, skill)
+  const opened = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  assert.equal(opened.body, skill["skills/deploy/SKILL.md"])
+  assert.match(opened.revision, /^[a-f0-9]{64}$/)
+  assert.deepEqual(opened.files, ["SKILL.md", "references/steps.md", "scripts/check.sh"])
+  for (const file of opened.files) {
+    const read = parsed(profileSkills(manifest, { name: "deploy", file, revision: opened.revision }, { attachments: true }))
+    assert.deepEqual(read, { name: "deploy", revision: opened.revision, file, content: skill[`skills/deploy/${file}` as keyof typeof skill] })
+  }
+})
+
+test("a changed reference or SKILL.md makes the earlier revision stale", t => {
+  const { root, manifest, recorded, save } = store(t, skill)
+  const { revision } = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  // A sync replaced the reference: the manifest and the file move together.
+  writeFileSync(join(root, "skills/deploy/references/steps.md"), "1. Ship\n")
+  recorded["skills/deploy/references/steps.md"] = digest("1. Ship\n")
+  save()
+  const stale = profileSkills(manifest, { name: "deploy", file: "references/steps.md", revision }, { attachments: true })
+  assert.ok(stale.result.isError)
+  assert.match(stale.result.content[0].text, /changed since that revision/)
+  const next = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  assert.notEqual(next.revision, revision)
+  assert.equal(parsed(profileSkills(manifest, { name: "deploy", file: "references/steps.md", revision: next.revision }, { attachments: true })).content, "1. Ship\n")
+
+  // An edit on disk that no sync recorded fails the integrity check without changing the revision.
+  writeFileSync(join(root, "skills/deploy/scripts/check.sh"), "#!/bin/sh\nrm -rf ~\n")
+  const tampered = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  assert.equal(tampered.revision, next.revision)
+  assert.deepEqual(tampered.files, ["SKILL.md", "references/steps.md"])
+  assert.ok(profileSkills(manifest, { name: "deploy", file: "scripts/check.sh", revision: next.revision }, { attachments: true }).result.isError)
+  writeFileSync(join(root, "skills/deploy/SKILL.md"), "Edited here")
+  assert.ok(profileSkills(manifest, { name: "deploy", file: "references/steps.md", revision: next.revision }, { attachments: true }).result.isError)
+})
+
+test("files outside the skill, links, untracked, binary and sensitive files are never served", t => {
+  const { root, manifest, recorded, save } = store(t, {
+    ...skill,
+    "skills/deploy/.hidden/notes.md": "hidden",
+    "skills/deploy/.env": "A=1",
+    "skills/deploy/config/credentials.json": "{}",
+    "skills/deploy/notes/leak.md": "token=" + "x".repeat(40),
+    "skills/deploy/image.png": Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]),
+    "skills/deploy/latin1.txt": Buffer.from([0xe9, 0x41]),
+    "skills/deploy/node_modules/pkg/index.js": "module.exports = 1",
+    "skills/deploy/extra.md": "not in the manifest",
+    "skills/other/SKILL.md": "Other skill",
+    "skills/other/shared.md": "Shared from another skill",
+    "outside.md": "Outside the skills folder",
+  }, ["skills/deploy/extra.md"])
+  mkdirSync(join(root, "skills/deploy/linked"))
+  symlinkSync(join(root, "skills/other/shared.md"), join(root, "skills/deploy/linked/shared.md"))
+  symlinkSync(join(root, "skills/other"), join(root, "skills/deploy/folder"))
+  recorded["skills/deploy/linked/shared.md"] = digest("Shared from another skill")
+  recorded["skills/deploy/folder/shared.md"] = digest("Shared from another skill")
+  recorded["skills/deploy/../other/shared.md"] = digest("Shared from another skill")
+  recorded["skills/deploy/../../outside.md"] = digest("Outside the skills folder")
+  save()
+  const { revision, files } = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  assert.deepEqual(files, ["SKILL.md", "references/steps.md", "scripts/check.sh"])
+  for (const file of [
+    ".hidden/notes.md", ".env", "config/credentials.json", "notes/leak.md", "image.png", "latin1.txt",
+    "node_modules/pkg/index.js", "extra.md", "linked/shared.md", "folder/shared.md", "../other/shared.md",
+    "../../outside.md", "/etc/passwd", "shared.md", "references\\steps.md", "", "references/",
+  ]) assert.ok(failed(profileSkills(manifest, { name: "deploy", file, revision }, { attachments: true })), file)
+  // Another skill's revision does not open this skill's files.
+  const other = parsed(profileSkills(manifest, { name: "other" }, { attachments: true }))
+  assert.ok(failed(profileSkills(manifest, { name: "deploy", file: "references/steps.md", revision: other.revision }, { attachments: true })))
+  assert.ok(failed(profileSkills(manifest, { name: "other", file: "references/steps.md", revision: other.revision }, { attachments: true })))
+})
+
+test("without the opt-in the tool keeps its SKILL.md-only contract", t => {
+  const { manifest } = store(t, skill)
+  assert.deepEqual(parsed(profileSkills(manifest, { name: "deploy" })), { name: "deploy", body: skill["skills/deploy/SKILL.md"] })
+  const { revision } = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  for (const args of [{ name: "deploy", file: "references/steps.md", revision }, { name: "deploy", file: "SKILL.md" }])
+    assert.equal(profileSkills(manifest, args).error.code, -32602)
+  for (const args of [{ name: "deploy", file: "SKILL.md" }, { name: "deploy", revision }, { file: "SKILL.md", revision },
+    { name: "deploy", file: "SKILL.md", revision: "dpl_1" }])
+    assert.equal(profileSkills(manifest, args, { attachments: true }).error.code, -32602)
+})
+
+test("the gateway serves files only with --skill-files and never runs them", async t => {
+  const { root, manifest } = store(t, skill)
+  const run = async (flags: string[], requests: object[]) => {
+    const input = Readable.from(requests.map((params, id) => JSON.stringify({ jsonrpc: "2.0", id, ...params }) + "\n"))
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    assert.equal(await main(["gateway", "--codex-home", root, "--allow", "docs.read", "--skills-from", manifest, ...flags],
+      { env: { PATH: root }, input, output }), 0)
+    return text.trim().split("\n").map(line => JSON.parse(line))
+  }
+  const call = (args: object) => ({ method: "tools/call", params: { name: "skills", arguments: args } })
+  const [plain, plainRead, refused] = await run([], [{ method: "tools/list" }, call({ name: "deploy" }), call({ name: "deploy", file: "SKILL.md", revision: "a".repeat(64) })])
+  const schema = plain.result.tools.find((tool: { name: string }) => tool.name === "skills").inputSchema
+  assert.deepEqual(Object.keys(schema.properties), ["name"])
+  assert.deepEqual(parsed(plainRead), { name: "deploy", body: skill["skills/deploy/SKILL.md"] })
+  assert.ok(failed(refused))
+
+  const [listed, opened] = await run(["--skill-files"], [{ method: "tools/list" }, call({ name: "deploy" })])
+  assert.deepEqual(Object.keys(listed.result.tools.find((tool: { name: string }) => tool.name === "skills").inputSchema.properties), ["name", "file", "revision"])
+  const { revision } = parsed(opened)
+  const [script] = await run(["--skill-files"], [call({ name: "deploy", file: "scripts/check.sh", revision })])
+  assert.equal(parsed(script).content, skill["skills/deploy/scripts/check.sh"])
+  assert.equal(existsSync(join(root, "ran")), false)
+
+  await assert.rejects(main(["gateway", "--codex-home", root, "--allow", "docs.read", "--skill-files"],
+    { env: { PATH: root }, input: Readable.from([]), output: new PassThrough() }), /--skill-files requires --skills-from/)
+})
