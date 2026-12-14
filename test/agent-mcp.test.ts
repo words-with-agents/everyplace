@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { defineHandler } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
-import { setAgentUsageAccess } from "../server/utils/usage.ts"
+import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
@@ -102,6 +102,29 @@ test("implicit reads keep item and usage permissions", async () => {
   assert.equal((await call("get_usage")).isError, true)
   await setAgentUsageAccess(db, "owner", id, true)
   assert.deepEqual(JSON.parse((await call("get_usage")).content[0].text), { snapshot: null, nextPage: null })
+})
+
+test("usage pagination stays with the workspace selected on the first page", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const work = await createWorkspace(db, "owner", "Work")
+  await setAgentAccess(db, "owner", id, "read")
+  await setAgentUsageAccess(db, "owner", id, true)
+  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const now = Date.now()
+  for (const updatedAt of [now - 86_400_000, now])
+    await saveUsage(db, machineId, { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, rows: [] }, now)
+  const rpc = client(db)
+  const usage = (args = {}) => rpc("tools/call", { name: "get_usage", arguments: args })
+  const first = JSON.parse((await usage()).content[0].text)
+  assert.equal(first.id, id)
+  assert.equal(first.nextPage, 2)
+  assert.equal((await usage({ id: first.id, page: first.nextPage })).isError, false)
+  await setAgentAccess(db, "owner", id, "off")
+  await setAgentAccess(db, "owner", work.id, "read")
+  await setAgentUsageAccess(db, "owner", work.id, true)
+  assert.equal((await usage({ page: first.nextPage })).isError, true)
+  assert.equal((await usage({ id: first.id, page: first.nextPage })).isError, true)
 })
 
 test("MCP checks the caller and workspace permissions on every call", async () => {
@@ -211,6 +234,9 @@ test("MCP updates shared skills only through proposals, even with a publish gran
     assert.equal(rejected.isError, true)
     assert.match(rejected.content[0].text, /propose_skill/)
   }
+  const base = await call("get_skill_proposal_base", { itemId: installed })
+  assert.deepEqual(JSON.parse(base.content[0].text), { ...folder("one"), itemId: installed, version: 1 })
+  assert.equal((await call("propose_skill", { ...folder("two"), itemId: installed, version: 1 })).isError, true)
   assert.equal((await call("propose_skill", { ...bodyEdit, files })).isError, false)
   const original = await owner.show(itemId)
   assert.equal(original.latest, 1)
