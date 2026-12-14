@@ -211,6 +211,9 @@ importers:
       vue-router:
         specifier: 5.5.1
         version: 5.5.1(@vue/compiler-sfc@3.5.47)(esbuild@0.28.2)(rolldown@1.4.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(vue@3.5.46(typescript@6.0.3))
+      whatfrees:
+        specifier: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa
+        version: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -6005,6 +6008,12 @@ packages:
   webpack-virtual-modules@0.6.2:
     resolution: {integrity: sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ==}
 
+  whatfrees@https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa:
+    resolution: {integrity: sha512-c9GETT5Ny1kCG5/1cuRV9wU/zr/hJL+CEYidfkGYSDIbSLkn50GsRmNiKa/n5c9IrZQrglE8khJo0kBPfpPDTw==, tarball: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa}
+    version: 0.1.0
+    engines: {node: '>=22.20.0'}
+    hasBin: true
+
   whatwg-url@5.0.0:
     resolution: {integrity: sha512-saE57nupxk6v3HY35+jzBwYa0rKSy0XR8JSxZPwgLr7ys0IBzhGviA1/TUGJLmSVqs8pb9AnvICXEuOHLprYTw==}
 
@@ -11628,6 +11637,10 @@ snapshots:
   webidl-conversions@3.0.1: {}
 
   webpack-virtual-modules@0.6.2: {}
+
+  whatfrees@https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa:
+    dependencies:
+      readerly: 0.1.2
 
   whatwg-url@5.0.0:
     dependencies:

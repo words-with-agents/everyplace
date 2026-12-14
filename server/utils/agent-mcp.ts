@@ -119,7 +119,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
           handler: async ({ id }) => library.computers(await readWorkspace(id)),
         }),
         tool("get_doctor", "Read Doctor results", {
-          description: "Read the last Doctor check, pending requests, setup, resources and findings by computer. Use run_doctor for a fresh check.",
+          description: "Read the last Doctor check, pending requests, setup, resources, whatfrees disk estimates and findings by computer. Use run_doctor for a fresh check.",
           annotations: read, input: schemaFor(readParams),
           async handler({ id }) {
             const workspace = await getWorkspace(db, userId, await readWorkspace(id))
@@ -145,7 +145,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
         }),
         ...(canPublish ? [
           tool("run_doctor", "Request a Doctor check", {
-            description: "Queue a new check on all paired computers at their next sync. Requires publish access. Replaces the last check without editing files. Read results with get_doctor.",
+            description: "Queue a new check on all paired computers at their next sync. Requires publish access. Replaces the last check. Full pairings also scan for reclaimable space. No files are removed. Read results with get_doctor.",
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
             input: schemaFor(WorkspaceParams),
             async handler({ id }) {
