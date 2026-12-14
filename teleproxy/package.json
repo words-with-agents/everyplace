@@ -10,9 +10,11 @@
   "bin": { "teleproxy-pilot": "./dist/src/cli.js" },
   "exports": {
     ".": { "types": "./dist/src/server.d.ts", "import": "./dist/src/server.js" },
-    "./routing": { "types": "./dist/src/routing.d.ts", "import": "./dist/src/routing.js" }
+    "./routing": { "types": "./dist/src/routing.d.ts", "import": "./dist/src/routing.js" },
+    "./claude": { "types": "./dist/src/claude.d.ts", "import": "./dist/src/claude.js" },
+    "./commands": { "types": "./dist/src/commands.d.ts", "import": "./dist/src/commands.js" }
   },
-  "files": ["dist"],
+  "files": ["dist/src", "dist/test"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "lint": "oxlint --deny-warnings src test",

@@ -2,6 +2,7 @@ import { chmodSync, lstatSync, unlinkSync } from "node:fs"
 import { createServer, request } from "node:http"
 import { join } from "node:path"
 import { logout, readAccounts } from "./accounts.ts"
+import { claudeProfiles } from "./claude.ts"
 import type { Pool } from "./pool.ts"
 
 const socket = (dir: string) => join(dir, "control.sock")
@@ -45,17 +46,23 @@ export function control(pool: Pool) {
 
 export async function manage(pool: Pool, path: string, input: { auth_index?: string, operation?: string, requestId?: string }) {
   const accounts = pool.accounts
-  if (path === "/status") return accounts.map(a => ({
+  const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week }) => ({
+    id: "claude-" + name, provider: "claude", name, checked, session, week,
+    state: session || week ? "ready" : "untracked",
+  }))
+  if (path === "/status") return [...accounts.map(a => ({
     id: a.id, provider: a.provider, name: a.credentials.localName, session: a.session, week: a.week, checked: a.checked,
     retriesAt: a.blockedUntil > Date.now() ? a.blockedUntil : undefined,
     lastWarmAttempt: pool.history[a.id]?.at,
     state: a.needsLogin ? "signin" : a.blockedUntil > Date.now() ? "cooldown" : a.checked ? "ready" : "unchecked",
-  }))
-  if (path === "/auth-files") return { resetsEnabled: pool.resetsEnabled, files: accounts.map(a => ({
+  })), ...profiles()]
+  if (path === "/auth-files") return { resetsEnabled: pool.resetsEnabled, files: [...accounts.map(a => ({
     id: a.id, provider: a.provider, auth_index: a.id, unavailable: !!a.needsLogin || a.blockedUntil > Date.now(),
     note: a.credentials.localName && "alias: " + a.credentials.localName,
     id_token: { chatgpt_account_id: a.id },
-  })) }
+  })), ...profiles().map(profile => ({
+    id: profile.id, provider: profile.provider, note: "alias: " + profile.name, localQuota: profile,
+  }))] }
   if (path === "/reload" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") {
     const added = readAccounts(pool.dir).filter(a => !accounts.some(b => b.id === a.id))
     accounts.push(...added)

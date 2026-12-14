@@ -86,6 +86,11 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
       activity: (file.recent_requests ?? []).map(({ time, success, failed }) => ({ time, success, failed })),
     }
     if (file.disabled || api) return row
+    if (provider === "claude" && file.localQuota) {
+      const { checked, session, week } = file.localQuota
+      return { ...row, checkedAt: checked ?? row.checkedAt, state: session || week ? "ready" : "untracked",
+        session: session ?? null, week: week ?? null }
+    }
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))
       return { ...row, state: "signin" }
     const cached = cache.get(file.auth_index)

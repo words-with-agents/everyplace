@@ -1,6 +1,6 @@
 # Teleproxy
 
-Run a subscription pool on one Linux computer or forward requests to a single upstream. Both modes bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
+Manage Claude Code profiles and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to a single upstream. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
 
 ## Install
 
@@ -12,6 +12,27 @@ pnpm build
 ```
 
 The development dependency pins the [ai-protocols preview](https://github.com/onmax/ai-protocols/pull/2) by commit on pkg.pr.new. To update it, copy the new commit URL into `package.json`, run `pnpm install` and commit the updated lockfile. The offline archive packs the installed copy. Its runner only needs Node.js and npm.
+
+## Run Claude Code on a subscription
+
+Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. You can use the same directory as the Codex pool. Claude profiles also work without a running HTTP service.
+
+```sh
+export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
+everyplace teleproxy login claude studio
+everyplace teleproxy status claude
+everyplace teleproxy claude studio
+```
+
+The standalone package accepts the same commands with `teleproxy-pilot` in place of `everyplace teleproxy`. Its library exports are `@everyplace/teleproxy/commands`, `@everyplace/teleproxy/claude` and `@everyplace/teleproxy/routing`. The Everyplace CLI bundles the commands from this package.
+
+Choose a different alias for each account. Use lowercase letters, digits, underscores and hyphens, starting with a letter or digit. Sign-in runs `claude auth login --claudeai` in a [separate Claude configuration directory](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts). Claude Code owns sign-in, storage and renewal. The launcher clears inherited Anthropic, gateway and Teleproxy credentials. Keep project and managed settings free of provider overrides.
+
+For T3 Code, add a Claude provider for each profile. Set its Claude Code executable to the path printed at sign-in and its home to the matching `home` from `status claude`. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams. Keep each conversation on its original provider when you resume it.
+
+New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Existing settings are left alone. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear. Local status lists profiles with capacity in order of earliest renewal, then unknown and exhausted profiles. Choose the profile explicitly. Teleproxy never retries a Claude request on another subscription.
+
+Run `everyplace teleproxy logout claude studio` to sign out and remove the launcher and quota snapshot. Claude settings and history remain in the profile. A new login installs the current launcher.
 
 ## Run a native Codex pool
 
@@ -42,9 +63,9 @@ For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only direct
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
 
-### Claude access
+### Anthropic HTTP access
 
-For a Claude subscription, sign in directly to the unmodified Claude Code app. The native pool ignores Claude subscription files and does not sign in, refresh, check quota or send scheduled messages for Claude. See [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
+Claude profiles run locally. The HTTP listener ignores Claude subscription files. See [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
 
 Messages and token counting return a local 403 by default. To enable them, explicitly set TELEPROXY_ANTHROPIC_API_KEY to a dedicated Anthropic Console API key on the primary. Requests use the key owner’s API budget. Only share the local client token with authorized users. Teleproxy ignores ambient Anthropic credentials and never retries a refused Anthropic request with a different account.
 

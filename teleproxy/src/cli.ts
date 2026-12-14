@@ -1,24 +1,12 @@
 #!/usr/bin/env node
 import type { AddressInfo } from "node:net"
 import { createTeleproxy, loadConfig } from "./server.ts"
-import { client, control } from "./control.ts"
-import { login, privateDirectory } from "./accounts.ts"
+import { control } from "./control.ts"
+import { poolCommand } from "./commands.ts"
 
 const drainMs = 2000
 const dir = process.env.TELEPROXY_POOL_DIR
-const [command, provider, name] = process.argv.slice(2)
-if (command) {
-  if (!dir) throw new Error("Set TELEPROXY_POOL_DIR for pool commands")
-  privateDirectory(dir)
-  if (command === "login") {
-    if (process.env.TELEPROXY_POOL_READ_ONLY === "1") throw new Error("Read-only pool")
-    login(dir, provider, name)
-    console.log(await client(dir, "/reload"))
-  } else if (command === "status") console.log(await client(dir, "/status"))
-  else if (command === "logout" && provider) console.log(await client(dir, "/logout", provider))
-  else throw new Error("Use login codex <name>, logout <id>, or status")
-  process.exit(0)
-}
+if (process.argv[2]) process.exit(await poolCommand(process.argv.slice(2), process.env))
 
 let config
 try {

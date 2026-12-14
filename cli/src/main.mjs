@@ -280,6 +280,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     })
     return service(positionals[0], values, { where: paths(env), env, log, ...serviceDeps })
   }
+  const poolDir = env.TELEPROXY_POOL_DIR
+  const native = argv[0] === "teleproxy" && poolDir
+  const runPool = async args => (await import("./teleproxy-commands.mjs")).poolCommand(args, env)
+  if (native && argv[1] === "claude") return runPool(argv.slice(1))
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -328,7 +332,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
   const [command, arg] = positionals
   const where = paths(env)
 
-  const poolDir = env.TELEPROXY_POOL_DIR
   const poolKey = env.EVERYPLACE_POOL_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
   const keyFile = env.EVERYPLACE_TELEPROXY_KEY_FILE || env.LOADOUT_TELEPROXY_KEY_FILE || poolKey
   if (!command || values.help) {
@@ -337,8 +340,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (existsSync(where.teleproxyUsage)) log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
     if (keyFile || poolDir) {
       log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
-      if (poolDir) log("  teleproxy-pilot login codex <name> | status | logout <id>")
-      else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+      if (poolDir) {
+        log("  everyplace teleproxy login <claude|codex> [name] | status [claude]")
+        log("  everyplace teleproxy logout <id> | logout claude <name>")
+        log("  everyplace teleproxy claude <name> [args...]               run Claude Code on this subscription")
+      } else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
     return 0
   }
@@ -357,7 +363,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "teleproxy" || (command === "pool" && poolKey)) {
     const sharing = command === "teleproxy" && arg === "share" && positionals.length === 2
-    if (poolDir && !sharing && command === "teleproxy") throw new Error("Use teleproxy-pilot login codex <name> on the primary.")
+    if (native && !sharing && !Object.keys(values).length) return runPool(positionals.slice(1))
     if (!sharing && (arg !== "login" || positionals.length !== 3)) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
     if (command === "teleproxy") {
       const config = readConfig(where.config)
@@ -371,6 +377,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         const { shareQuotas } = await import("./teleproxy.mjs")
         return shareQuotas({ poolDir, keyFile, data: where.data, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
       }
+      if (poolDir) return runPool(positionals.slice(1))
     }
     const { login } = await import("./pool.mjs")
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
