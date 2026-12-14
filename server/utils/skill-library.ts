@@ -2,7 +2,7 @@ import { alias } from "drizzle-orm/sqlite-core"
 import { and, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import { skillDigest } from "vite-hub/skills"
-import { folderSkill, publicReleases } from "./skill-catalog.ts"
+import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-catalog.ts"
 import { user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
@@ -62,7 +62,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
   type Access = Awaited<ReturnType<typeof resolve>>
 
   async function summary({ item, original, role }: Access): Promise<SkillSummary> {
-    const [visible] = await db.select().from(publicSkills).where(eq(publicSkills.itemId, original.id))
+    const [visible] = await db.select({ version: publicSkills.version }).from(publicSkills).where(eq(publicSkills.itemId, original.id))
     return { itemId: item.id, name: item.name, version: item.version, latest: original.version,
       following: item.following, role, public: Boolean(visible), publicVersion: visible?.version }
   }
@@ -241,9 +241,9 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         }
         if (!person.emailVerified) throw forbidden()
         await manage(access)
-        const { name, version } = await releaseAt(item.id, input.version)
-        await db.insert(publicSkills).values({ itemId: item.id, name, version })
-          .onConflictDoUpdate({ target: publicSkills.itemId, set: { name, version } })
+        const entry = await publicEntry(await releaseAt(item.id, input.version))
+        await db.insert(publicSkills).values({ itemId: item.id, ...entry })
+          .onConflictDoUpdate({ target: publicSkills.itemId, set: entry })
         break
       }
       case "target": {
@@ -282,9 +282,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         return preview
       }
       if (input.action === "browse") {
-        return { skills: (await publicReleases(db)).map(({ release }) => ({
-          name: release.name, version: release.version, description: folderSkill(release).description, digest: release.digest,
-        })) }
+        return { skills: (await publicIndex(db)).map(({ name, version, description, digest }) => ({ name, version, description, digest })) }
       }
       if (input.action === "token") {
         if (input.itemId) {
