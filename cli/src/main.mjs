@@ -34,7 +34,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
-  everyplace gateway --codex-home <dir> --allow <server.tool>... [--prompt <server.tool>]... [--skills-from <manifest>] serve selected reads over stdio
+  everyplace gateway --codex-home <dir> (--allow <server.tool> | --prompt <server.tool>)... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
   everyplace bundles --help                                    manage private skill folders on this computer
@@ -409,10 +409,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
   if (command === "gateway") {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "codex-home", "skills-from"].includes(key))) {
-      throw new Error("Run everyplace gateway --codex-home <dir> --allow <server.tool>.")
+      throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, home: values["codex-home"], allowed: values.allow ?? [], promptGrants: values.prompt ?? [], manifest: values["skills-from"], input, output })
+    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, promptGrants: values.prompt, manifest: values["skills-from"], input, output })
   }
 
   if (command === "github") {

@@ -30,6 +30,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       image: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
       many: Array(9).fill({ type: "text", text }),
       large: [{ type: "text", text: "x".repeat(40_000) }],
+      split: [{ type: "text", text: "token=" }, { type: "text", text: "synthetic-value" }],
       secret: [{ type: "text", text: "token=private-document-value" }],
       two: [{ type: "text", text }, { type: "text", text: "Second part." }],
       foreign: [{ type: "text", text: "Watch URL for x: https://other.example/api/watch?key=" + "a".repeat(90) + "\\nKeep safe." }],
@@ -123,7 +124,7 @@ test("malformed prompt requests are refused before any call", async t => {
 
 test("upstream errors and unsafe or oversized content become errors without content", async t => {
   const { home, env, calls } = profile(t, [notes])
-  const modes = ["fail", "down", "image", "many", "large", "secret"]
+  const modes = ["fail", "down", "image", "many", "large", "secret", "split"]
   const replies = await run(env, home, ["--prompt", "notes.brief"], modes.map(mode => get("notes.brief", { topic: "x", mode })))
   assert.ok(replies.every(reply => reply.error?.code === -32603 && !reply.result))
   assert.equal(calls().length, modes.length)
@@ -144,7 +145,10 @@ test("prompt grants stay inside the selected profile", async t => {
 
 test("a Drop watch tool under --prompt keeps the watch screening", async t => {
   const { home, env, calls } = profile(t, [drop])
-  const [foreign] = await run(env, home, ["--prompt", "reviews.get_watch_prompt"], [get("reviews.get_watch_prompt", { mode: "foreign" })])
+  const [foreign, large] = await run(env, home, ["--prompt", "reviews.get_watch_prompt"], [
+    get("reviews.get_watch_prompt", { mode: "foreign" }), get("reviews.get_watch_prompt", { mode: "large" }),
+  ])
   assert.equal(foreign.error.code, -32603)
-  assert.deepEqual(calls(), ['reviews.get_watch_prompt {"mode":"foreign"}'])
+  assert.equal(large.error?.code, -32603)
+  assert.deepEqual(calls(), ['reviews.get_watch_prompt {"mode":"foreign"}', 'reviews.get_watch_prompt {"mode":"large"}'])
 })

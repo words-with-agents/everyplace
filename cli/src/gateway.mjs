@@ -113,12 +113,14 @@ function toolPrompt(path, { description, inputSchema }) {
   })), _meta: { "everyplace/backing": "tool" } }
 }
 
-function promptMessages(name, content, structuredContent) {
-  const blocks = readResult(name, content, structuredContent).content
+function promptMessages(target, content, structuredContent) {
+  const blocks = readResult(target.name, content, structuredContent).content
   if (!Array.isArray(blocks) || !blocks.length || blocks.length > MAX_BLOCKS) return
   if (!blocks.every(block => block?.type === "text" && typeof block.text === "string")) return
   if (blocks.reduce((total, block) => total + block.text.length, 0) > MAX_TEXT) return
-  if (blocks.some(block => containsSecret(block.text))) return
+  if (target.watch) {
+    if (watchResult(target.server.httpOrigin, blocks).result.isError) return
+  } else if (blocks.some(block => containsSecret(block.text)) || containsSecret(blocks.map(block => block.text).join(""))) return
   return blocks.map(({ text }) => ({ role: "user", content: { type: "text", text } }))
 }
 
@@ -179,12 +181,7 @@ export async function serveGateway({ env, home, allowed = [], promptGrants = [],
           || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
       const { content, structuredContent, isError } = await invoke(target.server, target.name, args)
       if (isError) return promptFailure("The prompt read failed.")
-      if (target.watch) {
-        const { result } = watchResult(target.server.httpOrigin, content)
-        if (result.isError) return promptFailure(result.content[0].text)
-        return { result: { description: target.description, messages: [{ role: "user", content: result.content[0] }] } }
-      }
-      const messages = promptMessages(target.name, content, structuredContent)
+      const messages = promptMessages(target, content, structuredContent)
       if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
       return { result: { description: target.description, messages } }
     }),
