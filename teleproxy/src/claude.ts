@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
-import { claudeEnvironment, quota, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
+import { claudeEnvironment, quota, quote, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
 
 const label = /^[a-z0-9][a-z0-9_-]{0,47}$/
@@ -36,8 +36,6 @@ export function claudeProfiles(dir: string): ClaudeProfile[] {
     return Number(!x.left) - Number(!y.left) || x.reset - y.reset || a.name.localeCompare(b.name)
   })
 }
-
-const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'"
 
 function autoLauncher(root: string) {
   const path = join(root, "auto.mjs")
@@ -76,9 +74,7 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
   const settings = join(home, "settings.json")
   if (action === "login" && !existsSync(settings)) {
     const statusLine = { type: "command", command: quote(executable) + " --teleproxy-status-line" }
-    const hooks = [{ hooks: [{ type: "command", command: quote(executable) + " --teleproxy-hook" }] }]
-    const config = { forceLoginMethod: "claudeai", autoContinueAtUsageLimit: true, statusLine,
-      hooks: { SessionStart: hooks, StopFailure: hooks } }
+    const config = { forceLoginMethod: "claudeai", autoContinueAtUsageLimit: true, statusLine }
     writeFileSync(settings, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
   }
   const auth = action === "login" ? ["auth", "login", "--claudeai"] : ["auth", "logout"]

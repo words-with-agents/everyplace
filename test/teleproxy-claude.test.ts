@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import * as v from "valibot"
@@ -47,7 +48,8 @@ if (args[0] === "auth") {
 if (env.HOOK_INPUT) {
   const { hooks } = JSON.parse(require("node:fs").readFileSync(home + "/settings.json", "utf8"))
   const event = JSON.parse(env.HOOK_INPUT)
-  require("node:child_process").execSync(hooks[event.hook_event_name][0].hooks[0].command, { input: env.HOOK_INPUT })
+  for (const group of hooks?.[event.hook_event_name] ?? [])
+    for (const hook of group.hooks) require("node:child_process").execSync(hook.command, { input: env.HOOK_INPUT })
 }
 const stdin = require("node:fs").readFileSync(0, "utf8")
 if (env.CLI_OUTPUT) {
@@ -65,14 +67,17 @@ if (env.CLI_OUTPUT) {
   return { dir: env.TELEPROXY_POOL_DIR, env, run, auth }
 }
 
-async function rotation(t: TestContext) {
+async function rotation(t: TestContext, prepare?: (dir: string) => void) {
   const { dir, env, auth, run } = fixture(t)
   for (const name of ["one", "two"]) assert.equal(auth("login", name).status, 0)
   const launcher = join(dir, "claude", "auto.mjs")
   assert.ok(existsSync(launcher), "sign-in installs the shared launcher")
   assert.equal(statSync(launcher).mode & 0o777, 0o700)
   writeFileSync(launcher, "old launcher")
-  assert.equal(run("claude", "--launcher").stdout.trim(), launcher)
+  prepare?.(dir)
+  const installed = run("claude", "--launcher")
+  assert.equal(installed.status, 0, installed.stderr)
+  assert.equal(installed.stdout.trim(), launcher)
   const { control } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
   const { Router } = await import(new URL("../teleproxy/src/routing.ts", import.meta.url).href)
   const start = async () => {
@@ -116,7 +121,7 @@ test("one Claude launcher rotates fresh CLI and SDK work and keeps session owner
   await new Promise<void>(resolve => server.close(resolve))
   await start()
   assert.equal(await launch(["--resume=" + session]), first)
-  assert.equal(await launch(["--continue"]), second)
+  assert.equal(await launch(["-p", "--continue"]), second)
   assert.equal(await launch(["-r", assigned]), second)
   await assert.rejects(launch(["--resume", crypto.randomUUID()]), /owns this session/)
   assert.equal(auth("logout", second).status, 0)
@@ -125,6 +130,58 @@ test("one Claude launcher rotates fresh CLI and SDK work and keeps session owner
   const file = join(dir, "claude-rotation.db")
   assert.equal(statSync(file).mode & 0o777, 0o600)
   for (const secret of [session, assigned, dir, "private prompt"]) assert.equal(readFileSync(file).includes(secret), false)
+})
+
+test("interactive continue skips later print sessions in the same project", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch, server, start } = await rotation(t)
+  const sessionStart = (session_id: string) => ({ hook_event_name: "SessionStart", session_id, cwd: dir })
+  const interactive = await launch([], { event: sessionStart(crypto.randomUUID()) })
+  const headless = await launch(["-p"], { event: sessionStart(crypto.randomUUID()) })
+  assert.notEqual(interactive, headless)
+  await new Promise<void>(resolve => server.close(resolve))
+  await start()
+  assert.equal(await launch(["--continue"]), interactive)
+  assert.equal(await launch(["-p", "--continue"]), headless)
+})
+
+test("the shared launcher adds tracking to existing profiles without replacing their settings or launcher", { skip: process.platform !== "linux" }, async t => {
+  const originalSettings = { statusLine: { type: "command", command: "echo custom" },
+    hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: "true" }] }] } }
+  const oldLauncher = "#!/usr/bin/env node\nconsole.error('legacy launcher')\n"
+  const { dir, launch } = await rotation(t, dir => {
+    for (const name of ["one", "two"]) {
+      const home = join(dir, "claude", name)
+      writeFileSync(join(home, "launch.mjs"), oldLauncher)
+      writeFileSync(join(home, "settings.json"), JSON.stringify(originalSettings))
+    }
+  })
+  const session_id = crypto.randomUUID()
+  const name = await launch([], { event: { hook_event_name: "SessionStart", session_id, cwd: dir } })
+  const home = join(dir, "claude", name)
+  assert.equal(await launch(["--resume", session_id]), name)
+  const settings = JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))
+  assert.deepEqual(settings.statusLine, originalSettings.statusLine)
+  assert.deepEqual(settings.hooks.SessionStart[0], originalSettings.hooks.SessionStart[0])
+  assert.equal(settings.hooks.SessionStart.length, 2)
+  assert.equal(readFileSync(join(home, "launch.mjs"), "utf8"), oldLauncher)
+  await launch(["--resume", session_id], { event: { hook_event_name: "StopFailure", error: "rate_limit" } })
+  await assert.rejects(launch(["--resume", session_id]), /no available quota/)
+})
+
+test("a reset-less hook report cannot replace a known active reset", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch } = await rotation(t)
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  const outputText = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt } })
+  await launch(["-p", "--output-format", "stream-json"], { outputText })
+  const db = new DatabaseSync(join(dir, "claude-rotation.db"), { readOnly: true })
+  t.after(() => db.close())
+  const registration = String(db.prepare("SELECT profile FROM selections").get()?.profile)
+  const { selectClaude } = await import(new URL("../teleproxy/src/claude-rotation.ts", import.meta.url).href)
+  const { Router } = await import(new URL("../teleproxy/src/routing.ts", import.meta.url).href)
+  const readCooldown = () => db.prepare("SELECT cooldown FROM cooldowns WHERE profile = ?").get(registration)?.cooldown
+  assert.equal(readCooldown(), resetsAt * 1000)
+  selectClaude(dir, new Router(), { event: "limited", registration })
+  assert.equal(readCooldown(), resetsAt * 1000)
 })
 
 test("automatic Claude launches prefer the earliest reset and skip exhausted or rate-limited profiles", { skip: process.platform !== "linux" }, async t => {

@@ -3,10 +3,46 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { request } from "node:http"
-import { lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 
 export const snapshot = home => join(home, "everyplace-quota.json")
+export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
+
+function replaceFile(file, content, mode) {
+  const tmp = file + "." + randomUUID()
+  try {
+    writeFileSync(tmp, content, { flag: "wx", mode })
+    renameSync(tmp, file)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
+
+function readRegularFile(path) {
+  const file = lstatSync(path, { throwIfNoEntry: false })
+  if (!file) return
+  if (!file.isFile()) throw new Error(`Not a regular file: ${path}`)
+  return readFileSync(path, "utf8")
+}
+
+function installHooks(home) {
+  const launcher = join(home, "rotation-hook.mjs")
+  const source = readFileSync(import.meta.filename, "utf8")
+  if (readRegularFile(launcher) !== source) replaceFile(launcher, source, 0o700)
+  const path = join(home, "settings.json")
+  const settings = JSON.parse(readRegularFile(path) ?? "{}")
+  settings.hooks ??= {}
+  const command = quote(launcher) + " --teleproxy-hook"
+  let changed = false
+  for (const event of ["SessionStart", "StopFailure"]) {
+    const groups = settings.hooks[event] ??= []
+    if (groups.some(group => !group.matcher && group.hooks?.some(hook => hook.type === "command" && hook.command === command))) continue
+    groups.push({ hooks: [{ type: "command", command }] })
+    changed = true
+  }
+  if (changed) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
+}
 
 function window(left, renews, now) {
   if (Number.isFinite(left) && left >= 0 && left <= 100 && Number.isSafeInteger(renews) && renews > now)
@@ -40,17 +76,17 @@ function statusLine(home) {
   const week = read(limits?.seven_day)
   if (session || week) {
     const file = snapshot(home)
-    const tmp = file + "." + randomUUID()
-    writeFileSync(tmp, JSON.stringify({ session, week, checked }), { flag: "wx", mode: 0o600 })
-    renameSync(tmp, file)
+    replaceFile(file, JSON.stringify({ session, week, checked }), 0o600)
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
 
-export function claudeEnvironment(home, env, registration = undefined) {
+export function claudeEnvironment(home, env, registration = undefined, headless = false) {
   const clean = { ...env }
   delete clean.EVERYPLACE_CLAUDE_REGISTRATION
+  delete clean.EVERYPLACE_CLAUDE_HEADLESS
   if (registration) clean.EVERYPLACE_CLAUDE_REGISTRATION = registration
+  if (registration && headless) clean.EVERYPLACE_CLAUDE_HEADLESS = "1"
   for (const key of Object.keys(clean)) {
     if (/^(ANTHROPIC_|TELEPROXY_|CLAUDE_CODE_(USE_|OAUTH_|API_KEY|AUTH_TOKEN|SESSION_ACCESS_TOKEN|SIMPLE)|(?:EVERYPLACE|LOADOUT)_(POOL|TELEPROXY)_)/.test(key))
       delete clean[key]
@@ -79,8 +115,11 @@ async function route(dir, selection) {
   return JSON.parse(body)
 }
 
-function started(dir, registration, id, cwd) {
-  return route(dir, { event: "started", registration, key: hash("session", id), directory: hash("cwd", cwd) })
+const directoryKey = (cwd, headless) => hash(headless ? "cwd:all" : "cwd:interactive", cwd)
+
+function started(dir, registration, id, cwd, headless) {
+  return route(dir, { event: "started", registration, key: hash("session", id), directory: directoryKey(cwd, true),
+    interactiveDirectory: headless ? undefined : directoryKey(cwd, false) })
 }
 
 async function observe(home) {
@@ -95,7 +134,7 @@ async function observe(home) {
   const { hook_event_name, session_id, cwd, error } = event
   const dir = dirname(dirname(home))
   if (hook_event_name === "SessionStart" && session_id && cwd)
-    await started(dir, registration, session_id, cwd)
+    await started(dir, registration, session_id, cwd, process.env.EVERYPLACE_CLAUDE_HEADLESS === "1")
   if (hook_event_name === "StopFailure" && error === "rate_limit")
     await route(dir, { event: "limited", registration })
 }
@@ -108,9 +147,12 @@ async function printClaude(dir, args, env, format) {
   for (const signal of signals) process.on(signal, forward)
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
   let pending = "", oversized = false, textLimit = false
-  let reported, bound
+  let reported, bound, knownReset = false
   function report(reset) {
-    reported ??= route(dir, { event: "limited", registration, reset })
+    const known = Number.isSafeInteger(reset) && reset * 1000 > Date.now()
+    if (reported && (knownReset || !known)) return
+    knownReset = known
+    reported = Promise.resolve(reported).then(() => route(dir, { event: "limited", registration, reset }))
       .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
   }
   function observeLine(line) {
@@ -126,7 +168,7 @@ async function printClaude(dir, args, env, format) {
       return
     }
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
-      bound ??= started(dir, registration, event.session_id, process.cwd())
+      bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
     if ((event?.type === "result" && event.is_error && event.api_error_status === 429)
       || (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected"))
@@ -162,10 +204,11 @@ export async function runPoolClaude(dir, args, env) {
   const value = i => i < 0 ? undefined : flags[i].split("=")[1] ?? flags[i + 1]
   const id = value(index)
   const format = value(flags.findIndex(a => a === "--output-format" || a.startsWith("--output-format=")))
+  const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
   if (flags.some(a => a === "--from-pr" || a.startsWith("--from-pr=")) || (args[0] === "auth" && args[1] !== "status") || args[0] === "setup-token")
     throw new Error("Choose a named Claude profile for this command")
   const { name, error, registration } = await route(dir, {
-    key: continuing ? hash("cwd", process.cwd()) : id && hash("session", id),
+    key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
   })
@@ -173,8 +216,9 @@ export async function runPoolClaude(dir, args, env) {
   if (error === "session_limited") throw new Error("This session's profile has no available quota. Resume after the reset.")
   if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")
   const home = join(dir, "claude", name)
-  if (registration && (format || flags.includes("-p") || flags.includes("--print")))
-    return printClaude(dir, args, claudeEnvironment(home, env, registration), format)
+  if (registration) installHooks(home)
+  if (registration && headless)
+    return printClaude(dir, args, claudeEnvironment(home, env, registration, true), format)
   return runClaude(home, args, env, registration)
 }
 
