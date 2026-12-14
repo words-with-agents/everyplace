@@ -27,13 +27,16 @@ const ANNOTATIONS = {
   run_operation: write, link_app: write, rename_app: write, set_app_env: write,
   run_destructive_operation: destructive, unlink_app: destructive, delete_team: destructive, move_app: destructive,
 }
-const READS = ["whoami", "list_teams", "list_apps", "list_operations", "read_operation"].map(name => "vitehub." + name)
+const exampleAlias = "vitehub-work"
+const READS = ["whoami", "list_teams", "list_apps", "list_operations", "read_operation"].map(name => `${exampleAlias}.${name}`)
 
 const skill = readFileSync("plugins/everyplace/skills/vitehub-console-reads/SKILL.md", "utf8")
 const blocks = (tag: string) => [...skill.matchAll(new RegExp("```" + tag + "\\n([\\s\\S]*?)```", "g"))].map(match => match[1]!)
 const examples = blocks("json call").map(text => JSON.parse(text) as { path: string, input: Record<string, unknown> })
 const [gatewayCommand] = blocks("sh gateway")
-const allowed = [...gatewayCommand!.matchAll(/--allow (\S+)/g)].map(match => match[1]!)
+const allowTemplates = [...gatewayCommand!.matchAll(/--allow ("[^"]+"|\S+)/g)].map(match => match[1]!.replaceAll('"', ""))
+const allowFor = (alias: string) => allowTemplates.map(path => path.replace("${server}", alias))
+const allowed = allowFor(exampleAlias)
 
 type Profile = {
   user: { id: string, email: string }
@@ -57,16 +60,18 @@ const bob: Profile = {
   apps: { team_other: [{ id: "app_5", teamId: "team_other", url: "https://other.example", label: null, keyVariable: null }] },
 }
 
-// A Codex app-server that serves one signed-in `vitehub` connection and answers like the Console:
+// A Codex app-server that serves one signed-in connection and answers like the Console:
 // a missing team falls back to the default team, a foreign team is not found, and read_operation refuses writes.
-function profile(t: TestContext, data: Profile) {
+function profile(t: TestContext, credential: Profile | string, server = exampleAlias) {
   const home = mkdtempSync(join(tmpdir(), "vitehub-reads-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
 const assert = require("node:assert/strict")
 assert.equal(process.env.CODEX_HOME, ${JSON.stringify(home)})
-const data = ${JSON.stringify(data)}
+const server = ${JSON.stringify(server)}
+const credential = ${JSON.stringify(credential)}
+const data = typeof credential === "string" ? JSON.parse(fs.readFileSync(credential, "utf8"))[server] : credential
 const annotations = ${JSON.stringify(ANNOTATIONS)}
 const operations = [
   { name: "kv.list", kind: "read", description: "List keys", input: { type: "object" } },
@@ -99,10 +104,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   if (method === "initialized") return
   let result = {}
   if (method === "thread/start") result = { thread: { id: "ephemeral" } }
-  else if (method === "mcpServerStatus/list") result = { data: [{ name: "vitehub", runtimeStatus: "connected", authStatus: "oAuth",
+  else if (method === "mcpServerStatus/list") result = { data: [{ name: server, runtimeStatus: "connected", authStatus: "oAuth",
     httpOrigin: "https://console.vitehub.dev", environmentId: "local", tools }] }
   else if (method === "mcpServer/tool/call") {
-    assert.equal(params.server, "vitehub")
+    assert.equal(params.server, server)
     fs.appendFileSync("calls", JSON.stringify({ tool: params.tool, input: params.arguments }) + "\\n")
     result = handle(params.tool, params.arguments)
   }
@@ -130,16 +135,15 @@ const parsed = (result: { content: { text: string }[] }) => JSON.parse(result.co
 
 test("the skill's examples match the Console tool inputs and always name the team", () => {
   assert.deepEqual(allowed, READS)
-  assert.doesNotMatch(skill, /--allow vitehub\.(run_operation|run_destructive_operation|link_app|unlink_app|check_app)/)
   assert.deepEqual(examples.map(call => call.path), [
-    "vitehub.list_teams", "vitehub.whoami", "vitehub.list_apps", "vitehub.list_operations", "vitehub.read_operation",
-  ])
+    "list_teams", "whoami", "whoami", "list_apps", "list_operations", "read_operation",
+  ].map(name => `${exampleAlias}.${name}`))
   assert.equal(blocks("json execute").length, 0)
-  for (const { path, input } of examples) {
+  for (const [index, { path, input }] of examples.entries()) {
     assert.ok(allowed.includes(path), path)
-    const name = path.slice("vitehub.".length)
+    const name = path.slice(exampleAlias.length + 1)
     v.parse(Inputs[name]!, input)
-    if (name !== "list_teams") assert.equal(input.team, "acme", path)
+    if (name !== "list_teams") assert.equal(input.team, index === 1 ? "beta" : "acme", path)
   }
   for (const missing of [{}, { team: "" }]) assert.equal(v.safeParse(Inputs.list_apps!, missing).success, false)
 })
@@ -148,21 +152,23 @@ test("the skill's examples run through the gateway against the chosen team only"
   const { gateway, calls, writes } = profile(t, alice)
   const results = await gateway(examples.map(call => tool("call", call)))
   for (const result of results) assert.equal(result.isError, undefined, JSON.stringify(result))
-  const [teams, whoami, apps, operations, keys] = results.map(parsed)
+  const [teams, identity, whoami, apps, operations, keys] = results.map(parsed)
   assert.deepEqual(teams.teams.map((team: { slug: string }) => team.slug), ["acme", "beta"])
+  assert.equal(identity.user.email, alice.user.email)
+  assert.equal(identity.team.id, "team_beta")
   assert.equal(whoami.team.id, "team_acme")
   assert.deepEqual(apps.apps.map((app: { teamId: string }) => app.teamId), ["team_acme"])
   assert.deepEqual(operations.operations.map((op: { name: string }) => op.name), ["kv.list", "kv.set", "kv.clear"])
   assert.deepEqual(keys, { keys: ["settings:theme"] })
-  assert.ok(calls().every(({ tool, input }) => tool === "list_teams" || input.team === "acme"))
+  assert.deepEqual(calls().map(({ input }) => input.team), [undefined, "beta", "acme", "acme", "acme", "acme"])
   assert.deepEqual(writes(), [])
 })
 
 test("without team the Console reads the last opened team, which is why the skill always passes it", async t => {
   const { gateway } = profile(t, alice)
   const [unscoped, scoped] = await gateway([
-    tool("call", { path: "vitehub.list_apps", input: {} }),
-    tool("call", { path: "vitehub.list_apps", input: { team: "acme" } }),
+    tool("call", { path: `${exampleAlias}.list_apps`, input: {} }),
+    tool("call", { path: `${exampleAlias}.list_apps`, input: { team: "acme" } }),
   ])
   assert.equal(parsed(unscoped).team.id, "team_beta")
   assert.equal(parsed(scoped).team.id, "team_acme")
@@ -170,12 +176,12 @@ test("without team the Console reads the last opened team, which is why the skil
 
 test("write and destructive Console tools stay out of the gateway even when allowed", async t => {
   const { gateway, calls, writes } = profile(t, alice)
-  const extra = ["run_operation", "run_destructive_operation", "link_app", "unlink_app", "delete_team", "move_app"].map(name => "vitehub." + name)
+  const extra = ["run_operation", "run_destructive_operation", "link_app", "unlink_app", "delete_team", "move_app"].map(name => `${exampleAlias}.${name}`)
   const input = { team: "acme", id: "app_1", operation: "kv.clear", confirm: true }
   const [search, ...refused] = await gateway([
     tool("search", {}),
     ...extra.map(path => tool("call", { path, input })),
-    tool("execute", { calls: [{ path: "vitehub.list_apps", input: { team: "acme" } }, { path: "vitehub.run_destructive_operation", input }] }),
+    tool("execute", { calls: [{ path: `${exampleAlias}.list_apps`, input: { team: "acme" } }, { path: `${exampleAlias}.run_destructive_operation`, input }] }),
   ], [...allowed, ...extra])
   assert.deepEqual(parsed(search).map((entry: { path: string }) => entry.path), READS)
   for (const result of refused) assert.deepEqual(result, { isError: true, content: [{ type: "text", text: "Tool unavailable. Search this profile for allowed reads." }] })
@@ -185,10 +191,10 @@ test("write and destructive Console tools stay out of the gateway even when allo
 
 test("read_operation stops at a write or destructive operation without running later reads", async t => {
   const { gateway, calls, writes } = profile(t, alice)
-  const operation = (name: string) => ({ path: "vitehub.read_operation", input: { team: "acme", id: "app_1", operation: name, input: {} } })
+  const operation = (name: string) => ({ path: `${exampleAlias}.read_operation`, input: { team: "acme", id: "app_1", operation: name, input: {} } })
   const results = await gateway([
     tool("call", operation("kv.set")),
-    tool("execute", { calls: [operation("kv.clear"), { path: "vitehub.list_apps", input: { team: "acme" } }] }),
+    tool("execute", { calls: [operation("kv.clear"), { path: `${exampleAlias}.list_apps`, input: { team: "acme" } }] }),
   ])
   assert.deepEqual(results.map(result => result.content[0].text), [
     "Read 1 failed. No further calls were made.",
@@ -202,13 +208,41 @@ test("a profile reads only its own account's teams and apps", async t => {
   const a = profile(t, alice)
   const b = profile(t, bob)
   const foreign = [
-    tool("call", { path: "vitehub.list_apps", input: { team: "acme" } }),
-    tool("call", { path: "vitehub.list_operations", input: { team: "other", id: "app_1" } }),
-    tool("call", { path: "vitehub.read_operation", input: { team: "acme", id: "app_5", operation: "kv.list" } }),
+    tool("call", { path: `${exampleAlias}.list_apps`, input: { team: "acme" } }),
+    tool("call", { path: `${exampleAlias}.list_operations`, input: { team: "other", id: "app_1" } }),
+    tool("call", { path: `${exampleAlias}.read_operation`, input: { team: "acme", id: "app_5", operation: "kv.list" } }),
   ]
   for (const result of await b.gateway(foreign)) assert.equal(result.isError, true)
-  const [own] = await b.gateway([tool("call", { path: "vitehub.whoami", input: { team: "other" } })])
+  const [own] = await b.gateway([tool("call", { path: `${exampleAlias}.whoami`, input: { team: "other" } })])
   assert.equal(parsed(own).user.id, "user_bob")
   assert.deepEqual(a.calls(), [])
   assert.deepEqual(b.writes(), [])
+})
+
+test("a second login does not replace the first profile's shared-keyring credential", async t => {
+  const home = mkdtempSync(join(tmpdir(), "vitehub-keyring-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const keyring = join(home, "keyring.json")
+  const entries: Record<string, Profile> = {}
+  const setup = blocks("sh")[0]!
+  assert.match(setup, /codex mcp add "\$server" --url https:\/\/console\.vitehub\.dev\/mcp\/account$/m)
+  assert.match(setup, /codex mcp login "\$server"$/m)
+  const aliasTemplate = setup.match(/^server="(.*)"$/m)![1]!
+  const signIn = (label: string, user: Profile) => {
+    const alias = aliasTemplate.replace("<account-label>", label)
+    entries[alias] = user
+    writeFileSync(keyring, JSON.stringify(entries))
+    const { gateway } = profile(t, keyring, alias)
+    return async () => {
+      const path = `${alias}.whoami`
+      const [result] = await gateway([tool("call", { path, input: { team: user.teams[0]!.slug } })], allowFor(alias))
+      assert.equal(result.isError, undefined, JSON.stringify(result))
+      return parsed(result).user.email
+    }
+  }
+  const workAccount = signIn("work", alice)
+  assert.equal(await workAccount(), alice.user.email)
+  const personalAccount = signIn("personal", bob)
+  assert.equal(await personalAccount(), bob.user.email)
+  assert.equal(await workAccount(), alice.user.email)
 })
