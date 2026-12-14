@@ -82,9 +82,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       assert.equal(await main(["gateway", ...flags], { env: { PATH: root, CODEX_HOME: "/wrong" }, input: Readable.from(lines), output }), 0)
       return text.trim().split("\n").map(line => JSON.parse(line) as Reply)
     }
-    // The skill's check: `search` with "wispr." lists the visible paths, then `describe` gives the schema.
     const check = async (allow: string[]) => {
-      const [listed] = await gateway(allow, [{ name: "search", arguments: { query: "wispr." } }])
+      const [listed] = await gateway(allow, [{ name: "search", arguments: JSON.parse(blocks("json search")[0]!) }])
       return (JSON.parse(listed!.result.content[0]!.text) as { path: string }[]).map(entry => entry.path)
     }
     const calls = () => {
@@ -99,6 +98,15 @@ const unavailable = (reply: Reply | undefined) => {
   assert.equal(reply?.result.isError, true)
   assert.match(reply!.result.content[0]!.text, /Tool unavailable/)
 }
+
+test("the capability check reveals extra grants from other servers before any read", async t => {
+  const other = { ...wispr([tool("search_issues")]), name: "linear" }
+  const profile = profiles(t)("mixed", [wispr(MEMORY), other])
+  assert.deepEqual(await profile.check([...grants.memory, "linear.search_issues"]), [
+    "wispr.search_memory", "linear.search_issues",
+  ])
+  assert.deepEqual(profile.calls(), [])
+})
 
 test("a memory-only profile exposes Memory to its own grant and nothing to the notes grant", async t => {
   const profile = profiles(t)("memory-only", [wispr([...MEMORY, ...MEETINGS])])

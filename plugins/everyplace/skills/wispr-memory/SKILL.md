@@ -38,7 +38,12 @@ args = ["gateway", "--codex-home", "<profile>", "--allow", "wispr.search_scratch
 
 Run this check once per session for each registration you'll use. Stop at the first failure. It reads no Memory or notes.
 
-1. Call the registration's `search` tool with `{"query": "wispr."}`. The result must list exactly one path, the capability's allowed read.
+1. Call the registration's `search` tool without a filter. A filtered search can hide grants for other servers. The result must list exactly one path, the capability's allowed read.
+
+```json search
+{}
+```
+
 2. Call `describe` with that path and check the input schema:
    - `wispr.search_memory` requires `query`, a string of 2 to 100 characters, and accepts `prefix` and `cursor`.
    - `wispr.search_scratchpad_notes` has no required field and accepts `query`, `field` (`title`, `content` or `both`), `since`, `until`, `limit` and `cursor`.
@@ -52,7 +57,7 @@ Run this check once per session for each registration you'll use. Stop at the fi
 
 Report each capability on its own. Memory can be `ready` while notes are `grant-unavailable`, and the other way around. Don't use a ready capability to answer a question meant for the unavailable one.
 
-To confirm that another profile, such as Work, can't search Wispr Flow, register it the same way with that profile's Codex home. Its check must return no paths. A visible path means the profile is not isolated. Tell the user and stop.
+To confirm that another profile, such as Work, can't search Wispr Flow, register it the same way with that profile's Codex home. Its check must return no paths. A visible Wispr path means the profile is not isolated. A path from another server means the registration is mis-scoped. Tell the user and stop.
 
 ## Search narrowly
 
