@@ -220,17 +220,17 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col">
-    <header class="flex flex-wrap items-center gap-3 py-2">
+  <section class="mx-auto flex w-full min-w-0 max-w-4xl flex-col">
+    <header class="flex flex-wrap items-center gap-3 border-b border-default py-4">
       <UiIcon
         :name="item.kind === 'script' ? 'i-lucide-square-terminal' : item.kind === 'instruction' ? 'i-lucide-scroll-text' : 'i-lucide-book-open'"
         class="shrink-0 text-muted"
       />
-      <div class="min-w-0 flex-1">
+      <div class="min-w-32 flex-1">
         <input
           v-model="name"
           :readonly="item.managed || (isSkill && !fields.editable.name)"
-          class="w-full truncate rounded-sm bg-transparent text-[15px] font-semibold placeholder:text-dimmed"
+          class="w-full truncate rounded-sm bg-transparent text-base font-semibold placeholder:text-dimmed"
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
           :aria-label="`Name of this ${kindLabel}`"
@@ -266,7 +266,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           {{ t.label }}
         </button>
       </div>
-      <div v-if="tab === 'edit' && item.kind !== 'script' && !item.shared" class="everyplace-segment ml-auto" role="group" aria-label="Editor">
+      <div v-if="tab === 'edit' && item.kind !== 'script' && !item.shared" class="everyplace-segment sm:ml-auto" role="group" aria-label="Editor">
         <button type="button" :aria-pressed="mode === 'visual'" @click="mode = 'visual'">Visual</button>
         <button type="button" :aria-pressed="mode === 'markdown'" @click="mode = 'markdown'">Markdown</button>
       </div>
@@ -276,7 +276,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <div v-if="tab === 'edit' && item.shared" class="space-y-4">
         <p class="text-sm text-muted">{{ organization ? `Shared by ${organization}.` : "Shared with you." }} Choose Computers to install this skill.</p>
         <p v-if="updateVersion" class="text-sm text-success">v{{ updateVersion }} available. Open Versions to review the files.</p>
-        <pre class="rounded-lg bg-muted p-4 text-[13px] whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
+        <pre class="rounded-lg bg-muted p-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ item.body }}</pre>
       </div>
       <template v-else-if="tab === 'edit'">
         <textarea
@@ -284,7 +284,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           v-model="draft"
           spellcheck="false"
           rows="14"
-          class="everyplace-grow min-h-72 rounded-lg p-4 font-mono text-[13px] leading-relaxed"
+          class="everyplace-grow min-h-72 rounded-lg p-4 font-mono text-sm leading-relaxed"
           placeholder="#!/usr/bin/env bash"
           aria-label="Script"
         />
@@ -293,7 +293,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
           v-model="draft"
           spellcheck="false"
           rows="14"
-          class="everyplace-grow min-h-72 rounded-lg p-4 font-mono text-[13px] leading-relaxed"
+          class="everyplace-grow min-h-72 rounded-lg p-4 font-mono text-sm leading-relaxed"
           aria-label="Markdown"
         />
         <div v-else class="flex flex-col gap-5">
@@ -326,7 +326,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       <div v-else-if="tab === 'source'" class="flex flex-col gap-4">
         <dl class="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-3 text-sm">
           <dt class="text-muted">Origin</dt>
-          <dd class="min-w-0 break-all font-mono text-[13px]">{{ sourceLabel }}</dd>
+          <dd class="min-w-0 break-all font-mono text-sm">{{ sourceLabel }}</dd>
           <template v-if="!isNew">
             <dt class="text-muted">Version</dt>
             <dd class="tabular-nums">v{{ item.version }}, published {{ updated }}</dd>

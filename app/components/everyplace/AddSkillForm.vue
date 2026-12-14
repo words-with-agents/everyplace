@@ -167,7 +167,7 @@ async function save() {
 </script>
 
 <template>
-  <section class="flex max-w-[45rem] flex-col gap-6">
+  <section class="flex flex-col gap-6">
     <PageHeader title="Add skill" />
 
     <form class="flex flex-col gap-6" @submit.prevent="submit" @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit">
@@ -255,7 +255,7 @@ async function save() {
         </ul>
       </fieldset>
       <div class="flex flex-wrap items-center justify-end gap-2">
-        <p class="mr-auto text-[13px] text-dimmed max-sm:w-full">Syncs to every computer in this workspace.</p>
+        <p class="mr-auto text-sm text-dimmed max-sm:w-full">Syncs to every computer in this workspace.</p>
         <CopyPrompt :action="way === 'write' ? 'skill' : 'import'" :workspace="workspace" />
         <UiButton class="rounded-full" variant="ghost" label="Cancel" @click="emit('cancel')" :disabled="saving" />
         <UiButton

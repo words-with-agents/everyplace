@@ -18,7 +18,7 @@ async function send() {
 </script>
 
 <template>
-  <div class="flex max-w-[45rem] flex-col gap-8">
+  <div class="flex flex-col gap-6">
     <PageHeader title="Feedback" />
 
     <div v-if="state === 'sent'" class="everyplace-empty">
@@ -32,6 +32,7 @@ async function send() {
       <UiTextarea
         id="everyplace-feedback"
         v-model="message"
+        class="min-h-40 w-full"
         :rows="7"
         autoresize
         maxlength="2000"

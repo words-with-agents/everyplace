@@ -139,9 +139,9 @@ async function restoreFocusAndSelect() {
 <template>
   <DialogRoot v-model:open="open">
     <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
+      <DialogOverlay class="fixed inset-0 z-50 bg-inverted/40 dark:bg-default/75" />
       <DialogContent
-        class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
+        class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default ring-1 ring-surface"
         @close-auto-focus.prevent="restoreFocusAndSelect"
       >
         <DialogTitle class="sr-only">Search</DialogTitle>
@@ -156,7 +156,7 @@ async function restoreFocusAndSelect() {
               :placeholder="workspace ? 'Search pages, actions, skills and computers' : 'Search organizations and actions'"
               aria-label="Search"
             />
-            <kbd class="hidden rounded border border-default px-1.5 font-mono text-[11px] text-dimmed sm:block">Esc</kbd>
+            <kbd class="hidden rounded border border-default px-1.5 font-mono text-xs text-dimmed sm:block">Esc</kbd>
           </div>
           <ListboxContent class="min-h-0 overflow-y-auto overscroll-contain p-2">
             <ListboxGroup v-for="group in groups" :key="group.title">

@@ -36,17 +36,8 @@ async function changeAccess() {
 
 <template>
   <div class="flex flex-col gap-6">
-    <section class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-default p-3 text-sm">
-      <div class="space-y-1">
-        <h2 class="font-medium">Connector access to usage</h2>
-        <p class="text-muted">Allow all your authorized Everyplace connectors to read shared totals, including tool and server names. This does not start uploading from your computers.</p>
-        <p v-if="workspace.agentAccess === 'off'" class="text-muted">Library access is off. Enable it on Home before connectors can read usage.</p>
-      </div>
-      <UiButton variant="outline" :label="allowed ? 'Revoke usage access' : 'Allow usage access'" :loading="savingAccess" :disabled="savingAccess || (!allowed && workspace.agentAccess === 'off')" @click="changeAccess" />
-    </section>
-
     <details :open="open" class="w-full max-w-xl text-sm">
-      <summary class="cursor-pointer font-medium">Usage setup commands</summary>
+      <summary class="cursor-pointer text-base font-semibold">Usage setup commands</summary>
       <section class="mt-3 space-y-4">
         <div v-for="step in commands" :key="step.title" class="space-y-1">
           <h2 class="font-medium">{{ step.title }}</h2>
@@ -58,5 +49,14 @@ async function changeAccess() {
         <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to this workspace, including activity before pairing. Everyplace connectors need separate usage access to see those totals.</p>
       </section>
     </details>
+
+    <section class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-default p-3 text-sm">
+      <div class="space-y-1">
+        <h2 class="text-base font-semibold">Connector access to usage</h2>
+        <p class="text-muted">Allow all your authorized Everyplace connectors to read shared totals, including tool and server names. This does not start uploading from your computers.</p>
+        <p v-if="workspace.agentAccess === 'off'" class="text-muted">Library access is off. Enable it on Home before connectors can read usage.</p>
+      </div>
+      <UiButton variant="outline" :label="allowed ? 'Revoke usage access' : 'Allow usage access'" :loading="savingAccess" :disabled="savingAccess || (!allowed && workspace.agentAccess === 'off')" @click="changeAccess" />
+    </section>
   </div>
 </template>

@@ -244,14 +244,14 @@ const actions = (item: Item) => [
       </nav>
     </aside>
 
-    <div ref="panel" tabindex="-1" class="explorer-panel flex scroll-mt-20 flex-col gap-6 outline-none">
+    <div ref="panel" tabindex="-1" class="explorer-panel flex min-w-0 scroll-mt-20 flex-col gap-6 outline-none" :class="!selected && 'lg:pt-6'">
       <p v-if="itemId === undefined && linkedAppReady && linkedApp?.saved" role="status" class="text-sm text-muted">The linked app already has a saved connection.</p>
       <p v-else-if="itemId === undefined && (linkedAppId === null || (linkedAppId && !linkedAppReady && ['error', 'success'].includes(catalogStatus)))" role="status" class="text-sm text-muted">The linked app is unavailable.</p>
       <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
-      <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
-        <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />
-        <h2 class="font-medium">No connections yet</h2>
-        <p class="max-w-sm text-sm text-muted">Search for an app, or add a connection by its address.</p>
+      <div v-if="!rows.length && !term" class="flex flex-col items-start gap-3 pt-4">
+        <UiIcon name="i-mingcute-plugin-2-line" class="text-2xl text-action" />
+        <h2 class="text-xl font-semibold">No connections yet</h2>
+        <p class="max-w-sm text-sm text-muted">Find an app in Search or add a connection by its address.</p>
         <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
       </div>
 
@@ -298,7 +298,7 @@ const actions = (item: Item) => [
           </div>
         </div>
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-[13px] text-dimmed">
+          <p class="text-sm text-dimmed">
             <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
             {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
             Copy the configuration into your agent to use it.

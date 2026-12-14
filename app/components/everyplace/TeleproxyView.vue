@@ -107,15 +107,15 @@ async function applyReset() {
           <summary class="flex cursor-pointer items-center gap-1.5 px-2 py-2 text-xs font-medium text-muted">
             <UiIcon :name="g.icon" /> {{ g.label }}
             <template v-if="g.rows.some(row => row.quota)">
-              <span class="ml-auto text-[11px]">Left</span>
-              <span class="w-16 text-right text-[11px]">Renews in</span>
+              <span class="ml-auto text-xs">Left</span>
+              <span class="w-16 text-right text-xs">Renews in</span>
             </template>
           </summary>
           <div class="ml-3 border-l border-default pl-1">
-            <div v-for="{ a, quota } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented/60" :class="detail?.id === a.id && 'bg-accented'">
-              <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-[13px]" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
+            <div v-for="{ a, quota } in g.rows" :key="a.id" class="flex items-center rounded-md hover:bg-accented" :class="detail?.id === a.id && 'bg-accented'">
+              <button class="min-h-10 min-w-0 flex-1 truncate px-2 text-left text-sm" :title="a.name" :aria-current="detail?.id === a.id ? 'page' : undefined" @click="open(a.id)">
                 {{ a.name }}
-                <span v-if="a.models.some(m => m.left === 0)" class="block truncate text-[10px] text-warning">{{ state(a) }}</span>
+                <span v-if="a.models.some(m => m.left === 0)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
               <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
                 <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">
@@ -141,7 +141,7 @@ async function applyReset() {
       <header class="flex min-h-(--explorer-bar-height) shrink-0 items-center gap-2 border-b border-default px-4 lg:px-7">
         <UiButton class="md:hidden" icon="i-lucide-panel-left" aria-label="Show accounts" variant="ghost" @click="menu = true" />
         <UiButton v-if="detail" variant="ghost" icon="i-lucide-arrow-left" :aria-label="`Back to ${page}`" @click="open()" />
-        <h1 class="min-w-0 flex-1 truncate font-medium">{{ detail?.name ?? page }}</h1>
+        <h1 class="min-w-0 flex-1 truncate text-lg font-semibold">{{ detail?.name ?? page }}</h1>
         <span v-if="report" class="hidden text-xs text-muted sm:inline">Reported {{ checked }}</span>
         <UiButton icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="loading" @click="reload()" />
         <UiButton v-if="primary" icon="i-lucide-plus" aria-label="Add account" size="sm" variant="outline" @click="settings = true">
@@ -152,9 +152,9 @@ async function applyReset() {
         <p v-if="error" role="alert" class="text-error">Couldn't load Teleproxy. Reload the report to try again.</p>
         <p v-else-if="!data && loading" role="status">Loading accounts…</p>
         <div v-else-if="!accounts.length" class="everyplace-empty">
-          <h2 class="font-medium">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>
+          <h2 class="text-xl font-semibold">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>
           <p class="text-muted">{{ primary ? 'Connect an account and run account reporting on ' + primary.name + '.' : 'Pair a computer and choose where Teleproxy runs.' }}</p>
-          <UiButton label="Teleproxy settings" icon="i-lucide-settings" variant="outline" @click="settings = true" />
+          <UiButton label="Teleproxy settings" icon="i-lucide-settings" @click="settings = true" />
         </div>
         <template v-else>
           <p v-if="reset" role="status" class="text-muted">
