@@ -10,6 +10,7 @@ import { hash, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
+import { machineSetup } from "./setup.mjs"
 
 const DEFAULT_SERVER = "https://everyplace.dev"
 const UNPAIRED = ".unpaired"
@@ -119,10 +120,10 @@ async function machineState(home, jobs) {
 }
 
 /** One poll. Returns the workspace revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [] }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = { ...await machineState(home, jobs), skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, jobs), setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
@@ -155,7 +156,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
   const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state, agentFiles: after.agentFiles }, config.token)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
   after.sent?.()
   return revision
 }
@@ -374,7 +375,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName }
     writeConfig(where.config, config)
     log(`Paired ${name} with ${paired.workspaceName}.`)
-    const revision = await syncOnce({ config, where, since: -1, applied: -1, log })
+    const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
     if (revision < 0) return 2
     log("Keep it in sync with: everyplace sync --watch")
     return 0
@@ -538,7 +539,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     while (true) {
       try {
         if (!consentOnly)
-          applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
+          applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
         failures = 0
         try {
           const sharing = activity.enabled()

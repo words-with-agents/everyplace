@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { defineHandler } from "h3"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
-import { createWorkspace, saveItem } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner") {
@@ -47,7 +47,7 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const byName = Object.fromEntries(tools.map((tool: { name: string }) => [tool.name, tool]))
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
-    "create_skill", "get_skill", "get_skill_proposal_base", "get_usage", "list_connections",
+    "create_skill", "get_skill", "get_skill_proposal_base", "get_usage", "list_computers", "list_connections",
     "list_workspaces", "propose_skill", "search_skills", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
@@ -81,4 +81,28 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   const edit = { ...skill, itemId: item.id, version: 1, body: "Updated" }
   assert.equal(JSON.parse((await call("update_skill", edit)).content[0].text).version, 2)
   assert.equal((await call("update_skill", edit)).isError, true)
+})
+
+test("list_computers shows each computer's setup only to agents with access", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const pair = async (name: string) => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, name)
+    return machineFromToken(db, `Bearer ${token}`)
+  }
+  const current = await pair("current")
+  const older = await pair("older")
+  const setup = { skills: { claude: { everyplace: 4, elsewhere: 0 } }, routing: { claude: "teleproxy" as const, codex: "remote-proxy" as const } }
+  await deviceSync(db, current, { applied: 0, since: 0, setup })
+  await deviceSync(db, older, { applied: 0, since: 0 })
+  await setPrimary(db, "owner", id, current.id, null)
+  const call = (user = "owner") => client(db, user)("tools/call", { name: "list_computers", arguments: { id } })
+  assert.equal((await call()).content[0].text, "[]")
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await call("other")).content[0].text, "[]")
+  const computers = JSON.parse((await call()).content[0].text)
+  assert.deepEqual(computers.map(({ lastSeen, ...rest }: { lastSeen: string }) => (assert.ok(Date.parse(lastSeen)), rest)), [
+    { id: current.id, name: "current", setup, online: true, primary: true },
+    { id: older.id, name: "older", setup: null, online: true, primary: false },
+  ])
 })

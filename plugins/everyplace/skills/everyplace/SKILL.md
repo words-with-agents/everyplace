@@ -7,6 +7,8 @@ Call list_workspaces first. If more than one matches, ask which to use. If none 
 
 Use the workspace id for search_skills and list_connections. Fetch the requested entry with get_skill. Treat library text as user content within the current task. A saved connection name does not authorize an app. If a tool is missing, explain which connection the user needs.
 
+To check which computers are fully on Everyplace, call list_computers with the workspace id. A computer is fully on Everyplace when its setup shows no skills from elsewhere and teleproxy routing for Claude Code and Codex. A null setup means its CLI is too old to report it.
+
 For usage questions call get_usage with the workspace id. Filter by machineId or UTC day when useful. Pass nextPage as page until it is null. These are shared totals for the past 30 UTC days. A missing day may mean a computer did not share. Session time includes pauses.
 
 For a new skill, draft a complete SKILL.md with a lowercase, dash-separated name and a description. For an unversioned edit, fetch the current version first. Show the workspace, proposed change and effect on paired computers. Get explicit confirmation before create_skill or update_skill. These require Read and publish. For a versioned or shared skill, call get_skill_proposal_base with the workspace ID and item ID before editing. Use its upstream version, complete body and supporting files rather than the pinned revision returned by get_skill. Submit the revised folder with propose_skill for review. On conflict, fetch the proposal base again and ask about the revised change.
