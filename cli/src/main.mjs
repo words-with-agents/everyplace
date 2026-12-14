@@ -34,14 +34,17 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
-  everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
+  everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest> [--skill-files]] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
-  everyplace status                                            show the workspace and where files go
+  everyplace status                                            show the workspace, this computer's id and where files go
   everyplace bundles --help                                    manage private skill folders on this computer
   everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
+
+Gateway --skill-files shares eligible synced files with this local MCP client, including files installed
+via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
@@ -316,6 +319,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       allow: { type: "string", multiple: true },
       "codex-home": { type: "string" },
       "skills-from": { type: "string" },
+      "skill-files": { type: "boolean" },
       "adopt-links-from": { type: "string", multiple: true },
       server: { type: "string" },
       workspace: { type: "string" },
@@ -403,15 +407,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
   }
 
-  if (command !== "gateway" && (values.allow || values["codex-home"] !== undefined || values["skills-from"] !== undefined)) {
-    throw new Error("--allow, --codex-home and --skills-from apply only to everyplace gateway.")
+  if (command !== "gateway" && (values.allow || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
+    throw new Error("--allow, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
   if (command === "gateway") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "codex-home", "skills-from"].includes(key))) {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "codex-home", "skills-from", "skill-files"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> --allow <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, manifest: values["skills-from"], input, output })
+    return serveGateway({ env, home: values["codex-home"], allowed: values.allow, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {
@@ -568,6 +572,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       return 1
     }
     log(`Workspace ${config.workspaceName} on ${config.server}`)
+    if (config.machineId) log(`Computer ${config.machineId}`)
     log(`Files in ${where.store}`)
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))

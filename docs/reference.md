@@ -78,6 +78,14 @@ Invalid rows are skipped by position. Duplicate names or addresses block the bat
 
 For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
 
+### Prefer verified reads
+
+Your agents keep using Executor until you opt in. After importing the account inventory, set up the app's direct connection and try a read-only task through it. Check the account and permissions. In **Connections**, open the app and choose **Record verified read** beside the direct connection to confirm the successful test. A saved address or a tool list alone isn't a verification.
+
+Once at least one app shows **Direct read verified**, open **Connections → More ways to add and set up → Prefer verified reads**. Choose the one computer it applies to and review the instruction before adding it. Everyplace saves it as `prefer-everyplace-reads.md` in Instructions and syncs it only to that computer's enabled agents. It doesn't add the preference to project instruction files.
+
+The instruction names the computer ID that `everyplace status` prints and the workspace's import profile. Agents read only the verified apps through Everyplace. Writes and every other app stay on Executor. Agents stop and report, without retrying elsewhere, when Everyplace denies the read, the connection uses another account or profile, or the account is unclear. They never ask for wider access. When they fall back to Executor for a covered read, they state why: the connection is not configured, cannot be reached, or does not offer the read. If a connection is edited or its verification is removed, it drops out on the next sync. Open **Manage read preference** to remove the preference or choose **Update preference** after recording a new verification.
+
 ## Use a web chat
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
