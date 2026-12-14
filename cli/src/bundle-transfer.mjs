@@ -4,8 +4,9 @@ import { join, resolve } from "node:path"
 import { hostProblem, sshRun, standardPlaces } from "fleethosts"
 import { withExecSignal } from "fleethosts/exec"
 import { linkOnPath } from "skillrc/io"
-import { hash, lexists, PRIVATE_BUNDLES, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
-import { folderFiles, inspect, install, destinations } from "./bundles.mjs"
+import { hash, lexists, PRIVATE_BUNDLES, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
+import { inspect, saved } from "./bundle-files.mjs"
+import { destinations, install } from "./bundles.mjs"
 
 const MACHINE = /^mc_[a-z0-9]{1,40}$/
 const DIGEST = /^[a-f0-9]{64}$/
@@ -18,12 +19,8 @@ function pairing(where) {
 }
 
 function approved(dir) {
-  const revision = readLink(join(dir, "current"))
-  if (!/^revision-[a-zA-Z0-9]+$/.test(revision) || !regularFile(dir, revision + "/baseline.json"))
-    throw new Error("No saved bundle.")
-  const root = join(dir, revision)
-  const bundle = inspect(folderFiles(join(root, "files")))
-  if (bundle.digest !== hash(readFileSync(join(root, "baseline.json")))) throw new Error("The saved bundle changed.")
+  const bundle = saved(dir)
+  if (bundle.digest !== hash(JSON.stringify(bundle.baseline))) throw new Error("The saved bundle changed.")
   return bundle
 }
 

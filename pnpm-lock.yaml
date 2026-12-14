@@ -191,8 +191,8 @@ importers:
         specifier: 2.11.0
         version: 2.11.0(vue@3.5.46(typescript@6.0.3))
       skillrc:
-        specifier: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0
-        version: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0
+        specifier: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f
+        version: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
@@ -5326,8 +5326,8 @@ packages:
     resolution: {integrity: sha512-Xeg0ma58PRiVJnAZKotI4Re8LKcjRIvle3ynYviPguyb7NVYgMqnhCf0zQxxkKj26vxL0ZPsC9cicDyRDeZbwA==}
     engines: {node: '>=20'}
 
-  skillrc@https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0:
-    resolution: {integrity: sha512-a97UCOEJD2gb48GmCk07xnff8VT9WTUWkvZBaK6k+l6J/XoZ/GjH4jDeE1d1bFCOAlbSx6LB7TPBS2XJ43XPQg==, tarball: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0}
+  skillrc@https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f:
+    resolution: {integrity: sha512-CSe4CmKIUJiQ1iDC/cDzz1sTCf5hn2ZXNpHRZpFr1zGdSRrSd1nyz8xOa66YQJbfMHGtJ1E6W8fjgBUrelAKSg==, tarball: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f}
     version: 0.2.0
     engines: {node: '>=22.20.0'}
 
@@ -11085,7 +11085,7 @@ snapshots:
 
   sisteransi@2.0.1: {}
 
-  skillrc@https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0:
+  skillrc@https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f:
     dependencies:
       fleethosts: 0.2.0
       jsonc-parser: 3.3.1

@@ -1,88 +1,61 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
-import { parseArgs } from "node:util"
-import { linkOnPath, lockFile, nameKey, segmentProblem, skillBudget } from "skillrc/io"
+import { isDeepStrictEqual, parseArgs } from "node:util"
+import { linkOnPath, lockFile } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, PRIVATE_BUNDLES, readLink, SKILL_NAME, writeFile } from "./files.mjs"
-import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
-import { inspectSidecars } from "./sidecars.mjs"
-import { validatePrivateSkill } from "./skill-folder.mjs"
+import { changes, rollback, update } from "./bundle-update.mjs"
+import { incoming, saved } from "./bundle-files.mjs"
 
 const HELP = `everyplace bundles list
-everyplace bundles adopt <name> <folder> [--snapshot] [--approve <digest>]
+everyplace bundles adopt <name> <folder-or-tar> [--snapshot] [--approve <digest>]
+everyplace bundles update <name> <folder-or-tar> [--keep <path>] [--take <path>] [--approve <digest>]
+everyplace bundles rollback <name> [--approve <digest>]
 everyplace bundles identity
 everyplace bundles allow|revoke <name> <receiving computer id>
 everyplace bundles restore <name> <trusted SSH host> <source:revision>
 everyplace bundles cancel <name>
 Preview one skill or a directory of skills before saving a private copy on this computer.`
 
-export function folderFiles(source) {
-  const root = resolve(source)
-  if (!lstatSync(root).isDirectory()) throw new Error("Choose a real directory.")
-  const prefix = lexists(join(root, "SKILL.md")) ? basename(root) + "/" : ""
-  const files = new Map()
-  inspectSidecars(root, (path, stat) => {
-    if (stat.isDirectory()) return
-    if (!stat.isFile()) throw new Error("Only regular files can enter a bundle.")
-    files.set(prefix + path, { bytes: readFileSync(join(root, path)), execute: stat.mode & 0o111 })
-  })
-  return files
-}
-
-export function inspect(files) {
-  const budget = skillBudget()
-  const paths = [...files.keys()].sort()
-  const keys = new Map()
-  const skills = new Set()
-  const manifest = {}
-  for (const path of paths) {
-    const parts = path.split("/")
-    const [name] = parts
-    if (!SKILL_NAME.test(name) || parts.length < 2 || parts.some(p => segmentProblem(p) || SENSITIVE_FILE.test(p) || p === "node_modules"))
-      throw new Error("Unsafe path or private file in the bundle.")
-    let prefix = ""
-    for (const part of parts) {
-      prefix = prefix ? prefix + "/" + part : part
-      const key = nameKey(prefix)
-      if ((keys.has(key) && keys.get(key) !== prefix) || (prefix !== path && files.has(prefix)))
-        throw new Error("Overlapping bundle paths.")
-      keys.set(key, prefix)
-    }
-    const { bytes, execute } = files.get(path)
-    budget.depth(path)
-    budget.file(bytes.length)
-    if (containsSecret(path) || containsSecret(bytes.toString("utf8"))) throw new Error("Remove private credentials before importing.")
-    skills.add(name)
-    manifest[path] = [hash(bytes), execute]
-  }
-  if (!skills.size) throw new Error("No skills found.")
-  for (const name of skills) {
-    const body = files.get(name + "/SKILL.md")
-    if (!body) throw new Error("Missing SKILL.md in " + name)
-    validatePrivateSkill(name, new TextDecoder("utf-8", { fatal: true }).decode(body.bytes))
-  }
-  return { files, manifest, skills, digest: hash(JSON.stringify(manifest)) }
-}
-
-export function install(dir, bundle, links) {
+export function install(dir, bundle, links, current) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const unlock = lockFile(join(dir, "current"))
   if (!unlock) throw new Error("Another bundle operation is running.")
+  const active = join(dir, "current")
   const added = []
+  const dropped = []
   try {
-    if (lexists(join(dir, "current"))) throw new Error("This bundle already exists.")
+    if (!current && lexists(active)) throw new Error("This bundle already exists.")
     const revision = mkdtempSync(join(dir, "revision-"))
     try {
       for (const [path, { bytes, execute }] of bundle.files)
         writeFile(join(revision, "files", path), bytes, 0o600 | execute)
       writeFile(join(revision, "baseline.json"), JSON.stringify(bundle.manifest))
+      if (current) {
+        const previous = current.damaged ? undefined : { id: current.id, digest: current.digest }
+        writeFile(join(revision, "history.json"), JSON.stringify({ previous, upstream: bundle.upstream }))
+        const live = saved(dir, undefined, { allowDamaged: current.damaged })
+        if (live.id !== current.id || live.digest !== current.digest) throw new Error("The installation changed during review.")
+      }
       for (const [link, target] of links) {
+        if (current && readLink(link) === target) {
+          if (!bundle.skills.has(basename(link))) {
+            unlinkSync(link)
+            dropped.push(link)
+          }
+          continue
+        }
         mkdirSync(dirname(link), { recursive: true })
         symlinkSync(target, link)
         added.push(link)
       }
-      symlinkSync(basename(revision), join(dir, "current"))
+      if (current) {
+        const pointer = join(revision, "next")
+        symlinkSync(basename(revision), pointer)
+        renameSync(pointer, active)
+      } else symlinkSync(basename(revision), active)
     } catch (error) {
       for (const link of added) if (readLink(link) === links.get(link)) unlinkSync(link)
+      for (const link of dropped) if (!lexists(link)) symlinkSync(links.get(link), link)
       rmSync(revision, { recursive: true, force: true })
       throw error
     }
@@ -91,16 +64,21 @@ export function install(dir, bundle, links) {
   }
 }
 
-export function destinations(where, dir, bundle, log, applying, snapshot) {
+export function destinations(where, dir, bundle, log, applying, snapshot, current) {
   const links = new Map()
-  for (const path of Object.keys(bundle.manifest)) log(path)
+  if (!current) for (const path of Object.keys(bundle.manifest)) log(path)
   for (const home of snapshot ? [] : agentSkillDirs(where.home)) {
-    for (const skill of bundle.skills) {
+    const target = skill => join(dir, "current/files", skill)
+    if (current && ![...current.skills].some(skill => readLink(join(home, skill)) === target(skill))) continue
+    if (linkOnPath(where.home, relative(where.home, home))) throw new Error("Unsafe agent directory.")
+    for (const skill of new Set([...bundle.skills, ...(current?.skills ?? [])])) {
       const link = join(home, skill)
-      const occupied = lexists(link) || linkOnPath(where.home, relative(where.home, link))
-      log((occupied ? "occupied " : "link ") + link)
+      const owned = current?.skills.has(skill) && readLink(link) === target(skill)
+      if (!owned && !bundle.skills.has(skill)) continue
+      const occupied = !owned && lexists(link)
+      if (!owned || !bundle.skills.has(skill)) log((occupied ? "occupied " : owned ? "unlink " : "link ") + link)
       if (occupied && applying) throw new Error("Skill destination occupied: " + link)
-      links.set(link, join(dir, "current/files", skill))
+      links.set(link, target(skill))
     }
   }
   return links
@@ -109,6 +87,7 @@ export function destinations(where, dir, bundle, log, applying, snapshot) {
 export function bundles(argv, where, io) {
   const { log } = io
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
+    keep: { type: "string", multiple: true }, take: { type: "string", multiple: true },
     approve: { type: "string" }, snapshot: { type: "boolean" }, help: { type: "boolean" },
   } })
   const [action, name, source] = positionals
@@ -129,18 +108,30 @@ export function bundles(argv, where, io) {
       throw new Error("Use --snapshot and --approve only with bundles adopt.")
     return import("./bundle-transfer.mjs").then(({ transfer }) => transfer(positionals, where, root, io))
   }
-  if (action !== "adopt" || positionals.length !== 3 || !SKILL_NAME.test(name)) throw new Error(HELP)
+  if (!["adopt", "update", "rollback"].includes(action) || !name || !SKILL_NAME.test(name)
+    || positionals.length !== (action === "rollback" ? 2 : 3) || (values.snapshot && action !== "adopt")
+    || ((values.keep || values.take) && action !== "update")) throw new Error(HELP)
   const dir = join(root, name)
   if (linkOnPath(root, name)) throw new Error("Unsafe bundle directory.")
-  const bundle = inspect(folderFiles(source))
-  const links = destinations(where, dir, bundle, log, Boolean(values.approve), values.snapshot)
-  const approval = hash(JSON.stringify([dir, bundle.digest, [...links.keys()]]))
+  const current = action === "adopt" ? undefined : saved(dir, undefined, { allowDamaged: action === "rollback" })
+  const bundle = action === "rollback" ? rollback(dir, current) : current ? update(current, source, values, log) : incoming(source)
+  if (current?.damaged) {
+    log("The active revision is damaged. Review the files to restore:")
+    for (const path of bundle.files.keys()) log("restore " + path)
+  } else if (current) changes(current, bundle, log)
+  const links = destinations(where, dir, bundle, log, Boolean(values.approve), values.snapshot, current)
+  if (action === "update" && current.digest === bundle.digest && isDeepStrictEqual(current.upstream, bundle.upstream)
+    && [...links].every(([link, target]) => readLink(link) === target)) {
+    log("Private bundle " + name + " is unchanged.")
+    return 0
+  }
+  const approval = hash(JSON.stringify([dir, action, current?.id, current?.digest, bundle.upstream, bundle.digest, [...links.keys()]]))
   if (!values.approve) {
     log("Review the files and destinations, then repeat with --approve " + approval)
     return 0
   }
   if (values.approve !== approval) throw new Error("The bundle changed. Preview it again.")
-  install(dir, bundle, links)
+  install(dir, bundle, links, current)
   log("Saved private bundle " + name + " " + bundle.digest)
   return 0
 }
