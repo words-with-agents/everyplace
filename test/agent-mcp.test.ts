@@ -5,6 +5,7 @@ import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem } from "../server/utils/everyplace.ts"
+import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner") {
@@ -105,10 +106,6 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
     const response = await rpc("tools/call", { name, arguments: args })
     return { ...response, data: response.isError ? response.content[0].text : JSON.parse(response.content[0].text) }
   }
-  const { tools } = await rpc("tools/list")
-  for (const name of ["create_skill", "update_skill"]) {
-    assert.ok(tools.find((tool: { name: string }) => tool.name === name).inputSchema.properties.files)
-  }
   const created = await call("create_skill", { id, ...folder("one") })
   assert.equal(created.isError, false, String(created.data))
   assert.equal(created.data.version, 1)
@@ -129,6 +126,55 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
   assert.deepEqual((await call("get_skill", { id, itemId: created.data.id })).data.files, folder("two").files)
   const plain = await call("create_skill", { id, name: "plain-skill", body: "Hello" })
   assert.deepEqual((await call("get_skill", { id, itemId: plain.data.id })).data.files, {})
+})
+
+test("MCP describes folder files as a path-to-text map", async () => {
+  const { tools } = await client()("tools/list")
+  for (const name of ["create_skill", "update_skill", "propose_skill"]) {
+    const schema = tools.find((tool: { name: string }) => tool.name === name).inputSchema
+    assert.equal(schema.properties.files.type, "object")
+    assert.deepEqual(schema.properties.files.additionalProperties, { type: "string" })
+    assert.equal(schema.required.includes("files"), name === "propose_skill")
+  }
+})
+
+test("MCP reports duplicate folder names as a conflict", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const create = () => rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one") } })
+  assert.equal((await create()).isError, false)
+  const conflict = await create()
+  assert.equal(conflict.isError, true)
+  assert.match(conflict.content[0].text, /skill name .* already in use/i)
+})
+
+test("MCP updates shared skills only through proposals, even with a publish grant", async () => {
+  const { db, id } = await folderSpace()
+  await db.insert(user).values({ id: "guest", name: "guest", email: "guest@example.org", emailVerified: true })
+  const guestSpace = await createWorkspace(db, "guest", "Guest")
+  await setAgentAccess(db, "guest", guestSpace.id, "publish")
+  const owner = await skillLibrary(db, "owner", id)
+  const guest = await skillLibrary(db, "guest", guestSpace.id)
+  const { itemId } = await owner.run({ action: "publish", ...folder("one") })
+  await owner.run({ action: "share", itemId, email: "guest@example.org", role: "publish" })
+  const invitation = (await guest.list()).invitations[0]!
+  const { itemId: installed } = await guest.run({ action: "accept", invitationId: invitation.id, version: 1 })
+  const rpc = client(db, "guest")
+  const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
+  const edit = { id: guestSpace.id, itemId: installed, version: 1, ...folder("two") }
+  const { files, ...bodyEdit } = edit
+  for (const args of [edit, bodyEdit]) {
+    const rejected = await call("update_skill", args)
+    assert.equal(rejected.isError, true)
+    assert.match(rejected.content[0].text, /propose_skill/)
+  }
+  assert.equal((await call("propose_skill", { ...bodyEdit, files })).isError, false)
+  const original = await owner.show(itemId)
+  assert.equal(original.latest, 1)
+  assert.equal(original.history.length, 1)
+  assert.equal(original.release.body, folder("one").body)
+  assert.deepEqual(original.release.files, folder("one").files)
+  assert.equal(original.proposals.length, 1)
 })
 
 test("MCP rejects skill files the CLI publish would reject", async () => {

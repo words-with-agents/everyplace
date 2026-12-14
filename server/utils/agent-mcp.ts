@@ -1,4 +1,4 @@
-import { toStandardJsonSchema, type StandardJsonSchema } from "@valibot/to-json-schema"
+import { toJsonSchemaDefs, toStandardJsonSchema, type StandardJsonSchema } from "@valibot/to-json-schema"
 import { HTTPError } from "h3"
 import { defineMcpHandler, defineTool } from "h3-mcp"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
@@ -23,13 +23,17 @@ const skill = {
 const proposal = v.strictObject({ ...WorkspaceParams.entries, ...ProposalBody.entries })
 const create = v.object(skill)
 const edit = v.object({ ...skill, ...ItemParams.entries, version: v.pipe(v.number(), v.integer(), v.minValue(1)) })
+const { files: fileMapJsonSchema } = toJsonSchemaDefs({ files: SkillFiles.pipe[2] })
 
 function schemaFor<T extends v.GenericSchema>(schema: T) {
   const standard = toStandardJsonSchema(schema)["~standard"]
   // JSON Schema cannot express custom date and file checks. Keep them on validate.
   const jsonSchema: typeof standard.jsonSchema = {
     ...standard.jsonSchema,
-    input: options => standard.jsonSchema.input({ ...options, libraryOptions: { ignoreActions: ["check"] } }),
+    input: options => standard.jsonSchema.input({ ...options, libraryOptions: {
+      ignoreActions: ["check"],
+      overrideSchema: ({ valibotSchema }) => valibotSchema === SkillFiles.pipe[0] ? fileMapJsonSchema : undefined,
+    } }),
   }
   return { "~standard": { ...standard, jsonSchema } }
 }
@@ -58,7 +62,8 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
   const userId = caller.user.id
   const library = agentLibrary(db, userId)
   function publish(args: v.InferOutput<typeof create> | v.InferOutput<typeof edit>) {
-    return library.publish(args.id, args.name, args.body, "itemId" in args ? args : undefined, args.files)
+    const edit = "itemId" in args ? { itemId: args.itemId, version: args.version } : undefined
+    return library.publish(args.id, args.name, args.body, edit, args.files)
   }
   return defineMcpHandler({
     name: "everyplace", version: "1.0.0",
