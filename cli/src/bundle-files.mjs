@@ -59,15 +59,25 @@ export function incoming(source) {
   const stat = lstatSync(source)
   if (stat.isDirectory()) return inspect(folderFiles(source))
   if (!stat.isFile() || stat.size > 100 * 1024 * 1024) throw new Error("Choose a folder or a tar file up to 100 MiB.")
-  return inspect(readTarFiles(standardPlaces("everyplace"), readFileSync(source)))
+  const files = readTarFiles(standardPlaces("everyplace"), readFileSync(source))
+  for (const path of files.keys()) {
+    if (path.split("/").slice(0, -1).includes("__pycache__")) files.delete(path)
+  }
+  return inspect(files)
 }
 
-export function saved(dir, id = readLink(join(dir, "current"))) {
+export function saved(dir, id = readLink(join(dir, "current")), { allowDamaged = false } = {}) {
   if (!/^revision-[a-zA-Z0-9]+$/.test(id) || !regularFile(dir, id + "/baseline.json")) throw new Error("No saved bundle.")
   const root = join(dir, id)
-  const bundle = inspect(folderFiles(join(root, "files")))
   const read = name => JSON.parse(readFileSync(join(root, name), "utf8"))
   const baseline = read("baseline.json")
   const history = regularFile(root, "history.json") && read("history.json")
-  return { ...bundle, id, baseline, upstream: history ? history.upstream : baseline, previous: history?.previous }
+  const metadata = { id, baseline, upstream: history ? history.upstream : baseline, previous: history?.previous }
+  try {
+    return { ...inspect(folderFiles(join(root, "files"))), ...metadata }
+  } catch (error) {
+    if (!allowDamaged) throw error
+    const skills = new Set(Object.keys(baseline).map(path => path.split("/")[0]).filter(name => SKILL_NAME.test(name)))
+    return { ...metadata, damaged: true, skills }
+  }
 }

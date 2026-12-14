@@ -247,15 +247,66 @@ test("upgrades preflight the complete collection before adding or dropping skill
   assert.ok(!existsSync(link))
 })
 
+test("reapplying an unchanged update leaves the last rollback target intact", async t => {
+  const { folder, skill, script, run, review } = setup(t)
+  const apply = async (...args) => run(...args, "--approve", await review(...args))
+  await apply("adopt", "tools", folder)
+  writeFileSync(script, "updated")
+  const update = ["update", "tools", folder]
+  const pin = await review(...update)
+  await run(...update, "--approve", pin)
+  const revision = realpathSync(skill)
+  assert.match(await run(...update), /unchanged/i)
+  assert.match(await run(...update, "--approve", pin), /unchanged/i)
+  assert.equal(realpathSync(skill), revision)
+  await apply("rollback", "tools")
+  assert.deepEqual(readFileSync(join(skill, "run")), Buffer.from([0, 255]))
+})
+
+test("rollback recovers a revision with a missing active SKILL.md", async t => {
+  const { folder, skill, script, run, review } = setup(t)
+  const apply = async (...args) => run(...args, "--approve", await review(...args))
+  await apply("adopt", "tools", folder)
+  writeFileSync(script, "updated")
+  await apply("update", "tools", folder)
+  rmSync(join(skill, "SKILL.md"))
+  assert.match(await run("rollback", "tools"), /restore notes\/SKILL\.md/)
+  await apply("rollback", "tools")
+  assert.ok(existsSync(join(skill, "SKILL.md")))
+  assert.deepEqual(readFileSync(join(skill, "run")), Buffer.from([0, 255]))
+  await assert.rejects(run("rollback", "tools"), /No previous revision/)
+})
+
+test("archive cache directories are excluded consistently on import and rollback", async t => {
+  const { createTar } = await import("nanotar")
+  const { data, folder, home, skill, run, review } = setup(t)
+  const apply = async (...args) => run(...args, "--approve", await review(...args))
+  const archive = join(home, "notes.tar")
+  writeFileSync(archive, createTar([
+    { name: "notes/SKILL.md", data: readFileSync(join(folder, "SKILL.md"), "utf8") },
+    { name: "notes/lib/__pycache__/cached.pyc", data: "cache" },
+  ]))
+  await apply("adopt", "tools", archive)
+  writeFileSync(join(data, "config.json"), JSON.stringify({ machineId: "mc_source", token: "test" }))
+  assert.match(await run("allow", "tools", "mc_dest"), /Approved tools/)
+  await apply("update", "tools", folder)
+  await apply("rollback", "tools")
+  assert.ok(!existsSync(join(skill, "lib/__pycache__")))
+  assert.ok(!existsSync(join(skill, "run")))
+})
+
 test("keeping a customized snapshot survives a later download and refuses a changed rollback", async t => {
   const { data, folder, home, script, run, review } = setup(t)
   const apply = async (...args) => run(...args, "--approve", await review(...args))
   await apply("adopt", "tools", folder, "--snapshot")
   const dir = join(data, "private/bundles/tools")
   const current = join(dir, "current/files/notes/run")
+  const original = realpathSync(current)
   writeFileSync(script, "changed")
   await apply("update", "tools", folder, "--keep", "notes/run")
   const previous = realpathSync(current)
+  assert.notEqual(previous, original)
+  assert.match(await run("update", "tools", folder), /unchanged/)
   writeFileSync(join(folder, "extra"), "new")
   await apply("update", "tools", folder)
   assert.deepEqual(readFileSync(current), Buffer.from([0, 255]))

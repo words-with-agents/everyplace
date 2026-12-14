@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
-import { parseArgs } from "node:util"
+import { isDeepStrictEqual, parseArgs } from "node:util"
 import { linkOnPath, lockFile } from "skillrc/io"
 import { agentSkillDirs, hash, lexists, PRIVATE_BUNDLES, readLink, SKILL_NAME, writeFile } from "./files.mjs"
 import { changes, rollback, update } from "./bundle-update.mjs"
@@ -31,9 +31,9 @@ export function install(dir, bundle, links, current) {
         writeFile(join(revision, "files", path), bytes, 0o600 | execute)
       writeFile(join(revision, "baseline.json"), JSON.stringify(bundle.manifest))
       if (current) {
-        const previous = { id: current.id, digest: current.digest }
+        const previous = current.damaged ? undefined : { id: current.id, digest: current.digest }
         writeFile(join(revision, "history.json"), JSON.stringify({ previous, upstream: bundle.upstream }))
-        const live = saved(dir)
+        const live = saved(dir, undefined, { allowDamaged: current.damaged })
         if (live.id !== current.id || live.digest !== current.digest) throw new Error("The installation changed during review.")
       }
       for (const [link, target] of links) {
@@ -111,10 +111,18 @@ export function bundles(argv, where, io) {
     || ((values.keep || values.take) && action !== "update")) throw new Error(HELP)
   const dir = join(root, name)
   if (linkOnPath(root, name)) throw new Error("Unsafe bundle directory.")
-  const current = action === "adopt" ? undefined : saved(dir)
+  const current = action === "adopt" ? undefined : saved(dir, undefined, { allowDamaged: action === "rollback" })
   const bundle = action === "rollback" ? rollback(dir, current) : current ? update(current, source, values, log) : incoming(source)
-  if (current) changes(current, bundle, log)
+  if (current?.damaged) {
+    log("The active revision is damaged. Review the files to restore:")
+    for (const path of bundle.files.keys()) log("restore " + path)
+  } else if (current) changes(current, bundle, log)
   const links = destinations(where, dir, bundle, log, Boolean(values.approve), values.snapshot, current)
+  if (action === "update" && current.digest === bundle.digest && isDeepStrictEqual(current.upstream, bundle.upstream)
+    && [...links].every(([link, target]) => readLink(link) === target)) {
+    log("Private bundle " + name + " is unchanged.")
+    return 0
+  }
   const approval = hash(JSON.stringify([dir, action, current?.id, current?.digest, bundle.upstream, bundle.digest, [...links.keys()]]))
   if (!values.approve) {
     log("Review the files and destinations, then repeat with --approve " + approval)
