@@ -57,53 +57,6 @@ async function run() {
       </template>
     </PageHeader>
 
-    <section v-if="workspace.machines.length" class="space-y-6 text-sm">
-      <p class="text-muted">Compare each agent’s setup before you change it. Doctor counts MCP entries and checks synced files without connecting to those servers or editing files.</p>
-      <article v-for="{ machine, agents } in computers" :key="machine.id" class="space-y-2">
-        <header class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="flex min-w-0 items-center gap-2 font-semibold">
-            <UiIcon name="i-mingcute-computer-line" class="shrink-0 text-muted" />
-            <span class="truncate">{{ machine.name }}</span>
-          </h2>
-          <MachineStatus :machine="machine" :revision="workspace.revision" />
-        </header>
-        <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
-          <span role="status">{{ status(machine) }}</span>
-          <span v-if="machine.doctor?.result?.changed != null">{{ machine.doctor.result.changed ? `${machine.doctor.result.changed} changed` : "Files match" }}</span>
-          <span>{{ bytes(machine.diskFree) }} disk free</span>
-          <span>{{ bytes(machine.memoryFree) }} memory free</span>
-        </div>
-        <p v-if="!machine.setup" class="text-[13px] text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
-        <div v-if="agents.length" class="divide-y divide-default border-y border-default">
-          <div v-for="row in agents" :key="row.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2.5 text-[13px] sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">
-            <div class="font-medium">
-              {{ row.name }}
-              <div v-if="row.route" class="font-normal text-muted">{{ routes[row.route] }}</div>
-            </div>
-            <div v-if="row.skills" class="tabular-nums">
-              {{ row.skills.everyplace }} synced {{ row.skills.everyplace === 1 ? "skill" : "skills" }}
-              <div class="text-muted">{{ row.skills.elsewhere }} elsewhere</div>
-            </div>
-            <span v-else class="text-dimmed">–</span>
-            <div>
-              <template v-if="row.mcp">
-                {{ row.mcp.configured }} MCP {{ row.mcp.configured === 1 ? 'entry' : 'entries' }}
-                <div v-if="row.mcp.executor" class="text-muted">{{ row.mcp.executor }} via Executor</div>
-              </template>
-              <span v-else class="text-dimmed">{{ row.id === 'gemini' ? '–' : row.mcp === null ? 'MCP unreadable' : 'MCP unchecked' }}</span>
-            </div>
-            <div>
-              <span v-if="row.instructions">Instructions · {{ row.instructions }}</span>
-              <div v-if="row.memoryFiles != null" class="text-muted">{{ row.memoryFiles }} memory {{ row.memoryFiles === 1 ? 'file' : 'files' }}</div>
-            </div>
-          </div>
-        </div>
-      </article>
-      <div class="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
-        <button v-for="view in (['skills', 'connections', 'instructions'] as const)" :key="view" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', view)">Review {{ view }}</button>
-      </div>
-    </section>
-
     <ul v-if="findings.length">
       <li v-for="(finding, index) in findings" :key="index">
         <button type="button" class="everyplace-row gap-3 py-3" @click="emit('go', finding.view)">
@@ -117,9 +70,55 @@ async function run() {
         </button>
       </li>
     </ul>
-    <p v-else-if="workspace.machines.length && workspace.machines.every(m => m.doctor?.result)" role="status" class="text-sm text-muted">
-      No issues found in the reported checks. Routes and MCP entries show configuration only.
-    </p>
+
+    <section v-if="workspace.machines.length" class="divide-y divide-default border-y border-default text-sm">
+      <details v-for="{ machine, agents } in computers" :key="machine.id" class="group">
+        <summary class="flex cursor-pointer list-none items-center gap-3 py-3 [&::-webkit-details-marker]:hidden">
+          <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-muted group-open:rotate-90" />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate font-medium">{{ machine.name }}</span>
+            <span role="status" class="block text-xs text-muted">{{ status(machine) }}</span>
+          </span>
+          <MachineStatus :machine="machine" :revision="workspace.revision" />
+        </summary>
+        <div class="space-y-3 pb-4">
+          <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
+            <span v-if="machine.doctor?.result?.changed != null">{{ machine.doctor.result.changed ? `${machine.doctor.result.changed} changed` : "Files match" }}</span>
+            <span>{{ bytes(machine.diskFree) }} disk free</span>
+            <span>{{ bytes(machine.memoryFree) }} memory free</span>
+          </div>
+          <p v-if="!machine.setup" class="text-[13px] text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
+          <div v-if="agents.length" class="divide-y divide-default border-y border-default">
+            <div v-for="row in agents" :key="row.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2.5 text-[13px] sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">
+              <div class="font-medium">
+                {{ row.name }}
+                <div v-if="row.route" class="font-normal text-muted">{{ routes[row.route] }}</div>
+              </div>
+              <div v-if="row.skills" class="tabular-nums">
+                {{ row.skills.everyplace }} synced {{ row.skills.everyplace === 1 ? "skill" : "skills" }}
+                <div v-if="row.skills.elsewhere" class="text-muted">{{ row.skills.elsewhere }} local</div>
+              </div>
+              <span v-else class="text-dimmed">–</span>
+              <div>
+                <template v-if="row.mcp?.configured">
+                  {{ row.mcp.configured }} MCP {{ row.mcp.configured === 1 ? 'entry' : 'entries' }}
+                  <div v-if="row.mcp.executor" class="text-muted">{{ row.mcp.executor }} via Executor</div>
+                </template>
+                <span v-else class="text-dimmed">{{ row.mcp === null ? 'MCP unreadable' : row.mcp || row.id === 'gemini' ? '–' : 'MCP unchecked' }}</span>
+              </div>
+              <div>
+                <span v-if="row.instructions">Instructions · {{ row.instructions }}</span>
+                <div v-if="row.memoryFiles" class="text-muted">{{ row.memoryFiles }} memory {{ row.memoryFiles === 1 ? 'file' : 'files' }}</div>
+              </div>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
+            <button v-for="view in (['skills', 'connections', 'instructions'] as const)" :key="view" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', view)">Review {{ view }}</button>
+          </div>
+          <p class="text-xs text-muted">Routes and MCP entries show settings. Doctor doesn’t test connections.</p>
+        </div>
+      </details>
+    </section>
 
     <details v-if="startup.rows.length" class="text-sm">
       <summary class="cursor-pointer text-muted">Startup context · about {{ startup.total.toLocaleString("en") }} tokens</summary>
