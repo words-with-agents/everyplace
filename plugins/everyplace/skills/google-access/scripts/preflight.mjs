@@ -12,18 +12,19 @@ import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 
+const googleScopes = (...names) => names.map(name => `https://www.googleapis.com/auth/${name}`)
+
 export const PRODUCTS = {
   gmail: {
     origin: "https://gmailmcp.googleapis.com",
     probe: { tool: "list_labels", input: {} },
-    // Any one of these lets list_labels run. search_threads, get_thread and get_message need gmail.readonly, gmail.messages(.readonly) or gmail.modify.
-    scopes: ["gmail.labels", "gmail.labels.readonly", "gmail.metadata", "gmail.modify", "gmail.readonly"],
+    scopes: [...googleScopes("gmail.labels", "gmail.labels.readonly", "gmail.metadata", "gmail.modify", "gmail.readonly"), "https://mail.google.com/"],
   },
   calendar: {
     origin: "https://calendarmcp.googleapis.com",
     probe: { tool: "list_calendars", input: { pageSize: 1 } },
     // Any one of these lets list_calendars run. list_events needs calendar, calendar.readonly or calendar.events(.readonly).
-    scopes: ["calendar", "calendar.readonly", "calendar.calendarlist", "calendar.calendarlist.readonly"],
+    scopes: googleScopes("calendar", "calendar.readonly", "calendar.calendarlist", "calendar.calendarlist.readonly"),
   },
 }
 const ENDPOINTS = ["/mcp/v1", "/mcp/v1self"]
@@ -47,6 +48,7 @@ const NEXT = {
   tool_unavailable: "The gateway could not offer the probe read: the server is not connected, failed to list tools, or does not list it as read-only. Stop and report.",
   unreachable: "The gateway could not complete the check. Check Codex and the selected profile, then report.",
   call_rejected: "Google rejected the probe read. Report the possible causes to the user; this check cannot tell which one applies. Do not retry or change settings.",
+  call_inconclusive: "The gateway found the tool but could not complete the probe. Check the selected profile and its connections, and report the possible Google causes without assuming any applies. Do not retry or change settings.",
 }
 
 export const endpoint = url => {
@@ -90,11 +92,12 @@ function registered(row, target) {
 const GATEWAY_FAILED = /^Read 1 failed\./
 const GATEWAY_WITHHELD = "Stopped before returning potentially sensitive data."
 const GATEWAY_MISSING = /^Tool unavailable\./
+const GATEWAY_INCONCLUSIVE = "Could not complete the read. Check the selected Codex profile and its connections."
 
 // Reduces one gateway `call` reply to an outcome. Never returns any of the tool's content.
 export function probeOutcome(product, reply) {
   const { tool } = PRODUCTS[product].probe
-  const proves = { tool, scopesAnyOf: PRODUCTS[product].scopes.map(scope => `https://www.googleapis.com/auth/${scope}`) }
+  const proves = { tool, scopesAnyOf: PRODUCTS[product].scopes }
   const result = reply?.result
   if (!result || reply.error) return state("unreachable")
   const [block] = Array.isArray(result.content) ? result.content : []
@@ -103,11 +106,12 @@ export function probeOutcome(product, reply) {
   if (message === GATEWAY_WITHHELD) return state("ready", { proves, resultWithheld: true })
   if (GATEWAY_FAILED.test(message)) return state("call_rejected", { possibleCauses: REJECTION_CAUSES })
   if (GATEWAY_MISSING.test(message)) return state("tool_unavailable")
+  if (message === GATEWAY_INCONCLUSIVE) return state("call_inconclusive", { possibleCauses: REJECTION_CAUSES })
   return state("unreachable")
 }
 
 async function listRegistrations(env) {
-  const { stdout } = await promisify(execFile)("codex", ["mcp", "list", "--json"], { env, timeout: 15_000 })
+  const { stdout } = await promisify(execFile)("codex", ["mcp", "list", "--json"], { env, cwd: env.CODEX_HOME, timeout: 15_000 })
   return JSON.parse(stdout)
 }
 

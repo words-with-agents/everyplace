@@ -20,7 +20,7 @@ Google checks four things only when a tool is called: the sign-in, the granted s
    node scripts/preflight.mjs --codex-home "<absolute-profile-path>" [--gmail <server>] [--calendar <server>]
    ```
 
-   The script reads the profile's registrations with `codex mcp list --json`. For each product that is signed in, it starts `everyplace gateway` with only the probe read allowed and makes one call: `list_labels` for Gmail, `list_calendars` with `pageSize: 1` for Calendar. Both are read-only metadata reads. The script discards their results and prints only the outcome.
+   The script runs `codex mcp list --json` from the selected profile directory, the same working directory the gateway uses for Codex. For each product that is signed in, it starts `everyplace gateway` with only the probe read allowed and makes one call: `list_labels` for Gmail, `list_calendars` with `pageSize: 1` for Calendar. Both are read-only metadata reads. The script discards their results and prints only the outcome.
 3. Report each product separately. Exit 0 means both are ready; exit 1 means at least one is not.
 
 ## States
@@ -36,15 +36,16 @@ Each product gets its own `state`. Report it with the `next` text and stop at th
 | `oauth_required` | Codex reports no sign-in for this server. |
 | `auth_unverified` | Codex reports neither OAuth nor a bearer token for it. |
 | `tool_unavailable` | The gateway can't offer the probe: the server isn't connected, failed to list tools, or doesn't list the tool as read-only. |
-| `unreachable` | Codex or the gateway didn't answer. |
+| `unreachable` | Codex or the gateway did not provide a usable reply. |
 | `call_rejected` | Google rejected the probe. `possibleCauses` lists Google's documented causes; the gateway hides the status, so the check cannot tell which applies. |
+| `call_inconclusive` | The gateway listed the tool but returned a generic error on the probe. Check the profile and its connections as well as the Google settings in `possibleCauses`; the error does not establish that Google rejected the call. |
 | `ready` | The probe call succeeded. `resultWithheld: true` means the gateway held back the result, but the call was authorized. |
 
 ## What `ready` proves
 
 `ready` proves one call worked for this profile, this registration and this sign-in today. The token holds at least one of the scopes in `proves.scopesAnyOf`, and Google accepted the OAuth client and project. It does not prove that other tools work:
 
-- Gmail `search_threads`, `get_thread` and `get_message` need `gmail.readonly`, `gmail.messages.readonly`, `gmail.messages` or `gmail.modify`. A token with only `gmail.labels` or `gmail.metadata` passes the probe and still fails those reads.
+- Gmail `search_threads`, `get_thread` and `get_message` accept `gmail.readonly`, `gmail.messages.readonly`, `gmail.messages`, `gmail.modify` or `https://mail.google.com/`. The last is an accepted alternative for both the probe and these reads, not a recommendation to grant broader access. A token with only `gmail.labels` or `gmail.metadata` passes the probe and still fails those reads.
 - Calendar `list_events` and `get_event` need `calendar`, `calendar.readonly`, `calendar.events` or `calendar.events.readonly`. A token with only `calendar.calendarlist.readonly` passes the probe and still fails them.
 
 Say which scopes the probe covers. If the user needs another read, they must confirm its scope was granted; a check in one profile proves nothing about another.
