@@ -38,12 +38,12 @@ import HomeView from "./everyplace/HomeView.vue"
 import SkillsView from "./everyplace/SkillsView.vue"
 import ItemsView from "./everyplace/ItemsView.vue"
 import ConnectionsView from "./everyplace/ConnectionsView.vue"
-import TeleproxyView from "./everyplace/TeleproxyView.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
 import UsageView from "./everyplace/UsageView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
+const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
 const props = defineProps<{ user: SessionUser }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
 const skillsView = ref<InstanceType<typeof SkillsView>>()
@@ -105,7 +105,7 @@ const {
 
 const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
 
-const view = computed(() => workspaceView(route.path, props.user.teleproxy))
+const view = computed(() => workspaceView(route.path, props.user.views))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const itemReplay = ref(0)
 const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item, itemReplay.value]))
@@ -163,17 +163,18 @@ function loadCatalogIfNeeded() {
 onMounted(loadCatalogIfNeeded)
 watch(needsCatalog, loadCatalogIfNeeded)
 const rows = computed(() => connectionRows(connections.value, inventory.value, catalog.value ?? []))
+const permitted = (link: { view: View }) => props.user.views.includes(link.view)
 const library = computed(() => [
   { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },
   { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: rows.value.length },
-  ...(props.user.teleproxy ? [{ view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 }] : []),
+  { view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 },
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
-])
-const sections = computed(() => [
+].filter(permitted))
+const sections = computed(() => ([
   { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
   { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
-] as const)
+] as const).filter(permitted))
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
@@ -211,7 +212,7 @@ const searchPages = computed(() => [
   { view: "usage" as const, label: "Usage", icon: "i-mingcute-chart-line-line" },
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
-])
+].filter(permitted))
 const connectionRequest = shallowRef<Exclude<PaletteTarget, { view: View }>>()
 async function openTarget(target: PaletteTarget) {
   if (!("view" in target)) {
@@ -275,13 +276,13 @@ const accountMenu = computed(() => [
   [
     { label: "Account", type: "label" as const },
     { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") },
-    { label: "Usage", icon: "i-mingcute-chart-line-line", onSelect: () => go("usage") },
+    ...(props.user.views.includes("usage") ? [{ label: "Usage", icon: "i-mingcute-chart-line-line", onSelect: () => go("usage") }] : []),
   ],
   [
     { label: "Help", type: "label" as const },
     { label: "Documentation", icon: "i-lucide-book-open-text", onSelect: () => navigateTo("/docs", { external: true }) },
-    { label: "Doctor", icon: "i-mingcute-stethoscope-line", onSelect: () => go("doctor") },
-    { label: "Feedback", icon: "i-mingcute-comment-line", onSelect: () => go("feedback") },
+    ...(props.user.views.includes("doctor") ? [{ label: "Doctor", icon: "i-mingcute-stethoscope-line", onSelect: () => go("doctor") }] : []),
+    ...(props.user.views.includes("feedback") ? [{ label: "Feedback", icon: "i-mingcute-comment-line", onSelect: () => go("feedback") }] : []),
     { label: `What's new · v${latestRelease.version}`, icon: "i-mingcute-gift-line", dot: unread.value, onSelect: () => { changelogOpen.value = true } },
   ],
   [
