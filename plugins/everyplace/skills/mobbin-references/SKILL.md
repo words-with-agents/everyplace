@@ -1,15 +1,15 @@
 ---
 name: mobbin-references
-description: Use when the user wants real app screens, multi-step flows or website sections from Mobbin as design references, or asks to read one of their Mobbin collections by name, through Everyplace or a direct Mobbin connection.
+description: Use when the user wants real app screens, multi-step flows or website sections from Mobbin as design references, or asks to read one of their Mobbin collections by name, through Everyplace.
 ---
 
-Mobbin's MCP server is `https://api.mobbin.com/mcp`. It needs a Pro, Team or Enterprise plan and the user's own OAuth sign-in. Reach it through Everyplace: `search` for `mobbin`, `describe` each path you will use, then `call` that exact path. If Everyplace has no Mobbin tools, use a direct connection registered in this client at exactly that URL. If neither exists, tell the user which connection is missing and stop. Never ask for a token or cookie, and never sign in, change a connection, grant or configuration for the user.
+Mobbin's MCP server is `https://api.mobbin.com/mcp`. It needs a Pro, Team or Enterprise plan and the user's own OAuth sign-in. Reach it through Everyplace: `search` for `mobbin`, `describe` each path you will use, then `call` that exact path. If Everyplace has no Mobbin tools, report the missing connection and stop. Never ask for a token or cookie, and never sign in, change a connection, grant or configuration for the user.
 
 ## Check the profile first
 
 1. Confirm which Everyplace workspace or client profile the user means. Read from that one only, and say which one you used. A result from one profile says nothing about another.
 2. Check that the Mobbin tools you found come from `https://api.mobbin.com/mcp`. A server named `mobbin` at another URL is not Mobbin; stop and report it.
-3. Take each tool's `inputSchema` from `describe` or the client's tool list before the first call. Pass only fields that schema lists, with values it allows. If a field below is missing from the live schema, leave it out; if a tool is missing, say so. Never guess a field.
+3. Take each tool's `inputSchema` from Everyplace's `describe` before the first call. Pass only fields that schema lists, with values it allows. If a required search or collection selector is unavailable, stop and say which field is missing. Never guess a field.
 
 `planCall` in `mobbin-references.mjs` models these rules for tests. It cannot grant access or run a tool.
 
@@ -21,7 +21,7 @@ Never call `create_collection`, `save_content` or `add_comment`, or any other to
 
 ## Find references
 
-Pick one tool per question. Use screens for one state or pattern (a paywall, an empty state), flows when the order of steps matters (onboarding, checkout, cancellation), and sections for website composition (a hero, pricing, a footer). Describe one thing per query in plain words. Put the platform in its own field, not in the query.
+The examples below illustrate intent. Check field names and allowed values against the live tool before use. Pick one tool per question. Use screens for one state or pattern (a paywall, an empty state), flows when the order of steps matters (onboarding, checkout, cancellation), and sections for website composition (a hero, pricing, a footer). Describe one thing per query in plain words. Put the platform in its own field, not in the query.
 
 ```json search_screens
 { "query": "login screen with biometric authentication", "platform": "ios", "mode": "standard", "limit": 10 }
@@ -35,11 +35,11 @@ Pick one tool per question. Use screens for one state or pattern (a paywall, an 
 { "query": "pricing section with a feature comparison table" }
 ```
 
-For a collection the user named, call `list_collections`, match the name exactly, and pass that collection's id to `get_collection_contents` with the field name its schema gives. If no collection or more than one matches, ask the user which one; never pick the closest.
+For a collection the user named, call `list_collections`, match the name exactly, and pass that collection's id to `get_collection_contents` in the collection selector identified by the live schema. Stop if that selector is ambiguous. A cursor or another field cannot select a collection. If no collection or more than one matches, ask the user which one; never pick the closest.
 
 ## Account limits
 
-Always pass `mode: "standard"` to `search_screens`. `deep` costs 5 AI credits per successful search (Pro includes 300 a month) and is capped at 500 calls a day, so use it only when the user asks for Deep Search in this conversation. Flows and sections are always standard and cost nothing.
+For `search_screens`, explicitly select `mode: "standard"` by default. If the schema cannot select standard mode, stop. Never rely on the server default. `deep` costs 5 AI credits per successful search (Pro includes 300 a month) and is capped at 500 calls a day, so use it only when the user asks for Deep Search in this conversation. For flows and sections, use standard mode when a mode selector is available. Stop if the credit cost is unclear.
 
 Mobbin allows 60 requests per 60 seconds per user. Make the fewest calls the question needs. On a 429, wait for `Retry-After` once, then stop and report it if it fails again. When Deep Search returns its daily-limit error, report when it resets and offer a standard search; do not retry in deep mode.
 
