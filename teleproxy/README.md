@@ -177,10 +177,16 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
 
 `journalctl --user -u everyplace-teleproxy` shows one line per request.
 
-To roll back, copy the saved `settings.json` and `config.toml` back, then stop the units:
+To roll back on Linux, restore the saved `settings.json` and `config.toml`, then stop and disable the pilot:
 
 ```sh
-systemctl --user disable --now everyplace-teleproxy.service everyplace-cliproxy-tunnel.service
+systemctl --user disable --now everyplace-teleproxy.service
+```
+
+If you also installed the SSH tunnel unit, stop and disable it separately:
+
+```sh
+systemctl --user disable --now everyplace-cliproxy-tunnel.service
 ```
 
 For catalogs larger than 1 MiB, use Codex 0.177.4 with the explicit URL above. Codex 0.165 still capped responses from explicit catalog URLs at 1 MiB; 0.166 removed the limit for that path.
