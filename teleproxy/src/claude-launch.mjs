@@ -11,7 +11,7 @@ import { promisify } from "node:util"
 export const snapshot = home => join(home, "everyplace-quota.json")
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
 
-function replaceFile(file, content, mode) {
+export function replaceFile(file, content, mode) {
   const tmp = file + "." + randomUUID()
   try {
     writeFileSync(tmp, content, { flag: "wx", mode })
@@ -83,9 +83,15 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, models } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
-    return { session: window(session?.left, session?.renews, now), week: window(week?.left, week?.renews, now), checked }
+    const active = {}
+    for (const [name, value] of Object.entries(models ?? {})) {
+      const current = window(value?.left, value?.renews, now)
+      if (current) active[name] = current
+    }
+    return { session: window(session?.left, session?.renews, now), week: window(week?.left, week?.renews, now),
+      models: Object.keys(active).length ? active : undefined, checked }
   } catch {
     return {}
   }
@@ -106,7 +112,7 @@ function statusLine(home) {
   const week = read(limits?.seven_day)
   if (session || week) {
     const file = snapshot(home)
-    replaceFile(file, JSON.stringify({ session, week, checked }), 0o600)
+    replaceFile(file, JSON.stringify({ session, week, checked, models: quota(home, checked).models }), 0o600)
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
@@ -473,6 +479,7 @@ export async function runPoolClaude(dir, args, env) {
   const terminal = handoff && process.stdin.isTTY && process.stdout.isTTY && (args.length === 0
     || (continuing && args.length === 1) || (resume === 0 && args.length === (flags[0].includes("=") ? 1 : 2)))
   const selection = {
+    model: option("--model"),
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),

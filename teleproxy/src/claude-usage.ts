@@ -1,0 +1,62 @@
+import { execFile } from "node:child_process"
+import { claudeEnvironment, replaceFile, snapshot } from "./claude-launch.mjs"
+import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
+import { claudeIdle } from "./claude-rotation.ts"
+import { parseLimits, remaining } from "./routing.ts"
+import type { Pool } from "./pool.ts"
+
+const interval = 15 * 60_000
+const flags = ["-p", "--no-session-persistence", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--setting-sources", ""]
+
+function claude(profile: ClaudeProfile, args: string[], input: string) {
+  const env = claudeEnvironment(profile.home, { PATH: process.env.PATH, HOME: process.env.HOME })
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile("claude", [...flags, ...args], { cwd: profile.home, env, timeout: 30_000, killSignal: "SIGKILL" },
+      (error, stdout) => error ? reject(new Error("Claude Code unavailable")) : resolve(stdout))
+    child.stdin?.on("error", reject).end(input)
+  })
+}
+
+// Claude Code owns authentication. Its SDK control request reads plan limits without a model turn.
+async function usage(profile: ClaudeProfile) {
+  const requests = [{ subtype: "initialize" }, { subtype: "get_usage", skip_behaviors: true }]
+  const input = requests.map((request, i) => JSON.stringify({ type: "control_request", request_id: String(i), request }) + "\n").join("")
+  const output = await claude(profile, ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"], input)
+  for (const line of output.trim().split("\n")) {
+    const frame = JSON.parse(line)
+    const reply = frame.response
+    if (frame.type !== "control_response" || reply?.request_id !== "1" || reply.subtype !== "success") continue
+    const info = reply.response
+    if (info?.subscription_type && info.rate_limits_available === true && info.rate_limits) return info.rate_limits
+  }
+  throw new Error("Claude Code plan usage unavailable")
+}
+
+export async function pollClaude(pool: Pool, next: Map<string, number>) {
+  const model = pool.env.TELEPROXY_CLAUDE_WARM_MODEL
+  if (pool.env.TELEPROXY_POOL_READ_ONLY === "1" || (!model && pool.env.TELEPROXY_CLAUDE_USAGE !== "1")) return
+  for (const profile of claudeProfiles(pool.dir)) {
+    const { home, name, registration } = profile
+    const checked = Date.now()
+    if (checked < (next.get(registration) ?? 0)) continue
+    next.set(registration, checked + interval)
+    try {
+      const raw = await usage(profile)
+      const now = Date.now()
+      const limits = parseLimits("claude", raw, now)
+      const { session, week, models } = limits
+      const current = claudeProfiles(pool.dir).find(p => p.registration === registration)
+      if (!current || (current.checked ?? 0) >= checked || !week || (week.renews && week.renews <= now)) continue
+      next.set(registration, Math.min(checked + interval, week.renews ?? Infinity))
+      replaceFile(snapshot(home), JSON.stringify({ session, week, checked, models: Object.fromEntries(models ?? []) }), 0o600)
+      if (!model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
+        || (session && session.left !== 100) || !remaining(limits, now, model).left
+        || !claudeIdle(pool.dir, registration, checked - interval) || !pool.reserve("claude-" + name, week, now)) continue
+      await claude(profile, ["--model", model, "--max-turns", "1", "--system-prompt", "Reply with one word."], "hey")
+      console.error(JSON.stringify({ event: "claude_warm_complete" }))
+    } catch {
+      // Never log CLI output or retry a reserved turn after an uncertain result.
+      console.error(JSON.stringify({ event: "claude_usage_error" }))
+    }
+  }
+}

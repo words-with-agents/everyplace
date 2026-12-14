@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 
+export const affinityTtl = 60 * 60_000
+
 export type Provider = "claude" | "codex"
 export type Window = { left: number, renews: number | null }
 export type Limits = { session?: Window, week?: Window, models?: Map<string, Window> }
@@ -12,7 +14,8 @@ export type Candidate = Limits & {
 }
 
 export function remaining(account: Limits, now: number, model?: string) {
-  const limits = [account.session, account.week, model && account.models?.get(model)]
+  const family = model?.replace(/^claude-/, "").split("-")[0]
+  const limits = [account.session, account.week, model && account.models?.get(model), family && account.models?.get(family)]
   const active = limits.filter((limit): limit is Window => !!limit && (!limit.renews || limit.renews > now))
   return {
     left: Math.min(100, ...active.map(limit => limit.left)),
@@ -42,25 +45,28 @@ export class Router {
     if (key) {
       this.pins.delete(key)
       if (this.pins.size >= 4096) this.pins.delete(this.pins.keys().next().value!)
-      this.pins.set(key, { id: account.id, expires: now + 30 * 60_000 })
+      this.pins.set(key, { id: account.id, expires: now + affinityTtl })
     }
     return account
   }
 }
 
 type CodexWindow = { used_percent: number, limit_window_seconds: number, reset_at?: number, reset_after_seconds?: number }
-type ClaudeWindow = { utilization: number, resets_at: string | null }
+type ClaudeWindow = { utilization: number | null, resets_at: string | null }
 type Usage = {
-  five_hour?: ClaudeWindow
-  seven_day?: ClaudeWindow
+  five_hour?: ClaudeWindow | null
+  seven_day?: ClaudeWindow | null
+  seven_day_opus?: ClaudeWindow | null
+  seven_day_sonnet?: ClaudeWindow | null
+  model_scoped?: (ClaudeWindow & { display_name: string })[]
   limits?: { kind: string, scope?: { model?: { id?: string } }, percent: number, resets_at: string }[]
   rate_limit?: Record<string, CodexWindow | boolean | null>
 }
 
 export function parseLimits(provider: Provider, usage: Usage, now: number): Limits {
   const limits: Limits = {}
-  function window(used: number | undefined, at?: number | string | null) {
-    if (used === undefined || !Number.isFinite(used) || used < 0 || used > 100) return
+  function window(used: number | undefined | null, at?: number | string | null) {
+    if (used == null || !Number.isFinite(used) || used < 0 || used > 100) return
     const ms = typeof at === "number" ? at * 1000 : Date.parse(at ?? "")
     return { left: 100 - used, renews: Number.isFinite(ms) ? ms : null }
   }
@@ -69,6 +75,14 @@ export function parseLimits(provider: Provider, usage: Usage, now: number): Limi
     limits.session = window(five_hour?.utilization, five_hour?.resets_at)
     limits.week = window(seven_day?.utilization, seven_day?.resets_at)
     limits.models = new Map()
+    for (const [name, value] of [["opus", usage.seven_day_opus], ["sonnet", usage.seven_day_sonnet]] as const) {
+      const w = window(value?.utilization, value?.resets_at)
+      if (w) limits.models.set(name, w)
+    }
+    for (const limit of usage.model_scoped ?? []) {
+      const w = window(limit.utilization, limit.resets_at)
+      if (w) limits.models.set(limit.display_name.toLowerCase(), w)
+    }
     for (const limit of usage.limits ?? []) {
       const w = window(limit.percent, limit.resets_at)
       if (limit.kind === "weekly_scoped" && limit.scope?.model?.id && w) limits.models.set(limit.scope.model.id, w)
