@@ -76,7 +76,9 @@ async function verify({ server, login, repo }, gateway) {
 
   const me = await gateway.call("call", { path: `${server}.get_me`, input: {} })
   if (me?.isError) return gatewayFailure(me, "identity")
-  if (!same(document(me)?.login, login)) return fail("wrong_identity", `The profile is not signed in as ${login}. Nothing else was read.`)
+  const identity = document(me)
+  if (typeof identity?.login !== "string" || !identity.login) return fail("unexpected_result", "GitHub did not return a login.")
+  if (!same(identity.login, login)) return fail("wrong_identity", `The profile is not signed in as ${login}. Nothing else was read.`)
 
   // Same runtime: the repository read only counts if the identity still matches right after it.
   const batch = await gateway.call("execute", { calls: [
@@ -88,9 +90,12 @@ async function verify({ server, login, repo }, gateway) {
     return gatewayFailure(batch, text.startsWith("Read 2") ? "identity" : "repo")
   }
   const [found, again] = document(batch) ?? []
-  if (!same(document(again)?.login, login)) return fail("wrong_identity", "The signed-in account changed during the check. The repository result was discarded.")
+  const rechecked = document(again)
+  if (typeof rechecked?.login !== "string" || !rechecked.login) return fail("unexpected_result", "GitHub did not confirm the login after the search.")
+  if (!same(rechecked.login, login)) return fail("wrong_identity", "The signed-in account changed during the check. The repository result was discarded.")
   const result = document(found)
-  if (!isObject(result) || !Number.isSafeInteger(result.total_count) || !Array.isArray(result.items ?? [])) {
+  if (!isObject(result) || result.incomplete_results !== false || !Number.isSafeInteger(result.total_count)
+      || result.total_count < 0 || !Array.isArray(result.items ?? []) || (result.total_count > 0 && !result.items?.length)) {
     return fail("unexpected_result", "GitHub returned an unrecognized repository search result.")
   }
   const matches = (result.items ?? []).filter(item => same(item?.full_name, repo))
@@ -98,6 +103,10 @@ async function verify({ server, login, repo }, gateway) {
     return fail("repo_not_visible", `${repo} is not visible to ${login}: it does not exist, this credential cannot read it, or GitHub has not indexed it yet.`)
   }
   const [item] = matches
+  if (typeof item.private !== "boolean" || typeof item.archived !== "boolean" || typeof item.fork !== "boolean"
+      || (item.visibility != null && !["public", "private", "internal"].includes(item.visibility))) {
+    return fail("unexpected_result", "GitHub returned invalid repository metadata.")
+  }
   return {
     ok: true, server, login, repo: item.full_name,
     visibility: item.visibility ?? (item.private ? "private" : "public"), archived: item.archived === true, fork: item.fork === true,
@@ -124,7 +133,7 @@ export async function checkGithubAccess([server, login, repo, ...extra], { env, 
 }
 
 async function listRegistrations(env) {
-  const { stdout } = await promisify(execFile)("codex", ["mcp", "list", "--json"], { env, timeout: 15_000 })
+  const { stdout } = await promisify(execFile)("codex", ["mcp", "list", "--json"], { env: { ...env, EVERYPLACE_GATEWAY: "1" }, cwd: env.CODEX_HOME, timeout: 15_000 })
   return JSON.parse(stdout)
 }
 

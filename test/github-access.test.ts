@@ -177,6 +177,17 @@ test("GitHub errors stay undifferentiated because the gateway withholds their ca
   assert.equal(broken.result.outcome, "gateway_failed")
 })
 
+test("incomplete replies cannot establish identity, visibility or missing access", async () => {
+  const identity = await check([both, text({})])
+  assert.equal(identity.result.outcome, "unexpected_result")
+  assert.equal(identity.calls.length, 2)
+  const repo = found("acme/widgets")
+  for (const search of [{ ...repo, incomplete_results: true }, { ...repo, items: null }, found("acme/widgets", { private: undefined, visibility: undefined }), found("acme/widgets", { visibility: "unknown" })]) {
+    const { result } = await check([both, text(me("octo-a")), batch(text(search), text(me("octo-a")))])
+    assert.equal(result.outcome, "unexpected_result")
+  }
+})
+
 test("an empty or different search result means the repository is not visible to the checked account", async () => {
   for (const search of [none, found("acme/widgets-old"), { ...found("acme/widgets"), total_count: 0 }]) {
     const { result } = await check([both, text(me("octo-a")), batch(text(search), text(me("octo-a")))])
@@ -205,6 +216,7 @@ const reply = value => writeSync(1, JSON.stringify(value) + "\\n")
 const text = value => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 const tool = name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })
 if (process.argv.slice(2).join(" ") === "mcp list --json") {
+  if (process.cwd() !== home || process.env.EVERYPLACE_GATEWAY !== "1") process.exit(2)
   record({ command: "list" })
   reply([{ name: "github", enabled: true, auth_status: "o_auth", transport: { type: "streamable_http", url: ${JSON.stringify(READONLY_URL)} } },
     { name: "github-other", enabled: true, auth_status: "o_auth", transport: { type: "streamable_http", url: ${JSON.stringify(READONLY_URL)} } }])
