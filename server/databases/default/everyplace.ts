@@ -5,8 +5,9 @@ import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { AgentFiles, DoctorMcp, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds } from "../../../shared/agents.ts"
+import type { SkillIndexEntry } from "vite-hub/skills"
 import { member, user } from "./auth.ts"
-import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import { type AnySQLiteColumn, blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
 export const everyplaceWorkspaces = sqliteTable(
@@ -197,6 +198,8 @@ export const skillProposals = sqliteTable("skill_proposals", {
 export const publicSkills = sqliteTable("public_skills", {
   itemId: skillId().primaryKey(),
   name: text("name").notNull().unique(),
+  discovery: text("discovery", { mode: "json" }).$type<{ version: number; metadata: Omit<SkillIndexEntry, "name"> }>(),
+  archive: blob("archive", { mode: "buffer" }).$type<Uint8Array<ArrayBuffer>>(),
   version: integer("version").notNull(),
 })
 
