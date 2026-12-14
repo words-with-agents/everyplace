@@ -15,8 +15,12 @@ Ask the user for one video and one language before any read. Accept a bare 11-ch
 
 Do this once per session, before the first read. Stop at the first failure.
 
+First confirm that the selected profile has a local `everyplace gateway` registered in this client. The plugin's hosted MCP serves the skill library. If the local gateway is missing, report that prerequisite and stop before discovery. Don't edit the client configuration.
+
+Use the gateway only with a trusted connector explicitly configured for this profile. Verify from the connector's documentation or reviewed source that its exact server and tool paths map to Google's `captions.list` and `captions.download`. If either mapping is unknown, stop before sending a video or track ID. A matching name, description or schema cannot establish which API a connector calls.
+
 1. Call `search` with `{ "query": "caption" }`. Read only the paths it returns. If nothing comes back, the profile has no caption read. Report that YouTube captions are unavailable through Everyplace in this profile and stop.
-2. Call `describe` on each candidate. Use it as the caption list only if its input schema has a required `videoId` and a `part` that accepts `snippet`. Use it as the caption download only if its input schema has a required track `id` and a `tfmt` that accepts `vtt`. Put each field where the described schema puts it.
+2. Call `describe` only on the two verified paths. Use it as the caption list only if its input schema has a required `videoId` and a `part` that accepts `snippet`. Use it as the caption download only if its input schema has a required track `id` and a `tfmt` that accepts `vtt`. Put each field where the described schema puts it.
 3. You need exactly one tool of each kind from the same server. If one is missing, report which method is unavailable. If there are several candidates, ask the user which server to use. Never call a tool you matched only by name.
 
 ## Read the caption track
@@ -27,7 +31,7 @@ List the video's tracks.
 { "part": "snippet", "videoId": "<video id>" }
 ```
 
-Keep only the tracks whose `snippet.language` equals the requested tag, ignoring case, whose `snippet.status` is `serving` and whose `snippet.isDraft` is not `true`. If exactly one remains, use it. If both a `standard` and an `ASR` track remain, ask the user which to read and label `ASR` as automatic captions. If none remain, report the languages that are available and stop. Never read another language instead.
+Reject a malformed response or any track whose `snippet.videoId` differs from the requested video. Keep only the tracks whose `snippet.language` equals the requested tag, ignoring case, whose `snippet.status` is `serving` and whose `snippet.isDraft` is not `true`. If exactly one remains, use it. If several remain, ask the user to select one. If both a `standard` and an `ASR` track remain, ask the user which to read and label `ASR` as automatic captions. If none remain, report the languages that are available and stop. Never read another language instead.
 
 Download the chosen track as WebVTT.
 
@@ -49,6 +53,6 @@ The gateway gives no detail about a failed read. Report the step that failed and
 | --- | --- |
 | `search` returns no caption tools | No YouTube caption read is available through Everyplace in this profile. A signed-out server's tools are hidden too. The user signs in to their own connection. Don't follow a sign-in link or edit the client's config for them. |
 | A result asks for sign-in or redirects to it | The connection is signed out. The user signs in themselves. Stop. |
-| `captions.list` fails | The video wasn't found or isn't visible to this account (`videoNotFound`). Private and unlisted videos need the owner's access. |
-| `captions.list` returns no `items` | The video has no published caption tracks this account can see. Don't generate or transcribe one. |
-| `captions.download` fails | Google allows the download only to an account that can edit the video's captions (`forbidden`), or the track can't be served (`captionNotFound`). Reading other people's videos is unavailable through this API. |
+| `captions.list` fails | Report an inconclusive list failure. Possible reasons include access denial, a missing video (`videoNotFound`) or a connection problem. |
+| `captions.list` succeeds with an empty `items` array | The video has no published caption tracks this account can see. Don't generate or transcribe one. |
+| `captions.download` fails | The cause is unknown. Google allows the download only to an account that can edit the video's captions (`forbidden`), or the track can't be served (`captionNotFound`). Reading other people's videos is unavailable through this API. |

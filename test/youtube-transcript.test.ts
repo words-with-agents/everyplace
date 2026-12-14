@@ -64,6 +64,15 @@ test("the capability check runs before any read and stops when Everyplace has no
   assert.ok(skill.indexOf("## Check the capability") < skill.indexOf("```json captions.list"))
 })
 
+test("require the local gateway and trusted method mappings before sending a video ID", () => {
+  const check = section("Check the capability")
+  assert.match(check, /local .everyplace gateway.*hosted MCP.*local gateway is missing.*stop before discovery/)
+  assert.match(check, /trusted connector.*documentation or reviewed source.*captions.list.*captions.download/)
+  assert.match(check, /If either mapping is unknown, stop before sending a video or track ID/)
+  assert.ok(check.indexOf("If either mapping is unknown") < check.indexOf("Call `search`"))
+  assert.match(skill, /Reject a malformed response or any track whose `snippet.videoId` differs/)
+})
+
 test("one explicitly chosen video and language, with no search or guessing", () => {
   const choose = section("Choose the video and language")
   assert.match(choose, /one video and one language before any read/)
@@ -97,7 +106,7 @@ test("signed-out, unavailable and missing captions stop with a documented reason
   assert.match(rows.get("`search` returns no caption tools") ?? "", /signed-out server's tools are hidden.*Don't follow a sign-in link or edit the client's config/)
   assert.match(rows.get("A result asks for sign-in or redirects to it") ?? "", /signed out\. The user signs in themselves\. Stop/)
   assert.match(rows.get("`captions.list` fails") ?? "", /`videoNotFound`/)
-  assert.match(rows.get("`captions.list` returns no `items`") ?? "", /Don't generate or transcribe one/)
+  assert.match(rows.get("`captions.list` succeeds with an empty `items` array") ?? "", /Don't generate or transcribe one/)
   assert.match(rows.get("`captions.download` fails") ?? "", /can edit the video's captions \(`forbidden`\).*`captionNotFound`/)
   assert.match(skill, /without retrying another id, account, format or method/)
 })
