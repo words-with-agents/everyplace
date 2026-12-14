@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
-import { dirname, join, posix, relative } from "node:path"
+import { dirname, join, posix, relative, resolve, sep } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
 import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
@@ -109,17 +109,20 @@ export function plan(items, enabled = () => true) {
 /**
  * Writes items into `store`, links skills into the agents' folders under `home` and puts the
  * instructions in each agent's global instruction file. It only replaces or removes a file it wrote
- * and nobody changed since; anything else is kept and reported. `env` holds the variables that move
- * agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
+ * and nobody changed since; anything else is kept and reported. A link into one of the `adopt`
+ * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
+ * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, store, home, env = {}, project, sidecars }) {
+export function apply({ items, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
+  // The server only knows claude and codex; Antigravity follows codex.
+  const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
   const destinations = Object.entries(skillDestinations(home))
-  const enabled = name => destinations.some(([agent]) => !disabled.get(name)?.includes(agent))
+  const enabled = name => destinations.some(([agent]) => !off(name, agent))
   const { files, skills, skipped, published } = plan(items, enabled)
-  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [], held: [] }
+  const report = { written: [], removed: [], kept: [], local: [], linked: [], adopted: [], skipped, conflicts: [], held: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
   const managedSkills = new Set()
@@ -183,7 +186,7 @@ export function apply({ items, store, home, env = {}, project, sidecars }) {
   }
   const links = destinations.flatMap(([agent, dir]) =>
     skills.flatMap(name => {
-      if (disabled.get(name)?.includes(agent)) return []
+      if (off(name, agent)) return []
       const link = join(dir, name)
       const target = join(store, "skills", name)
       if (linkable.has(name)) return [[link, target]]
@@ -267,10 +270,24 @@ export function apply({ items, store, home, env = {}, project, sidecars }) {
   }
 
   const nextLinks = {}
+  const adopted = {}
+  const foreignTarget = (link) => {
+    if (!lstatSync(link).isSymbolicLink()) return
+    const old = readlinkSync(link)
+    const resolved = resolve(dirname(link), old)
+    return adopt.some(dir => resolved.startsWith(dir + sep)) ? old : undefined
+  }
   for (const [link, target, projectLink] of links) {
     if (!lexists(target)) continue
     if (lexists(link)) {
-      if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) nextLinks[link] = target
+      const old = !projectLink && !manifest.links[link] ? foreignTarget(link) : undefined
+      if (old !== undefined) {
+        rmSync(link)
+        symlinkSync(target, link, "dir")
+        adopted[link] = old
+        nextLinks[link] = target
+        report.adopted.push([link, old])
+      } else if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) nextLinks[link] = target
       else if (projectLink && !manifest.links[link]) report.local.push(link)
       else report.kept.push(link)
       continue
@@ -281,6 +298,9 @@ export function apply({ items, store, home, env = {}, project, sidecars }) {
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
+  if (Object.keys(adopted).length) {
+    writeFile(adoptedFile, JSON.stringify({ ...JSON.parse(readOrNull(adoptedFile) ?? "{}"), ...adopted }, null, 2) + "\n")
+  }
   writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal }, null, 2) + "\n")
   return report
 }
@@ -303,6 +323,30 @@ export function checkInstallation(store) {
   } catch {
     return null
   }
+}
+
+/** Puts back the links `apply` replaced, wherever nothing has taken their place. */
+export function restoreAdopted(adoptedFile, log) {
+  const record = readOrNull(adoptedFile)
+  if (!record) return
+  for (const [link, old] of Object.entries(JSON.parse(record))) {
+    if (lexists(link)) continue
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(old, link, "dir")
+    log(`restored ${link} (was ${old})`)
+  }
+  rmSync(adoptedFile)
+}
+
+/** How many skills each agent folder holds, split by whether Everyplace links them. */
+export function skillCounts(store, home) {
+  const ours = JSON.parse(readOrNull(manifestFile(store)) ?? '{"links":{}}').links
+  return Object.entries(skillDestinations(home)).flatMap(([agent, dir]) => {
+    if (!existsSync(dir)) return []
+    const names = readdirSync(dir).filter(name => !name.startsWith("."))
+    const mine = names.filter(name => ours[join(dir, name)]).length
+    return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere: names.length - mine }]
+  })
 }
 
 /** Removes the links and the global instruction blocks Everyplace made, where nobody changed them. */
@@ -329,6 +373,7 @@ export function describe(report, store, home) {
   const lines = []
   for (const path of report.written) lines.push(`wrote ${show(path)}`)
   for (const path of report.linked) lines.push(`linked ${show(path)}`)
+  for (const [path, old] of report.adopted) lines.push(`adopted ${show(path)} (was ${old})`)
   for (const path of report.removed) lines.push(`removed ${show(path)}`)
   for (const path of report.local) lines.push(`using existing project settings at ${show(path)}`)
   for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Everyplace's`)

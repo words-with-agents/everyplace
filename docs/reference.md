@@ -88,6 +88,7 @@ Open **Computers → Add computer**. Use Node.js 22.20 or newer. Copy both comma
 
 - **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
 - **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there. Self-hosted workspaces use this method.
+- **Take over another manager's skill links** with `everyplace sync --adopt-links-from <folder>`. Repeat it for each folder. A skill link that points into one of them is replaced with Everyplace's, and the old target is saved in `adopted-links.json` in the data folder. Regular folders and links elsewhere are left alone. `everyplace unpair` puts the old links back. Computers with `~/.gemini` also get skills in `~/.gemini/config/skills` for Antigravity, which follows the Codex setting. `everyplace status` counts the skills in each agent folder.
 
 Enter the one-time code at the terminal prompt within ten minutes. Tailscale pairing sends it over SSH on standard input. Run the second command (`everyplace sync --watch`) on the newly paired computer.
 

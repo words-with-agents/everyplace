@@ -5,8 +5,13 @@ import { dirname, join } from "node:path"
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export { MAX_BODY } from "./skill-files.mjs"
 
-/** Where agents look for user skills. Everyplace links its copy into each one that has no skill by that name. */
-export const skillDestinations = (home) => ({ claude: join(home, ".claude", "skills"), codex: join(home, ".agents", "skills") })
+/** Where agents look for user skills. Everyplace links its copy into each one that has no skill by that name. Antigravity follows the codex setting. */
+export const skillDestinations = (home) => ({
+  claude: join(home, ".claude", "skills"),
+  codex: join(home, ".agents", "skills"),
+  // Antigravity's home isn't created on computers without it.
+  ...(existsSync(join(home, ".gemini")) && { antigravity: join(home, ".gemini", "config", "skills") }),
+})
 export const agentSkillDirs = (home) => Object.values(skillDestinations(home))
 
 export function manifestFile(store) {
