@@ -1,7 +1,7 @@
 {
   "id": "1a693b4c-32f5-44d2-b5de-2e83913f086f",
   "prevIds": [
-    "39690c03-9866-407b-8e9a-52e6d3b01502"
+    "7e63074a-be71-4508-97c3-08a7e2d89424"
   ],
   "version": "7",
   "dialect": "sqlite",
@@ -2449,6 +2449,26 @@
       "name": "name",
       "type": "text",
       "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "public_skills",
+      "name": "discovery",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "public_skills",
+      "name": "archive",
+      "type": "blob",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,

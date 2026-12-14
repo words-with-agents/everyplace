@@ -375,3 +375,77 @@ test("MCP rejects skill files the CLI publish would reject", async () => {
   await setAgentAccess(db, "owner", second.id, "publish")
   assert.equal((await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), name: "other-skill", body: folder("one").body.replace("name: checkout", "name: other-skill") } })).isError, true)
 })
+
+test("an agent updates its own skill folder and checks the computers with Doctor, scoped to the chosen workspace", async () => {
+  const db = testDb()
+  for (const id of ["owner", "other"]) await db.insert(user).values({ id, name: id, email: `${id}@example.org`, emailVerified: true })
+  const personal = await createWorkspace(db, "owner", "Personal")
+  const team = await createWorkspace(db, "owner", "Team")
+  const hidden = await createWorkspace(db, "owner", "Hidden")
+  const foreign = await createWorkspace(db, "other", "Foreign")
+  await setAgentAccess(db, "owner", personal.id, "publish")
+  await setAgentAccess(db, "owner", team.id, "read")
+  await setAgentAccess(db, "other", foreign.id, "publish")
+  const teamSkill = await saveItem(db, "owner", team.id, { kind: "skill", name: "standup", body: "Team notes" })
+  const hiddenSkill = await saveItem(db, "owner", hidden.id, { kind: "skill", name: "secret", body: "Hidden notes" })
+  const foreignSkill = await saveItem(db, "other", foreign.id, { kind: "skill", name: "theirs", body: "Their notes" })
+  const call = async (name: string, args: object, as = "owner") => {
+    const response = await client(db, as)("tools/call", { name, arguments: args })
+    return { error: response.isError, data: response.isError ? response.content[0].text : JSON.parse(response.content[0].text) }
+  }
+
+  // Choose the workspace: only the caller's enabled ones are listed, and a read without id is ambiguous.
+  assert.deepEqual((await call("list_workspaces", {})).data, [
+    { id: personal.id, name: "Personal", access: "publish" },
+    { id: team.id, name: "Team", access: "read" },
+  ])
+  assert.match((await call("search_skills", {})).data, /list_workspaces/)
+
+  const { id: itemId } = (await call("create_skill", { id: personal.id, ...folder("one") })).data
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", personal.id)).code, "Laptop")
+  const machine = () => machineFromToken(db, `Bearer ${token}`)
+  const sync = async () => (await deviceSync(db, await machine(), { since: -1, applied: -1, skillTargets: true, skillFiles: true })).items
+  assert.deepEqual((await call("search_skills", { id: personal.id, query: "check" })).data, [{ id: itemId, kind: "skill", name: "checkout", version: 1 }])
+
+  // Edit the folder from get_skill: change a reference, add one, drop the script, and pass the current version.
+  const current = (await call("get_skill", { id: personal.id, itemId })).data
+  assert.equal(current.version, 1)
+  const files = { "references/test.md": "Test two", "references/new.md": "Added" }
+  const edit = { id: personal.id, itemId, version: current.version, name: current.name, body: current.body.replace("one", "two"), files }
+  assert.equal((await call("update_skill", edit)).data.version, 2)
+  const updated = (await call("get_skill", { id: personal.id, itemId })).data
+  assert.deepEqual({ version: updated.version, body: updated.body, files: updated.files }, { version: 2, body: edit.body, files })
+  assert.deepEqual((await sync())?.find(item => item.id === itemId)?.files, files)
+
+  // A stale version changes nothing and tells the agent to read again.
+  const stale = await call("update_skill", { ...edit, body: current.body })
+  assert.equal(stale.error, true)
+  assert.match(stale.data, /Read the latest version/)
+  assert.equal((await call("get_skill", { id: personal.id, itemId })).data.body, edit.body)
+
+  // Read-only, disabled and other users' workspaces stay out of reach.
+  const teamEdit = { id: team.id, itemId: teamSkill.id, version: 1, name: "standup", body: "Changed" }
+  assert.match((await call("update_skill", teamEdit)).data, /Nothing changed.*Read and publish/)
+  assert.match((await call("update_skill", { ...teamEdit, id: personal.id })).data, /Skill unavailable/)
+  assert.equal((await call("get_skill", { id: team.id, itemId: teamSkill.id })).data.body, "Team notes")
+  for (const [id, item] of [[hidden.id, hiddenSkill.id], [foreign.id, foreignSkill.id], [personal.id, teamSkill.id]])
+    assert.equal((await call("get_skill", { id, itemId: item })).error, true)
+  assert.equal((await call("get_skill", { id: personal.id, itemId }, "other")).error, true)
+  assert.equal((await call("update_skill", { ...edit, version: 2 }, "other")).error, true)
+  assert.equal((await call("get_doctor", { id: personal.id }, "other")).error, true)
+  assert.equal((await call("get_skill", { id: personal.id, itemId })).data.version, 2)
+
+  // Doctor confirms the computer ran the requested check.
+  const run = (await call("run_doctor", { id: personal.id })).data
+  assert.equal(run.computers, 1)
+  assert.equal((await call("run_doctor", { id: team.id })).error, true)
+  const pending = (await call("get_doctor", { id: personal.id })).data.computers[0].doctor
+  assert.equal(pending.id, run.id)
+  assert.equal(pending.result, undefined)
+  const setup = { skills: { claude: { everyplace: 1, elsewhere: 0 } }, routing: { claude: "default" as const, codex: "default" as const } }
+  await deviceSync(db, await machine(), { applied: 0, since: 0, setup, doctor: { id: run.id, changed: 0 } })
+  const report = (await call("get_doctor", { id: personal.id })).data
+  assert.equal(report.computers[0].doctor.id, run.id)
+  assert.equal(report.computers[0].doctor.result.changed, 0)
+  assert.deepEqual(report.computers[0].setup, setup)
+})
