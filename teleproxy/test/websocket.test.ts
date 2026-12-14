@@ -79,6 +79,91 @@ function frame(event: unknown, masked = false) {
   return Buffer.concat([Buffer.from([0x81, 0x80 | data.length]), mask, data])
 }
 
+test("opens a Codex WebSocket through the standby when the primary tunnel stalls", { timeout: 5000 }, async t => {
+  const standby = createServer()
+  const port = Number(new URL(await listen(t, standby)).port)
+  const token = randomBytes(32).toString("hex")
+  const { mock, attempts, connect } = await setup(t, { timeoutMs: 500, codexFallback: { port, key: token } })
+  mock.on("request", req => assert.equal(req.method, "HEAD"))
+  mock.on("upgrade", (_, peer) => peer.end("HTTP/1.1 503 Unavailable\r\n\r\n"))
+  standby.on("upgrade", (req, peer) => {
+    t.after(() => { peer.destroy() })
+    assert.equal(req.url, "/v1/responses")
+    assert.equal(req.headers.authorization, `Bearer ${token}`)
+    peer.write(handshake)
+  })
+  const { response } = await connect()
+  assert.equal(response.statusCode, 101)
+  assert.equal(attempts.length, 0)
+})
+
+test("keeps standby turn state on the standby after the primary recovers", { timeout: 5000 }, async t => {
+  const standby = createServer()
+  const port = Number(new URL(await listen(t, standby)).port)
+  const standbyKey = randomBytes(32).toString("hex")
+  const { mock, connect, url } = await setup(t, { codexFallback: { port, key: standbyKey } })
+  const state = "x-codex-turn-state"
+  const metadata = frame({ type: "response.metadata", headers: { [state]: "metadata" } })
+  let primaryOnline = false
+  let standbyOnline = true
+  const primaryStates: (string | string[] | undefined)[] = []
+  mock.on("request", (req, res) => {
+    if (!primaryOnline) return res.destroy()
+    if (req.method === "HEAD") return res.writeHead(401).end()
+    primaryStates.push(req.headers[state])
+    res.writeHead(req.headers[state] ? 409 : 200).end("primary")
+  })
+  standby.on("upgrade", (req, peer) => {
+    t.after(() => { peer.destroy() })
+    assert.equal(req.headers.authorization, `Bearer ${standbyKey}`)
+    peer.write(Buffer.concat([
+      Buffer.from(handshake.toString().replace("Set-Cookie", `${state}: foreground\r\nSet-Cookie`)),
+      metadata,
+    ]))
+  })
+  standby.on("request", (req, res) => {
+    if (!standbyOnline) return res.destroy()
+    assert.equal(req.headers.authorization, `Bearer ${standbyKey}`)
+    res.writeHead(200, { [state]: "background" }).end(`standby:${req.headers[state]}`)
+  })
+  const { response, socket, head } = await connect()
+  assert.ok(socket)
+  assert.equal(response.headers[state], "foreground")
+  await expectBytes(socket, metadata, head)
+  const followUp = (turn?: string) => fetch(`${url}/v1/responses`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json", ...(turn ? { [state]: turn } : {}) },
+    body: JSON.stringify({ model: "mock", input: [{ type: "compaction_trigger" }] }),
+  })
+  primaryOnline = true
+  assert.equal(await (await followUp()).text(), "primary")
+  for (const turn of ["foreground", "metadata", "background"]) {
+    const reply = await followUp(turn)
+    assert.equal(reply.status, 200, turn)
+    assert.equal(await reply.text(), `standby:${turn}`)
+    assert.equal(reply.headers.get(state), "background")
+  }
+  standbyOnline = false
+  assert.equal((await followUp("background")).status, 502)
+  assert.deepEqual(primaryStates, [undefined])
+})
+
+test("probes the primary's configured base path before forwarding a Responses upgrade", { timeout: 5000 }, async t => {
+  const standby = createServer()
+  const port = Number(new URL(await listen(t, standby)).port)
+  const { mock, connect } = await setup(t, { codexFallback: { port, key: randomBytes(32).toString("hex") } })
+  const probes: (string | undefined)[] = []
+  mock.on("request", (req, res) => {
+    probes.push(req.url)
+    assert.equal(req.method, "HEAD")
+    assert.equal(req.headers.authorization, undefined)
+    res.writeHead(401).end()
+  })
+  mock.on("upgrade", (_, peer) => peer.write(handshake))
+  assert.equal((await connect()).response.statusCode, 101)
+  assert.deepEqual(probes, ["/base/v1/models"])
+})
+
 test("keeps Responses turns on one WebSocket using only the upstream credential", { timeout: 5000 }, async t => {
   const { mock, attempts, connect, log } = await setup(t)
   mock.on("upgrade", (_, socket) => socket.write(handshake))

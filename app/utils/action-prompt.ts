@@ -30,6 +30,7 @@ export interface PromptContext {
   item?: { id: string; kind: "skill" | "connection" | "script" | "instruction"; version: number }
   machineId?: string
   appId?: string
+  skillsOnly?: boolean
   tailscale?: boolean
   peerId?: string
 }
@@ -84,15 +85,15 @@ export function pairedSyncCommand(origin: string, workspaceId: string, tailscale
   return syncCommand("library", tailscale && supportsTailscalePairing(origin) ? HOSTED_ORIGIN : origin, workspaceId, archive)
 }
 
-export function pairingCommand(origin: string, archive?: string, tailscale?: boolean, peerId?: string) {
+export function pairingCommand(origin: string, archive: string | undefined, { tailscale, peerId, skillsOnly }: Pick<PromptContext, "tailscale" | "peerId" | "skillsOnly">) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)
     ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
     : `--server ${origin}`
-  return `${cliPrefix(origin, archive)} pair ${args}`
+  return `${cliPrefix(origin, archive)} pair ${args}${skillsOnly ? " --skills-only" : ""}`
 }
 
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
-export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string, archive?: string) {
+export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId, skillsOnly }: PromptContext, origin: string, archive?: string) {
   const [page, task] = tasks[action]
   const link = new URL(viewPath(item?.id ? pages[item.kind] : page), origin)
   if (workspace) link.searchParams.set("workspace", workspace.id)
@@ -102,7 +103,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   const target = `${task} at ${link.href}`
   if (action === "pair") {
     const sync = workspace ? ` After confirming the workspace with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
-    return `${target} using \`${pairingCommand(origin, archive, tailscale, peerId)}\`. Confirm the target and let me enter a fresh one-use code only at the terminal prompt.${sync}`
+    return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target and let me enter a fresh one-use code only at the terminal prompt.${sync}`
   }
   if (["home", "doctor", "usage", "feedback"].includes(action)) return target
   const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"

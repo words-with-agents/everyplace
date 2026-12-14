@@ -35,6 +35,7 @@ export interface Machine {
   icon: typeof everyplaceMachines.$inferSelect.icon
   lastSeen: number
   revision: number
+  skillsOnly: boolean
   skillFiles: boolean
   skillTargets: boolean
   connectionTargets: boolean
@@ -149,10 +150,10 @@ export async function ownWorkspace(db: Db, userId: string, workspaceId: string) 
   return row
 }
 
-function itemRows(db: Db, workspaceId: string) {
+function itemRows(db: Db, workspaceId: string, skillsOnly = false) {
   return db.select()
     .from(everyplaceItems)
-    .where(eq(everyplaceItems.workspaceId, workspaceId))
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), skillsOnly ? eq(everyplaceItems.kind, "skill") : undefined))
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
@@ -167,11 +168,12 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
   const { itemId, agent, enabled } = target
   // Skills and connections reach only the agents with a skills folder; instructions reach them all.
   const kinds = skillAgents.some(a => a.id === agent) ? ["skill", "connection", "instruction"] as const : ["instruction"] as const
-  const [machine] = await db.select({ kind: everyplaceItems.kind, skillTargets: everyplaceMachines.skillTargets, connectionTargets: everyplaceMachines.connectionTargets, agentFiles: everyplaceMachines.agentFiles, skillFiles: everyplaceMachines.skillFiles, files: everyplaceItems.files }).from(everyplaceMachines)
+  const [machine] = await db.select({ kind: everyplaceItems.kind, skillsOnly: everyplaceMachines.skillsOnly, skillTargets: everyplaceMachines.skillTargets, connectionTargets: everyplaceMachines.connectionTargets, agentFiles: everyplaceMachines.agentFiles, skillFiles: everyplaceMachines.skillFiles, files: everyplaceItems.files }).from(everyplaceMachines)
     .innerJoin(everyplaceItems, eq(everyplaceItems.workspaceId, everyplaceMachines.workspaceId))
     .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, machineId),
       inArray(everyplaceItems.kind, kinds), eq(everyplaceItems.id, itemId)))
   if (!machine) throw new HTTPError({ status: 404, message: "No matching item and computer for this agent." })
+  if (machine.skillsOnly && machine.kind !== "skill") throw new HTTPError({ status: 409, message: "This computer syncs skills only." })
   // A computer that reports its agents' files honours instructions turned off for an agent.
   const supported = machine.kind === "skill" ? machine.skillTargets : machine.kind === "connection" ? machine.connectionTargets : !!machine.agentFiles
   if (!supported || (enabled && !machine.skillFiles && machine.files && Object.keys(machine.files).length)) throw new HTTPError({ status: 409, message: "Update the CLI on this computer first." })
@@ -219,6 +221,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         icon: m.icon,
         lastSeen: m.lastSeen,
         revision: m.revision,
+        skillsOnly: m.skillsOnly,
         skillFiles: m.skillFiles,
         skillTargets: m.skillTargets,
         connectionTargets: m.connectionTargets,
@@ -383,13 +386,13 @@ export async function deleteItem(db: Db, userId: string, workspaceId: string, it
 }
 
 /** A code shown once, as `ABCD-EFGH`. Only its hash is stored. */
-export async function createPairing(db: Db, userId: string, workspaceId: string) {
+export async function createPairing(db: Db, userId: string, workspaceId: string, skillsOnly = false) {
   await ownWorkspace(db, userId, workspaceId)
   const bytes = crypto.getRandomValues(new Uint8Array(8))
   const raw = Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("")
   const expiresAt = Date.now() + PAIRING_TTL_MS
-  await db.insert(everyplacePairings).values({ codeHash: await sha256(raw), workspaceId, expiresAt })
-  return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt }
+  await db.insert(everyplacePairings).values({ codeHash: await sha256(raw), workspaceId, expiresAt, skillsOnly })
+  return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt, skillsOnly }
 }
 
 export async function setPrimary(db: Db, userId: string, workspaceId: string, machineId: string | null, previous: string | null) {
@@ -417,6 +420,12 @@ export async function updateMachine(db: Db, userId: string, workspaceId: string,
   return updated
 }
 
+/** A device token can narrow its own sync. Only the workspace owner can widen it. */
+export async function restrictToSkills(db: Db, machineId: string) {
+  await db.update(everyplaceMachines).set({ skillsOnly: true }).where(eq(everyplaceMachines.id, machineId))
+  return { skillsOnly: true }
+}
+
 export async function removeMachine(db: Db, userId: string, workspaceId: string, machineId: string) {
   await ownWorkspace(db, userId, workspaceId)
   const deleted = await db
@@ -428,7 +437,7 @@ export async function removeMachine(db: Db, userId: string, workspaceId: string,
 }
 
 /** Claims a pairing code once and returns the machine's token. The token is never shown again. */
-export async function claimPairing(db: Db, code: string, name: string) {
+export async function claimPairing(db: Db, code: string, name: string, restrict = false) {
   const now = Date.now()
   const [pairing] = await db
     .update(everyplacePairings)
@@ -439,7 +448,9 @@ export async function claimPairing(db: Db, code: string, name: string) {
   const bytes = crypto.getRandomValues(new Uint8Array(32))
   const token = "lo_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
   const machineId = newId("mc_")
+  const skillsOnly = pairing.skillsOnly || restrict
   await db.insert(everyplaceMachines).values({
+    skillsOnly,
     id: machineId,
     workspaceId: pairing.workspaceId,
     name,
@@ -448,7 +459,7 @@ export async function claimPairing(db: Db, code: string, name: string) {
     createdAt: now,
   })
   const [workspace] = await db.select({ name: everyplaceWorkspaces.name }).from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, pairing.workspaceId))
-  return { token, machineId, workspaceId: pairing.workspaceId, workspaceName: workspace!.name }
+  return { token, machineId, skillsOnly, workspaceId: pairing.workspaceId, workspaceName: workspace!.name }
 }
 
 /** Reads `Authorization: Bearer lo_...`. A removed computer gets 401 and must pair again. */
@@ -485,9 +496,26 @@ export async function requestDoctor(db: Db, userId: string, workspaceId: string)
  * workspace moved past `since`. A computer sends `since: -1` on start and after a lost connection.
  */
 export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inferSelect, report: DeviceReport) {
-  const [workspace] = await db.select({ revision: everyplaceWorkspaces.revision, modelRules: everyplaceWorkspaces.modelRules, importProfile: everyplaceWorkspaces.importProfile }).from(everyplaceWorkspaces).where(eq(everyplaceWorkspaces.id, machine.workspaceId))
-  const revision = workspace!.revision
-  await db
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await readDeviceSync(db, machine, report)
+    if (response) return response
+  }
+  throw new HTTPError({ status: 503, message: "The workspace changed during sync. Try again." })
+}
+
+async function readDeviceSync(db: Db, machine: typeof everyplaceMachines.$inferSelect, report: DeviceReport) {
+  const [workspace] = await db.select({
+    revision: everyplaceWorkspaces.revision, modelRules: everyplaceWorkspaces.modelRules,
+    importProfile: everyplaceWorkspaces.importProfile, skillsOnly: everyplaceMachines.skillsOnly,
+  }).from(everyplaceWorkspaces)
+    .innerJoin(everyplaceMachines, eq(everyplaceMachines.workspaceId, everyplaceWorkspaces.id))
+    .where(eq(everyplaceMachines.id, machine.id))
+  if (!workspace) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+  const { revision, skillsOnly } = workspace
+  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, workspace.importProfile, skillsOnly, report)
+  const sameRevision = exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+    .where(and(eq(everyplaceWorkspaces.id, machine.workspaceId), eq(everyplaceWorkspaces.revision, revision))))
+  const [recorded] = await db
     .update(everyplaceMachines)
     .set({
       lastSeen: Date.now(),
@@ -504,12 +532,13 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       ...(report.agentFiles && { agentFiles: report.agentFiles }),
       setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure } : null,
     })
-    .where(eq(everyplaceMachines.id, machine.id))
-  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, workspace!.importProfile, report)
+    .where(and(eq(everyplaceMachines.id, machine.id), sameRevision))
+    .returning({ id: everyplaceMachines.id })
+  if (!recorded) return
   const response = {
-    revision, items,
+    revision, items, ...(skillsOnly && { skillsOnly }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
-    ...(report.modelSettings && { modelRules: deviceRules(workspace!.modelRules ?? [], machine.id) }),
+    ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
   }
   const check = machine.doctor
   if (!check || check.result) return response
@@ -522,9 +551,9 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
   return response
 }
 
-async function deviceItems(db: Db, machineId: string, workspaceId: string, profile: string, { skillTargets, connectionTargets, skillFiles }: DeviceReport) {
+async function deviceItems(db: Db, machineId: string, workspaceId: string, profile: string, skillsOnly: boolean, { skillTargets, connectionTargets, skillFiles }: DeviceReport) {
   // A concurrent insert must not appear in the item list after we read its exclusions.
-  const rows = await itemRows(db, workspaceId)
+  const rows = await itemRows(db, workspaceId, skillsOnly)
   const exclusions = await db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId))
   const active = rows.some(row => row.readPreference?.machineId === machineId)
     ? verifiedReads(await workspaceInventory(db, workspaceId), rows) : []
@@ -548,7 +577,8 @@ async function deviceItems(db: Db, machineId: string, workspaceId: string, profi
       return [{ ...item, disabledAgents }]
     }
     // A downgraded client reaches both agents with every skill and connection. Withhold restricted ones until it upgrades.
-    if (!(item.kind === "skill" ? skillTargets : connectionTargets) || (item.optIn && disabledAgents.length === 2)) return []
+    if (!(item.kind === "skill" ? skillTargets : connectionTargets)) return []
+    if ((item.kind === "connection" || item.optIn) && disabledAgents.length === skillAgents.length) return []
     return [{ ...item, disabledAgents }]
   })
 }

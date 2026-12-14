@@ -51,8 +51,13 @@ function isConnectionUrl(value: string) {
 }
 
 const MachineName = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))
-export const MachineBody = v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) })
+export const SyncScope = v.strictObject({ skillsOnly: v.boolean() })
+export const MachineBody = v.union([
+  v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) }),
+  SyncScope,
+])
 export const PairBody = v.object({
+  skillsOnly: v.optional(v.boolean()),
   code: v.pipe(v.string(), v.maxLength(20)),
   name: MachineName,
 })
@@ -269,8 +274,9 @@ const jobDay = v.strictObject({
 })
 const liveJob = v.pipe(v.strictObject({ ...job, estimateMs: v.optional(Timestamp) }), v.check(row => ordered(row)))
 const finishedJob = v.pipe(
-  v.strictObject({ ...job, endedAt: Timestamp, failed: v.boolean(), retried: v.boolean() }),
-  v.check(row => ordered(row) && row.endedAt >= (row.startedAt ?? row.submittedAt)),
+  v.strictObject({ ...job, endedAt: Timestamp, runMs: v.optional(Timestamp), failed: v.boolean(), retried: v.boolean() }),
+  v.check(row => ordered(row) && row.endedAt >= (row.startedAt ?? row.submittedAt)
+    && (row.runMs == null || (row.startedAt != null && row.runMs <= row.endedAt - row.submittedAt))),
 )
 export const JobReport = v.strictObject({
   reportedAt: Timestamp,

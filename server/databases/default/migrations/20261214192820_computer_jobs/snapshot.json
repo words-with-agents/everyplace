@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "7162392f-35a6-4e80-9743-70a42c8854de",
   "prevIds": [
-    "1a693b4c-32f5-44d2-b5de-2e83913f086f"
+    "13f5427e-f0b7-4e1e-974a-7737e09302f7"
   ],
   "ddl": [
     {
@@ -710,6 +710,16 @@
     },
     {
       "table": "loadout_machines",
+      "name": "skills_only",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_machines",
       "name": "skill_files",
       "type": "integer",
       "notNull": true,
@@ -855,6 +865,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "loadout_pairings",
+      "name": "skills_only",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
       "generated": null,
       "entityType": "columns"
     },

@@ -77,6 +77,7 @@ export const everyplaceMachines = sqliteTable(
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
+    skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
     skillFiles: integer("skill_files", { mode: "boolean" }).notNull().default(false),
     skillTargets: integer("skill_targets", { mode: "boolean" }).notNull().default(false),
     connectionTargets: integer("connection_targets", { mode: "boolean" }).notNull().default(false),
@@ -115,6 +116,7 @@ export const computerJobs = sqliteTable("computer_jobs", {
 export const everyplacePairings = sqliteTable(
   "loadout_pairings",
   {
+    skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
     codeHash: text("code_hash").primaryKey(),
     workspaceId: text("workspace_id")
       .notNull()

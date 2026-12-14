@@ -9,11 +9,13 @@ import { translateRequest, translateResponse, translateStream, UnsupportedFeatur
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { turnStateHeader } from "./continuations.ts"
+import { createUpstreamRouter } from "./upstream.ts"
 
 export { loadConfig } from "./config.ts"
 export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
+type SelectUpstream = ReturnType<typeof createUpstreamRouter>
 type RequestInfo = { path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
 
 export interface RequestMetrics {
@@ -59,6 +61,7 @@ export function createTeleproxy(
   analyze?: (body: Buffer) => Promise<void>,
 ): Server {
   const tokenDigest = digest(config.clientToken)
+  const selectUpstream = createUpstreamRouter(config)
   const server = createServer((req, res) => {
     const id = randomUUID()
     const started = performance.now()
@@ -78,7 +81,7 @@ export function createTeleproxy(
         }
       }
     })
-    handle(config, tokenDigest, req, res, entry, analyze).catch((error: unknown) => {
+    handle(config, selectUpstream, tokenDigest, req, res, entry, analyze).catch((error: unknown) => {
       if (res.headersSent) return void res.destroy()
       const known = error instanceof HttpError ? error : new HttpError(502, "api_error", "upstream request failed")
       fail(res, entry.path, known)
@@ -122,8 +125,8 @@ export function createTeleproxy(
           },
         })
       }
-      const upstream = prepareUpstream(config, path, headers)
-      upgradeResponses(req, socket, head, { ...upstream, id, finish })
+      const upstream = await selectUpstream(path, headers)
+      if (!socket.destroyed) upgradeResponses(req, socket, head, { ...upstream, id, finish, onOpen: upstream.onTurnState })
     } catch (error) {
       finish(error instanceof HttpError ? error.status : 502)
     }
@@ -154,6 +157,7 @@ function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: 
 
 async function handle(
   config: TeleproxyConfig,
+  selectUpstream: SelectUpstream,
   tokenDigest: Buffer,
   req: IncomingMessage,
   res: ServerResponse,
@@ -202,9 +206,9 @@ async function handle(
   }
 
   const route = translation(config.route, endpoint)
-  if (!route || !body) return passthrough(config, res, endpoint, search, headers, body)
+  if (!route || !body) return passthrough(config, selectUpstream, res, endpoint, search, headers, body)
   entry.route = config.route
-  return translated(config, res, route.from, route.to, body, entry)
+  return translated(config, selectUpstream, res, route.from, route.to, body, entry)
 }
 
 function translation(route: Route, endpoint: Endpoint): { from: Format, to: Format } | undefined {
@@ -215,20 +219,21 @@ function translation(route: Route, endpoint: Endpoint): { from: Format, to: Form
 
 async function passthrough(
   config: TeleproxyConfig,
+  selectUpstream: SelectUpstream,
   res: ServerResponse,
   endpoint: Endpoint,
   search: URLSearchParams,
   headers: Headers,
   body: Buffer | undefined,
 ): Promise<void> {
-  const upstream = await send(config, res, endpoint, search, headers, body)
+  const upstream = await send(config, selectUpstream, res, endpoint, search, headers, body)
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
 }
 
-async function translated(config: TeleproxyConfig, res: ServerResponse, from: Format, to: Format, raw: Buffer, entry: RequestInfo): Promise<void> {
+async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstream, res: ServerResponse, from: Format, to: Format, raw: Buffer, entry: RequestInfo): Promise<void> {
   let payload: unknown
   try {
     payload = JSON.parse(raw.toString("utf8"))
@@ -253,7 +258,7 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
   const clientPath: Endpoint = from === "messages" ? "/v1/messages" : "/v1/responses"
   const upstreamPath: Endpoint = to === "messages" ? "/v1/messages" : "/v1/responses"
 
-  const upstream = await send(config, res, upstreamPath, new URLSearchParams(), headers, Buffer.from(JSON.stringify(body)))
+  const upstream = await send(config, selectUpstream, res, upstreamPath, new URLSearchParams(), headers, Buffer.from(JSON.stringify(body)))
 
   if (!upstream.ok) {
     const message = await upstreamErrorMessage(upstream)
@@ -298,6 +303,7 @@ async function* endOnUpstreamStreamFailure<Event>(events: AsyncIterable<Event>):
 /** Sends one request upstream with the configured credential. Refuses redirects and aborts when the client leaves. */
 async function send(
   config: TeleproxyConfig,
+  selectUpstream: SelectUpstream,
   res: ServerResponse,
   endpoint: Endpoint,
   search: URLSearchParams,
@@ -317,9 +323,10 @@ async function send(
     if (config.pool) {
       upstream = await config.pool.request(endpoint, search, headers, body, controller.signal)
     } else {
-      const { target } = prepareUpstream(config, endpoint, headers)
+      const { target, onTurnState } = await selectUpstream(endpoint, headers)
       target.search = search.toString()
       upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal: controller.signal })
+      if (upstream.ok) onTurnState?.(upstream.headers.get(turnStateHeader))
     }
   } catch {
     throw timedOut
@@ -333,16 +340,6 @@ async function send(
     throw new HttpError(502, "api_error", "upstream redirect refused")
   }
   return upstream
-}
-
-function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers: Headers) {
-  if (config.pool) throw new Error("Select an account first")
-  const target = new URL(config.upstream)
-  target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
-  if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
-  else headers.set("x-api-key", config.upstreamKey)
-  headers.set("user-agent", "everyplace-teleproxy-pilot")
-  return { target, headers, timeoutMs: config.timeoutMs }
 }
 
 function authorized(req: IncomingMessage, tokenDigest: Buffer): boolean {

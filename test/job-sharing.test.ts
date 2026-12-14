@@ -16,6 +16,10 @@ test("job reports reject paths, commands, excess rows and invalid timestamps", (
   for (const queue of [[{ ...row, project: "/private/app" }], [{ ...row, argv: ["pwd"] }],
     [{ ...row, startedAt: now - 2000 }], Array(101).fill(row)])
     assert.equal(safeParse(JobsBody, { ...valid, report: { ...report, queue } }).success, false)
+  const retry = { ...row, startedAt: now - 100, endedAt: now, retried: true, failed: false }
+  for (const runMs of [undefined, 800])
+    assert.ok(safeParse(JobsBody, { ...valid, report: { ...report, recent: [{ ...retry, runMs }] } }).success)
+  assert.equal(safeParse(JobsBody, { ...valid, report: { ...report, recent: [{ ...retry, runMs: 1001 }] } }).success, false)
 })
 
 test("job snapshots are scoped to a pairing and cannot return after clearing", async () => {

@@ -138,7 +138,7 @@ const timestamp = (time: number) => new Date(time).toLocaleString("en", { month:
           </div>
           <div class="text-right text-xs text-muted">
             <p>{{ timestamp(job.endedAt) }}</p>
-            <p v-if="job.startedAt">{{ formatDuration(job.startedAt - job.submittedAt) }} wait · {{ formatDuration(job.endedAt - job.startedAt) }} run</p>
+            <p v-if="job.startedAt != null">{{ formatDuration(job.endedAt - job.submittedAt - (job.runMs ?? job.endedAt - job.startedAt)) }} wait · {{ formatDuration(job.runMs ?? job.endedAt - job.startedAt) }} run</p>
           </div>
         </div>
       </section>

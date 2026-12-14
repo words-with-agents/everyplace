@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import fs, { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -44,6 +45,59 @@ test("shares a bounded queue and seven UTC days from rolled logs without command
   }])
   assert.deepEqual(report.projects, [{ project: "app", runMs: 5000, waitMs: 9000, count: 2 }])
   assert.deepEqual(await jobReport(home, env, now), report)
+})
+
+test("ranks checkout roots and keeps earlier attempts out of queue time", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-job-timing-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { PATH: home, FLEETJOBS_DIR: home }
+  mkdirSync(join(home, "log"))
+  const retry = {
+    ...job, worktree: "/private/checkout", cwd: "/private/checkout/apps/web",
+    submittedAt: end - 105, startedAt: end - 10,
+    attempts: [{ where: "private-host", duration: 90 }, { where: "local", duration: 10 }],
+  }
+  const local = {
+    ...job, worktree: retry.worktree, cwd: "/private/checkout/packages/api", exit: 0,
+    attempts: [{ where: "local", duration: 2 }],
+  }
+  const status = { schema: "fleetjobs/status@1", jobs: [{ ...retry, state: "running" }] }
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '${JSON.stringify(status)}'`, { mode: 0o700 })
+  writeFileSync(join(home, "log/jobs.jsonl"), [retry, local].map(row => JSON.stringify(row)).join("\n"))
+  const report = await jobReport(home, env, now)
+  assert.equal(report.days[0].waitedLonger, 1)
+  assert.deepEqual(report.projects, [{ project: "checkout", count: 2, runMs: 102_000, waitMs: 13_000 }])
+  assert.equal(report.queue[0].project, "checkout")
+  assert.equal(report.recent[0].runMs, 100_000)
+  assert.doesNotMatch(JSON.stringify(report), /private|worktree|attempts/)
+})
+
+test("rescans if the active fleetjobs log rotates after listing", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-job-rotation-"))
+  const dir = join(home, "log")
+  const active = join(dir, "jobs.jsonl")
+  mkdirSync(dir)
+  writeFileSync(active, JSON.stringify(job) + "\n")
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '{"schema":"fleetjobs/status@1","jobs":[]}'`, { mode: 0o700 })
+  const list = fs.readdirSync
+  let rotated = false
+  const mock = t.mock.method(fs, "readdirSync", path => {
+    const names = list(path)
+    if (path === dir && !rotated) {
+      renameSync(active, `${active}.${end}-1`)
+      writeFileSync(active, "")
+      rotated = true
+    }
+    return names
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+    rmSync(home, { recursive: true, force: true })
+  })
+  const report = await jobReport(home, { PATH: home, FLEETJOBS_DIR: home }, now)
+  assert.equal(report.recent.length, 1)
 })
 
 test("job sharing checks the pairing, persists independently, and clears without a library sync", async t => {
