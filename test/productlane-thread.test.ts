@@ -17,10 +17,16 @@ const Me = v.strictObject({
   workspace_id: v.string(), api_key_id: v.string(), scopes: v.array(v.string()),
   linear_team_ids: v.array(v.string()), default_linear_team_id: v.nullable(v.string()),
 })
-const Message = v.looseObject({
-  id: v.string(), type: v.string(), created_at: v.string(), direction: v.picklist(["inbound", "outbound"]),
-  text: v.string(), html: v.string(), attachments: v.array(v.unknown()), thread_id: v.string(), user_id: v.nullable(v.string()),
-})
+const Message = v.variant("type", [
+  v.looseObject({
+    id: v.string(), type: v.literal("email"), created_at: v.string(), direction: v.picklist(["inbound", "outbound"]),
+    text: v.string(), html: v.string(), attachments: v.array(v.unknown()), thread_id: v.string(), user_id: v.nullable(v.string()),
+  }),
+  v.looseObject({
+    id: v.string(), type: v.literal("live_chat"), created_at: v.string(),
+    role: v.picklist(["USER", "AGENT", "AI"]), content: v.string(),
+  }),
+])
 const Comment = v.strictObject({
   id: v.string(), created_at: v.string(), updated_at: v.string(), content: v.string(),
   attachments: v.array(v.unknown()), thread_id: v.string(), user_id: v.nullable(v.string()),
@@ -63,13 +69,28 @@ test("one read returns the conversation and the internal comments, with only thr
   assert.deepEqual(input.expand?.split(",").sort(), [...EXPANDABLE].sort())
   v.parse(MeInput, example("me_get"))
   const read = v.parse(Thread, thread)
-  assert.deepEqual(read.messages?.map(message => message.direction), ["inbound", "outbound"])
+  assert.deepEqual(read.messages?.filter(message => message.type === "email").map(message => message.direction), ["inbound", "outbound"])
   assert.equal(read.comments?.[0]?.content, "Same timeout as last week.")
   // A comment is not a message: the two parts stay distinguishable after the read.
   assert.equal(v.safeParse(Comment, thread.messages[0]).success, false)
   assert.match(skill, /needs only the `threads:read` scope to read a thread's messages and internal comments/)
   assert.match(skill, /Report both parts separately/)
   assert.match(skill, /Never put internal comments where a customer can see them/)
+})
+
+test("expanded and paged conversations preserve live chat content and roles", () => {
+  const liveChat = [
+    { id: "chat_1", type: "live_chat", created_at: "2026-01-01T10:01:00Z", role: "USER", content: "Can I retry now?" },
+    { id: "chat_2", type: "live_chat", created_at: "2026-01-01T10:02:00Z", role: "AI", content: "I'll check the status." },
+    { id: "chat_3", type: "live_chat", created_at: "2026-01-01T10:03:00Z", role: "AGENT", content: "Yes, please try again." },
+  ]
+  const mixed = [...thread.messages, ...liveChat]
+  const expanded = v.parse(Thread, { ...thread, messages: mixed })
+  const paged = v.parse(Page(Message), { data: liveChat, page: { cursor: null, has_more: false, limit: 25 } })
+  assert.deepEqual(expanded.messages, mixed)
+  assert.deepEqual(paged.data, liveChat)
+  assert.deepEqual(expanded.comments, thread.comments)
+  assert.match(skill, /For `live_chat` messages, read the body from `content` and derive direction from `role`: `USER` is inbound; `AGENT` and `AI` are outbound/)
 })
 
 test("long threads page both lists by cursor until has_more is false", () => {
@@ -151,8 +172,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   ])
   assert.ok(rows.every(row => row.status === "discovered"))
   assert.equal(code, 2)
+  assert.match(skill, /If the command exits `2` but returns a JSON report, inspect the selected row/)
   // Two direct rows for one URL are two accounts; the skill must not choose between them by tool name.
-  assert.match(skill, /If more than one Productlane row is listed, ask the user which `server` to use/)
+  assert.match(skill, /If more than one direct Productlane row is listed, ask the user which `server` to use/)
   assert.match(skill, /Use only tools from that registration for every call/)
   assert.match(skill, /Never switch to another profile, connection, workspace or account without the user/)
   assert.match(skill, /A `not_found` in one workspace doesn't mean the thread is in another, so don't look in other workspaces/)
