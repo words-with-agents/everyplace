@@ -55,20 +55,25 @@ test("ranks checkout roots and keeps earlier attempts out of queue time", async 
   const retry = {
     ...job, worktree: "/private/checkout", cwd: "/private/checkout/apps/web",
     submittedAt: end - 105, startedAt: end - 10,
-    attempts: [{ where: "private-host", duration: 90 }, { where: "local", duration: 10 }],
+    attempts: [{ where: "private-host", seconds: 90, exit: 1 }, { where: "local", seconds: 10, exit: 1 }],
   }
   const local = {
     ...job, worktree: retry.worktree, cwd: "/private/checkout/packages/api", exit: 0,
-    attempts: [{ where: "local", duration: 2 }],
+    attempts: [{ where: "local", seconds: 2, exit: 0 }],
   }
   const status = { schema: "fleetjobs/status@1", jobs: [{ ...retry, state: "running" }] }
   writeFileSync(join(home, "fj"), `#!/bin/sh\necho '${JSON.stringify(status)}'`, { mode: 0o700 })
   writeFileSync(join(home, "log/jobs.jsonl"), [retry, local].map(row => JSON.stringify(row)).join("\n"))
   const report = await jobReport(home, env, now)
-  assert.equal(report.days[0].waitedLonger, 1)
+  assert.deepEqual(report.days, [{
+    day: "2026-12-14", lane: "heavy", count: 2, waitMs: 13_000, runMs: 102_000,
+    waitedLonger: 1, failed: 1, retried: 1, remote: 1, neverStarted: 0,
+  }])
   assert.deepEqual(report.projects, [{ project: "checkout", count: 2, runMs: 102_000, waitMs: 13_000 }])
   assert.equal(report.queue[0].project, "checkout")
-  assert.equal(report.recent[0].runMs, 100_000)
+  const recentRetry = report.recent.find(row => row.retried)
+  assert.equal(recentRetry.runMs, 100_000)
+  assert.equal(recentRetry.endedAt - recentRetry.submittedAt - recentRetry.runMs, 5_000)
   assert.doesNotMatch(JSON.stringify(report), /private|worktree|attempts/)
 })
 

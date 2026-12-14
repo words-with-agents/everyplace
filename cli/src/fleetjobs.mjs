@@ -38,7 +38,7 @@ function readFinished(file) {
     const endedAt = ms(job.endedAt)
     const finalRun = row.startedAt == null ? 0 : endedAt - row.startedAt
     const attemptRun = job.attempts.reduce((sum, attempt, index) => sum + (
-      Number.isFinite(attempt.duration) && attempt.duration >= 0 ? ms(attempt.duration)
+      Number.isFinite(attempt.seconds) && attempt.seconds >= 0 ? ms(attempt.seconds)
         : index === job.attempts.length - 1 ? finalRun : 0
     ), 0)
     const runMs = row.startedAt == null ? undefined : Math.max(0, Math.min(endedAt - row.submittedAt, job.attempts.length ? attemptRun : finalRun))
