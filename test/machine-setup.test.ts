@@ -83,14 +83,15 @@ test("setup reads alternate agent config homes and omits unavailable skill folde
   const home = temp(t)
   const claudeHome = join(home, "claude-profile")
   const codexHome = join(home, "codex-profile")
-  mkdirSync(claudeHome)
+  mkdirSync(join(claudeHome, "skills", "work"), { recursive: true })
+  writeFileSync(join(claudeHome, "skills", "work", "SKILL.md"), "work skill")
   mkdirSync(codexHome)
   mkdirSync(join(home, ".gemini", "config"), { recursive: true })
   writeFileSync(join(home, ".gemini", "config", "skills"), "not a directory")
   writeFileSync(join(claudeHome, "settings.json"), '{"env":{"ANTHROPIC_BASE_URL":"http://localhost:8318"}}')
   writeFileSync(join(codexHome, "config.toml"), 'openai_base_url = "https://other.example"')
   assert.deepEqual(machineSetup(join(home, "store"), home, { CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome }), {
-    skills: {}, routing: { claude: "teleproxy", codex: "remote-proxy" },
+    skills: { claude: { everyplace: 0, elsewhere: 1 } }, routing: { claude: "teleproxy", codex: "remote-proxy" },
   })
 })
 
@@ -102,6 +103,7 @@ test("setup counts actual skills and rechecks managed links", (t) => {
   const skills = join(home, ".claude", "skills")
   rmSync(join(skills, "pdf-tools"))
   mkdirSync(join(skills, "pdf-tools"))
+  assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 0, elsewhere: 0 })
   writeFileSync(join(skills, "pdf-tools", "SKILL.md"), "replacement skill")
   writeFileSync(join(skills, "README.md"), "not a skill")
   assert.deepEqual(machineSetup(store, home, {}).skills.claude, { everyplace: 0, elsewhere: 1 })

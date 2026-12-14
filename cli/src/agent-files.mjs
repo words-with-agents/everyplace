@@ -11,9 +11,10 @@ import { containsSecret } from "./redaction.mjs"
 /** Everyplace's agent ids (app/utils/agents.ts) and the loadsheet id of each. */
 export const AGENTS = { codex: "codex", claude: "claude-code", gemini: "gemini-cli", antigravity: "antigravity-cli" }
 
-const BEGIN = "<!-- everyplace:begin (edit in Everyplace; text outside this block is yours) -->"
+const BEGIN = "<!-- everyplace:begin (edit in Everyplace; text outside this block is yours)"
 const END = "<!-- everyplace:end -->"
 const BLOCK = /<!-- everyplace:begin[^\n]*-->\n[\s\S]*?<!-- everyplace:end -->\n?/
+const SEPARATOR = / separator=(new|[012]) -->$/
 /** The most of one file a computer shares: what a session loads of Claude Code's MEMORY.md. */
 const MAX_SHARED = 25 * 1024
 /** The most text one report shares across every file, so a report stays small. */
@@ -58,10 +59,9 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
     const file = at.instructions?.file
     if (!file) continue
     const text = texts[agent]?.trim()
-    const block = text ? `${BEGIN}\n${text}\n${END}\n` : ""
     const ours = previous[file]
     try {
-      const outcome = writeBlock({ file, block, ours, home: at.home })
+      const outcome = writeBlock({ file, text, ours, home: at.home })
       if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
       if (outcome.wrote) report.written.push(file)
       if (outcome.removed) report.removed.push(file)
@@ -74,24 +74,38 @@ export function writeGlobalInstructions({ texts, home, env, previous = {}, repor
   return next
 }
 
-function writeBlock({ file, block, ours, home }) {
-  if (!block && !ours) return {}
+function writeBlock({ file, text, ours, home }) {
+  if (!text && !ours) return {}
   if (!existsSync(home) && ours === undefined) return {}
   const stat = lstatSync(file, { throwIfNoEntry: false })
   const current = stat?.isFile() ? readFileSync(file, "utf8") : ""
-  const found = current.match(BLOCK)?.[0]
+  const match = current.match(BLOCK)
+  const found = match?.[0]
+  const separator = "\n".repeat(!current || /(?:\r?\n){2}$/.test(current) ? 0 : current.endsWith("\n") ? 1 : 2)
+  const saved = found?.split("\n", 1)[0].match(SEPARATOR)?.[1]
+  const header = found && !saved ? `${BEGIN} -->` : `${BEGIN} separator=${saved ?? (stat ? separator.length : "new")} -->`
+  const block = text ? `${header}\n${text}\n${END}\n` : ""
   // A block that is already the one to write is Everyplace's, after a new pairing too.
-  if (found && hash(found) === hash(block)) return { next: hash(block) }
+  if (found && found === block && (ours === undefined || ours === hash(found))) return { next: hash(found) }
   // Nothing to remove: this also ends a removed block's opt-out.
   if (!found && !block) return {}
   const held = hold(stat, found, ours)
   if (held) return { held, next: held === "removed" ? null : ours }
-  // Taking the block out also takes the blank line it was added after.
-  const replaced = found && current.replace(found, () => block)
-  const updated = found
-    ? (block ? replaced : replaced.replace(/\n+$/, "\n"))
-    : `${current ? current.replace(/\n*$/, "\n\n") : ""}${block}`
-  if (!updated.trim()) {
+  let updated = current + separator + block
+  if (match) {
+    let before = current.slice(0, match.index)
+    const after = current.slice(match.index + found.length)
+    if (!block && saved && saved !== "new") {
+      const added = "\n".repeat(Number(saved))
+      if (added && before.endsWith(added)) {
+        before = before.slice(0, -added.length)
+        if (before && !before.endsWith("\n") && after && !/^\r?\n/.test(after)) before += "\n"
+      }
+    }
+    if (!block && !saved && !after) before = before.replace(/\n\n$/, "\n")
+    updated = before + block + after
+  }
+  if (!updated && (saved === "new" || !saved)) {
     rmSync(file)
     return { removed: true }
   }

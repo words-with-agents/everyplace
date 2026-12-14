@@ -79,7 +79,10 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
   return rows
 }
 
-export function matchesConnection({ app, catalogName, items }: ConnectionRow<Connection>, term: string) {
-  const fields = [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])]
-  return fields.join(" ").toLowerCase().includes(term.toLowerCase())
+export function connectionSearchText({ app, catalogName, items }: ConnectionRow<Connection>) {
+  return [app?.name, app?.slug, catalogName, ...items.flatMap(item => [item.name, new URL(item.body).host])].join(" ")
+}
+
+export function matchesConnection(row: ConnectionRow<Connection>, term: string) {
+  return connectionSearchText(row).toLowerCase().includes(term.toLowerCase())
 }
