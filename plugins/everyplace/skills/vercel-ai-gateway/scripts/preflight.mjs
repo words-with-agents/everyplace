@@ -121,7 +121,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error("Usage: node preflight.mjs <plan.json|->")
     process.exit(2)
   }
-  const result = planGeneration(JSON.parse(readFileSync(path === "-" ? 0 : path, "utf8")))
+  const input = readFileSync(path === "-" ? 0 : path, "utf8")
+  let plan
+  try {
+    plan = JSON.parse(input)
+  } catch {
+    console.error("Plan must be valid JSON.")
+    process.exit(2)
+  }
+  const result = planGeneration(plan)
   console.log(JSON.stringify(result, null, 2))
   process.exit(result.ok ? 0 : 1)
 }

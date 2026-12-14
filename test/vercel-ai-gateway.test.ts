@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -146,6 +146,25 @@ test("the command line exits non-zero when the plan fails closed", (t) => {
   assert.deepEqual(JSON.parse(stdin), planGeneration(text))
   assert.equal(run({ ...text, execute: true, confirmedMaxCostUsd: "0.000663" }).code, 1)
   assert.deepEqual([run({ ...text, budgetUsd: "0.0001" }).code, run({ ...text, budgetUsd: "0.0001" }).out.reason], [1, "over_budget"])
+})
+
+test("the command line does not echo prompts from malformed JSON", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aigw-plan-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, "plan.json")
+  const malformed = '{"prompt":"synthetic private prompt","budgetUsd":}'
+  writeFileSync(file, malformed)
+
+  for (const source of ["-", file]) {
+    const result = spawnSync(process.execPath, [SCRIPT, source], {
+      input: source === "-" ? malformed : undefined,
+      encoding: "utf8",
+    })
+    assert.doesNotMatch(result.stdout + result.stderr, /synthetic private prompt/)
+    assert.equal(result.stdout, "")
+    assert.equal(result.stderr, "Plan must be valid JSON.\n")
+    assert.equal(result.status, 2)
+  }
 })
 
 test("the skill stops after the estimate", () => {
