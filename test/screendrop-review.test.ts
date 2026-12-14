@@ -38,24 +38,47 @@ test("every example parses against the read tool it names", () => {
 test("the skill reads only and keeps side effects behind the user", () => {
   for (const tool of WRITES) assert.doesNotMatch(skill, new RegExp("`" + tool + "`"), tool)
   assert.match(skill, /Executor is out of scope/)
-  assert.match(skill, /ask the user first and only then repeat the call with it true/)
+  assert.match(skill, /Never enable transcription in this skill/)
   assert.match(skill, /Set `include_cursor` to false unless the user asks/)
   assert.match(skill, /Do not save it, upload it, or decode it to a file/)
 })
 
+test("preflight discloses local history before listing any recording", () => {
+  const preflight = skill.split("## Pick one recording")[0] ?? ""
+  assert.match(preflight, /Warn the user before `list_recordings`.*local session history.*metadata and media results/)
+  assert.match(preflight, /requires no local session history, stop unless.*active session/)
+  assert.match(preflight, /connection check.*separate.*does not verify/)
+  assert.match(preflight, /not a guarantee against other retention/)
+})
+
 test("a recording is chosen by the user, by id, and never by path or recency", () => {
-  assert.match(skill, /Continue only when exactly one recording matches/)
+  assert.match(skill, /continue only when exactly one recording matches.*or the user explicitly chooses one/)
+  assert.match(skill, /Compare `total` with the number of returned rows/)
+  assert.match(skill, /If the list is incomplete or completeness is unknown, do not infer a unique match/)
   assert.match(skill, /With several, show their names, durations and dates and ask the user to choose\. Never pick by recency alone/)
   assert.match(skill, /Never pass a file or package path/)
   assert.match(skill, /never reuse an id from another session or profile/)
 })
 
+test("frame reads never silently substitute raw capture or a clamped time", () => {
+  const frameInstructions = skill.split("```json get_frame")[0] ?? ""
+  assert.match(frameInstructions, /`clock: "edited"` changes the time mapping, not the pixels/)
+  assert.match(frameInstructions, /raw screen capture.*Studio redactions and overlays are not applied/)
+  assert.match(frameInstructions, /cannot inspect the rendered edit.*only if the user explicitly agrees/)
+  assert.match(frameInstructions, /Before calling `get_frame`, check the requested time against the duration for the chosen clock when known/)
+  assert.match(frameInstructions, /Use the returned timestamp.*do not present it as the requested frame/)
+})
+
 test("denied access and missing media stop that part without a substitute", () => {
-  const rows = Object.fromEntries([...skill.matchAll(/^\| (.+?) \| (.+?) \|$/gm)].slice(2).map(([, when, action]) => [when, action]))
+  const entries = [...skill.matchAll(/^\| (.+?) \| (.+?) \|$/gm)].slice(2).map(([, when, action]) => [when, action] as const)
+  const rows = Object.fromEntries(entries)
   assert.match(rows["`isError` or an access error on `list_recordings`"] ?? "", /Stop\..*Do not retry on another profile/)
   assert.match(rows["`isError` on a read with the chosen id"] ?? "", /Do not list again to find a replacement/)
   assert.match(rows["`get_frame` returns no image block"] ?? "", /returned no image for that time/)
-  assert.match(rows["`get_transcript` has no words"] ?? "", /ask before transcribing/)
+  const noTranscript = "`get_transcript` reports that no transcript is available (`isError`)"
+  assert.match(rows[noTranscript] ?? "", /No existing transcript or captions.*do not retry with transcription enabled/)
+  assert.ok(entries.findIndex(([when]) => when === noTranscript) < entries.findIndex(([when]) => when === "`isError` on a read with the chosen id"))
+  assert.match(rows["`get_transcript` succeeds with no words"] ?? "", /Use existing captions if they answer the request.*no usable text/)
   assert.match(rows["`get_input_events` has no events"] ?? "", /returned no clicks or shortcuts/)
   assert.match(skill, /Never fill a gap with a guess, another recording or a nearby time/)
 })
