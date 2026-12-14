@@ -101,7 +101,8 @@ const costSegments = computed(() => [
 const totals = computed(() => [
   { label: "Processed tokens", value: formatTokens(merged.value.totalTokens) },
   { label: "Cached input", value: formatTokens(merged.value.tokens.cacheRead) },
-  { label: "Uncached input", value: formatTokens(merged.value.tokens.input + merged.value.tokens.cacheWrite) },
+  { label: "Uncached input", value: formatTokens(merged.value.tokens.input) },
+  { label: "Cache write", value: formatTokens(merged.value.tokens.cacheWrite) },
   { label: "Output", value: formatTokens(merged.value.tokens.output) },
   { label: "Cache savings", value: formatUsd(merged.value.cacheSavingsUsd) },
 ])

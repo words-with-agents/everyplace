@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MODEL_PRICES, priceFor, PROVIDERS } from "../../../shared/usage-cost"
+import { priceFor, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals } from "../../../shared/usage-cost"
 
 const open = defineModel<boolean>("open", { required: true })
@@ -19,7 +19,7 @@ function reset(model: string) {
   const { [model]: _removed, ...rest } = prices.value
   prices.value = rest
 }
-const builtIn = (model: string) => Object.keys(MODEL_PRICES).some(prefix => model.toLowerCase().startsWith(prefix))
+const builtIn = (model: string) => !!priceFor(model)
 </script>
 
 <template>

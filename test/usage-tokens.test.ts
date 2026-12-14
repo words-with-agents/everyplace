@@ -7,7 +7,7 @@ import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { collect, sharedSummary, summary } from "../cli/src/usage/index.mjs"
 import { UsageBody } from "../server/utils/everyplace-schemas.ts"
-import { formatShare, formatTokens, formatUsd, mergeUsage, priceFor } from "../shared/usage-cost.ts"
+import { formatShare, formatTokens, formatUsd, mergeUsage, MODEL_PRICES, normalizeModel, priceFor } from "../shared/usage-cost.ts"
 import type { UsageRow } from "../shared/usage-view.ts"
 import { summarize } from "../shared/usage-view.ts"
 
@@ -110,6 +110,36 @@ test("a price override replaces the built-in price", () => {
   assert.equal(priceFor("claude-sonnet-4-5-20250929")!.input, 3)
   assert.equal(priceFor("gpt-5.1-codex-mini")!.input, 0.25)
   assert.equal(priceFor("gpt-5.1-codex")!.input, 1.25)
+})
+
+test("models are priced by exact id at the providers' current rates", () => {
+  const rates = (model: string) => { const p = priceFor(model); return p && [p.input, p.output, p.cacheRead, p.cacheWrite] }
+  for (const model of ["claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5"]) assert.deepEqual(rates(model), [5, 25, 0.5, 6.25], model)
+  assert.deepEqual(rates("claude-opus-4-1"), [15, 75, 1.5, 18.75])
+  assert.deepEqual(rates("claude-opus-4"), [15, 75, 1.5, 18.75])
+  assert.deepEqual(rates("claude-opus-5-5"), [4, 20, 0.2, 5])
+  assert.deepEqual(rates("claude-sonnet-4-6"), [3, 15, 0.3, 3.75])
+  assert.deepEqual(rates("claude-sonnet-5-5"), [2, 10, 0.1, 2.5])
+  assert.deepEqual(rates("claude-haiku-4-5"), [1, 5, 0.1, 1.25])
+  assert.deepEqual(rates("claude-haiku-5-5"), [0.1, 0.5, 0.01, 0.125])
+  assert.deepEqual(rates("gpt-5.5"), [5, 30, 0.5, 5])
+  assert.deepEqual(rates("gpt-5-pro"), [15, 120, 15, 15])
+  assert.deepEqual(rates("gpt-5.1-codex-mini"), [0.25, 2, 0.025, 0.25])
+})
+
+test("dates, context variants and provider prefixes do not change the price", () => {
+  assert.equal(priceFor("claude-sonnet-4-5-20250929"), MODEL_PRICES["claude-sonnet-4-5"])
+  assert.equal(priceFor("claude-opus-4-20250514"), MODEL_PRICES["claude-opus-4"])
+  assert.equal(priceFor("claude-opus-4-8[1m]"), MODEL_PRICES["claude-opus-4-8"])
+  assert.equal(priceFor("Claude-Opus-4-5@20251101"), MODEL_PRICES["claude-opus-4-5"])
+  assert.equal(priceFor("anthropic/claude-haiku-4-5"), MODEL_PRICES["claude-haiku-4-5"])
+  assert.equal(priceFor("openai/gpt-5.5"), MODEL_PRICES["gpt-5.5"])
+  assert.equal(priceFor("gpt-5-2025-08-07"), MODEL_PRICES["gpt-5"])
+  assert.equal(normalizeModel(" GPT-5.5 "), "gpt-5.5")
+})
+
+test("an unknown model has no price, not a neighbour's", () => {
+  for (const model of ["claude-opus-4-9", "claude-opus", "claude-sonnet-4-7", "claude-3-7-sonnet-20250219", "gpt-5.5-mini", "gpt-5.1-codex-pro", "gpt-9", "other", ""]) assert.equal(priceFor(model), null, model)
 })
 
 test("model rows stay out of the tool activity summary", () => {

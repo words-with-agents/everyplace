@@ -1,6 +1,6 @@
 // Token cost and totals for the Usage page. The page layout, the share formatting and the
 // totals mirror T3 Code's usage page (https://github.com/pingdotgg/t3code, MIT License,
-// Copyright (c) 2025 T3 Tools Inc.). Prices are a small static table, not LiteLLM's.
+// Copyright (c) 2026 T3 Tools Inc.). Prices are a small static table, not LiteLLM's.
 import type { UsageRow, UsageRange } from "./usage-view.ts"
 import { windowDays } from "./usage-view.ts"
 
@@ -18,31 +18,76 @@ export interface ModelPrice {
   cacheRead: number
   cacheWrite: number
 }
-const anthropic = (input: number, output: number): ModelPrice => ({ input, output, cacheRead: input * 0.1, cacheWrite: input * 1.25 })
+const anthropic = (input: number, output: number, cacheRead = input / 10): ModelPrice => ({ input, output, cacheRead, cacheWrite: input * 1.25 })
 const openai = (input: number, cached: number, output: number): ModelPrice => ({ input, output, cacheRead: cached, cacheWrite: input })
 
-// Longest matching prefix wins, so "gpt-5.1-codex-mini" beats "gpt-5.1".
+// Standard-tier list prices, read on 2026-12-14 from
+// https://platform.claude.com/docs/en/about-claude/pricing and https://platform.openai.com/docs/pricing
+// (model pages for the ones the pricing page no longer lists). Keys are normalised model ids.
+// Left out on purpose: Claude 1-hour cache writes (2x input; the shared rows do not split them from
+// 5-minute writes, so all writes use the 5-minute rate), Haiku 5.5's higher rate above 100K prompt
+// tokens and GPT's above 272K, fast and batch tiers. Models not listed here are unpriced.
 export const MODEL_PRICES: Record<string, ModelPrice> = {
+  "claude-fable-5-2": anthropic(8, 40, 0.2),
+  "claude-mythos-5-2": anthropic(8, 40, 0.2),
+  "claude-fable-5-1": anthropic(10, 50, 0.25),
+  "claude-mythos-5-1": anthropic(10, 50, 0.25),
+  "claude-fable-5": anthropic(10, 50),
+  "claude-mythos-5": anthropic(10, 50),
+  "claude-opus-5-5": anthropic(4, 20, 0.2),
+  "claude-opus-5": anthropic(5, 25),
+  "claude-opus-4-8": anthropic(5, 25),
+  "claude-opus-4-7": anthropic(5, 25),
+  "claude-opus-4-6": anthropic(5, 25),
   "claude-opus-4-5": anthropic(5, 25),
   "claude-opus-4-1": anthropic(15, 75),
   "claude-opus-4": anthropic(15, 75),
+  "claude-sonnet-5-5": anthropic(2, 10, 0.1),
+  "claude-sonnet-5": anthropic(2, 10),
+  "claude-sonnet-4-6": anthropic(3, 15),
+  "claude-sonnet-4-5": anthropic(3, 15),
   "claude-sonnet-4": anthropic(3, 15),
-  "claude-3-7-sonnet": anthropic(3, 15),
+  "claude-haiku-5-5": anthropic(0.1, 0.5),
   "claude-haiku-4-5": anthropic(1, 5),
-  "claude-3-5-haiku": anthropic(0.8, 4),
+  "gpt-6.3-astra": openai(8, 0.4, 40),
+  "gpt-6.2-astra": openai(8, 0.4, 40),
+  "gpt-6-astra": openai(10, 1, 50),
+  "gpt-6.2-sol": openai(2, 0.1, 10),
+  "gpt-6.1-sol": openai(2, 0.1, 10),
+  "gpt-6-sol": openai(2, 0.2, 10),
+  "gpt-6.1-terra": openai(1, 0.05, 5),
+  "gpt-6-luna": openai(0.1, 0.01, 0.5),
+  "gpt-5.6-sol": openai(5, 0.5, 30),
+  "gpt-5.6-terra": openai(2, 0.2, 12),
+  "gpt-5.6-luna": openai(0.2, 0.02, 1.2),
+  "gpt-5.5": openai(5, 0.5, 30),
+  "gpt-5.5-pro": openai(30, 30, 180),
+  "gpt-5.4": openai(2.5, 0.25, 15),
+  "gpt-5.4-mini": openai(0.75, 0.075, 4.5),
+  "gpt-5.4-nano": openai(0.2, 0.02, 1.25),
+  "gpt-5.4-pro": openai(30, 30, 180),
+  "gpt-5.3-codex": openai(1.75, 0.175, 14),
+  "gpt-5.2": openai(1.75, 0.175, 14),
+  "gpt-5.2-codex": openai(1.75, 0.175, 14),
+  "gpt-5.2-pro": openai(21, 21, 168),
+  "gpt-5.1": openai(1.25, 0.125, 10),
+  "gpt-5.1-codex": openai(1.25, 0.125, 10),
+  "gpt-5.1-codex-max": openai(1.25, 0.125, 10),
+  "gpt-5.1-codex-mini": openai(0.25, 0.025, 2),
   "gpt-5": openai(1.25, 0.125, 10),
+  "gpt-5-codex": openai(1.25, 0.125, 10),
   "gpt-5-mini": openai(0.25, 0.025, 2),
   "gpt-5-nano": openai(0.05, 0.005, 0.4),
-  "gpt-5.1": openai(1.25, 0.125, 10),
-  "gpt-5.1-codex-mini": openai(0.25, 0.025, 2),
-  "gpt-5.2": openai(1.75, 0.175, 14),
+  "gpt-5-pro": openai(15, 15, 120),
+}
+
+/** Lowercases a model id and drops what the price table does not key on: a provider prefix, a context variant such as "[1m]" and a date. */
+export function normalizeModel(model: string) {
+  return model.trim().toLowerCase().replace(/\[[^\]]*\]$/, "").replace(/^.*[/]/, "").replace(/^anthropic\./, "").replace(/(?:[-@]\d{8}|-\d{4}-\d{2}-\d{2})$/, "")
 }
 
 export function priceFor(model: string, overrides: Record<string, ModelPrice> = {}): ModelPrice | null {
-  if (overrides[model]) return overrides[model]
-  const name = model.toLowerCase()
-  const key = Object.keys(MODEL_PRICES).filter(prefix => name.startsWith(prefix)).sort((a, b) => b.length - a.length)[0]
-  return key ? MODEL_PRICES[key]! : null
+  return overrides[model] ?? MODEL_PRICES[normalizeModel(model)] ?? null
 }
 
 export interface TokenTotals {
