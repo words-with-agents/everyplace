@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { request } from "node:http"
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
+import { promisify } from "node:util"
 
 export const snapshot = home => join(home, "everyplace-quota.json")
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
@@ -144,6 +145,20 @@ async function route(dir, selection) {
 }
 
 const directoryKey = (cwd, headless) => hash(headless ? "cwd:all" : "cwd:interactive", cwd)
+const exec = promisify(execFile)
+const minimumHandoffPatch = 302
+
+async function supportsHandoff(env) {
+  try {
+    const { stdout } = await exec("claude", ["--version"], { env, timeout: 5000 })
+    const version = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(stdout.trim())
+    if (!version) return false
+    const [major, minor, patch] = version.slice(1).map(Number)
+    return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= minimumHandoffPatch)))
+  } catch {
+    return false
+  }
+}
 
 function started(dir, registration, id, cwd, headless) {
   return route(dir, { event: "started", registration, key: hash("session", id), directory: directoryKey(cwd, true),
@@ -180,7 +195,7 @@ async function printClaude(dir, args, env, format, live) {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, forward)
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
-  let pending = "", oversized = false, textLimit = false
+  let pending = "", oversized = false, textLimit = false, rejected = false
   let reported, bound, knownReset = false
   function report(reset) {
     const known = Number.isSafeInteger(reset) && reset * 1000 > Date.now()
@@ -192,7 +207,7 @@ async function printClaude(dir, args, env, format, live) {
   async function release(id) {
     await Promise.all([reported, bound])
     const next = await route(dir, { resume: true, handoff: true, probe: true, key: hash("session", id) })
-    if (!next.transcript || next.registration === registration || child.stdin.destroyed) return
+    if (!next.transcript || next.registration === registration || !await supportsHandoff(env) || child.stdin.destroyed) return
     process.stdin.unpipe(child.stdin)
     child.stdin.end()
   }
@@ -201,7 +216,6 @@ async function printClaude(dir, args, env, format, live) {
       if (/^API Error: (Request rejected \(429\)|429\b)/.test(line)) textLimit = true
       return
     }
-    if (!line.includes("api_error_status") && !line.includes("blocking_limit") && !line.includes("rate_limit_event") && (bound || !line.includes("session_id"))) return
     let event
     try {
       event = JSON.parse(line)
@@ -211,10 +225,15 @@ async function printClaude(dir, args, env, format, live) {
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
-    if (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected")
+    if (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected") {
+      rejected = true
       report(event.rate_limit_info.resetsAt)
+    }
     if (event?.type !== "result" || event.parent_tool_use_id) return
-    if ((event.is_error && event.api_error_status === 429) || (event.api_error_status == null && event.terminal_reason === "blocking_limit")) {
+    const limited = (event.is_error && event.api_error_status === 429)
+      || (rejected && event.api_error_status == null && event.terminal_reason === "blocking_limit")
+    rejected = false
+    if (limited) {
       report()
       if (live && event.session_id)
         release(event.session_id).catch(() => console.error("Could not prepare Claude session handoff"))
@@ -257,12 +276,22 @@ export async function runPoolClaude(dir, args, env) {
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
   if (flags.some(a => a === "--from-pr" || a.startsWith("--from-pr=")) || (args[0] === "auth" && args[1] !== "status") || args[0] === "setup-token")
     throw new Error("Choose a named Claude profile for this command")
-  const { name, error, registration, transcript } = await route(dir, {
+  const selection = {
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
-    handoff,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
-  })
+  }
+  let result = await route(dir, selection)
+  if (result.error === "session_limited" && selection.resume && handoff) {
+    const next = await route(dir, { ...selection, handoff: true, probe: true })
+    if (next.error) result = next
+    else {
+      if (next.transcript && !await supportsHandoff(claudeEnvironment(join(dir, "claude"), env)))
+        throw new Error(`Cross-profile resume requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
+      result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
+    }
+  }
+  const { name, error, registration, transcript } = result
   if (error === "unknown_session") throw new Error("No signed-in profile owns this session")
   if (error === "session_limited") throw new Error("This session's profile has no available quota. Resume after the reset.")
   if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")

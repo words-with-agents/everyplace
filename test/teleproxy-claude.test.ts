@@ -45,6 +45,10 @@ if (args[0] === "auth") {
   if (process.cwd() !== home || !["auth login --claudeai", "auth logout"].includes(args.join(" "))) process.exit(8)
   process.exit(env.AUTH_FAIL ? 7 : 0)
 }
+if (args.length === 1 && args[0] === "--version") {
+  console.log((env.CLAUDE_VERSION ?? "2.1.302") + " (Claude Code)")
+  process.exit(0)
+}
 if (env.HOOK_INPUT) {
   const { readFileSync } = require("node:fs")
   const sources = [JSON.parse(readFileSync(home + "/settings.json", "utf8"))]
@@ -151,7 +155,7 @@ test("one Claude launcher rotates fresh CLI and SDK work and keeps session owner
   const session = crypto.randomUUID()
   const assigned = crypto.randomUUID()
   const first = await launch(["-p", "--session-id", session], { fromCli: true })
-  assert.equal(await launch(["--version"]), first)
+  assert.equal(await launch(["--help"]), first)
   const second = await launch(["--output-format", "stream-json"], { event: { hook_event_name: "SessionStart", session_id: assigned, cwd: dir } })
   assert.notEqual(first, second)
   assert.equal(await launch(["-p"]), first)
@@ -194,8 +198,30 @@ test("Claude resumes the same transcript on a second profile after a limit and s
   for (const secret of [id, dir, "private history"]) assert.equal(data.includes(secret), false)
 })
 
-test("Claude refuses a handoff without a unique local transcript", { skip: process.platform !== "linux" }, async t => {
-  const { dir, launch } = await rotation(t)
+test("Claude replaces a signed-out handoff profile but still requires the original registration", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch, auth, server, start } = await rotation(t)
+  const id = crypto.randomUUID()
+  const first = await launch(["--session-id", id], { event: { hook_event_name: "StopFailure", error: "rate_limit" } })
+  const folder = join(dir, "claude", first, "projects", "project")
+  mkdirSync(folder, { recursive: true })
+  const transcript = join(folder, id + ".jsonl")
+  writeFileSync(transcript, "private history", { mode: 0o600 })
+  const args = ["--resume", id], forwarded = ["--resume", transcript]
+  const second = await launch(args, { forwarded })
+  assert.notEqual(first, second)
+  assert.equal(auth("login", "three").status, 0)
+  assert.equal(auth("logout", second).status, 0)
+  assert.equal(await launch(args, { forwarded }), "three")
+  await new Promise<void>(resolve => server.close(resolve))
+  await start()
+  assert.equal(await launch(args, { forwarded }), "three")
+  assert.equal(readFileSync(transcript, "utf8"), "private history")
+  assert.equal(auth("logout", first).status, 0)
+  await assert.rejects(launch(args), /owns this session/)
+})
+
+test("Claude refuses a handoff without a unique local transcript or a compatible version", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch, env } = await rotation(t)
   const id = crypto.randomUUID()
   const first = await launch(["--session-id", id], { event: { hook_event_name: "StopFailure", error: "rate_limit" } })
   const projects = join(dir, "claude", first, "projects")
@@ -208,6 +234,9 @@ test("Claude refuses a handoff without a unique local transcript", { skip: proce
   await assert.rejects(launch(["--resume", id]), /no available quota/)
   rmSync(file("b"))
   await assert.rejects(launch(["-p", "--no-session-persistence", "--resume", id]), /no available quota/)
+  Object.assign(env, { CLAUDE_VERSION: "2.1.100" })
+  await assert.rejects(launch(["--resume", id]), /requires Claude Code 2\.1\.302 or newer/)
+  Object.assign(env, { CLAUDE_VERSION: "2.1.302" })
   assert.notEqual(await launch(["--resume", id], { forwarded: ["--resume", file("a")] }), first)
 })
 
@@ -230,6 +259,8 @@ test("an open SDK stream releases a limited profile only after the terminal resu
     assert.equal(chunk.toString(), line)
   }
   await send({ type: "result", is_error: true, api_error_status: 403 })
+  await send({ type: "result", is_error: true, terminal_reason: "blocking_limit" })
+  assert.equal(await launch(["--resume", id]), first)
   await send({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } })
   await send({ type: "result", is_error: true, api_error_status: null, terminal_reason: "blocking_limit" })
   assert.deepEqual(await closed, [0, null])

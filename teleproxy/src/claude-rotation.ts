@@ -75,7 +75,8 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
     const source = profiles.find(p => p.registration === owner)
     const active = session && db.prepare("SELECT profile FROM handoffs WHERE session = ?").get(session)?.profile
     if ((owner || resume) && !source) return { error: "unknown_session" }
-    if (active && (!resume || !input.handoff || !profiles.some(p => p.registration === active))) return { error: "unknown_session" }
+    if (active && !resume) return { error: "unknown_session" }
+    if (active && !input.handoff) return { error: "session_limited" }
     const last = db.prepare("SELECT turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile) WHERE profile = ?")
     const candidates = profiles.map(p => {
       const state = last.get(p.registration)
