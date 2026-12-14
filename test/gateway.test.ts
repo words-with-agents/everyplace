@@ -108,6 +108,11 @@ test("gateway advertises four MCP tools and filters the selected profile before 
   ])
   assert.equal(init.result.protocolVersion, "2025-06-18")
   assert.deepEqual(list.result.tools.map((tool: {name: string}) => tool.name), ["search", "describe", "call", "execute"])
+  const execute = list.result.tools.find((tool: {name: string}) => tool.name === "execute")
+  const use = execute.inputSchema.properties.calls.items.properties.use
+  assert.equal(use.minProperties, 1)
+  assert.equal(use.maxProperties, 8)
+  assert.equal(use.additionalProperties.properties.select.maxLength, 256)
   assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document" }])
   assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
@@ -163,6 +168,37 @@ test("direct calls preserve MCP results and execute runs a prechecked batch in o
   assert.equal(direct.result.content[0].text, "hello")
   assert.deepEqual(JSON.parse(batch.result.content[0].text).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "hello"])
   assert.deepEqual(calls(), ["hello", "two", "hello"])
+})
+
+test("execute passes a selected value from an earlier result to a later read", async t => {
+  const { run, calls } = fixture(t)
+  const next = { path: read.path, use: { page: { from: 0, select: "/structuredContent/page" } } }
+  const [batch, missing, whole] = await run([
+    request("execute", { calls: [{ ...read, input: { page: "two" } }, next] }),
+    request("execute", { calls: [read, { ...next, use: { page: { from: 0, select: "/structuredContent/cursor" } } }, read] }),
+    request("execute", { calls: [read, { ...next, use: { page: { from: 0, select: "/structuredContent" } } }] }),
+  ])
+  assert.deepEqual(JSON.parse(batch.result.content[0].text).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "two"])
+  for (const reply of [missing, whole]) assert.deepEqual(reply.result, {
+    isError: true, content: [{ type: "text", text: "Read 2 could not use the selected value. No further calls were made." }],
+  })
+  assert.deepEqual(calls(), ["two", "two", "hello", "hello"])
+})
+
+test("dependent plans are checked before any read and never reach call or the watch prompt", async t => {
+  const { run, home, calls } = fixture(t)
+  const use = { page: { from: 0, select: "/structuredContent/page" } }
+  const replies = await run([
+    request("call", { ...read, use }),
+    request("execute", { calls: [{ ...read, use }] }),
+    request("execute", { calls: [read, { ...read, use: { page: { from: 1, select: "/structuredContent/page" } } }] }),
+    request("execute", { calls: [read, { ...read, use: { page: { from: 0, select: "/structuredContent/page", code: "run()" } } }] }),
+    request("execute", { calls: [read, { ...read, use: { page: { from: 0, select: "structuredContent.page" } } }] }),
+    request("execute", { calls: [read, { path: "my-docs.write", use }] }),
+    request("execute", { calls: [read, { path: watch.path, use: { drops: use.page } }] }),
+  ], ["--codex-home", home, "--allow", read.path, "--allow", watch.path], watchUrl)
+  assert.ok(replies.every(r => r.error?.code === -32602 || r.result?.isError))
+  assert.deepEqual(calls(), [])
 })
 
 test("Drop reads omit watch data in both representations and still screen the document", async t => {
