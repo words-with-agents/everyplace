@@ -134,7 +134,7 @@ const main = ref<HTMLElement>()
 watch([view, workspaceId, () => organization.value?.slug, section], () => main.value?.scrollTo(0, 0))
 
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
-const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 1024px)", { ssrWidth: 1280 })
+const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 64rem)", { ssrWidth: 1280 })
 const explorer = computed(() => ["skills", "connections", "scripts", "instructions"].includes(view.value))
 const sidebarOpen = ref(false)
 const sidebar = ref<HTMLElement>()
@@ -468,7 +468,7 @@ const accountMenu = computed(() => [
     </PrimitiveRail>
     <div
       v-if="sidebarOpen"
-      class="fixed inset-0 z-30 bg-inverted/30 dark:bg-default/75 lg:hidden"
+      class="fixed inset-0 z-30 bg-inverted/30 dark:bg-default/75"
       aria-hidden="true"
       @click="sidebarOpen = false"
     />
@@ -498,7 +498,7 @@ const accountMenu = computed(() => [
           </button>
         </UiTooltip>
         <UiButton
-          class="-mr-3 ml-auto min-h-11 min-w-11 lg:hidden"
+          class="-mr-3 ml-auto min-h-11 min-w-11"
           icon="i-mingcute-close-line"
           variant="ghost"
           size="sm"
