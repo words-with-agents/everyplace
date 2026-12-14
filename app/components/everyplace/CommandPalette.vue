@@ -3,9 +3,9 @@
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, ListboxContent, ListboxFilter, ListboxGroup, ListboxGroupLabel, ListboxItem, ListboxRoot } from "reka-ui"
 import type { View } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
-import { rankEntries } from "../../utils/command-palette"
+import { rankEntries, rankMatches } from "../../utils/command-palette"
 import { logoStyle, searchCatalog, type CatalogApp } from "../../utils/connection-catalog"
-import type { ConnectionRow } from "../../utils/connection-migration"
+import { connectionSearchText, type ConnectionRow } from "../../utils/connection-migration"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 export type PaletteTarget =
@@ -31,7 +31,7 @@ const props = defineProps<{
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
 }>()
-const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: [] }>()
+const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; closeAutoFocus: [event: Event] }>()
 
 const query = ref("")
 watch(open, visible => { if (visible) query.value = "" })
@@ -65,6 +65,7 @@ const sources = computed(() => {
     return {
       id: row.app?.slug ?? row.items[0]!.id,
       label: name,
+      keywords: connectionSearchText(row),
       detail: row.items.length ? row.items[0]!.body.replace(/^https?:\/\//, "").split("/")[0] : "No address saved",
       icon: "i-mingcute-plugin-2-line",
       logo: row.icon,
@@ -88,7 +89,7 @@ const groups = computed(() => {
   const { pages, computers, connections, library, apps } = sources.value
   if (!q) return [{ title: "Pages", entries: pages }]
   const matches = searchCatalog(apps, q, "All categories")
-  const appEntries = rankEntries(matches.map((app): Entry => ({
+  const appEntries = rankMatches(matches.map((app): Entry => ({
     id: app.id, label: app.name, detail: app.url ? "Direct" : "Via Executor", icon: "i-mingcute-plugin-2-line", logo: app.icon, target: { app },
   })), q, appLimit)
   // Connections lists every matching app and adds a custom connection with this name or address.
@@ -118,6 +119,7 @@ function choose(entry: Entry) {
       <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
       <DialogContent
         class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
+        @close-auto-focus="emit('closeAutoFocus', $event)"
       >
         <DialogTitle class="sr-only">Search</DialogTitle>
         <DialogDescription class="sr-only">Find a page, computer, skill, connection, script or instruction in {{ workspace?.name ?? "this workspace" }}.</DialogDescription>

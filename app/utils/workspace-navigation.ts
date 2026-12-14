@@ -14,6 +14,17 @@ export function workspaceDestination(route: Pick<RouteLocationNormalized, "query
   return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, view: undefined, item: undefined } }
 }
 
+export async function openWorkspaceItem(router: Router, next: View, workspaceId: string | null, itemId: string) {
+  const current = router.currentRoute.value
+  const destination = workspaceDestination(current, next, workspaceId)
+  const target = { ...destination, query: { ...destination.query, item: itemId } }
+  if (router.resolve(target).fullPath !== current.fullPath) {
+    await router.push(target)
+    return false
+  }
+  return !await router.push({ ...target, force: true, replace: true })
+}
+
 export function replaceWithCreatedSkill(router: Router, workspaceId: string, itemId: string) {
   const target = workspaceDestination(router.currentRoute.value, "skills", workspaceId)
   return router.replace({ ...target, query: { ...target.query, item: itemId } })
