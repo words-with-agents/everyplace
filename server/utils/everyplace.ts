@@ -1,8 +1,9 @@
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { MachineBody, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, MachineBody, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
+import { skillAgents } from "../../shared/agents.ts"
 import { canUseTeleproxy } from "./access.ts"
 import { everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
@@ -39,6 +40,7 @@ export interface Machine {
   memoryFree: number | null
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
+  agentFiles: AgentFiles | null
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
 export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
@@ -152,12 +154,15 @@ const targetColumns = { itemId: skillExclusions.itemId, agent: skillExclusions.a
 export async function setSkillTarget(db: Db, userId: string, workspaceId: string, machineId: string, target: InferOutput<typeof SkillTargetBody>) {
   await ownWorkspace(db, userId, workspaceId)
   const { itemId, agent, enabled } = target
-  const [machine] = await db.select({ kind: everyplaceItems.kind, skillTargets: everyplaceMachines.skillTargets, connectionTargets: everyplaceMachines.connectionTargets, skillFiles: everyplaceMachines.skillFiles, files: everyplaceItems.files }).from(everyplaceMachines)
+  // Skills and connections reach only the agents with a skills folder; instructions reach them all.
+  const kinds = skillAgents.some(a => a.id === agent) ? ["skill", "connection", "instruction"] as const : ["instruction"] as const
+  const [machine] = await db.select({ kind: everyplaceItems.kind, skillTargets: everyplaceMachines.skillTargets, connectionTargets: everyplaceMachines.connectionTargets, agentFiles: everyplaceMachines.agentFiles, skillFiles: everyplaceMachines.skillFiles, files: everyplaceItems.files }).from(everyplaceMachines)
     .innerJoin(everyplaceItems, eq(everyplaceItems.workspaceId, everyplaceMachines.workspaceId))
     .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, machineId),
-      inArray(everyplaceItems.kind, ["skill", "connection"]), eq(everyplaceItems.id, itemId)))
-  if (!machine) throw new HTTPError({ status: 404, message: "No matching skill or connection and computer." })
-  const supported = machine.kind === "skill" ? machine.skillTargets : machine.connectionTargets
+      inArray(everyplaceItems.kind, kinds), eq(everyplaceItems.id, itemId)))
+  if (!machine) throw new HTTPError({ status: 404, message: "No matching item and computer for this agent." })
+  // A computer that reports its agents' files honours instructions turned off for an agent.
+  const supported = machine.kind === "skill" ? machine.skillTargets : machine.kind === "connection" ? machine.connectionTargets : !!machine.agentFiles
   if (!supported || (enabled && !machine.skillFiles && machine.files && Object.keys(machine.files).length)) throw new HTTPError({ status: 409, message: "Update the CLI on this computer first." })
   if (enabled) {
     await db.delete(skillExclusions).where(and(eq(skillExclusions.machineId, machineId),
@@ -205,6 +210,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         memoryFree: m.memoryFree,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
+        agentFiles: m.agentFiles,
         tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
       }),
     ),
@@ -221,6 +227,23 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
   return updated
 }
 
+/**
+ * The Workspace instructions switch turns an agent off one instruction at a time, so a new
+ * instruction stays off for each computer and agent that has every existing one off.
+ */
+async function keepInstructionsOff(db: Db, workspaceId: string, itemId: string) {
+  const others = await db.select({ id: everyplaceItems.id }).from(everyplaceItems)
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "instruction")))
+  const ids = others.map(item => item.id).filter(id => id !== itemId)
+  if (!ids.length) return
+  const off = await db.select({ machineId: skillExclusions.machineId, agent: skillExclusions.agent })
+    .from(skillExclusions)
+    .where(inArray(skillExclusions.itemId, ids))
+    .groupBy(skillExclusions.machineId, skillExclusions.agent)
+    .having(sql`count(*) = ${ids.length}`)
+  if (off.length) await db.insert(skillExclusions).values(off.map(target => ({ ...target, itemId }))).onConflictDoNothing()
+}
+
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
   const workspace = await ownWorkspace(db, userId, workspaceId)
@@ -234,6 +257,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
     if (!input.id) {
       const row = { id: newId("it_"), workspaceId, kind: input.kind, name: input.name, body: input.body, source, version: 1, updatedAt: now }
       await db.insert(everyplaceItems).values(row)
+      if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id)
       saved = { id: row.id, kind: row.kind, name: row.name, body: row.body, source, version: 1, updatedAt: now }
     } else {
       if (input.version === undefined) throw new HTTPError({ status: 400, message: "Pass the version you edited." })
@@ -400,6 +424,8 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       diskFree: report.diskFree ?? null,
       memoryFree: report.memoryFree ?? null,
       jobs: JSON.stringify(report.jobs ?? []),
+      // A poll without them means nothing changed since the last report.
+      ...(report.agentFiles && { agentFiles: report.agentFiles }),
     })
     .where(eq(everyplaceMachines.id, machine.id))
   const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report)
@@ -421,10 +447,12 @@ async function deviceItems(db: Db, machineId: string, workspaceId: string, { ski
     db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
   ])
   return items.flatMap(item => {
-    if (item.kind !== "skill" && item.kind !== "connection") return [item]
+    if (item.kind !== "skill" && item.kind !== "connection" && item.kind !== "instruction") return [item]
     if (item.files && !skillFiles && Object.keys(item.files).length) return []
     const disabledAgents = exclusions.filter(e => e.itemId === item.id).map(e => e.agent)
     if (!disabledAgents.length) return [item]
+    // Global instruction files are the only place that reads these; a client without them writes none.
+    if (item.kind === "instruction") return [{ ...item, disabledAgents }]
     // A downgraded client reaches both agents with every skill and connection. Withhold restricted ones until it upgrades.
     if (!(item.kind === "skill" ? skillTargets : connectionTargets) || (item.optIn && disabledAgents.length === 2)) return []
     return [{ ...item, disabledAgents }]

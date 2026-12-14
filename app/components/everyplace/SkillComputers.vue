@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useIntervalFn } from "@vueuse/core"
 import type { Item, Machine, WorkspaceDetail } from "../Workspace.vue"
-import { agents, type Agent } from "../../utils/agents"
+import { skillAgents as agents, type Agent } from "../../../shared/agents"
 import MachineStatus from "./MachineStatus.vue"
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail }>()

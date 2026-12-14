@@ -1,0 +1,1 @@
+ALTER TABLE `loadout_machines` ADD `agent_files` text;

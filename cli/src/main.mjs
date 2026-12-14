@@ -7,6 +7,7 @@ import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { hash, writeFile } from "./files.mjs"
+import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
@@ -42,12 +43,17 @@ to leave the library setup unchanged. Questions expire after 300 seconds by defa
 Use --workspace <id> and --server <url> together to require a specific pairing for usage or activity sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
+Sync writes your workspace instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
+inside a marked block, and shares which instruction and memory files each agent has, with sizes only.
+Add --share-agent-files to also share their text and each memory index; files that look like they hold
+a secret are withheld. Omit the flag to stop sharing the text.
 Add --sidecars-from <trusted directory> to sync once to keep the full skill folders there on this computer,
 beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
 
 export function paths(env = process.env) {
-  const home = env.EVERYPLACE_TEST_HOME || env.LOADOUT_TEST_HOME || homedir()
+  const testHome = env.EVERYPLACE_TEST_HOME || env.LOADOUT_TEST_HOME
+  const home = testHome || homedir()
   const base = env.XDG_DATA_HOME || join(home, ".local", "share")
   const legacy = join(base, "loadout")
   const current = join(base, "everyplace")
@@ -57,7 +63,8 @@ export function paths(env = process.env) {
     (existsSync(join(legacy, "config.json")) || existsSync(join(legacy, UNPAIRED)) || (!hasLocalData(current) && hasLocalData(legacy)))
   const data = env.EVERYPLACE_HOME || env.LOADOUT_HOME || (useLegacy ? legacy : current)
   const legacyMarker = join(legacy, UNPAIRED)
-  return { home, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
+  // A test home keeps every agent's folder inside it, whatever moves them on this computer.
+  return { home, agentEnv: testHome ? {} : env, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
     config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
@@ -111,11 +118,21 @@ async function machineState(home, jobs) {
 }
 
 /** One poll. Returns the workspace revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   const state = { ...await machineState(home, jobs), skillTargets: true, connectionTargets: true, skillFiles: true }
-  const res = await post(config.server, "/api/device/sync", { applied, since, ...state }, config.token)
+  // The agents' files go up when they change, and on the first poll of a run.
+  const sentFile = join(where.data, "agent-files-sent")
+  const changedAgentFiles = (first) => {
+    const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store) })
+    const digest = hash(JSON.stringify(files))
+    if (!first && existsSync(sentFile) && readFileSync(sentFile, "utf8") === digest) return {}
+    return { agentFiles: files, sent: () => writeFile(sentFile, digest) }
+  }
+  const before = changedAgentFiles(since === -1)
+  const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
+  before.sent?.()
   if (tailscale && res.discoveryId) {
     try {
       const { discoverPeers } = await import("./tailscale.mjs")
@@ -130,13 +147,15 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (!res.items && !res.doctorId) return res.revision
   let conflict
   if (res.items) {
-    const report = apply({ items: res.items, store, home, project: where.project, sidecars: where.sidecars })
+    const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state }, config.token)
+  const after = changedAgentFiles(false)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, ...state, agentFiles: after.agentFiles }, config.token)
+  after.sent?.()
   return revision
 }
 
@@ -248,6 +267,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "no-share-activity": { type: "boolean" },
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
+      "share-agent-files": { type: "boolean" },
       "allow-resets": { type: "boolean" },
       "teleproxy-usage": { type: "boolean" },
       watch: { type: "boolean" },
@@ -403,7 +423,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (existsSync(where.store)) {
       const backup = join(where.data, "backup-" + crypto.randomUUID())
-      detach(where.store)
+      detach(where.store, where.home, where.agentEnv)
       renameSync(where.store, backup)
       log(`Files kept in ${backup}`)
     }
@@ -512,7 +532,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     while (true) {
       try {
         if (!consentOnly)
-          applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale })
+          applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"] })
         failures = 0
         try {
           const sharing = activity.enabled()

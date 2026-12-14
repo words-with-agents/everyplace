@@ -1,0 +1,195 @@
+import assert from "node:assert/strict"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { parse } from "valibot"
+// @ts-expect-error plain JavaScript package
+import { apply, detach } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
+import { AGENTS, agentFiles, managedBlocks } from "../cli/src/agent-files.mjs"
+import { agentIds } from "../shared/agents.ts"
+import { AgentFilesBody } from "../server/utils/everyplace-schemas.ts"
+
+const instruction = (body: string, disabledAgents?: string[]) => ({ kind: "instruction", name: "AGENTS.md", body, ...(disabledAgents && { disabledAgents }) })
+
+/** A home with Claude Code and Codex set up, and no other agent. */
+function setup(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "agent-files-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  mkdirSync(join(home, ".claude"))
+  mkdirSync(join(home, ".codex"))
+  const store = join(home, ".everyplace")
+  const claude = join(home, ".claude", "CLAUDE.md")
+  const codex = join(home, ".codex", "AGENTS.md")
+  const sync = (body: string, disabledAgents?: string[]) => apply({ home, store, items: body ? [instruction(body, disabledAgents)] : [] })
+  return { home, store, claude, codex, sync }
+}
+
+test("the CLI knows the same agents as the app", () => {
+  assert.deepEqual(Object.keys(AGENTS), agentIds)
+})
+
+test("apply writes the workspace instructions into each installed agent's global file and keeps the user's text", (t) => {
+  const { home, claude, codex, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n\nAlways answer in Spanish.\n")
+
+  const first = sync("Run tests with fj.")
+  assert.deepEqual(first.conflicts, [])
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n\nAlways answer in Spanish.\n\n<!-- everyplace:begin (edit in Everyplace; text outside this block is yours) -->\nRun tests with fj.\n<!-- everyplace:end -->\n")
+  assert.match(readFileSync(codex, "utf8"), /^<!-- everyplace:begin[^\n]*-->\nRun tests with fj\.\n<!-- everyplace:end -->\n$/)
+  assert.equal(existsSync(join(home, ".gemini")), false, "an agent that isn't installed gets no folder")
+
+  writeFileSync(claude, readFileSync(claude, "utf8") + "\nA line I added after the block.\n")
+  sync("Run tests with fj --light.")
+  assert.match(readFileSync(claude, "utf8"), /Spanish\.\n\n<!-- everyplace:begin[^\n]*-->\nRun tests with fj --light\.\n<!-- everyplace:end -->\n\nA line I added/)
+
+  sync("")
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n\nAlways answer in Spanish.\n\n\nA line I added after the block.\n")
+  assert.equal(existsSync(codex), false, "a file that held only the block goes with it")
+})
+
+test("an agent turned off for this computer loses the block, and gets it back when turned on", (t) => {
+  const { claude, codex, sync } = setup(t)
+  sync("One.")
+  sync("One.", ["claude"])
+  assert.equal(existsSync(claude), false)
+  assert.match(readFileSync(codex, "utf8"), /One\./)
+  sync("One.")
+  assert.match(readFileSync(claude, "utf8"), /One\./)
+})
+
+test("a symlinked file and an edited block are left alone without making the sync a conflict", (t) => {
+  const { home, store, claude, codex, sync } = setup(t)
+  sync("One.")
+  writeFileSync(codex, readFileSync(codex, "utf8").replace("One.", "One, my way."))
+  const elsewhere = join(home, "dotfiles-CLAUDE.md")
+  writeFileSync(elsewhere, "Mine.\n")
+  rmSync(claude)
+  symlinkSync(elsewhere, claude)
+
+  const report = sync("Two.")
+  assert.deepEqual([report.kept, report.conflicts], [[], []], "nothing here makes the sync a conflict")
+  assert.deepEqual(report.held.map((entry: { path: string }) => entry.path).sort(), [claude, codex].sort())
+  assert.match(readFileSync(codex, "utf8"), /One, my way\./)
+  assert.equal(readFileSync(elsewhere, "utf8"), "Mine.\n")
+
+  const reported = agentFiles({ home, env: {}, managed: managedBlocks(store) })
+  assert.deepEqual(reported.map((entry: { instructions: { held?: string } }) => entry.instructions.held), ["edited", "symlink"])
+  parse(AgentFilesBody, JSON.parse(JSON.stringify(reported)))
+})
+
+test("a block the user deleted stays out on that computer until the agent is turned off and on", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("One.")
+  writeFileSync(claude, "# Mine\n")
+
+  const report = sync("Two.")
+  assert.deepEqual([report.kept, report.conflicts], [[], []])
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n")
+  assert.equal(agentFiles({ home, env: {}, managed: managedBlocks(store) })[1].instructions.held, "removed")
+  sync("Three.")
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n", "it stays out on later syncs")
+
+  sync("Three.", ["claude"])
+  sync("Three.")
+  assert.match(readFileSync(claude, "utf8"), /Three\./)
+})
+
+test("unpairing removes the blocks Everyplace wrote, and pairing again adopts an identical block", (t) => {
+  const { home, store, claude, codex, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("One.")
+  writeFileSync(codex, readFileSync(codex, "utf8").replace("One.", "One, my way."))
+
+  detach(store, home)
+  assert.equal(readFileSync(claude, "utf8").trim(), "# Mine")
+  assert.match(readFileSync(codex, "utf8"), /One, my way\./, "an edited block stays")
+
+  rmSync(store, { recursive: true })
+  writeFileSync(claude, "# Mine\n\n<!-- everyplace:begin (edit in Everyplace; text outside this block is yours) -->\nTwo.\n<!-- everyplace:end -->\n")
+  const report = sync("Two.")
+  assert.deepEqual(report.held.map((entry: { path: string }) => entry.path), [codex])
+  assert.equal(readFileSync(claude, "utf8").match(/Two\./g)?.length, 1, "the block isn't added twice")
+  assert.ok(managedBlocks(store)[claude], "the identical block is Everyplace's again")
+})
+
+test("an agent whose files can't be read or written doesn't stop the others", { skip: process.getuid?.() === 0 }, (t) => {
+  const { home, claude, codex, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  chmodSync(join(home, ".claude"), 0o500)
+  chmodSync(claude, 0o400)
+
+  const report = sync("One.")
+  assert.deepEqual([report.kept, report.conflicts], [[], []])
+  assert.match(report.held[0].note, /EACCES/)
+  assert.match(readFileSync(codex, "utf8"), /One\./)
+
+  const memory = join(home, ".codex", "memories")
+  mkdirSync(memory)
+  chmodSync(memory, 0o000)
+  const reported = agentFiles({ home, env: {} })
+  chmodSync(memory, 0o700)
+  chmodSync(join(home, ".claude"), 0o700)
+  assert.deepEqual(reported.map((entry: { agent: string; error?: string }) => [entry.agent, entry.error]), [["codex", "EACCES"], ["claude", undefined]])
+  parse(AgentFilesBody, JSON.parse(JSON.stringify(reported)))
+})
+
+test("agentFiles reports sizes by default and text only when shared, without secrets", (t) => {
+  const { home, store, claude, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("Run tests with fj.")
+  const memory = join(home, ".claude", "projects", home.replace(/[^A-Za-z0-9]/g, "-") + "-app", "memory")
+  mkdirSync(memory, { recursive: true })
+  writeFileSync(join(memory, "MEMORY.md"), "- [Deploys](deploys.md)\n")
+  writeFileSync(join(memory, "deploys.md"), "Deploy with token ghp_" + "a".repeat(36) + "\n")
+
+  const metadata = agentFiles({ home, env: {}, managed: managedBlocks(store) })
+  assert.deepEqual(metadata.map((entry: { agent: string }) => entry.agent), ["codex", "claude"])
+  const [codexEntry, claudeCode] = metadata
+  assert.deepEqual(claudeCode.instructions, { path: "~/.claude/CLAUDE.md", exists: true, bytes: readFileSync(claude).length, lines: 5, everyplace: true })
+  assert.deepEqual(claudeCode.memory, { path: "~/.claude/projects/*/memory", inInstructions: undefined, folders: 1, files: 2, bytes: claudeCode.memory.bytes })
+  assert.equal(codexEntry.memory.folders, 0)
+  assert.doesNotMatch(JSON.stringify(metadata), /Mine|app|Deploys/)
+  parse(AgentFilesBody, JSON.parse(JSON.stringify(metadata)))
+
+  const shared = agentFiles({ home, env: {}, share: true })
+  assert.equal(shared[1].instructions.text, readFileSync(claude, "utf8"))
+  assert.deepEqual(shared[1].memory.indexes, [{ project: "~/app", file: "MEMORY.md", text: "- [Deploys](deploys.md)\n", truncated: undefined }])
+
+  writeFileSync(claude, "export GITHUB_TOKEN=ghp_" + "b".repeat(36) + "\n")
+  const withheld = agentFiles({ home, env: {}, share: true })[1].instructions
+  assert.equal(withheld.withheld, true)
+  assert.equal(withheld.text, undefined)
+  parse(AgentFilesBody, JSON.parse(JSON.stringify(agentFiles({ home, env: {}, share: true }))))
+})
+
+test("a shared report stops adding text at 100 KB", (t) => {
+  const { home, claude, codex } = setup(t)
+  writeFileSync(claude, "a".repeat(30 * 1024))
+  writeFileSync(codex, "b".repeat(30 * 1024))
+  for (const name of ["one", "two", "three", "four"]) {
+    const dir = join(home, ".claude", "projects", name, "memory")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "MEMORY.md"), "c".repeat(20 * 1024))
+  }
+  const report = agentFiles({ home, env: {}, share: true })
+  const texts = JSON.stringify(report).match(/[abc]{100,}/g)!.join("")
+  assert.equal(texts.length, 100 * 1024)
+  assert.equal(report[1].memory.indexes.at(-1).text, undefined)
+  parse(AgentFilesBody, JSON.parse(JSON.stringify(report)))
+})
+
+test("instructions with $ patterns replace the block as written and leave the user's text alone", (t) => {
+  const { claude, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("Old.")
+  writeFileSync(claude, readFileSync(claude, "utf8") + "\nMINE BELOW\n")
+  const body = "echo $$ and $'\\n' and $& and $` and $'"
+  sync(body)
+  const text = readFileSync(claude, "utf8")
+  assert.equal(text.split("everyplace:begin").length, 2, "one block")
+  assert.ok(text.includes(`-->\n${body}\n<!-- everyplace:end -->\n\nMINE BELOW\n`))
+  assert.deepEqual(sync(body).conflicts, [])
+})

@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
+import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
 import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
@@ -106,17 +107,19 @@ export function plan(items, enabled = () => true) {
 }
 
 /**
- * Writes items into `store` and links skills into the agents' folders under `home`. It only replaces
- * or removes a file it wrote and nobody changed since; anything else is kept and reported.
+ * Writes items into `store`, links skills into the agents' folders under `home` and puts the
+ * instructions in each agent's global instruction file. It only replaces or removes a file it wrote
+ * and nobody changed since; anything else is kept and reported. `env` holds the variables that move
+ * agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, store, home, project, sidecars }) {
+export function apply({ items, store, home, env = {}, project, sidecars }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
   const destinations = Object.entries(skillDestinations(home))
   const enabled = name => destinations.some(([agent]) => !disabled.get(name)?.includes(agent))
   const { files, skills, skipped, published } = plan(items, enabled)
-  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
+  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [], held: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
   const managedSkills = new Set()
@@ -187,9 +190,14 @@ export function apply({ items, store, home, project, sidecars }) {
       return keepLinks.has(name) && manifest.links[link] === target && lexists(link) ? [[link, target]] : []
     }),
   )
+  const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
+  // Each agent's global file gets the instructions turned on for it on this computer.
+  const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
+    .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
+    .map(item => item.body).join("\n\n")]))
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
-    const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
       name: `loadout_${id}`, url: new URL(body.trim()).href,
@@ -273,7 +281,7 @@ export function apply({ items, store, home, project, sidecars }) {
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements }, null, 2) + "\n")
+  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal }, null, 2) + "\n")
   return report
 }
 
@@ -297,9 +305,13 @@ export function checkInstallation(store) {
   }
 }
 
-export function detach(store) {
+/** Removes the links and the global instruction blocks Everyplace made, where nobody changed them. */
+export function detach(store, home, env = {}) {
   const manifest = readOrNull(manifestFile(store))
-  if (manifest) removeLinks(JSON.parse(manifest).links, {}, [])
+  if (!manifest) return
+  const { links, global } = JSON.parse(manifest)
+  removeLinks(links, {}, [])
+  writeGlobalInstructions({ texts: {}, home, env, previous: global, report: { written: [], removed: [], held: [] } })
 }
 
 function removeLinks(links, nextLinks, removed) {
@@ -322,5 +334,6 @@ export function describe(report, store, home) {
   for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Everyplace's`)
   for (const name of report.skipped) lines.push(`skipped ${name}: its name is not a safe file name`)
   for (const conflict of report.conflicts) lines.push(`left the local files of ${conflict}`)
+  for (const { path, note } of report.held) lines.push(`left ${show(path)} alone: ${note}`)
   return lines
 }

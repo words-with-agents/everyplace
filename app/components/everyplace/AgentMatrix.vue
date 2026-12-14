@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="Row extends { items: Item[] }">
-import { agents } from "../../utils/agents"
+import { skillAgents as agents } from "../../../shared/agents"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ rows: Row[]; workspace: WorkspaceDetail; rowKey: (row: Row) => string; rowName: (row: Row) => string; noun: string; rowLabel: string; sort?: "ascending" | "descending" }>()
