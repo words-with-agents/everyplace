@@ -156,9 +156,9 @@ TELEPROXY_CODEX_FALLBACK_PORT=28318
 TELEPROXY_CODEX_FALLBACK_KEY_FILE=/absolute/path/to/standby-token
 ```
 
-In native upstream mode, Teleproxy checks the local primary tunnel with a credential-free `HEAD /v1/models` before each model listing, Responses request or WebSocket handshake. This costs one round trip. Any HTTP response keeps the primary selected, including an authentication error or rate limit. A connection failure or a stall of two seconds (half the configured timeout if shorter) selects the standby for that request. The next request checks the primary again.
+In native upstream mode, Teleproxy checks the local primary tunnel with a credential-free `HEAD /v1/models` (under any configured URL prefix) before model listings, Responses requests and WebSocket handshakes without known turn state. This costs one round trip. Any HTTP response keeps the primary selected, including an authentication error or rate limit. A connection failure or a stall of two seconds (half the configured timeout if shorter) selects the standby. The next request without known turn state checks the primary again. Requests with recently observed Codex turn state go directly to the upstream that issued it and fail if that upstream is unavailable.
 
-Teleproxy sends each prompt once. If a connection drops during a turn, the client sees the error. A new session may be needed after switching accounts. Messages and Chat Completions stay on the primary. Remove both settings and restart to disable failover.
+Teleproxy sends each prompt once. An open WebSocket stays on the upstream it connected to: new turns on that socket do not trigger probes. If the tunnel stalls without closing the socket, the client must detect the stall and reconnect. A new session may be needed after switching accounts. Messages and Chat Completions stay on the primary. Remove both settings and restart to disable failover.
 
 ### Responses over WebSocket
 
