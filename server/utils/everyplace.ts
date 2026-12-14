@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
-import { and, asc, eq, exists, gt, inArray, isNull, ne, sql } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -258,29 +258,25 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
 
 /**
  * The Workspace instructions switch turns an agent off one instruction at a time, so a new
- * instruction stays off for each computer and agent that has every existing one off.
+ * instruction stays off for agents with all shared instructions off. Opt-in items start off by default.
  */
 async function keepInstructionsOff(db: Db, workspaceId: string, itemId: string, machineId?: string) {
   const others = await db.select({ id: everyplaceItems.id }).from(everyplaceItems)
-    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "instruction")))
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "instruction"), eq(everyplaceItems.optIn, false)))
   const ids = others.map(item => item.id).filter(id => id !== itemId)
-  if (!ids.length) return
-  const off = await db.select({ machineId: skillExclusions.machineId, agent: skillExclusions.agent })
+  const off = !ids.length ? [] : await db.select({ machineId: skillExclusions.machineId, agent: skillExclusions.agent })
     .from(skillExclusions)
     .where(and(inArray(skillExclusions.itemId, ids), machineId ? eq(skillExclusions.machineId, machineId) : undefined))
     .groupBy(skillExclusions.machineId, skillExclusions.agent)
     .having(sql`count(*) = ${ids.length}`)
-  if (off.length) await db.insert(skillExclusions).values(off.map(target => ({ ...target, itemId }))).onConflictDoNothing()
-}
-
-async function excludeOtherMachines(db: Db, workspaceId: string, machineId: string, itemId: string) {
-  await db.insert(skillExclusions).select(db.select({
-    machineId: everyplaceMachines.id,
-    itemId: sql<string>`${itemId}`,
-    agent: sql<(typeof agentIds)[number]>`agent.value`,
-  }).from(everyplaceMachines)
-    .crossJoin(sql`json_each(${JSON.stringify(agentIds)}) as agent`)
-    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), ne(everyplaceMachines.id, machineId))))
+  if (machineId) {
+    // Opt-in instructions start disabled everywhere, including on computers paired later.
+    const enabled = agentIds.filter(agent => !off.some(target => target.agent === agent))
+    if (enabled.length) await db.delete(skillExclusions).where(and(eq(skillExclusions.machineId, machineId),
+      eq(skillExclusions.itemId, itemId), inArray(skillExclusions.agent, enabled)))
+  } else if (off.length) {
+    await db.insert(skillExclusions).values(off.map(target => ({ ...target, itemId }))).onConflictDoNothing()
+  }
 }
 
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
@@ -300,10 +296,9 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
           .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, input.machineId)))
         if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
       }
-      await db.insert(everyplaceItems).values(row)
-      if (input.machineId) await excludeOtherMachines(db, workspaceId, input.machineId, row.id)
+      const [created] = await db.insert(everyplaceItems).values({ ...row, optIn: !!input.machineId }).returning()
       if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id, input.machineId)
-      saved = { id: row.id, kind: row.kind, name: row.name, body: row.body, source, version: 1, updatedAt: now }
+      saved = toItem(created!)
     } else {
       if (input.version === undefined) throw new HTTPError({ status: 400, message: "Pass the version you edited." })
       const [row] = await db
@@ -493,17 +488,19 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
 }
 
 async function deviceItems(db: Db, machineId: string, workspaceId: string, { skillTargets, connectionTargets, skillFiles }: DeviceReport) {
-  const [items, exclusions] = await Promise.all([
-    itemsOf(db, workspaceId),
-    db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
-  ])
+  // A concurrent insert must not appear in the item list after we read its exclusions.
+  const items = await itemsOf(db, workspaceId)
+  const exclusions = await db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId))
   return items.flatMap(item => {
     if (item.kind !== "skill" && item.kind !== "connection" && item.kind !== "instruction") return [item]
     if (item.files && !skillFiles && Object.keys(item.files).length) return []
     const disabledAgents = exclusions.filter(e => e.itemId === item.id).map(e => e.agent)
     if (!disabledAgents.length) return [item]
     // Global instruction files are the only place that reads these; a client without them writes none.
-    if (item.kind === "instruction") return [{ ...item, disabledAgents }]
+    if (item.kind === "instruction") {
+      if (item.optIn && disabledAgents.length === agentIds.length) return []
+      return [{ ...item, disabledAgents }]
+    }
     // A downgraded client reaches both agents with every skill and connection. Withhold restricted ones until it upgrades.
     if (!(item.kind === "skill" ? skillTargets : connectionTargets) || (item.optIn && disabledAgents.length === 2)) return []
     return [{ ...item, disabledAgents }]

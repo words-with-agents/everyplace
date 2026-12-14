@@ -138,7 +138,13 @@ test("an instruction created for one computer starts off on every other computer
   const synced = async (machine: typeof laptop) => (await deviceSync(db, machine, { since: -1, applied: -1 })).items?.find(entry => entry.id === item.id)
   for (const peer of peers) {
     assert.deepEqual(await off(peer.id), ["antigravity", "claude", "codex", "gemini"])
-    assert.equal((await synced(peer))?.disabledAgents?.length, 4)
+    assert.equal(await synced(peer), undefined)
   }
-  assert.equal((await synced(laptop))?.disabledAgents, undefined)
+  assert.deepEqual(await synced(laptop), item)
+  const later = await pair()
+  assert.deepEqual(await off(later.id), ["antigravity", "claude", "codex", "gemini"])
+  assert.equal(await synced(later), undefined)
+  const general = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "shared.md", body: "Shared." })
+  const sync = await deviceSync(db, later, { since: -1, applied: -1 })
+  assert.deepEqual(sync.items, [general])
 })

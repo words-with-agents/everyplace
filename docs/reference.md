@@ -80,7 +80,7 @@ For each new server, copy its configuration from **Connections** into your agent
 
 ### Prefer verified reads
 
-Your agents keep using Executor until you opt in. Once at least one app shows **Direct read verified**, open **Connections → More ways to add and set up → Prefer verified reads**. Choose the one computer it applies to and review the instruction before adding it. Everyplace saves it as `prefer-everyplace-reads.md` in Instructions, turned off on every other paired computer. Computers you pair later receive it, so turn it off for them in Instructions.
+Your agents keep using Executor until you opt in. Once at least one app shows **Direct read verified**, open **Connections → More ways to add and set up → Prefer verified reads**. Choose the one computer it applies to and review the instruction before adding it. Everyplace saves it as `prefer-everyplace-reads.md` in Instructions, turned off on every other paired computer. It stays off for all agents on computers you pair later.
 
 The instruction names the computer ID that `everyplace status` prints and the workspace's import profile. Agents read only the verified apps through Everyplace. Writes and every other app stay on Executor. A catalog entry or a listed tool does not count as verified. Agents stop and report, without retrying elsewhere, when Everyplace denies the read, the connection uses another account or profile, or the account is unclear. They never ask for wider access. When they fall back to Executor for a covered read, they state why: the connection is not configured, cannot be reached, or does not offer the read. After a new verification, choose **Update preference** to refresh the app list.
 
