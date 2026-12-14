@@ -32,6 +32,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
+  everyplace bundles --help                                    manage private skill folders on this computer
   everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
@@ -260,6 +261,10 @@ async function uploadReports(where, config, usage, activity) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+  if (argv[0] === "bundles") {
+    const { bundles } = await import("./bundles.mjs")
+    return bundles(argv.slice(1), paths(env), log)
+  }
   if (argv[0] === "skills" || argv[0] === "org") {
     const { skills } = await import("./skills.mjs")
     return skills(argv.slice(1), { command: argv[0], env, log, post })
