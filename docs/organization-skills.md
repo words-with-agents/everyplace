@@ -4,6 +4,8 @@ An organization owns its skills and release history. Each member chooses which r
 
 ## Create or join an organization
 
+Organizations and the Organization CLI require a verified email. If you signed up with a passkey, open **Verify email for organizations** in the sidebar switcher. If GitHub or Google is available, connect it in **Settings** using the same verified email, then sign out and sign back in with that provider. If neither provider is configured, organization access is unavailable to accounts with unverified emails.
+
 Open **Personal → New organization** at the top of the sidebar. Enter a name such as `quiver`. Under **Members**, invite teammates by email and choose their roles. Invitations appear in Everyplace for seven days. Ask each teammate to sign in with that verified email and choose **Join quiver** in the sidebar switcher.
 
 Select **quiver → Skills** to review releases. Choose **Install in Personal** to pin one in your private library, then select **Computers** to choose where to use it. If you have other private libraries, switch to the one you want before opening the organization.

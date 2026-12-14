@@ -4,7 +4,7 @@ import { createMemoryHistory, createRouter, type RouteLocationRaw, type Router }
 import { actionPrompt } from "../app/utils/action-prompt.ts"
 import { initialComputerId } from "../app/utils/computer.ts"
 import { connectionRows, linkedConnection } from "../app/utils/connection-migration.ts"
-import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
+import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
 import type { View } from "../shared/workspace-routes.ts"
 
 function harness(start: string) {
@@ -207,13 +207,27 @@ test("replaying a linked item respects navigation guards", async () => {
   assert.equal(guarded, true)
 })
 
-test("switching to Personal clears organization navigation and Back restores it", async () => {
-  const org = "/dashboard?org=quiver&tab=Members"
-  const app = harness(org)
-  await app.go("home", "personal")
+test("switching to Personal clears organization navigation and Back restores its Work destination", async () => {
+  const app = harness("/?workspace=work")
+  await openOrganizationRoute(app.router, "quiver", "Skills", "work")
+  assert.equal(app.current(), "/dashboard?org=quiver&workspace=work")
+  await openOrganizationRoute(app.router, "quiver", "Members", "work")
+  const org = "/dashboard?org=quiver&tab=Members&workspace=work"
+  assert.equal(app.current(), org)
+  await app.go("home", "work", "personal")
   assert.equal(app.current(), "/?workspace=personal")
   app.traverse(-1)
+  app.reload()
   assert.equal(app.current(), org)
-  await openWorkspaceItem(app.router, "skills", "personal", "installed")
-  assert.equal(app.current(), "/skills?workspace=personal&item=installed")
+  await openWorkspaceItem(app.router, "skills", app.router.currentRoute.value.query.workspace as string, "installed")
+  assert.equal(app.current(), "/skills?workspace=work&item=installed")
+})
+
+test("leaving an organization on the home path preserves its history entry", async () => {
+  const org = "/?org=quiver&workspace=work"
+  const app = harness(org)
+  await app.go("home", "work")
+  assert.equal(app.current(), "/?workspace=work")
+  app.traverse(-1)
+  assert.equal(app.current(), org)
 })

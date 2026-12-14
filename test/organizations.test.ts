@@ -57,7 +57,10 @@ test("the switcher separates verified invitations, memberships and private libra
 test("only the verified recipient can join and an admin cannot replace the last owner", async () => {
   const { owner, guest, account } = await setup()
   const other = await account("other")
-  await assert.rejects((await account("pending", false)).list(), { status: 403 })
+  const pending = await account("pending", false)
+  await assert.rejects(pending.list(), { status: 403 })
+  await assert.rejects(pending.run({ action: "create", slug: "another-team" }), { status: 403 })
+  await assert.rejects(pending.run({ action: "cli-token" }), { status: 403 })
   await assert.rejects(other.run({ action: "list" }, owner.workspace), { status: 404 })
   await assert.rejects(other.members(), { status: 404 })
   await owner.run({ action: "invite", slug, email: guest.email, role: "admin" })

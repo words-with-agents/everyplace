@@ -19,6 +19,10 @@ export function linkedTargetId(workspaceId: string | undefined, workspaceQuery: 
   return workspaceId && workspaceId === workspaceQuery && typeof targetQuery === "string" && targetQuery ? targetQuery : null
 }
 
+export function openOrganizationRoute(router: Router, slug: string, tab: string, workspaceId: string | null) {
+  return router.push({ path: "/dashboard", query: { org: slug, tab: tab === "Skills" ? undefined : tab, workspace: workspaceId ?? undefined } })
+}
+
 export async function openWorkspaceItem(router: Router, next: View, workspaceId: string | null, itemId: string) {
   const current = router.currentRoute.value
   const destination = workspaceDestination(current, next, workspaceId)
@@ -46,7 +50,7 @@ export async function navigateWorkspace(router: Router, browser: BrowserHistory,
     await router.replace(target)
     return
   }
-  if (from.path === target.path && workspaceId === targetWorkspace) {
+  if (!from.query.org && from.path === target.path && workspaceId === targetWorkspace) {
     await router.replace(target)
     return
   }

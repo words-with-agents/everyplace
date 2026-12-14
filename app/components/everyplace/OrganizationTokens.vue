@@ -13,6 +13,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ change: [action: OrganizationAction]; done: [] }>()
 const origin = useRequestURL().origin
+const archive = useRuntimeConfig().public.everyplaceCliArchive
 const name = ref("")
 const itemIds = ref<string[]>([])
 const revoking = ref("")
@@ -32,7 +33,8 @@ const tokens = computed(() => props.agents
     </template>
     <template v-else>
       <p>Set <code>EVERYPLACE_ORG_TOKEN</code> to this token in your shell.</p>
-      <code class="block rounded-md bg-muted p-3 text-xs select-all">{{ cliPrefix(origin) }} org list --server {{ origin }}</code>
+      <code v-if="archive" class="block rounded-md bg-muted p-3 text-xs select-all">{{ cliPrefix(origin, archive) }} org list --server {{ origin }}</code>
+      <p v-else class="text-xs text-muted">The CLI archive is not available on this deployment.</p>
     </template>
     <UiButton label="Done" @click="emit('done')" />
   </div>

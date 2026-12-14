@@ -24,7 +24,7 @@ import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery }
 import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
-import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
+import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
@@ -45,7 +45,7 @@ import DoctorView from "./everyplace/DoctorView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
-const props = defineProps<{ user: SessionUser }>()
+const props = defineProps<{ user: SessionUser; providers: AuthProviders | null }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
 const skillsView = ref<InstanceType<typeof SkillsView>>()
 const itemsView = useTemplateRef("itemsView")
@@ -284,13 +284,23 @@ const checking = computed(() => view.value === "doctor" && workspace.value?.mach
 useIntervalFn(() => visible.value === "visible" && workspaceId.value && !organization.value && refresh(), () => checking.value ? 4000 : 20_000)
 
 const dialog = shallowRef<"create" | "cli" | OrganizationList["invitations"][number]>()
+const organizationAccessOpen = ref(false)
+const verificationProviders = computed(() => [
+  ...(props.providers?.github ? ["GitHub"] : []),
+  ...(props.providers?.google ? ["Google"] : []),
+].join(" or "))
+function showOrganizationAccess() {
+  sidebarOpen.value = false
+  organizationAccessOpen.value = true
+}
 function showDialog(value: NonNullable<typeof dialog.value>) {
+  if (!props.user.emailVerified) return showOrganizationAccess()
   sidebarOpen.value = false
   dialog.value = value
 }
 function openOrganization(slug: string, tab = "Skills") {
   sidebarOpen.value = false
-  return router.push({ path: "/dashboard", query: { org: slug, tab: tab === "Skills" ? undefined : tab } })
+  return openOrganizationRoute(router, slug, tab, workspaceId.value)
 }
 async function joined(slug: string, created: boolean) {
   dialog.value = undefined
@@ -311,6 +321,7 @@ async function workspaceSaved() {
 const editWorkspace = { label: "Library settings", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }
 const newOrganization = { label: "New organization", icon: "i-mingcute-add-line", onSelect: () => showDialog("create") }
 const cli = { label: "Organization CLI", icon: "i-lucide-terminal", onSelect: () => showDialog("cli") }
+const organizationAccess = { label: "Verify email for organizations", icon: "i-lucide-mail", onSelect: showOrganizationAccess }
 const settings = { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") }
 const workspaceItems = computed(() => [
   [
@@ -334,7 +345,7 @@ const workspaceItems = computed(() => [
     ...invitations.value.map(invite => ({
       label: "Join " + invite.slug, icon: "i-lucide-mail", onSelect: () => showDialog(invite),
     })),
-    newOrganization,
+    props.user.emailVerified ? newOrganization : organizationAccess,
   ],
 ])
 const docs = { label: "Documentation", icon: "i-lucide-book-open-text", onSelect: () => navigateTo("/docs", { external: true }) }
@@ -363,8 +374,7 @@ const searchActions = computed(() => [
   ...organizations.value.filter(org => org.slug !== organization.value?.slug).map(org => ({
     label: "Switch to " + org.slug + " · Organization", icon: "i-lucide-building-2", onSelect: () => openOrganization(org.slug),
   })),
-  newOrganization,
-  cli,
+  ...(props.user.emailVerified ? [newOrganization, cli] : [organizationAccess]),
   settings,
   theme.value,
   changelog.value,
@@ -374,7 +384,7 @@ const accountMenu = computed(() => [
   [
     { label: "Account", type: "label" as const },
     settings,
-    cli,
+    props.user.emailVerified ? cli : organizationAccess,
   ],
   [
     { label: "Help", type: "label" as const },
@@ -682,6 +692,15 @@ const accountMenu = computed(() => [
       v-model:open="searchOpen" :workspace="workspace" :pages="organization ? [] : searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @select="openTarget" @load-catalog="loadCatalog()" @restore-focus="restoreSearchFocus"
     />
-    <OrganizationDialog v-if="dialog && current" :dialog="dialog" :workspace="current" @close="dialog = undefined" @joined="joined" />
+    <OrganizationDialog v-if="dialog && current && user.emailVerified" :key="current.id" :dialog="dialog" :workspace="current" @close="dialog = undefined" @joined="joined" />
+    <UiModal v-model:open="organizationAccessOpen" title="Verify your email" description="Creating an organization, accepting invitations and using the Organization CLI require a verified email.">
+      <template #body>
+        <div v-if="verificationProviders" class="space-y-4 text-sm">
+          <p>In Settings, connect {{ verificationProviders }} using the same verified email as your Everyplace account. Then sign out and sign back in with that provider.</p>
+          <UiButton label="Open Settings" @click="organizationAccessOpen = false; emit('account')" />
+        </div>
+        <p v-else class="text-sm">Email verification is not configured on this deployment. Organizations are unavailable to accounts with unverified emails.</p>
+      </template>
+    </UiModal>
   </div>
 </template>
