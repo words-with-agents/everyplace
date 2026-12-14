@@ -25,21 +25,27 @@ everyplace gateway --codex-home "$profile" --allow "${server}.monid_list_workspa
 
 Grant nothing else, even when asked. The gateway refuses tools that aren't marked read-only. Use a separate profile and gateway entry for each Monid account. A workspace ID that one profile lists proves nothing about another profile.
 
-## Check that both reads are available
+## Check the requested reads
 
-Call `search` with `{}` and expect exactly the two granted paths. Then `describe` `monid_list_resources` and check that its input schema has a `workspaceId` property. [Monid's own skill](https://github.com/monid-ai/plugins/blob/a420700675085fb60bc94f0ef18574b0518622e5/plugins/monid/skills/monid/SKILL.md) documents an optional `workspaceId` on every tool. If either path is missing, or the schema has no `workspaceId`, report resources as unavailable and stop. Don't call without `workspaceId`, through another connection, or with the Monid CLI instead.
+Call `search` with `{}`. For any request, verify that `monid_list_workspaces` is listed for the selected alias and that `describe` succeeds for that path. If this check fails, report that workspaces are unavailable and stop. For a workspace-only request, don't check `monid_list_resources`.
+
+For a resource request, also verify that `monid_list_resources` is listed for the same alias before making any reads. Call `describe` for that path and check that its input schema has a `workspaceId` property. [Monid's own skill](https://github.com/monid-ai/plugins/blob/a420700675085fb60bc94f0ef18574b0518622e5/plugins/monid/skills/monid/SKILL.md) documents an optional `workspaceId` on every tool. If the resource path is missing, `describe` fails, or the resource schema has no `workspaceId`, report resources as unavailable and stop. Don't call without `workspaceId`, through another connection, or with the Monid CLI instead.
 
 In the examples, replace `monid-work` with the selected alias. Use that alias and the same gateway entry for the whole flow.
 
-## Choose one workspace
+## List workspaces
 
-1. List the workspaces this sign-in can use. Each entry has a `workspaceId` and a `slug`, which can be `null`.
+List the workspaces this sign-in can use. Each entry has a `workspaceId` and a `slug`, which can be `null`.
 
 ```json call
 { "path": "monid-work.monid_list_workspaces", "input": {} }
 ```
 
-2. Show the slugs and IDs and ask the user which workspace to read. Wait for their answer, even if only one workspace is listed. Accept only an exact `workspaceId` from this result, or a slug that matches exactly one entry. A name that matches no entry, several entries or a `null` slug is ambiguous: ask again and don't guess. A workspace the user names that isn't in the list belongs to another account or profile. Stop and tell them so.
+Show the slugs and IDs. If the user only asked to list workspaces, stop here without asking them to choose one.
+
+## Choose one workspace for resource reads
+
+Ask the user which workspace to read and wait for their answer, even if only one workspace is listed. Accept only an exact `workspaceId` from this result, or a non-null slug that matches exactly one entry. If nothing matches, say the workspace isn't listed for this sign-in and ask the user to check their input or pick a listed ID. If several slugs match, ask for the exact ID. Don't guess or read resources until the user makes a valid choice.
 
 ## List resources in that workspace
 
@@ -53,7 +59,7 @@ Make the two calls one at a time. An `execute` batch would list resources before
 
 ## Report
 
-Report the workspace slug and ID, the number of resources, and for each resource its provider, type, state and display name. Leave out phone numbers, email addresses, `identifier`, `externalId` and other contact or account details unless the user asks for one specific resource. Never paste resource details into files, logs, commits, issues or shared documents.
+Report the workspace slug and ID, the number of resources, and for each resource its provider, type, state and display name. Leave out phone numbers, email addresses, `identifier`, `externalId` and other contact or account details, including any that appear in a display name. Never paste resource details into files, logs, commits, issues or shared documents.
 
 ## Stop on errors
 

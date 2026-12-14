@@ -105,19 +105,34 @@ test("the skill grants two reads and always names the workspace for resources", 
 
 test("the skill's examples list resources in the chosen workspace only", async t => {
   const { gateway, calls, writes } = profile(t, one)
-  const [search, described, ...results] = await gateway([
+  const [search, describedWorkspaces, describedResources, ...results] = await gateway([
     tool("search", {}),
-    tool("describe", { path: `${exampleAlias}.monid_list_resources` }),
+    ...READS.map(path => tool("describe", { path })),
     ...examples.map(example => tool("call", example)),
   ])
   assert.deepEqual(parsed(search).map((entry: { path: string }) => entry.path), READS)
-  assert.ok("workspaceId" in parsed(described).inputSchema.properties)
+  assert.ok(parsed(describedWorkspaces).inputSchema)
+  assert.ok("workspaceId" in parsed(describedResources).inputSchema.properties)
   for (const result of results) assert.equal(result.isError, undefined, JSON.stringify(result))
   const [workspaces, resources] = results.map(parsed)
   assert.deepEqual(workspaces.workspaces.map((w: { workspaceId: string }) => w.workspaceId), [chosen, "org_other"])
   assert.deepEqual(resources.items.map((r: { resourceId: string }) => r.resourceId), ["res_1"])
   assert.deepEqual(calls().map(({ input }) => input.workspaceId), [undefined, chosen])
   assert.deepEqual(writes(), [])
+})
+
+test("the workspace list is available without the resource read", async t => {
+  const { gateway, calls } = profile(t, one, ["monid_list_resources"])
+  const workspaceExample = examples[0]!
+  const [search, described, listed] = await gateway([
+    tool("search", {}),
+    tool("describe", { path: workspaceExample.path }),
+    tool("call", workspaceExample),
+  ])
+  assert.deepEqual(parsed(search).map((entry: { path: string }) => entry.path), [workspaceExample.path])
+  assert.ok(parsed(described).inputSchema)
+  assert.deepEqual(parsed(listed), { workspaces: one.workspaces })
+  assert.deepEqual(calls(), [{ tool: "monid_list_workspaces", input: {} }])
 })
 
 test("an ambiguous call without workspaceId fails instead of reading some workspace", async t => {
