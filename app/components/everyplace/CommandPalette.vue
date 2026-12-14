@@ -140,7 +140,7 @@ function choose(entry: Entry) {
                 v-for="entry in group.entries" :key="`${group.title}-${entry.id}`" :value="`${group.title}-${entry.id}`"
                 class="palette-item" @select="choose(entry)"
               >
-                <span v-if="entry.logo !== undefined" class="palette-logo" :style="logoStyle(entry.logo)" aria-hidden="true" />
+                <span v-if="entry.logo !== undefined" class="app-logo" :style="logoStyle(entry.logo)" aria-hidden="true" />
                 <UiIcon v-else :name="entry.icon" class="shrink-0 text-muted" />
                 <span class="min-w-0 truncate">{{ entry.label }}</span>
                 <span v-if="entry.detail" class="ml-auto min-w-0 shrink truncate text-xs text-dimmed">{{ entry.detail }}</span>
@@ -172,17 +172,5 @@ function choose(entry: Entry) {
 }
 @media (pointer: coarse) {
   .palette-item { min-height: 2.75rem; }
-}
-.palette-logo {
-  width: 1em;
-  height: 1em;
-  flex: none;
-  font-size: 1.15em;
-  background-repeat: no-repeat;
-}
-.dark .palette-logo {
-  background-color: white;
-  border-radius: 0.125rem;
-  box-shadow: 0 0 0 2px white;
 }
 </style>

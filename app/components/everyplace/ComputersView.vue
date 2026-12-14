@@ -15,7 +15,7 @@ import PairModal from "./PairModal.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void>; machineId?: string }>()
 defineEmits<{ home: [] }>()
-const selected = ref<string | null>(props.machineId ?? props.workspace.primaryMachineId ?? props.workspace.machines[0]?.id ?? null)
+const selected = ref<string | null>(props.workspace.primaryMachineId ?? props.workspace.machines[0]?.id ?? null)
 const machine = computed(() => props.workspace.machines.find(m => m.id === selected.value) ?? null)
 const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
@@ -41,7 +41,16 @@ watch(machine, current => {
   }
 })
 watch([tab, selected, needsInput], () => content.value?.scrollTo(0, 0))
-watch(() => props.machineId, id => { if (id) select(id) })
+// The search opens a computer through ?item=. Clearing it once applied lets the same choice select it again.
+const route = useRoute()
+const router = useRouter()
+function openRequested(id?: string) {
+  if (!id) return
+  select(id)
+  void router.replace({ query: { ...route.query, item: undefined } })
+}
+onMounted(() => openRequested(props.machineId))
+watch(() => props.machineId, openRequested)
 
 const pairing = ref(false)
 const target = shallowRef<{ peer: TailscalePeer; source: string }>()

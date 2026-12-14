@@ -230,7 +230,7 @@ const actions = (item: Item) => [
                 v-for="row in group.rows" :key="rowId(row)" type="button" class="everyplace-nav"
                 :aria-current="row === selected ? 'page' : undefined" @click="select(row)"
               >
-                <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
+                <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
                 <UiIcon v-else name="i-mingcute-plugin-2-line" />
                 <span class="truncate">{{ rowName(row) }}</span>
                 <UiIcon v-if="warning(row)" name="i-lucide-triangle-alert" class="ml-auto shrink-0 text-warning" />
@@ -254,7 +254,7 @@ const actions = (item: Item) => [
       <section v-else-if="filtered.length" class="flex flex-col gap-3">
         <header v-if="selected" class="explorer-bar flex-wrap justify-between">
           <h2 class="flex min-w-0 items-center gap-2 font-semibold wrap-anywhere">
-            <span v-if="connectedLogo(selected)" class="brand" :style="connectedLogo(selected)" aria-hidden="true" />
+            <span v-if="connectedLogo(selected)" class="app-logo" :style="connectedLogo(selected)" aria-hidden="true" />
             {{ rowName(selected) }}
           </h2>
         </header>
@@ -264,7 +264,7 @@ const actions = (item: Item) => [
         >
           <template #row-head="{ row }">
             <button type="button" class="everyplace-row gap-3 py-3" @click="select(row)">
-              <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
+              <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-sm font-medium">{{ rowName(row) }}</span>
@@ -347,7 +347,7 @@ const actions = (item: Item) => [
             :aria-label="`Add ${app.name} ${app.url ? 'directly' : 'via Executor'}`"
             @click="edit({ app })"
           >
-            <span v-if="app.icon !== undefined" class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
+            <span v-if="app.icon !== undefined" class="app-logo" :style="logoStyle(app.icon)" aria-hidden="true" />
             <UiIcon v-else name="i-mingcute-plugin-2-line" />
             <span class="min-w-0 flex-1 wrap-anywhere">{{ app.name }}</span>
             <span class="text-xs font-medium text-dimmed group-hover:text-highlighted">Add</span>
@@ -449,18 +449,3 @@ const actions = (item: Item) => [
     </UiModal>
   </div>
 </template>
-
-<style scoped>
-.brand {
-  width: 1em;
-  height: 1em;
-  flex: none;
-  font-size: 1.15em;
-  background-repeat: no-repeat;
-}
-.dark .brand {
-  background-color: white;
-  border-radius: 0.125rem;
-  box-shadow: 0 0 0 2px white;
-}
-</style>
