@@ -20,7 +20,7 @@ const Publish = v.strictObject({
   changelog: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
   lifetime: v.optional(v.picklist(["temporary", "review", "keep"])),
   share: v.optional(v.picklist(["private", "team", "team_edit", "public", "public_comment"])),
-  resolves: v.optional(v.array(v.object({ n: Version, updatedAt: v.string() }))),
+  resolves: v.optional(v.array(v.strictObject({ n: Version, updatedAt: Version }))),
   resources: v.optional(v.array(v.unknown())),
   folder: v.optional(v.string()),
 })
@@ -35,7 +35,7 @@ const Reply = v.strictObject({
 
 const skill = readFileSync("plugins/everyplace/skills/drop-review/SKILL.md", "utf8")
 const examples = (tool: string) => [...skill.matchAll(new RegExp("```json " + tool + "\\n([\\s\\S]*?)```", "g"))].map(match => JSON.parse(match[1]!))
-const [first, next] = examples("publish").map(input => v.parse(Publish, input))
+const [first, next, nextAndClose] = examples("publish").map(input => v.parse(Publish, input))
 const [answer] = examples("reply").map(input => v.parse(Reply, input))
 const OWNER_ONLY = ["share", "lifetime", "keepReason", "folder", "slug", "position", "label"] as const
 
@@ -63,10 +63,30 @@ test("a reply names exactly one thread and leaves it open", () => {
   assert.equal(answer.resolve, undefined)
 })
 
+test("the ordinary revision leaves threads open; approved closure uses a timestamp guard", () => {
+  assert.equal(next?.resolves, undefined)
+  assert.ok(nextAndClose)
+  assert.ok(nextAndClose.previous)
+  assert.equal(nextAndClose.base, 1)
+  assert.deepEqual(nextAndClose.resolves, [{ n: 1, updatedAt: 1760000000000 }])
+  for (const updatedAt of [undefined, "1760000000000", 0, 1.5]) {
+    assert.equal(v.safeParse(Publish, { ...nextAndClose, resolves: [{ n: 1, updatedAt }] }).success, false)
+  }
+  assert.equal(v.safeParse(Publish, { ...nextAndClose, resolves: [1] }).success, false)
+})
+
 test("the skill keeps writes off Executor and the read-only gateway and fails closed", () => {
   assert.match(skill, /everyplace connections check --json/)
   assert.match(skill, /`discovered`, with auth `oAuth` and `executor` false/)
   assert.match(skill, /Do not retry with the new number/)
   assert.match(skill, /Never publish a copy/)
   assert.doesNotMatch(skill, /--allow drop\.(publish|reply)/)
+})
+
+test("the skill binds preflight to the active registration and requires full revision source", () => {
+  assert.match(skill, /session was launched with that profile/)
+  assert.match(skill, /`server` registration/)
+  assert.match(skill, /An unrelated browser sign-in is not proof/)
+  assert.match(skill, /metadata alone is not source/)
+  assert.match(skill, /ask for the original Markdown for that exact version/)
 })
