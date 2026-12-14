@@ -80,6 +80,31 @@ test("the primary sends aliases and aggregate counts, keeping reset inputs and p
   assert.equal(safeParse(TeleproxyReport, { ...report, accounts: [a, a] }).success, false)
 })
 
+test("quota reports respect Retry-After for just the affected account", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: now * 1000 })
+  const cache = new Map()
+  const upstream = service()
+  let calls = 0
+  const proxy = (path: string, input: { url: string; method: string }) => {
+    if (input?.url === "https://api.anthropic.com/api/oauth/usage" && ++calls === 1)
+      return { status_code: 429, header: { "Retry-After": ["1801"] } }
+    return upstream(path, input)
+  }
+  const read = async () => {
+    const { report } = await quotaReport(proxy, "machine", false, cache)
+    assert.ok(safeParse(DeviceQuotaBody, { action: "report", ...report }).success)
+    assert.equal(report.accounts[0].state, "ready")
+    return report.accounts[1].state
+  }
+  assert.equal(await read(), "unavailable")
+  t.mock.timers.tick(1_800_000)
+  assert.equal(await read(), "unavailable")
+  assert.equal(calls, 1)
+  t.mock.timers.tick(1000)
+  assert.equal(await read(), "ready")
+  assert.equal(calls, 2)
+})
+
 test("resets require an unchanged preview and an uncertain result blocks another attempt", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "everyplace-reset-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))

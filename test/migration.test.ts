@@ -7,6 +7,8 @@ import { test, type TestContext } from "node:test"
 import { executorImport } from "../app/utils/executor-import.ts"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { doctorMcp } from "../cli/src/migrate.mjs"
 
 const SECRETS = [
   "sk-live-0123456789abcdefghijklmn", "sk-SECRETVALUE0123456789", "acct-7f3a9c", "tok-SECRET-123456",
@@ -18,6 +20,27 @@ function write(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, text)
 }
+
+test("Doctor counts Codex MCP registrations regardless of TOML notation", (context) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-doctor-"))
+  context.after(() => rmSync(home, { recursive: true, force: true }))
+  const config = join(home, ".codex", "config.toml")
+  assert.deepEqual(doctorMcp(home).codex, { configured: 0, executor: 0 })
+  for (const toml of [
+    '[mcp_servers.tool]\ncommand = "executor"',
+    'mcp_servers.tool.command = "executor"',
+    'mcp_servers = { tool = { command = "executor" } }',
+  ]) {
+    write(config, toml)
+    assert.deepEqual(doctorMcp(home).codex, { configured: 1, executor: 1 }, toml)
+  }
+  write(config, "mcp_servers = {")
+  assert.equal(doctorMcp(home).codex, null)
+
+  const profile = join(home, "codex-profile")
+  write(join(profile, "config.toml"), '[mcp_servers.tool]\ncommand = "executor"')
+  assert.deepEqual(doctorMcp(home, { CODEX_HOME: profile }).codex, { configured: 1, executor: 1 })
+})
 
 /** A home directory with hand-made, fleetrc-managed and Everyplace-managed skills and authenticated MCP config. */
 function fixture(t: TestContext) {
@@ -368,4 +391,23 @@ test("migrate rejects partial, repeated or ambiguous profile selections before w
     await assert.rejects(run(env, ...args, ...both), /--profiles/)
     assert.ok(!existsSync(out))
   }
+})
+
+test("an old manager's manifest cannot offer an adopted skill for import again", async (t) => {
+  const { home, env } = fixture(t)
+  const file = join(home, ".claude", "skills", ".fleetrc-manifest.json")
+  const old = JSON.parse(readFileSync(file, "utf8"))
+  old.links.synced = { ...old.links["team-review"] }
+  write(file, JSON.stringify(old))
+  const { text } = await run(env, "migrate", "--json")
+  const adopted = JSON.parse(text).skills.find((s: { name: string }) => s.name === "synced")
+  assert.equal(adopted.manager.program, "everyplace")
+  assert.ok(adopted.problems.includes("already synced by Everyplace"))
+
+  const path = join(home, ".claude", "skills", "synced")
+  rmSync(path)
+  write(join(path, "SKILL.md"), skill("synced", "My replacement"))
+  const local = await run(env, "migrate", "--json")
+  const replacement = JSON.parse(local.text).skills.find((s: { name: string }) => s.name === "synced")
+  assert.ok(!replacement.problems.includes("already synced by Everyplace"))
 })

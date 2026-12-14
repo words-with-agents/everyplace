@@ -326,19 +326,31 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   const where = { home, data, store, config: join(data, "config.json") }
   const config = JSON.parse(readFileSync(where.config, "utf8"))
   const { revision } = await getWorkspace(db, "u1", id)
+  const codexHome = join(home, "codex-profile")
+  mkdirSync(codexHome)
+  writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.tool]\ncommand = "executor"')
   async function check() {
     await requestDoctor(db, "u1", id)
-    await syncOnce({ config, where, applied: revision, since: revision, log() {} })
+    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome }, log() {} })
     return (await getWorkspace(db, "u1", id)).machines[0]!.doctor!.result
   }
-  assert.equal((await check())?.changed, 0)
+  writeFileSync(join(home, ".claude.json"), JSON.stringify({
+    mcpServers: { proxy: { url: "https://executor.example/mcp" } },
+    projects: { private: { mcpServers: { tool: { command: "private" } } } },
+  }))
+  const first = await check()
+  assert.equal(first?.changed, 0)
+  assert.deepEqual(first?.mcp?.claude, { configured: 1, executor: 1 })
+  assert.deepEqual(first?.mcp?.codex, { configured: 1, executor: 1 })
+  assert.doesNotMatch(JSON.stringify(first), /private|example|proxy/)
+  writeFileSync(join(home, ".claude.json"), "{")
   const file = join(store, "skills/pdf/SKILL.md")
   writeFileSync(file, "private local changes")
   const link = join(home, ".agents/skills/pdf")
   rmSync(link)
   const result = await check()
   assert.equal(result?.changed, 2)
-  assert.deepEqual(Object.keys(result!).sort(), ["changed", "completedAt"])
+  assert.equal(result?.mcp?.claude, null)
   assert.equal(readFileSync(file, "utf8"), "private local changes")
   assert.equal(existsSync(link), false)
   rmSync(join(store, ".everyplace-manifest.json"))

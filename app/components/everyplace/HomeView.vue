@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { diagnose } from "../../../shared/doctor"
 import { chats } from "~~/shared/chat"
 import ChatSetup from "./ChatSetup.vue"
 import SyncButton from "./SyncButton.vue"
@@ -18,6 +19,8 @@ const now = useClock(15_000)
 const machines = computed(() => props.workspace.machines)
 const online = computed(() => machines.value.filter((m) => now.value.getTime() - m.lastSeen < 120_000).length)
 const current = computed(() => machines.value.filter((m) => m.revision >= props.workspace.revision).length)
+const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
+const checked = computed(() => machines.value.filter(m => m.doctor?.result).length)
 const count = (kind: string) => props.workspace.items.filter((item) => item.kind === kind).length
 
 const steps = computed(() => [
@@ -49,7 +52,7 @@ const stats = computed(() => [
     hint: `Revision ${props.workspace.revision}`,
     view: "computers" as const,
   },
-  { label: "Skills", value: count("skill"), hint: "On every computer", view: "skills" as const },
+  { label: "Skills", value: count("skill"), hint: "In this workspace", view: "skills" as const },
   { label: "Connections", value: count("connection"), hint: "Saved apps", view: "connections" as const },
 ])
 </script>
@@ -76,6 +79,15 @@ const stats = computed(() => [
         <span class="text-xs text-dimmed">{{ stat.hint }}</span>
       </button>
     </div>
+
+    <button v-if="machines.length" type="button" class="everyplace-row gap-3 border-y border-default py-3" @click="emit('go', 'doctor')">
+      <UiIcon name="i-mingcute-stethoscope-line" :class="findings.length ? 'text-warning' : 'text-muted'" />
+      <span class="flex-1 text-sm">
+        <span class="block font-medium">Doctor · {{ checked }} of {{ machines.length }} checked</span>
+        <span class="text-muted">{{ findings[0]?.title ?? "Compare skills, model routes and MCP settings" }}</span>
+      </span>
+      <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
+    </button>
 
     <section>
       <div class="mb-3 flex items-center justify-between gap-2">

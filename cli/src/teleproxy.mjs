@@ -22,6 +22,11 @@ async function providerQuota(proxy, file, operation, requestId) {
     header: { Authorization: "Bearer $TOKEN$", Accept: "application/json", ...headers },
     ...(requestId && { data: JSON.stringify({ redeem_request_id: requestId }) }),
   })
+  if (result.status_code === 429) {
+    const after = result.header?.["Retry-After"]?.[0]
+    const retryAt = /^\d+$/.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after)
+    throw Object.assign(new Error("unavailable"), { retryAt })
+  }
   if (!(result.status_code >= 200 && result.status_code < 300))
     throw new Error(result.status_code === 401 ? "signin" : "unavailable")
   return typeof result.body === "string" ? JSON.parse(result.body) : result.body
@@ -83,6 +88,8 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
     if (file.disabled || api) return row
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))
       return { ...row, state: "signin" }
+    const cached = cache.get(file.auth_index)
+    if (cached?.retryAt > Date.now()) return { ...row, state: "unavailable" }
     try {
       if (provider === "codex") {
         const revision = await codexQuota(proxy, file, row, allowResets)
@@ -92,13 +99,13 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
           row.state = "ready"
         }
       } else {
-        const cached = cache.get(file.auth_index)
-        if (!cached || Date.now() - cached.checkedAt >= 900_000)
+        if (!cached || cached.retryAt || Date.now() - cached.checkedAt >= 900_000)
           cache.set(file.auth_index, await claudeQuota(proxy, file))
         Object.assign(row, cache.get(file.auth_index))
       }
       if (!row.session && !row.week && row.state === "ready") row.state = "untracked"
     } catch (error) {
+      if (error.retryAt > Date.now()) cache.set(file.auth_index, { retryAt: error.retryAt })
       row.state = error.message === "signin" ? "signin" : "unavailable"
     }
     return row
