@@ -118,7 +118,7 @@ async function save(remove = false) {
             <UiFormField label="Apply to">
               <select v-model="machineId" class="pointer-coarse:min-h-11" data-slot="select-trigger">
                 <option value="">Entire workspace</option>
-                <option v-for="machine in workspace.machines" :key="machine.id" :value="machine.id">{{ machine.name }}</option>
+                <option v-for="machine in workspace.machines" :key="machine.id" :value="machine.id" :disabled="machine.skillsOnly">{{ machine.name }}{{ machine.skillsOnly ? " (skills only)" : "" }}</option>
               </select>
             </UiFormField>
             <UiFormField label="Models">

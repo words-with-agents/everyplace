@@ -68,7 +68,7 @@ To reuse a workflow, ask “Show me the skill you would save from this chat. Wai
 
 ## Computers
 
-Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair and copy both commands before the dialog closes. They use the Everyplace server shown in your workspace.
+Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep workspace MCP connections, instructions, scripts and model settings off the computer. Choose **Create pairing code** and copy both commands before the dialog closes. They use the Everyplace server shown in your workspace.
 
 - **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number. Both need Node.js and Tailscale.
 - **Manual** lets you run the first command directly on the computer you want to add. Self-hosted workspaces show this command automatically.
@@ -78,6 +78,8 @@ Enter the one-time code only at the terminal prompt, never in a chat. It expires
 ```sh
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch
 ```
+
+Change **Skills only** in the computer’s **Settings**. The next sync removes unchanged files and links that Everyplace managed for excluded items. Local edits and backups remain. Review the skills you assign, including their supporting files. A skill can contain work information.
 
 Select a computer and open **Sync** to check its revision and skill assignments. To change where a skill goes, open the skill and choose **Computers**. **Sync all** asks every paired computer to fetch a fresh copy, even if nothing changed.
 
@@ -92,6 +94,8 @@ The command leaves library sync settings unchanged. Sharing continues on future 
 Choose **All computers → Overview** for the last 24 hours or **Capacity** to compare free memory and disk space. Select one computer to see the last 7 or 30 days of activity. Choose a day to open **Sessions**. When an agent runs `everyplace ask`, open **Needs input** and choose an answer. Only explicit questions and their choices appear there.
 
 ### Project configuration
+
+When you turn a connection off for both agents on a computer, the next sync removes its URL from the managed connection list. New connections still sync by default unless you choose **Skills only**.
 
 By default, Everyplace links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `everyplace status` with the same CLI to find it.
 

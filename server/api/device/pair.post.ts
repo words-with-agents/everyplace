@@ -9,8 +9,8 @@ export default defineValidatedHandler({
   validate: { body: PairBody },
   async handler(event) {
     await requireRateLimit(event, "pair-computer", { limit: 10, window: "1m" })
-    const { code, name } = await event.req.json()
+    const { code, name, skillsOnly } = await event.req.json()
     event.res.headers.set("cache-control", "no-store")
-    return claimPairing(db, code, name)
+    return claimPairing(db, code, name, skillsOnly)
   },
 })

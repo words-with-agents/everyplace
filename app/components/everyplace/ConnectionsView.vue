@@ -333,7 +333,7 @@ const actions = (item: Item) => [
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-sm text-dimmed">
             <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
-            {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
+            {{ workspace.machines.length ? `${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer has' : 'computers have'} the latest workspace revision.` : "No computers paired yet." }}
             Copy the configuration into your agent to use it.
           </p>
           <UiButton variant="outline" icon="i-lucide-copy" :label="hasInventory ? 'Copy saved' : 'Copy all'" @click="copyConfig(connections)" />
