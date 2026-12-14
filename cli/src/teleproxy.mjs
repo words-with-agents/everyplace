@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto"
 import { existsSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
-import { localProxy } from "./pool.mjs"
+import { localProxy, nativePool } from "./pool.mjs"
 
 const label = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u
 const renews = value => typeof value === "number" ? value * 1000 : Date.parse(value) || null
@@ -139,9 +139,9 @@ const transient = error => error instanceof TypeError || error.status === 408 ||
 const proxyTransient = error => transient(error) || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ABORT_ERR", "EPIPE"].includes(error.code)
 const reportInterval = 300_000
 
-export async function shareQuotas({ keyFile, data, config, watch, allowResets, post, log }) {
+export async function shareQuotas({ poolDir, keyFile, data, config, watch, allowResets, post, log }) {
   if (allowResets && !watch) throw new Error("Use --watch with --allow-resets.")
-  const proxy = localProxy(keyFile)
+  const proxy = poolDir ? nativePool(poolDir) : localProxy(keyFile)
   const pending = join(data, "teleproxy-reset.pending")
   const cache = new Map()
   const send = body => post(config.server, "/api/device/teleproxy", body, config.token, "error")

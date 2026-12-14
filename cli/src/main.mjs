@@ -328,15 +328,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
   const [command, arg] = positionals
   const where = paths(env)
 
+  const poolDir = env.TELEPROXY_POOL_DIR
   const poolKey = env.EVERYPLACE_POOL_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
   const keyFile = env.EVERYPLACE_TELEPROXY_KEY_FILE || env.LOADOUT_TELEPROXY_KEY_FILE || poolKey
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
     if (existsSync(where.teleproxyUsage)) log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
-    if (keyFile) {
+    if (keyFile || poolDir) {
       log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
-      log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+      if (poolDir) log("  teleproxy-pilot login <claude|codex> <name> | status | logout <id>")
+      else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
     return 0
   }
@@ -355,6 +357,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command === "teleproxy" || (command === "pool" && poolKey)) {
     const sharing = command === "teleproxy" && arg === "share" && positionals.length === 2
+    if (poolDir && !sharing && command === "teleproxy") throw new Error("Use teleproxy-pilot login <claude|codex> <name> on the primary.")
     if (!sharing && (arg !== "login" || positionals.length !== 3)) throw new Error(`Run everyplace ${command} login <claude|codex>.`)
     if (command === "teleproxy") {
       const config = readConfig(where.config)
@@ -366,7 +369,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
       if (sharing) {
         const { shareQuotas } = await import("./teleproxy.mjs")
-        return shareQuotas({ keyFile, data: where.data, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
+        return shareQuotas({ poolDir, keyFile, data: where.data, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
       }
     }
     const { login } = await import("./pool.mjs")

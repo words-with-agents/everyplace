@@ -83,7 +83,7 @@ export function createTeleproxy(
       fail(res, entry.path, known)
     })
   })
-  server.on("upgrade", (req, socket, head) => {
+  server.on("upgrade", async (req, socket, head) => {
     const id = randomUUID()
     const started = performance.now()
     const path = req.url?.split("?", 1)[0] === "/v1/responses" ? "/v1/responses" : "-"
@@ -101,6 +101,21 @@ export function createTeleproxy(
       if (path === "-") return finish(404)
       if (req.method !== "GET") return finish(405)
       if (config.route === "responses-via-messages") return finish(501)
+      if (config.pool) {
+        const session = req.headers.session_id
+        const account = await config.pool.select("codex", {}, typeof session === "string" ? session : undefined)
+        if (!account) return finish(503)
+        const headers = nativeHeaders(req)
+        const target = config.pool.upstream(account, path, headers, new URLSearchParams())
+        if (socket.destroyed) return
+        account.busy++
+        socket.once("close", () => { account.busy-- })
+        return upgradeResponses(req, socket, head, { ...target, id, timeoutMs: config.timeoutMs, finish(status) {
+          if (status === 401 || status === 403) account.needsLogin = true
+          if (status === 429) account.blockedUntil = Date.now() + 60_000
+          finish(status)
+        } })
+      }
       const upstream = prepareUpstream(config, path)
       upgradeResponses(req, socket, head, { ...upstream, id, finish })
     } catch (error) {
@@ -117,6 +132,15 @@ function validateClient(req: IncomingMessage, tokenDigest: Buffer): void {
   }
   if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
   if (!authorized(req, tokenDigest)) throw new HttpError(401, "authentication_error", "invalid client token")
+}
+
+function nativeHeaders(req: IncomingMessage) {
+  const headers = new Headers()
+  for (const name of ["session_id", "conversation_id", "openai-beta", "x-codex-turn-state", "x-codex-turn-metadata"]) {
+    const value = req.headers[name]
+    if (typeof value === "string") headers.set(name, value)
+  }
+  return headers
 }
 
 async function handle(
@@ -141,7 +165,7 @@ async function handle(
     if (value !== null) search.set(name, value)
   }
 
-  const headers = new Headers()
+  const headers = config.pool && !endpoint.startsWith("/v1/messages") ? nativeHeaders(req) : new Headers()
   for (const name of forwardedRequestHeaders) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)
@@ -270,9 +294,6 @@ async function send(
   headers: Headers,
   body: Buffer | undefined,
 ): Promise<Response> {
-  const { target } = prepareUpstream(config, endpoint, headers)
-  target.search = search.toString()
-
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {
@@ -283,7 +304,13 @@ async function send(
 
   let upstream: Response
   try {
-    upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal: controller.signal })
+    if (config.pool) {
+      upstream = await config.pool.request(endpoint, search, headers, body, controller.signal)
+    } else {
+      const { target } = prepareUpstream(config, endpoint, headers)
+      target.search = search.toString()
+      upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal: controller.signal })
+    }
   } catch {
     throw timedOut
       ? new HttpError(504, "api_error", "upstream timed out")
@@ -299,6 +326,7 @@ async function send(
 }
 
 function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers = new Headers()) {
+  if (config.pool) throw new Error("Select an account first")
   const target = new URL(config.upstream)
   target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
   if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)

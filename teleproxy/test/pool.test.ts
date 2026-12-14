@@ -1,0 +1,241 @@
+import test, { type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { once } from "node:events"
+import type { AddressInfo } from "node:net"
+import { createTeleproxy, loadConfig } from "../src/server.ts"
+import { client, control, manage } from "../src/control.ts"
+import { Pool } from "../src/pool.ts"
+import { fresh } from "../src/accounts.ts"
+
+function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "subscriptions-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const [provider, name] of [["claude", "a"], ["codex", "b"], ["codex", "c"]]) {
+    writeFileSync(join(dir, provider + "-" + name + ".json"), JSON.stringify({
+      type: provider, account_id: "acct-" + name, access_token: "private-" + name, refresh_token: "refresh-" + name,
+      expired: new Date(Date.now() + 3600000).toISOString(),
+    }), { mode: 0o600 })
+  }
+  return dir
+}
+
+const week = (at: number) => ({ seven_day: { utilization: 0, resets_at: new Date(at).toISOString() } })
+
+test("native requests use only the selected account and fail over only on an explicit refusal", async t => {
+  const dir = fixture(t)
+  const calls: string[] = []
+  const pool = new Pool(dir, {}, async (url, options) => {
+    const headers = new Headers(options!.headers)
+    const auth = headers.get("authorization")!
+    assert.ok(!auth.includes("client"))
+    assert.equal(headers.get("cookie"), null)
+    if (String(url).startsWith("https://api.anthropic.com/")) {
+      assert.equal(auth, "Bearer private-a")
+      assert.ok(headers.get("anthropic-beta")?.includes("oauth-"))
+    } else {
+      assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses")
+      assert.equal(headers.get("chatgpt-account-id"), "acct-" + auth.slice(-1))
+      assert.equal(headers.get("session_id"), "session")
+    }
+    calls.push(auth)
+    if (calls.length === 1) return new Response("limited", { status: 429, headers: { "retry-after": "120" } })
+    return new Response("ok")
+  })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  assert.ok(config.pool)
+  config.pool = pool
+  const lines: string[] = []
+  const server = createTeleproxy(config, line => lines.push(line))
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port
+  const headers = { "x-api-key": config.clientToken, "content-type": "application/json", cookie: "secret", session_id: "session" }
+  const send = (path: string) => fetch(base + path, { method: "POST", headers, body: JSON.stringify({ model: "test" }) })
+  assert.equal((await send("/auth-files")).status, 404)
+  assert.equal(await (await send("/v1/responses")).text(), "ok")
+  assert.equal(await (await send("/v1/messages")).text(), "ok")
+  assert.equal(calls.length, 3)
+  assert.notEqual(calls[0], calls[1])
+  assert.doesNotMatch(lines.join(""), /private|refresh|client|secret/)
+})
+
+test("no retry after a broken connection or on a stateful continuation", async t => {
+  let calls = 0
+  const pool = new Pool(fixture(t), {}, async () => {
+    if (++calls === 1) throw new TypeError("disconnected")
+    return new Response(null, { status: 429 })
+  })
+  const send = (body: object) => pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test", ...body })), AbortSignal.timeout(5000))
+  await assert.rejects(send({}))
+  assert.equal(calls, 1)
+  assert.equal((await send({ previous_response_id: "previous" })).status, 429)
+  assert.equal(calls, 2)
+})
+
+test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const service = control(pool)
+  await once(service, "listening")
+  t.after(() => { service.close() })
+  const status = await client(dir, "/status")
+  assert.doesNotMatch(status, /private|refresh|acct-|\.json/)
+  await assert.rejects(manage(pool, "/api-call", { auth_index: pool.accounts[0].id, operation: "https://example.org" }))
+  await assert.rejects(client(dir, "/logout", "../"))
+  await client(dir, "/logout", pool.accounts[0].id)
+  assert.equal(new Pool(dir, {}).accounts.length, 2)
+  chmodSync(pool.accounts[0].path, 0o644)
+  assert.throws(() => new Pool(dir, {}), /private/)
+})
+
+test("concurrent renewal saves one rotated grant and no raw credential reaches status", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const a = pool.accounts[1]
+  a.credentials.expired = new Date(0).toISOString()
+  let calls = 0
+  const renew = () => fresh(a, { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+    calls++
+    assert.equal(String(url), "https://auth.openai.com/oauth/token")
+    return Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 })
+  })
+  await Promise.all([renew(), renew()])
+  assert.equal(calls, 1)
+  assert.equal(JSON.parse(readFileSync(a.path, "utf8")).refresh_token, "rotated")
+  assert.equal(new Pool(dir, {}).accounts[1].credentials.access_token, "new")
+})
+
+test("weekly warm-up requires permission and a fresh unused window, and survives restarts", async t => {
+  const dir = fixture(t)
+  const now = Date.now()
+  let renewal = now + 604800000
+  let sent = 0
+  const env: NodeJS.ProcessEnv = {}
+  const http: typeof fetch = async (target, options) => {
+    if (String(target).endsWith("/usage")) return Response.json(week(renewal))
+    assert.equal(JSON.parse(String(options?.body)).messages[0].content, "hey")
+    sent++
+    return new Response("ok")
+  }
+  const pool = new Pool(dir, env, http)
+  await pool.tick()
+  assert.equal(sent, 0)
+  env.TELEPROXY_CLAUDE_WARM_MODEL = "small"
+  await new Pool(dir, env, http).tick()
+  assert.equal(sent, 1)
+  await new Pool(dir, env, http).tick()
+  assert.equal(sent, 1)
+  renewal += 604800000
+  const next = new Pool(dir, env, http)
+  await next.tick()
+  assert.equal(sent, 1)
+  const a = next.accounts[0]
+  a.checked = now + 604800000
+  await next.warm(a, a.checked)
+  assert.equal(sent, 2)
+})
+
+test("permission denial is surfaced once, never replayed to another account", async t => {
+  let calls = 0
+  const pool = new Pool(fixture(t), {}, async () => {
+    calls++
+    return new Response(null, { status: 403 })
+  })
+  const response = await pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from('{"model":"test"}'), AbortSignal.timeout(1000))
+  assert.equal(response.status, 403)
+  assert.equal(calls, 1)
+})
+
+test("text chat compatibility maps a configured alias, effort, limit and the final SSE message", async t => {
+  let calls = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_PULLFROG_MODEL: "configured" }, async (url, opts) => {
+    calls++
+    assert.ok(String(url).endsWith("/responses"))
+    const payload = await new Response(opts!.body).json()
+    assert.equal(payload.model, "configured")
+    assert.equal(payload.max_output_tokens, 32)
+    assert.equal(payload.reasoning.effort, "high")
+    const event = { type: "response.completed", response: {
+      id: "res", model: "configured", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }],
+    } }
+    return new Response("event: response.completed\ndata: " + JSON.stringify(event) + "\n\n")
+  })
+  const send = (stream: boolean) => pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "pullfrog(high)", messages: [{ role: "user", content: "ok" }], max_tokens: 32, stream })), AbortSignal.timeout(1000))
+  assert.equal((await (await send(false)).json()).choices[0].message.content, "ok")
+  assert.equal((await send(true)).status, 400)
+  assert.equal(calls, 1)
+})
+
+test("read-only trials cannot mutate subscriptions, renew, spend a credit or send a ping", async t => {
+  const dir = fixture(t)
+  let calls = 0
+  const pool = new Pool(dir, {
+    TELEPROXY_POOL_READ_ONLY: "1", TELEPROXY_ALLOW_RESETS: "1", TELEPROXY_CLAUDE_WARM_MODEL: "small",
+    TELEPROXY_CODEX_CLIENT_ID: "test",
+  }, async () => { calls++; return Response.json({}) })
+  const a = pool.accounts[1]
+  const input = { auth_index: a.id, operation: "rate-limit-reset-credits/consume", requestId: crypto.randomUUID() }
+  await assert.rejects(manage(pool, "/logout", input))
+  assert.equal((await manage(pool, "/api-call", input) as { status_code: number }).status_code, 503)
+  const first = pool.accounts[0]
+  first.week = { renews: Date.now() + 1000000, left: 100 }
+  first.checked = Date.now()
+  await pool.warm(first, Date.now())
+  a.credentials.expired = new Date(0).toISOString()
+  await assert.rejects(fresh(a, pool.env, pool.http))
+  assert.equal(calls, 0)
+})
+
+test("weekly pings honor UTC hours, suppress real activity and ignore shifting reset timestamps", async t => {
+  const dir = fixture(t)
+  const start = Date.UTC(2030, 0, 1, 15)
+  const hour = 3600000
+  let sent = 0
+  const pool = new Pool(dir, { TELEPROXY_CLAUDE_WARM_MODEL: "small", TELEPROXY_WARM_HOURS_UTC: "8,16,17" }, async () => {
+    sent++
+    return new Response("ok")
+  })
+  const a = pool.accounts[0]
+  a.week = { renews: start + 168 * hour, left: 100 }
+  a.checked = start
+  await pool.warm(a, start)
+  assert.equal(sent, 0)
+  a.lastUsed = a.checked = start + hour
+  await pool.warm(a, a.checked)
+  assert.equal(sent, 0)
+  a.checked++
+  a.lastUsed = 0
+  await pool.warm(a, a.checked)
+  assert.equal(sent, 1)
+  a.week.renews = start + 169 * hour
+  a.checked += hour
+  await pool.warm(a, a.checked)
+  assert.equal(sent, 1)
+  assert.throws(() => new Pool(dir, { TELEPROXY_WARM_HOURS_UTC: "24" }))
+})
+
+test("only explicit server opt-in allows a provider reset and only confirmation clears limits", async t => {
+  let count = 0
+  const pool = new Pool(fixture(t), { TELEPROXY_ALLOW_RESETS: "1" }, async (url, opts) => {
+    assert.equal(String(url), "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume")
+    assert.equal(opts!.method, "POST")
+    return Response.json({ outcome: ++count === 1 ? "no_credit" : "reset" })
+  })
+  const a = pool.accounts[1]
+  a.blockedUntil = Date.now() + 100000
+  const redeem = () => manage(pool, "/api-call", {
+    auth_index: a.id, operation: "rate-limit-reset-credits/consume", requestId: crypto.randomUUID(),
+  })
+  await redeem()
+  assert.ok(a.blockedUntil > Date.now())
+  await redeem()
+  assert.equal(a.blockedUntil, 0)
+  assert.equal(count, 2)
+})

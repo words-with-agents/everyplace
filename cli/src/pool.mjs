@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import http from "node:http"
+import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 function supportsPoolStatus(version) {
@@ -74,4 +75,30 @@ export async function login(provider, keyFile, output, command) {
     await sleep(2000)
   }
   throw new Error(`Sign-in timed out. Start a new ${service} login.`)
+}
+
+// Keep the existing quota reporter and reset confirmation flow. Only fixed
+// operation names and opaque account handles cross the native control socket.
+export function nativePool(directory) {
+  return async (action, input = {}) => {
+    const body = { auth_index: input.auth_index }
+    if (action === "api-call") {
+      const match = new URL(input.url).pathname.match(/\/(usage|profile|rate-limit-reset-credits(?:\/consume)?)$/)
+      if (!match) throw new Error("Unsupported quota operation")
+      body.operation = match[1]
+      if (input.data) body.requestId = JSON.parse(input.data).redeem_request_id
+    } else if (action !== "auth-files" && action !== "reset-quota") throw new Error("Unsupported pool operation")
+    const response = await new Promise((resolve, reject) => {
+      const req = http.request({
+        socketPath: join(directory, "control.sock"), method: "POST", path: "/" + action,
+        agent: false, signal: AbortSignal.timeout(25_000),
+      }, resolve)
+      req.once("error", reject)
+      req.end(JSON.stringify(body))
+    })
+    let text = ""
+    for await (const chunk of response.setEncoding("utf8")) text += chunk
+    if (response.statusCode !== 200) throw new Error("Native Teleproxy request refused")
+    return JSON.parse(text)
+  }
 }
