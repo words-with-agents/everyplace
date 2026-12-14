@@ -141,6 +141,25 @@ The last two routes always use the native upstream format. Keep clients on their
 
 Any other path returns 404 and never reaches the upstream. Other query parameters are dropped.
 
+### Use another computer when the primary tunnel goes down
+
+Run a [native Codex pool](#run-a-native-codex-pool) on the standby computer with its own sign-in and client token. Verify that it works independently. A proxy that tunnels back to the primary will fail in the same outage. Keep the standby on loopback and give each client a second SSH tunnel, as follows.
+
+```sh
+ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -L 127.0.0.1:28318:127.0.0.1:18318 USER@STANDBY
+```
+
+Supervise this tunnel separately from the primary. On the standby itself, use its pool port directly. Store only the standby client token in an owner-only file (mode 0600) on each trusted client. Add both settings to the client's Teleproxy environment and restart Teleproxy.
+
+```sh
+TELEPROXY_CODEX_FALLBACK_PORT=28318
+TELEPROXY_CODEX_FALLBACK_KEY_FILE=/absolute/path/to/standby-token
+```
+
+In native upstream mode, Teleproxy checks the local primary tunnel with a credential-free `HEAD /v1/models` (under any configured URL prefix) before model listings, Responses requests and WebSocket handshakes without known turn state. This costs one round trip. Any HTTP response keeps the primary selected, including an authentication error or rate limit. A connection failure or a stall of two seconds (half the configured timeout if shorter) selects the standby. The next request without known turn state checks the primary again. Requests with recently observed Codex turn state go directly to the upstream that issued it and fail if that upstream is unavailable.
+
+Teleproxy sends each prompt once. An open WebSocket stays on the upstream it connected to: new turns on that socket do not trigger probes. If the tunnel stalls without closing the socket, the client must detect the stall and reconnect. A new session may be needed after switching accounts. Messages and Chat Completions stay on the primary. Remove both settings and restart to disable failover.
+
 ### Responses over WebSocket
 
 Connect a local agent to `ws://127.0.0.1:8318/v1/responses` with the same client token as HTTP. The pilot opens one [Responses WebSocket](https://developers.openai.com/api/docs/guides/websocket-mode) per client, using TLS for an HTTPS upstream. Both `native` and `messages-via-responses` support this. With `responses-via-messages`, the upgrade returns 501. Use HTTP for that translation.
@@ -188,7 +207,7 @@ Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediatel
 
 This setup lets a second Linux computer use a CLIProxyAPI server that runs on another computer and listens on loopback only. An SSH tunnel brings that server to `127.0.0.1:18317`, and the pilot runs in front of it on `127.0.0.1:8318`. Both run as systemd user units from [`systemd/`](systemd/).
 
-On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UPSTREAM_URL=http://127.0.0.1:8317`, copy only the teleproxy unit, and delete its `Requires=` and `After=` lines.
+On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UPSTREAM_URL=http://127.0.0.1:8317`, copy only the teleproxy unit, and delete its `Wants=` and `After=` lines.
 
 1. Build the archive with `pnpm archive` and transfer it to the second computer. Use Node.js 24 for the service examples, which enable SQLite usage recording. Install the archive into a directory named after the commit (replace `YOUR_COMMIT` and the archive path). Leave `current` unchanged until step 3:
 

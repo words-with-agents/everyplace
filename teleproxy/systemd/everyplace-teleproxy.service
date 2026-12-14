@@ -3,7 +3,7 @@
 # from the file that TELEPROXY_UPSTREAM_KEY_FILE names, so the env file holds no copy of it.
 [Unit]
 Description=Everyplace teleproxy
-Requires=everyplace-cliproxy-tunnel.service
+Wants=everyplace-cliproxy-tunnel.service
 After=everyplace-cliproxy-tunnel.service
 
 [Service]
