@@ -297,14 +297,14 @@ const actions = (item: Item) => [
           @refresh="emit('refresh')"
         >
           <template #row-head="{ row }">
-            <button type="button" class="everyplace-row gap-x-3 gap-y-1 py-3 max-md:mx-0 max-md:w-full max-md:flex-wrap max-md:gap-x-1.5 max-md:px-0" @click="select(row)">
+            <button type="button" class="everyplace-row flex-wrap gap-x-3 gap-y-1 py-3 max-md:mx-0 max-md:w-full max-md:gap-x-1.5 max-md:px-0" @click="select(row)">
               <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
               <span class="min-w-0 flex-1">
                 <span class="block text-sm font-medium wrap-anywhere md:truncate">{{ rowName(row) }}</span>
                 <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
               </span>
-              <span v-if="row.app" class="min-w-0 max-md:basis-full md:shrink-0">
+              <span v-if="row.app" class="min-w-0 basis-full">
                 <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" compact />
               </span>
             </button>
