@@ -42,13 +42,13 @@ const detail = useTemplateRef("detail")
 watch(file, () => {
   if (detail.value) detail.value.scrollTop = 0
 }, { flush: "post" })
-const searchInput = useTemplateRef("searchInput")
-async function search() {
+async function showActivity() {
   await select()
-  await nextTick()
-  searchInput.value?.focus()
+  filter.value = "all"
+  sort.value = "calls"
+  descending.value = true
 }
-defineExpose({ finishEditing, search })
+defineExpose({ finishEditing, showActivity })
 async function select(id?: string) {
   if (!await finishEditing()) return
   file.value = ""
@@ -57,7 +57,6 @@ async function select(id?: string) {
 
 const updates = shallowRef(new Map<string, number>())
 async function accepted(itemId: string) {
-  query.value = ""
   await select(itemId)
   emit("refresh")
 }
@@ -65,11 +64,6 @@ async function accepted(itemId: string) {
 const groups = computed(() => Array.from(Map.groupBy(skills.value, skill => skill.group.key).values(), items => ({
   ...items[0]!.group, items,
 })))
-const query = ref("")
-const visible = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return skills.value.filter(skill => !q || [skill.name, skill.source, skill.description, skill.group.label].some(value => value.toLowerCase().includes(q)))
-})
 const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
 const now = useClock(60_000)
 const summary = computed(() => summarize(data.value?.rows ?? [], {
@@ -89,7 +83,7 @@ function sortBy(key: SortKey) {
   descending.value = key === sort.value ? !descending.value : key !== "name"
   sort.value = key
 }
-const rows = computed(() => visible.value.map(skill => ({
+const rows = computed(() => skills.value.map(skill => ({
   skill, items: [skill], calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
   tokens: estimateTokens(skill.body.length),
 })).filter(row => {
@@ -195,7 +189,6 @@ function deleted() {
         <CopyPrompt action="skill" :workspace="workspace" />
       </div>
       <div class="my-4 flex flex-wrap items-center gap-2">
-        <UiInput ref="searchInput" v-model="query" type="search" size="sm" icon="i-lucide-search" placeholder="Filter skills or sources" aria-label="Search skills" />
         <span class="ml-auto text-xs text-muted">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</span>
         <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" aria-describedby="skill-usage-scope" class="rounded-md border border-default bg-default px-2 py-1 text-sm">
           <option value="all">All activity</option>
@@ -234,7 +227,7 @@ function deleted() {
           <td class="px-2 text-right tabular-nums">{{ row.tokens }}</td>
         </template>
       </AgentMatrix>
-      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="query = ''; filter = 'all'">Clear filters</button></p>
+      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all activity</button></p>
       <p id="skill-usage-scope" class="mt-4 text-xs text-muted" role="status">
         <template v-if="error">Usage unavailable.</template>
         <template v-else-if="!data">Loading usage…</template>

@@ -11,7 +11,9 @@ export function serviceName(name = "default") {
 }
 
 export function launchdLabel(name, label) {
-  return label || `dev.everyplace.${name}`
+  const id = label ?? `dev.everyplace.${name}`
+  if (!NAME.test(id)) throw new Error("Use only letters, digits, dots, dashes or underscores in the launchd label, starting with a letter or digit.")
+  return id
 }
 
 // What the watcher runs: the same argv the sync command takes, with no shell in between.
@@ -25,7 +27,7 @@ export function serviceEnvironment({ data, home, path }) {
 
 function systemdQuote(text) {
   if (/^[A-Za-z0-9_@+=:,./-]+$/.test(text)) return text
-  return `"${text.replace(/[\\"]/g, "\\$&").replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`
+  return `"${text.replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/%/g, "%%")}"`
 }
 
 export function systemdUnit({ name, argv, env }) {
@@ -35,7 +37,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${argv.map(systemdQuote).join(" ")}
+ExecStart=${argv.map(arg => systemdQuote(arg.replace(/\$/g, "$$$$"))).join(" ")}
 ${Object.entries(env).map(([key, value]) => `Environment=${systemdQuote(`${key}=${value}`)}`).join("\n")}
 UMask=0077
 Restart=on-failure
@@ -105,12 +107,26 @@ export function systemRunner(command, args) {
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? result.error?.message ?? "" }
 }
 
-function must(run, command, args) {
-  const result = run(command, args)
+function requireSuccess(command, args, result) {
   if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed${result.stderr ? `: ${result.stderr.trim()}` : ""}`)
 }
 
+function must(run, command, args) {
+  requireSuccess(command, args, run(command, args))
+}
+
 const domain = uid => `gui/${uid}`
+
+function bootout(run, uid, label) {
+  const target = `${domain(uid)}/${label}`
+  const args = ["bootout", target]
+  const result = run("launchctl", args)
+  if (result.status === 0) return
+  const lookup = run("launchctl", ["print", target])
+  const missing = `Could not find service "${label}" in domain `
+  if (lookup.status !== 0 && lookup.stderr.split("\n").some(line => line.startsWith(missing))) return
+  requireSuccess("launchctl", args, result)
+}
 
 export function installService(def, { run = systemRunner, uid = process.getuid?.(), log = console.log } = {}) {
   const previous = existsSync(def.file) ? readFileSync(def.file, "utf8") : null
@@ -122,23 +138,28 @@ export function installService(def, { run = systemRunner, uid = process.getuid?.
     if (previous !== null && previous !== def.content) must(run, "systemctl", ["--user", "restart", def.unit])
   } else {
     // A loaded agent keeps its old definition until it is booted out.
-    run("launchctl", ["bootout", `${domain(uid)}/${def.label}`])
-    must(run, "launchctl", ["bootstrap", domain(uid), def.file])
+    bootout(run, uid, def.label)
     must(run, "launchctl", ["enable", `${domain(uid)}/${def.label}`])
+    must(run, "launchctl", ["bootstrap", domain(uid), def.file])
   }
   log(`Installed ${def.file} and started it.`)
   return 0
 }
 
 export function uninstallService(def, { run = systemRunner, uid = process.getuid?.(), log = console.log } = {}) {
-  if (def.platform === "linux") {
-    run("systemctl", ["--user", "disable", "--now", def.unit])
-  } else {
-    run("launchctl", ["bootout", `${domain(uid)}/${def.label}`])
-  }
   const existed = existsSync(def.file)
+  if (def.platform === "linux") {
+    const args = ["--user", "disable", "--now", def.unit]
+    const result = run("systemctl", args)
+    if (result.status !== 0) {
+      const state = existed ? [] : run("systemctl", ["--user", "show", "--property=LoadState,ActiveState", def.unit]).stdout.split("\n")
+      if (!state.includes("LoadState=not-found") || !state.includes("ActiveState=inactive")) requireSuccess("systemctl", args, result)
+    }
+  } else {
+    bootout(run, uid, def.label)
+  }
   rmSync(def.file, { force: true })
-  if (def.platform === "linux") run("systemctl", ["--user", "daemon-reload"])
+  if (def.platform === "linux" && existed) must(run, "systemctl", ["--user", "daemon-reload"])
   log(existed ? `Stopped and removed ${def.file}.` : `No service file at ${def.file}.`)
   return 0
 }
@@ -148,9 +169,10 @@ export function serviceStatus(def, { run = systemRunner, uid = process.getuid?.(
   const result = def.platform === "linux"
     ? run("systemctl", ["--user", "is-active", def.unit])
     : run("launchctl", ["print", `${domain(uid)}/${def.label}`])
-  const running = result.status === 0
-  log(`${def.file}: ${installed ? "installed" : "not installed"}, ${running ? (def.platform === "linux" ? "active" : "loaded") : "not running"}`)
-  return installed && running ? 0 : 1
+  const active = result.status === 0
+  const state = def.platform === "linux" ? (active ? "active" : "not active") : (active ? "loaded" : "not loaded")
+  log(`${def.file}: ${installed ? "installed" : "not installed"}, ${state}`)
+  return installed && active ? 0 : 1
 }
 
 export function service(action, values, { where, env, log, platform = process.platform, run, uid, execPath = process.execPath }) {

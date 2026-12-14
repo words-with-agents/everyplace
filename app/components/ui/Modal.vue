@@ -2,7 +2,7 @@
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from "reka-ui"
 
 const open = defineModel<boolean>("open", { required: true })
-defineProps<{ title: string; description: string; fallbackFocus?: () => void }>()
+defineProps<{ title: string; description: string; hideDescription?: boolean; fallbackFocus?: () => void }>()
 
 // Dialogs are opened externally, so Reka has no DialogTrigger to restore.
 let opener: HTMLElement | null
@@ -25,7 +25,7 @@ watch(open, (visible) => {
           <header class="flex shrink-0 items-start gap-3 p-5">
             <div class="min-w-0 flex-1 wrap-anywhere">
               <DialogTitle class="font-semibold text-highlighted">{{ title }}</DialogTitle>
-              <DialogDescription :class="$slots.navigation ? 'sr-only' : 'mt-1 text-sm text-muted'">{{ description }}</DialogDescription>
+              <DialogDescription :class="hideDescription || $slots.navigation ? 'sr-only' : 'mt-1 text-sm text-muted'">{{ description }}</DialogDescription>
             </div>
             <DialogClose as-child>
               <UiButton class="-m-1" :class="$slots.navigation && 'md:absolute md:top-5 md:right-5'" variant="ghost" icon="i-mingcute-close-line" aria-label="Close" />

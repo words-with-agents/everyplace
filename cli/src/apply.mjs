@@ -1,8 +1,9 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
-import { dirname, join, posix, relative, resolve, sep } from "node:path"
+import { randomUUID } from "node:crypto"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
-import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
+import { adoptableTarget, regularFile, skillDestinations, hash, manifestFile, lexists, readLink, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
 
@@ -270,24 +271,23 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
   }
 
   const nextLinks = {}
-  const adopted = {}
-  const foreignTarget = (link) => {
-    if (!lstatSync(link).isSymbolicLink()) return
-    const old = readlinkSync(link)
-    const resolved = resolve(dirname(link), old)
-    return adopt.some(dir => resolved.startsWith(dir + sep)) ? old : undefined
-  }
+  let adopted
   for (const [link, target, projectLink] of links) {
     if (!lexists(target)) continue
     if (lexists(link)) {
-      const old = !projectLink && !manifest.links[link] ? foreignTarget(link) : undefined
+      const current = readLink(link)
+      const old = !projectLink && adoptedFile ? adoptableTarget(link, current, target, manifest.links[link], adopt) : undefined
       if (old !== undefined) {
-        rmSync(link)
-        symlinkSync(target, link, "dir")
+        adopted ??= JSON.parse(readOrNull(adoptedFile) ?? "{}")
+        if (typeof adopted !== "object" || Array.isArray(adopted) || !adopted) throw new Error("Invalid adopted links record.")
         adopted[link] = old
+        writeFile(adoptedFile, JSON.stringify(adopted, null, 2) + "\n")
+        const staged = join(dirname(link), `.everyplace-${randomUUID()}`)
+        symlinkSync(target, staged, "dir")
+        try { renameSync(staged, link) } finally { rmSync(staged, { force: true }) }
         nextLinks[link] = target
         report.adopted.push([link, old])
-      } else if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) nextLinks[link] = target
+      } else if (current === target) nextLinks[link] = target
       else if (projectLink && !manifest.links[link]) report.local.push(link)
       else report.kept.push(link)
       continue
@@ -298,9 +298,6 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  if (Object.keys(adopted).length) {
-    writeFile(adoptedFile, JSON.stringify({ ...JSON.parse(readOrNull(adoptedFile) ?? "{}"), ...adopted }, null, 2) + "\n")
-  }
   writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal }, null, 2) + "\n")
   return report
 }
@@ -331,21 +328,46 @@ export function restoreAdopted(adoptedFile, log) {
   if (!record) return
   for (const [link, old] of Object.entries(JSON.parse(record))) {
     if (lexists(link)) continue
-    mkdirSync(dirname(link), { recursive: true })
-    symlinkSync(old, link, "dir")
+    try {
+      mkdirSync(dirname(link), { recursive: true })
+      symlinkSync(old, link, "dir")
+    } catch (error) {
+      if (error.code === "ENOTDIR" || error.code === "EEXIST") continue
+      throw error
+    }
     log(`restored ${link} (was ${old})`)
   }
   rmSync(adoptedFile)
 }
 
 /** How many skills each agent folder holds, split by whether Everyplace links them. */
-export function skillCounts(store, home) {
-  const ours = JSON.parse(readOrNull(manifestFile(store)) ?? '{"links":{}}').links
-  return Object.entries(skillDestinations(home)).flatMap(([agent, dir]) => {
-    if (!existsSync(dir)) return []
-    const names = readdirSync(dir).filter(name => !name.startsWith("."))
-    const mine = names.filter(name => ours[join(dir, name)]).length
-    return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere: names.length - mine }]
+export function skillCounts(store, home, { installedOnly = false, claudeHome } = {}) {
+  let ours
+  try {
+    ours = JSON.parse(readOrNull(manifestFile(store)) ?? "null")?.links ?? {}
+  } catch {
+    return []
+  }
+  const folders = skillDestinations(home)
+  if (claudeHome) folders.claude = join(claudeHome, "skills")
+  return Object.entries(folders).flatMap(([agent, dir]) => {
+    try {
+      let mine = 0
+      let elsewhere = 0
+      for (const name of readdirSync(dir)) {
+        if (name.startsWith(".")) continue
+        const path = join(dir, name)
+        const entry = lstatSync(path, { throwIfNoEntry: false })
+        if (!entry?.isDirectory() && !entry?.isSymbolicLink()) continue
+        // Local status also reports replaced links. Only installed skills enter the shared inventory.
+        if ((installedOnly || !ours[path]) && !statSync(join(path, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue
+        if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) mine++
+        else elsewhere++
+      }
+      return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere }]
+    } catch {
+      return []
+    }
   })
 }
 
@@ -361,7 +383,7 @@ export function detach(store, home, env = {}) {
 function removeLinks(links, nextLinks, removed) {
   for (const [link, target] of Object.entries(links)) {
     if (nextLinks[link]) continue
-    if (lexists(link) && lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) {
+    if (readLink(link) === target) {
       rmSync(link)
       removed.push(link)
     }
