@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
+import { writeGlobalInstructions } from "./agent-files.mjs"
 import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
@@ -106,10 +107,12 @@ export function plan(items, enabled = () => true) {
 }
 
 /**
- * Writes items into `store` and links skills into the agents' folders under `home`. It only replaces
- * or removes a file it wrote and nobody changed since; anything else is kept and reported.
+ * Writes items into `store`, links skills into the agents' folders under `home` and puts the
+ * instructions in each agent's global instruction file. It only replaces or removes a file it wrote
+ * and nobody changed since; anything else is kept and reported. `env` holds the variables that move
+ * agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, store, home, project, sidecars }) {
+export function apply({ items, store, home, env = {}, project, sidecars }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
@@ -187,9 +190,10 @@ export function apply({ items, store, home, project, sidecars }) {
       return keepLinks.has(name) && manifest.links[link] === target && lexists(link) ? [[link, target]] : []
     }),
   )
+  const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
+  const nextGlobal = writeGlobalInstructions({ text: instructions.join("\n\n"), home, env, previous: manifest.global, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
-    const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
       name: `loadout_${id}`, url: new URL(body.trim()).href,
@@ -273,7 +277,7 @@ export function apply({ items, store, home, project, sidecars }) {
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements }, null, 2) + "\n")
+  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal }, null, 2) + "\n")
   return report
 }
 

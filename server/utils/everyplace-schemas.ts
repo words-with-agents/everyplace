@@ -60,6 +60,42 @@ export const SkillTargetBody = v.strictObject({
   agent: v.picklist(["codex", "claude"]),
   enabled: v.boolean(),
 })
+const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
+const Size = v.pipe(v.number(), v.integer(), v.minValue(0))
+const SharedPath = v.pipe(v.string(), v.maxLength(500))
+/** A file's text a computer shares with --share-agent-files, or why it held it back. */
+const SharedText = {
+  text: v.optional(v.pipe(v.string(), v.maxLength(25 * 1024))),
+  truncated: v.optional(v.boolean()),
+  withheld: v.optional(v.boolean()),
+}
+/** One agent's global instruction file and memory on a computer (cli/src/agent-files.mjs). */
+const AgentFilesEntry = v.strictObject({
+  agent: v.picklist(["claude-code", "codex", "gemini-cli", "antigravity-cli"]),
+  instructions: v.optional(v.strictObject({
+    path: SharedPath,
+    exists: v.boolean(),
+    bytes: v.optional(Size),
+    lines: v.optional(Count),
+    everyplace: v.optional(v.boolean()),
+    ...SharedText,
+  })),
+  memory: v.optional(v.strictObject({
+    path: SharedPath,
+    inInstructions: v.optional(v.boolean()),
+    folders: Count,
+    files: Count,
+    bytes: Size,
+    indexes: v.optional(v.pipe(v.array(v.strictObject({
+      project: v.optional(SharedPath),
+      file: v.pipe(v.string(), v.maxLength(100)),
+      ...SharedText,
+    })), v.maxLength(20))),
+  })),
+})
+export const AgentFilesBody = v.pipe(v.array(AgentFilesEntry), v.maxLength(4))
+export type AgentFiles = v.InferOutput<typeof AgentFilesBody>
+
 export const SyncBody = v.object({
   skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
@@ -74,6 +110,7 @@ export const SyncBody = v.object({
   diskFree: v.optional(Bytes),
   memoryFree: v.optional(Bytes),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
+  agentFiles: v.optional(AgentFilesBody),
 })
 
 const PrimaryId = v.nullable(Id("mc_"))
@@ -95,7 +132,6 @@ export const FeedbackBody = v.object({ message: v.pipe(v.string(), v.trim(), v.m
 
 // Usage summaries carry names only: no arguments, prompts, paths or results.
 const USAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
-const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
 const MAX_USAGE_ROWS = 256
 const UsageRow = v.pipe(
   v.strictObject({

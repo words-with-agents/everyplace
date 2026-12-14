@@ -91,6 +91,20 @@ Choose **All computers → Overview** for the last 24 hours or **Capacity** to c
 
 By default, Everyplace links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `everyplace status` with the same CLI to find it.
 
+### Global instructions and memory
+
+Sync also writes your published instructions into the global instruction file of each agent set up on the computer: `~/.claude/CLAUDE.md` for Claude Code, `~/.codex/AGENTS.md` for Codex, `~/.gemini/GEMINI.md` for Gemini CLI and `~/.gemini/config/AGENTS.md` for Antigravity. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `GEMINI_CLI_HOME` move these files. An agent without its folder is skipped.
+
+Everyplace writes between `<!-- everyplace:begin … -->` and `<!-- everyplace:end -->` and leaves the rest of the file as it is. Edit your own text above or below the block. If you change the block itself, or the file is a link, Everyplace keeps your version, lists the file and reports the sync as needing attention. Remove all instructions to remove the block.
+
+**Instructions → On your computers** lists each agent's instruction file and memory folder for each computer, with their sizes. Everyplace never changes an agent's memory. Text stays on the computer until you share it from there:
+
+```sh
+npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watch --share-agent-files
+```
+
+With the flag, each sync sends the instruction files and each memory folder's index file, such as Claude Code's `MEMORY.md`, up to 25 KB each. A file that looks like it holds a token or private key stays on the computer. Memory folders are named after project paths, so project names are sent only with the flag. Run sync without the flag to clear the shared text.
+
 To apply instructions and MCP settings to one trusted project, run the watcher there with the optional flag below, in place of the ordinary watcher.
 
 ```sh

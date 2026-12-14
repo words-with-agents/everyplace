@@ -1,7 +1,7 @@
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { MachineBody, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, MachineBody, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { canUseTeleproxy } from "./access.ts"
 import { everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
@@ -39,6 +39,7 @@ export interface Machine {
   memoryFree: number | null
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
+  agentFiles: AgentFiles | null
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
 }
 export type WorkspaceUpdate = Pick<typeof everyplaceWorkspaces.$inferSelect,
@@ -205,6 +206,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         memoryFree: m.memoryFree,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
+        agentFiles: m.agentFiles,
         tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
       }),
     ),
@@ -400,6 +402,8 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       diskFree: report.diskFree ?? null,
       memoryFree: report.memoryFree ?? null,
       jobs: JSON.stringify(report.jobs ?? []),
+      // A poll without them means nothing changed since the last report.
+      ...(report.agentFiles && { agentFiles: report.agentFiles }),
     })
     .where(eq(everyplaceMachines.id, machine.id))
   const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report)

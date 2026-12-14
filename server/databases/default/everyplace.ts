@@ -1,7 +1,7 @@
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
-import type { UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { AgentFiles, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { member, user } from "./auth.ts"
 import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
@@ -88,6 +88,8 @@ export const everyplaceMachines = sqliteTable(
       peers: { id: string; name: string; online: boolean }[] | null
     }>(),
     jobs: text("jobs").notNull().default("[]"),
+    /** Each agent's global instruction file and memory, as the computer last reported them. */
+    agentFiles: text("agent_files", { mode: "json" }).$type<AgentFiles>(),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],
