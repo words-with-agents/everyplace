@@ -11,7 +11,7 @@ import { promisify } from "node:util"
 export const snapshot = home => join(home, "everyplace-quota.json")
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
 
-function replaceFile(file, content, mode) {
+export function replaceFile(file, content, mode) {
   const tmp = file + "." + randomUUID()
   try {
     writeFileSync(tmp, content, { flag: "wx", mode })
@@ -74,7 +74,7 @@ function addHooks(settings, launcher) {
   return changed
 }
 
-function window(left, renews, now) {
+export function activeQuotaWindow(left, renews, now) {
   if (Number.isFinite(left) && left >= 0 && left <= 100 && Number.isSafeInteger(renews) && renews > now)
     return { left, renews }
 }
@@ -83,9 +83,15 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, models } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
-    return { session: window(session?.left, session?.renews, now), week: window(week?.left, week?.renews, now), checked }
+    const active = {}
+    for (const [name, value] of Object.entries(models ?? {})) {
+      const current = activeQuotaWindow(value?.left, value?.renews, now)
+      if (current) active[name] = current
+    }
+    return { session: activeQuotaWindow(session?.left, session?.renews, now), week: activeQuotaWindow(week?.left, week?.renews, now),
+      models: Object.keys(active).length ? active : undefined, checked }
   } catch {
     return {}
   }
@@ -101,12 +107,12 @@ function statusLine(home) {
   }
   const read = w =>
     w && Number.isFinite(w.used_percentage) && Number.isSafeInteger(w.resets_at)
-      ? window(100 - w.used_percentage, w.resets_at * 1000, checked) : undefined
+      ? activeQuotaWindow(100 - w.used_percentage, w.resets_at * 1000, checked) : undefined
   const session = read(limits?.five_hour)
   const week = read(limits?.seven_day)
   if (session || week) {
-    const file = snapshot(home)
-    replaceFile(file, JSON.stringify({ session, week, checked }), 0o600)
+    const previous = quota(home, checked)
+    replaceFile(snapshot(home), JSON.stringify({ ...previous, session: session ?? previous.session, week: week ?? previous.week, checked }), 0o600)
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
@@ -197,12 +203,14 @@ function terminalEvent(home, event) {
     replaceFile(path, "limited:" + hash("session", event.session_id), 0o600)
 }
 
-async function canResume(dir, key, env) {
-  const next = await route(dir, { resume: true, handoff: true, probe: true, key })
+const handoffSelection = (key, model) => ({ resume: true, handoff: true, key, model })
+
+async function canResume(dir, key, env, model) {
+  const next = await route(dir, { ...handoffSelection(key, model), probe: true })
   return next.transcript && next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION && await supportsHandoff(env)
 }
 
-async function terminalClaude(dir, args, env) {
+async function terminalClaude(dir, args, env, model) {
   const home = env.CLAUDE_CONFIG_DIR
   const marker = randomUUID()
   const path = join(home, ".rotation-" + marker)
@@ -219,7 +227,7 @@ async function terminalClaude(dir, args, env) {
       const current = readRegularFile(path)
       if (!current?.startsWith("limited:")) return
       const key = current.slice(8)
-      if (await canResume(dir, key, env) && !cancelled && readRegularFile(path) === current && child.kill()) retry = key
+      if (await canResume(dir, key, env, model) && !cancelled && readRegularFile(path) === current && child.kill()) retry = key
     } catch {
       console.error("Could not prepare Claude session handoff")
     } finally {
@@ -381,7 +389,7 @@ function sdkSession() {
 }
 
 // Print mode can return a 429 without running the StopFailure hook.
-async function printClaude(dir, args, env, format, live) {
+async function printClaude(dir, args, env, format, live, model) {
   const child = spawn("claude", args, { env, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
   if (live) {
     child.stdin.on("error", error => {
@@ -406,7 +414,7 @@ async function printClaude(dir, args, env, format, live) {
   }
   async function prepare(id) {
     await Promise.all([reported, bound])
-    return canResume(dir, hash("session", id), env)
+    return canResume(dir, hash("session", id), env, model)
   }
   function observe(event) {
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
@@ -473,6 +481,7 @@ export async function runPoolClaude(dir, args, env) {
   const terminal = handoff && process.stdin.isTTY && process.stdout.isTTY && (args.length === 0
     || (continuing && args.length === 1) || (resume === 0 && args.length === (flags[0].includes("=") ? 1 : 2)))
   const selection = {
+    model: option("--model"),
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
@@ -504,9 +513,10 @@ export async function runPoolClaude(dir, args, env) {
       }
       if (!registration || (!headless && !terminal)) return runClaude(home, launch, env, registration)
       const clean = claudeEnvironment(home, env, registration, headless)
-      const outcome = terminal ? await terminalClaude(dir, launch, clean) : await printClaude(dir, launch, clean, format, sdk)
+      const outcome = terminal ? await terminalClaude(dir, launch, clean, selection.model)
+        : await printClaude(dir, launch, clean, format, sdk, selection.model)
       if (typeof outcome === "number") return outcome
-      result = await route(dir, { resume: true, handoff: true, key: outcome })
+      result = await route(dir, handoffSelection(outcome, selection.model))
       if (!result.transcript || result.registration === registration) throw new Error("Claude handoff unavailable")
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
         MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }

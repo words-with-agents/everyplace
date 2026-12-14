@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -74,6 +74,7 @@ if (env.AUTO_TEST) {
   } else {
     if (args.some(arg => arg.startsWith("--session-id")) || env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN !== "1") process.exit(8)
     if (fs.readFileSync(args[resume + 1], "utf8") !== "history") process.exit(9)
+    if (env.EXPECT_MODEL && !args.includes("--model=" + env.EXPECT_MODEL)) process.exit(10)
   }
   if (process.stdin.isTTY) {
     if (resume !== -1) {
@@ -320,9 +321,18 @@ test("the interactive launcher continues a rejected prompt on a second profile w
   assert.match(output, /continued on two/)
 })
 
-async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}, flags: string[] = []) {
+async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}, flags: string[] = [], blockedModels: string[] = []) {
   const { dir, launcher, env, auth } = await rotation(t)
   assert.equal(auth("login", "zeta").status, 0)
+  if (blockedModels.length) {
+    const checked = Date.now()
+    for (const [index, name] of ["one", "two", "zeta"].entries()) {
+      const renews = checked + (index + 1) * 3600_000
+      const week = { left: 100, renews }
+      const models = blockedModels.includes(name) ? { opus: { left: 0, renews } } : {}
+      writeFileSync(join(dir, "claude", name, "everyplace-quota.json"), JSON.stringify({ checked, week, models }))
+    }
+  }
   const id = crypto.randomUUID()
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--session-id=" + id, ...flags]
   const child = spawn(launcher, args, { env: { ...env, ...overrides, AUTO_TEST: id }, cwd: dir, timeout: 10000 })
@@ -363,6 +373,28 @@ test("one SDK query continues after a no-op prompt hook and stops after tool use
   assert.equal((await receive()).message.content[0].type, "tool_use")
   assert.equal((await receive()).error, "rate_limit")
   assert.equal((await receive()).api_error_status, 429)
+  assert.deepEqual(await closed, [0, null])
+})
+
+test("SDK handoff skips profiles with no capacity for the explicit model", { skip: process.platform !== "linux" }, async t => {
+  const model = "claude-opus-4-6"
+  const { child, closed, receive, prompt } = await sdkFixture(t, { EXPECT_MODEL: model }, ["--model=" + model], ["two"])
+  prompt("first")
+  assert.equal((await receive()).profile, "one")
+  prompt("blocked")
+  const resumed = await receive()
+  assert.equal(resumed.result, "continued")
+  assert.equal(resumed.profile, "zeta")
+  child.stdin.end()
+  assert.deepEqual(await closed, [0, null])
+})
+
+test("SDK handoff leaves the original rate-limit response when no profile can serve the explicit model", { skip: process.platform !== "linux" }, async t => {
+  const { child, closed, receive, prompt } = await sdkFixture(t, {}, ["--model=opus"], ["two", "zeta"])
+  prompt("blocked")
+  assert.equal((await receive()).error, "rate_limit")
+  assert.equal((await receive()).api_error_status, 429)
+  child.stdin.end()
   assert.deepEqual(await closed, [0, null])
 })
 
@@ -562,6 +594,37 @@ test("Claude profile operations reject traversal, symlinks, failed sign-in and r
   Object.assign(env, { TELEPROXY_POOL_READ_ONLY: "1" })
   assert.equal(auth("login", "other").status, 1)
   assert.equal(existsSync(join(dir, "claude", "other")), false)
+})
+
+test("partial Claude status-line updates retain active polled quota", t => {
+  const home = mkdtempSync(join(tmpdir(), "claude-quota-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const launcher = join(home, "launch.mjs")
+  copyFileSync(new URL("../teleproxy/src/claude-launch.mjs", import.meta.url), launcher)
+  const file = join(home, "everyplace-quota.json")
+  const input = join(home, "input.json")
+  const now = Math.floor(Date.now() / 1000)
+  const week = { left: 0, renews: (now + 86400) * 1000 }
+  const models = { opus: week }
+  writeFileSync(file, JSON.stringify({ checked: now * 1000, week, models }))
+
+  const record = (rate_limits: object) => {
+    writeFileSync(input, JSON.stringify({ rate_limits }))
+    const fd = openSync(input, "r")
+    try {
+      const line = spawnSync(process.execPath, [launcher, "--teleproxy-status-line"], { stdio: [fd, "ignore", "inherit"] })
+      assert.equal(line.status, 0, line.error?.message)
+    } finally {
+      closeSync(fd)
+    }
+    const { session, week, models } = JSON.parse(readFileSync(file, "utf8"))
+    return { session, week, models }
+  }
+  const session = { left: 90, renews: (now + 3600) * 1000 }
+  assert.deepEqual(record({ five_hour: { used_percentage: 10, resets_at: now + 3600 } }), { session, week, models })
+  assert.deepEqual(record({ seven_day: { used_percentage: 20, resets_at: now + 86400 } }), {
+    session, week: { ...week, left: 80 }, models,
+  })
 })
 
 test("the installed status line shares only current Claude limits and never calls provider management", { skip: process.platform !== "linux" }, async t => {
