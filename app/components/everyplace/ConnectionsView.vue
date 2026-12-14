@@ -172,6 +172,7 @@ function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; 
   form.removing = removing
   form.open = true
 }
+defineExpose({ edit })
 onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })

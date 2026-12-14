@@ -22,7 +22,7 @@ export type { View } from "../../shared/workspace-routes"
 import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "@vite-hub/ui/primitive-rail"
 import "@vite-hub/ui/styles/primitive-rail.css"
 import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery } from "@vueuse/core"
-import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
+import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
 import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
@@ -72,9 +72,12 @@ watch(changelogOpen, markRead)
 const versionButton = ref<HTMLButtonElement>()
 
 const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
-  requestFetch<{ workspaces: { id: string; name: string; logo: string | null }[] }>("/api/workspaces"),
+  requestFetch<{ workspaces: { id: string; name: string; logo: string | null; personal: boolean }[] }>("/api/workspaces"),
 )
-const workspaces = computed(() => list.value?.workspaces ?? [])
+const workspaces = computed(() => (list.value?.workspaces ?? []).map(w => ({
+  ...w,
+  image: w.logo ?? (w.personal ? props.user.image ?? undefined : undefined),
+})))
 const savedId = useCookie<string | null>("everyplace-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
 const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
 watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
@@ -120,7 +123,7 @@ const openMenu = ref<{ $el: HTMLElement }>()
 watch(desktop, () => { sidebarOpen.value = false })
 watch(sidebarOpen, async (open) => {
   await nextTick()
-  if (open) sidebar.value?.querySelector("button")?.focus()
+  if (open) sidebar.value?.querySelector<HTMLButtonElement>("nav button")?.focus()
   else if (!desktop.value) openMenu.value?.$el.focus()
 })
 function href(next: View) {
@@ -137,16 +140,21 @@ function skillCreated(itemId: string) {
     return replaceWithCreatedSkill(router, workspaceId.value, itemId)
 }
 
-async function followBreadcrumb(next: "home" | "skills") {
-  const focusHeading = () => {
-    if (route.path === viewPath(next)) main.value?.querySelector("h1")?.focus({ preventScroll: true })
+async function visit(next: View, action: () => void) {
+  const id = workspaceId.value
+  const run = () => {
+    if (workspaceId.value === id && view.value === next) action()
   }
   if (await go(next) === "back") {
-    watch(() => route.path, focusHeading, { once: true, flush: "post" })
+    watch(() => route.path, run, { once: true, flush: "post" })
   } else {
     await nextTick()
-    focusHeading()
+    run()
   }
+}
+
+function followBreadcrumb(next: "home" | "skills") {
+  return visit(next, () => main.value?.querySelector("h1")?.focus({ preventScroll: true }))
 }
 
 const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
@@ -177,10 +185,16 @@ const sections = computed(() => ([
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
+let searchTrigger: HTMLElement | null
+watch(searchOpen, open => {
+  if (!open) return
+  searchTrigger = desktop.value && document.activeElement instanceof HTMLElement ? document.activeElement : openMenu.value?.$el ?? null
+})
 const mac = ref(true)
 onMounted(() => { mac.value = /Mac|iPhone|iPad/.test(navigator.userAgent) })
 useEventListener("keydown", (event: KeyboardEvent) => {
   if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+  if (event.isComposing || (!searchOpen.value && document.querySelector('[role="dialog"]'))) return
   event.preventDefault()
   sidebarOpen.value = false
   searchOpen.value = !searchOpen.value
@@ -192,11 +206,27 @@ function openSearch() {
 const searchPages = computed(() => [
   ...sections.value,
   ...library.value,
-  { view: "add-skill" as const, label: "Add a skill", icon: "i-mingcute-add-line" },
   { view: "usage" as const, label: "Usage", icon: "i-mingcute-chart-line-line" },
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
 ].filter(permitted))
+const computersView = useTemplateRef("computersView")
+const connectionsView = useTemplateRef("connectionsView")
+const itemsView = useTemplateRef("itemsView")
+// This view loads asynchronously. Keep its requested tab until the component mounts.
+const teleproxyActivity = ref(false)
+watch([view, workspaceId], () => { teleproxyActivity.value = false })
+
+function shortcut(view: View, label: string, icon: string, action?: () => void) {
+  return { view, label, icon, onSelect: () => action ? visit(view, action) : go(view) }
+}
+const activity = computed(() => [
+  shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
+  ...(workspace.value?.machines.length ? [shortcut("computers", "Sessions", "i-lucide-history", () => computersView.value?.showSessions())] : []),
+  ...(count("skill") ? [shortcut("skills", "Skill activity", "i-lucide-chart-no-axes-column", () => skillsView.value?.showActivity())] : []),
+  shortcut("teleproxy", "Teleproxy activity", "i-lucide-activity", () => { teleproxyActivity.value = true }),
+].filter(permitted))
+
 const connectionRequest = shallowRef<Exclude<PaletteTarget, { view: View }>>()
 async function openTarget(target: PaletteTarget) {
   if (!("view" in target)) {
@@ -242,36 +272,64 @@ async function workspaceSaved() {
   await Promise.all([refreshList(), refresh()])
 }
 
+const editWorkspace = { label: "Edit workspace", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }
+const newWorkspace = { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } }
+const settings = { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") }
 const workspaceItems = computed(() => [
   [
     { label: "Workspaces", type: "label" as const },
     ...workspaces.value.map((w) => ({
       label: w.name,
-      image: w.logo,
-      icon: w.name === "Personal" ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
+      image: w.image,
+      icon: w.personal ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
       checked: w.id === workspaceId.value,
       type: "checkbox" as const,
       onSelect: () => go("home", w.id),
     })),
-    ...(desktop.value && current.value ? [{ label: "Edit workspace", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }] : []),
-    { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } },
+    ...(desktop.value && current.value ? [editWorkspace] : []),
+    newWorkspace,
   ],
+])
+const docs = { label: "Documentation", icon: "i-lucide-book-open-text", onSelect: () => navigateTo("/docs", { external: true }) }
+const changelog = computed(() => ({ label: `What's new · v${latestRelease.version}`, icon: "i-mingcute-gift-line", dot: unread.value, onSelect: () => { changelogOpen.value = true } }))
+const theme = computed(() => ({
+  label: colorMode.value === "dark" ? "Light mode" : "Dark mode",
+  icon: colorMode.value === "dark" ? "i-mingcute-sun-line" : "i-mingcute-moon-line",
+  onSelect: () => { colorMode.preference = colorMode.value === "dark" ? "light" : "dark" },
+}))
+const searchActions = computed(() => [
+  ...activity.value.filter(link => link.view !== "usage"),
+  ...[
+    shortcut("add-skill", "Add a skill", "i-lucide-plus"),
+    shortcut("computers", "Add computer", "i-lucide-plus", () => computersView.value?.pair()),
+    shortcut("connections", "Add custom connection", "i-lucide-plus", () => connectionsView.value?.edit()),
+    shortcut("scripts", "New script", "i-lucide-plus", () => itemsView.value?.create()),
+    shortcut("instructions", "New instructions", "i-lucide-plus", () => itemsView.value?.create()),
+  ].filter(permitted),
+  ...workspaces.value.filter(w => w.id !== workspaceId.value).map(w => ({
+    label: `Switch to ${w.name}`, icon: "i-lucide-layers", onSelect: () => go("home", w.id),
+  })),
+  ...(current.value ? [editWorkspace] : []),
+  newWorkspace,
+  settings,
+  theme.value,
+  changelog.value,
+  docs,
 ])
 const accountMenu = computed(() => [
   [
     { label: "Account", type: "label" as const },
-    { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") },
-    ...(props.user.views.includes("usage") ? [{ label: "Usage", icon: "i-mingcute-chart-line-line", onSelect: () => go("usage") }] : []),
+    settings,
   ],
   [
     { label: "Help", type: "label" as const },
-    { label: "Documentation", icon: "i-lucide-book-open-text", onSelect: () => navigateTo("/docs", { external: true }) },
+    docs,
     ...(props.user.views.includes("doctor") ? [{ label: "Doctor", icon: "i-mingcute-stethoscope-line", onSelect: () => go("doctor") }] : []),
     ...(props.user.views.includes("feedback") ? [{ label: "Feedback", icon: "i-mingcute-comment-line", onSelect: () => go("feedback") }] : []),
-    { label: `What's new · v${latestRelease.version}`, icon: "i-mingcute-gift-line", dot: unread.value, onSelect: () => { changelogOpen.value = true } },
+    changelog.value,
   ],
   [
-    { label: colorMode.value === "dark" ? "Light mode" : "Dark mode", icon: colorMode.value === "dark" ? "i-mingcute-sun-line" : "i-mingcute-moon-line", onSelect: () => { colorMode.preference = colorMode.value === "dark" ? "light" : "dark" } },
+    theme.value,
   ],
   [
     { label: "Sign out", icon: "i-mingcute-exit-line", onSelect: () => emit("logout") },
@@ -283,9 +341,18 @@ const accountMenu = computed(() => [
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
     <PrimitiveRail v-if="desktop" label="Main">
       <template #header>
-        <PrimitiveRailItem label="Everyplace" @click="go('home')">
-          <span aria-hidden="true" class="everyplace-mark size-5" />
-        </PrimitiveRailItem>
+        <!-- Reka opens on click. Keep the label under the pointer until then. -->
+        <UiDropdownMenu v-if="current" :items="workspaceItems" :content="{ align: 'start', side: 'bottom' }">
+          <PrimitiveRailItem @pointerdown.stop :label="current.name" :aria-label="`Switch workspace, ${current.name}`">
+            <UiAvatar :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+            <template #label>
+              <span class="flex items-center gap-2">
+                <span class="truncate font-semibold">{{ current.name }}</span>
+                <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+              </span>
+            </template>
+          </PrimitiveRailItem>
+        </UiDropdownMenu>
       </template>
       <PrimitiveRailItem label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="searchOpen = true">
         <UiIcon name="i-lucide-search" />
@@ -299,14 +366,16 @@ const accountMenu = computed(() => [
           </template>
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
+      <PrimitiveRailGroup class="mt-auto">
+        <PrimitiveRailItem
+          v-for="link in activity" :key="link.view" :label="link.label"
+          :current="link.view === 'usage' && view === 'usage'" @click="link.onSelect()"
+        >
+          <UiIcon :name="link.icon" />
+        </PrimitiveRailItem>
+      </PrimitiveRailGroup>
       <template #footer>
         <UpdateReady rail />
-        <!-- Reka opens on click. Keep the label under the pointer until then. -->
-        <UiDropdownMenu v-if="current" :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
-          <PrimitiveRailItem @pointerdown.stop :label="current.name" :aria-label="`Switch workspace, ${current.name}`">
-            <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
-          </PrimitiveRailItem>
-        </UiDropdownMenu>
         <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
           <template #header>
             <div class="flex items-center gap-2.5 p-3">
@@ -318,7 +387,8 @@ const accountMenu = computed(() => [
             </div>
           </template>
           <PrimitiveRailItem @pointerdown.stop label="Settings and help">
-            <UiIcon name="i-lucide-settings" />
+            <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" />
+            <template #label>{{ user.name }}</template>
             <span v-if="unread" class="absolute ml-4 -mt-4 size-1.5 rounded-full bg-blue-500" />
           </PrimitiveRailItem>
         </UiDropdownMenu>
@@ -366,7 +436,17 @@ const accountMenu = computed(() => [
       </div>
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <button type="button" class="everyplace-nav mb-1" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
+        <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
+          <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'bottom' }">
+            <button type="button" class="everyplace-nav min-h-11 min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
+              <UiAvatar :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+              <span class="font-medium text-default">{{ current.name }}</span>
+              <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+            </button>
+          </UiDropdownMenu>
+          <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
+        </div>
+        <button type="button" class="everyplace-nav mb-1 min-h-11" aria-label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
           <UiIcon name="i-lucide-search" /> <span>Search</span>
           <kbd class="everyplace-kbd pointer-coarse:hidden">{{ mac ? "⌘K" : "Ctrl K" }}</kbd>
         </button>
@@ -383,16 +463,12 @@ const accountMenu = computed(() => [
         </template>
 
         <div class="mt-auto flex flex-col gap-0.5 pt-6">
-          <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
-            <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'top' }">
-              <button type="button" class="everyplace-nav min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
-                <UiAvatar :src="current.logo ?? undefined" :alt="current.name" size="sm" class="rounded-lg" />
-                <span class="font-medium text-default">{{ current.name }}</span>
-                <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
-              </button>
-            </UiDropdownMenu>
-            <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
-          </div>
+          <button
+            v-for="link in activity" :key="link.view" type="button" class="everyplace-nav min-h-11"
+            :aria-current="link.view === 'usage' && view === 'usage' ? 'page' : undefined" @click="link.onSelect()"
+          >
+            <UiIcon :name="link.icon" /> {{ link.label }}
+          </button>
         </div>
       </nav>
 
@@ -432,7 +508,7 @@ const accountMenu = computed(() => [
 
     <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
       <ComputersView
-        v-if="computers && workspace" :key="workspace.id" :workspace="workspace" :refresh="refresh"
+        v-if="computers && workspace" ref="computersView" :key="workspace.id" :workspace="workspace" :refresh="refresh"
         :machine-id="typeof route.query.item === 'string' ? route.query.item : undefined"
         @home="followBreadcrumb('home')"
       >
@@ -489,7 +565,7 @@ const accountMenu = computed(() => [
             @refresh="refresh"
           />
           <ConnectionsView
-            v-else-if="view === 'connections'"
+            v-else-if="view === 'connections'" ref="connectionsView"
             :key="`c-${workspace.id}-${itemTargetKey}`"
             :workspace="workspace"
             :inventory="inventory"
@@ -503,14 +579,14 @@ const accountMenu = computed(() => [
             @refresh="refresh"
           />
           <ItemsView
-            v-else-if="view === 'scripts' || view === 'instructions'"
+            v-else-if="view === 'scripts' || view === 'instructions'" ref="itemsView"
             :key="`${view}-${workspace.id}-${itemTargetKey}`"
             :kind="view === 'scripts' ? 'script' : 'instruction'"
             :workspace="workspace"
             :item-id="itemId"
             @refresh="refresh"
           />
-          <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
+          <TeleproxyView v-else-if="view === 'teleproxy'" v-model:activity="teleproxyActivity" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />
@@ -521,8 +597,8 @@ const accountMenu = computed(() => [
     <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" @close="editingWorkspace = false" @saved="workspaceSaved" />
     <Changelog v-model:open="changelogOpen" />
     <CommandPalette
-      v-model:open="searchOpen" :workspace="workspace" :pages="searchPages" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
-      @select="openTarget" @load-catalog="loadCatalog()"
+      v-model:open="searchOpen" :workspace="workspace" :pages="searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+      @dismiss="searchTrigger?.focus()" @select="openTarget" @load-catalog="loadCatalog()"
     />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>

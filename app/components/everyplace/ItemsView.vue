@@ -50,6 +50,7 @@ function create() {
   machineId.value = null
   draft.value = { id: "", kind: props.kind, name: copy.value.name, body: copy.value.starter, source: "", version: 0, updatedAt: Date.now() }
 }
+defineExpose({ create })
 function select(id: string) {
   showList.value = false
   draft.value = null
