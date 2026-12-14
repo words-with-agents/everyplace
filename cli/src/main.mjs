@@ -34,7 +34,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
-  everyplace gateway --codex-home <dir> --netlify-team <slug>  list Netlify teams and projects for one team
+  everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway --codex-home <dir> (--allow <server.tool> | --prompt <server.tool>)... [--skills-from <manifest> [--skill-files]] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace, this computer's id and where files go

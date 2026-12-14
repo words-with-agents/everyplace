@@ -166,11 +166,13 @@ function catalog(servers, allowed) {
 
 // Netlify groups lists with operations that expose environment variables and forms.
 // A scoped gateway accepts exactly these two inputs, including the selected team slug.
-function netlifyLists(teamSlug) {
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(teamSlug)) throw new Error("Provide a Netlify team slug.")
+function netlifyLists(scope) {
+  const match = /^(netlify-[a-z0-9_-]+):([a-z0-9][a-z0-9-]*)$/.exec(scope)
+  if (!match) throw new Error("Provide a distinct netlify-<profile> alias and team slug as --netlify-team <alias>:<slug>.")
+  const [, alias, teamSlug] = match
   return new Map([
-    ["netlify.netlify-team-services-reader", { selectSchema: { operation: "get-teams" } }],
-    ["netlify.netlify-project-services-reader", { selectSchema: { operation: "get-projects", params: { teamSlug } } }],
+    [`${alias}.netlify-team-services-reader`, { selectSchema: { operation: "get-teams" } }],
+    [`${alias}.netlify-project-services-reader`, { selectSchema: { operation: "get-projects", params: { teamSlug } } }],
   ])
 }
 
