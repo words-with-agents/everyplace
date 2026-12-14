@@ -11,7 +11,7 @@ Codex 0.177.4 rejects a server listing more than 2,048 tools before it applies `
 
 ### D1 with a known database ID
 
-Cloudflare's default endpoint also lists `whoami` and `d1_studio`. Use a separate profile with an existing read-only account token scoped to one account with Account Resources Read and D1 Read. Keep the token in the client's environment. Never put its value in commands or files.
+Cloudflare's default endpoint also lists `whoami` and `d1_studio`. Use a separate profile with an existing read-only account token scoped to one account with Account Settings Read and D1 Read. The identity check probes the List Accounts API, which needs Account Settings Read. Keep the token in the client's environment. Never put its value in commands or files.
 
 ```sh d1
 CODEX_HOME="$profile" codex mcp add cloudflare --url https://mcp.cloudflare.com/mcp --bearer-token-env-var CLOUDFLARE_READ_TOKEN
@@ -22,16 +22,15 @@ Use the absolute path of the selected profile for `$profile`. Run the first comm
 
 ### Full catalog for clients that can load it
 
-The user does this once per Cloudflare account, outside any project checkout. Do not sign in or create tokens for them.
+The user does this once per Cloudflare account, outside any project checkout. Do not sign in or create tokens for them. Use a user-owned API token restricted to the chosen account. Grant Account Settings Read and only the product read permissions needed: Workers Observability for errors, Workers Builds for Builds, and D1 for database reads. Do not grant Edit or Write. [Builds requires a user principal](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#create-an-api-token); an account-owned token can be used for errors or D1, but not Builds.
 
 ```sh
 profile="$HOME/.local/share/everyplace/cloudflare-<account>"
 mkdir -p "$profile"
-CODEX_HOME="$profile" codex mcp add cloudflare --url "https://mcp.cloudflare.com/mcp?codemode=false"
-CODEX_HOME="$profile" codex mcp login cloudflare
+CODEX_HOME="$profile" codex mcp add cloudflare --url "https://mcp.cloudflare.com/mcp?codemode=false" --bearer-token-env-var CLOUDFLARE_READ_TOKEN
 ```
 
-An account API token pins the profile to one account. To use one, add the server with `--bearer-token-env-var CLOUDFLARE_READ_TOKEN` instead of logging in. Give the token only Read permissions for Account Resources, Account Settings, Workers Scripts, Workers Builds, Workers Observability and D1, and set the variable in the client's environment for the gateway.
+Set `CLOUDFLARE_READ_TOKEN` in the client's environment, not in the command or profile files. Do not use the default OAuth consent for these reads: it does not grant product reads, and the gateway does not surface Cloudflare's request for additional scopes.
 
 Register this command in the client as a stdio MCP server, with `$profile` as an absolute path. Grant nothing else.
 
@@ -39,7 +38,7 @@ Register this command in the client as a stdio MCP server, with `$profile` as an
 everyplace gateway --codex-home "$profile" \
   --allow cloudflare.whoami --allow cloudflare.accounts_get \
   --allow cloudflare.o11y_issues_list --allow cloudflare.o11y_issues_occurrences \
-  --allow cloudflare.workers_list --allow cloudflare.builds_list --allow cloudflare.builds_get --allow cloudflare.builds_logs \
+  --allow cloudflare.builds_list --allow cloudflare.builds_get --allow cloudflare.builds_logs \
   --allow cloudflare.d1_list --allow cloudflare.d1_get --allow cloudflare.d1_studio
 ```
 
@@ -52,7 +51,7 @@ Keep these out of the grant, even when asked:
 
 ## Check the account for the full catalog
 
-Before reading account data, call `search` with `{}` and confirm all 11 granted paths and no others. An empty list does not prove a lack of permissions. Check the client catalog limit first. Stop at the first failure.
+Before reading account data, call `search` with `{}` and confirm all 10 granted paths and no others. An empty list does not prove a lack of permissions. Check the client catalog limit first. Stop at the first failure.
 
 1. Ask the user which profile and which Cloudflare account to read, by name and account ID. Make sure the gateway you call was registered with that profile. Never choose an account yourself.
 2. Call `whoami`. An account token returns `account:<id>`, which must equal the chosen ID. A user sign-in returns `user:<id>` and can reach several accounts.
@@ -82,14 +81,10 @@ Workers Observability groups errors into issues. List the active ones for one Wo
 
 ## Builds
 
-Find the Worker's ID, then list its recent builds and read one build and its log. Page through the log with the cursor the previous page returned.
+Ask the user for the [script tag](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#get-your-worker-tag) of the exact deployed Worker in the chosen account. Have them follow Cloudflare's lookup instructions for that Worker if they only know its name. Don't substitute a Worker name or the ID from the beta Workers list. If the tag cannot be confirmed, stop without calling Builds. List recent builds by tag, then read one of the returned builds and its log. Page through the log with the cursor the previous page returned.
 
 ```json call
-{ "path": "cloudflare.workers_list", "input": { "path": { "account_id": "<account id>" }, "query": { "per_page": 20 } } }
-```
-
-```json call
-{ "path": "cloudflare.builds_list", "input": { "path": { "account_id": "<account id>", "external_script_id": "<worker id>" }, "query": { "per_page": 5 } } }
+{ "path": "cloudflare.builds_list", "input": { "path": { "account_id": "<account id>", "external_script_id": "<script tag>" }, "query": { "per_page": 5 } } }
 ```
 
 ```json call
@@ -100,7 +95,7 @@ Find the Worker's ID, then list its recent builds and read one build and its log
 { "path": "cloudflare.builds_logs", "input": { "path": { "account_id": "<account id>", "build_uuid": "<build uuid>" } } }
 ```
 
-If Builds can't find the Worker, its ID may not be the script tag Builds expects. Report that and stop. Do not try other identifiers.
+If the list is empty, report that no builds were returned for the confirmed tag. An empty response does not verify the Worker or the selector. Do not try other identifiers.
 
 ## D1
 
@@ -134,5 +129,6 @@ Keep each query small:
 
 - The gateway runs each request in an ephemeral session without retries. A failed read returns no details. Check the profile, its sign-in and the account ID, then tell the user. Do not switch tools or accounts to get around it.
 - The gateway withholds results that look like secrets. Report the read as withheld and don't try to recover the data another way.
+- For structured D1 Studio results from Cloudflare, the gateway omits the duplicate account ID from the database metadata and still screens the rows and all remaining fields.
 - Some results arrive only as JSON text. Make dependent reads one `call` at a time.
 - Results can hold private data. Summarize them in the reply. Never paste rows of personal data, or copy results into files, logs, commits, issues or shared documents.

@@ -73,8 +73,20 @@ function validCall(call, position, batch) {
     && (!batch || validUse(call.use, position, call.input))
 }
 
-function readResult(name, content, structuredContent) {
-  if (name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
+function d1Document(target, input, document) {
+  if (target.name !== "d1_studio" || target.server.httpOrigin !== "https://mcp.cloudflare.com"
+    || typeof input.account_id !== "string" || !/^[a-f0-9]{32}$/i.test(input.account_id)
+    || !isRecord(document) || !isRecord(document.database)
+    || document.database.accountId !== input.account_id) return null
+  const database = { ...document.database }
+  delete database.accountId
+  return { ...document, database }
+}
+
+function readResult(target, input, content, structuredContent) {
+  const d1 = d1Document(target, input, structuredContent)
+  if (d1) return { content: [{ type: "text", text: JSON.stringify(d1) }], structuredContent: d1 }
+  if (target.name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
     return { content, structuredContent }
   }
   // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
@@ -189,7 +201,7 @@ export async function serveGateway({ env, home, allowed, manifest, input, output
           const { content, structuredContent, isError } = await invoke(target.server, target.name, input)
           if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
           if (target.watch) return watchResult(target.server.httpOrigin, content)
-          const result = readResult(target.name, content, structuredContent)
+          const result = readResult(target, input, content, structuredContent)
           const sensitiveText = Array.isArray(result.content) && result.content.some(block =>
             block?.type === "text" && typeof block.text === "string" && containsSecret(block.text))
           if (sensitiveText || containsSecret(JSON.stringify(result))) return sensitive

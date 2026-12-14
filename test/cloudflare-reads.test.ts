@@ -50,7 +50,7 @@ function violations(schema: Schema, value: unknown, at = "input"): string[] {
 test("the grant names only tools Cloudflare marks read-only and leaves broad queries out", () => {
   assert.deepEqual(granted.toSorted(), [
     "accounts_get", "builds_get", "builds_list", "builds_logs", "d1_get", "d1_list", "d1_studio",
-    "o11y_issues_list", "o11y_issues_occurrences", "whoami", "workers_list",
+    "o11y_issues_list", "o11y_issues_occurrences", "whoami",
   ])
   for (const name of granted) {
     const tool = tools.get(name)
@@ -65,7 +65,7 @@ test("the grant names only tools Cloudflare marks read-only and leaves broad que
 })
 
 test("every example is a granted read whose input matches Cloudflare's schema", () => {
-  assert.equal(examples.length, 12)
+  assert.deepEqual([...new Set(examples.map(({ path }) => path))].sort(), granted.map(name => `cloudflare.${name}`).sort())
   for (const name of granted) assert.ok(examples.some(example => example.path === `cloudflare.${name}`), `no example for ${name}`)
   for (const { path, input } of examples) {
     const name = path.replace(/^cloudflare\./, "")
@@ -86,6 +86,13 @@ test("every account-scoped example names the account chosen at the start", () =>
   assert.match(skill, /Its `name` must match the one the user gave/)
 })
 
+test("Builds uses a confirmed script tag and a user-owned token", () => {
+  const build = examples.find(example => example.path === "cloudflare.builds_list")!
+  assert.equal((build.input.path as Record<string, unknown>).external_script_id, "<script tag>")
+  assert.match(skill, /If the tag cannot be confirmed, stop without calling Builds/)
+  assert.match(skill, /an account-owned token can be used for errors or D1, but not Builds/)
+})
+
 test("D1 examples are single bounded reads through d1_studio", () => {
   const queries = examples.filter(example => example.path === "cloudflare.d1_studio")
   assert.ok(queries.some(({ input }) => input.sql === undefined), "lists tables without SQL")
@@ -102,15 +109,16 @@ test("D1 examples are single bounded reads through d1_studio", () => {
 })
 
 // A Codex app server that lists the pinned Cloudflare tools and records each call it receives.
-function gateway(t: TestContext) {
+function gateway(t: TestContext, responses: Record<string, object> = {}, origin = "https://mcp.cloudflare.com") {
   const home = mkdtempSync(join(tmpdir(), "cloudflare-reads-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const server = {
-    name: "cloudflare", httpOrigin: "https://mcp.cloudflare.com", runtimeStatus: "connected", authStatus: "oAuth",
+    name: "cloudflare", httpOrigin: origin, runtimeStatus: "connected", authStatus: "oAuth",
     environmentId: "scope", tools: Object.fromEntries(fixture.tools.map(tool => [tool.name, tool])),
   }
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const server = ${JSON.stringify(server)}
+const responses = ${JSON.stringify(responses)}
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line)
   if (method === "initialized") return
@@ -119,7 +127,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   else if (method === "mcpServerStatus/list") result = { data: [server] }
   else if (method === "mcpServer/tool/call") {
     require("node:fs").appendFileSync("calls", JSON.stringify({ tool: params.tool, arguments: params.arguments }) + "\\n")
-    result = { content: [{ type: "text", text: JSON.stringify({ result: [] }) }] }
+    result = responses[params.tool] || { content: [{ type: "text", text: JSON.stringify({ result: [] }) }] }
   }
   console.log(JSON.stringify({ id, result }))
 })
@@ -155,16 +163,45 @@ test("the gateway serves the granted reads and refuses broad queries even when a
   assert.deepEqual(calls(), [{ tool: "d1_studio", arguments: d1.input }])
 })
 
+const accountId = "a".repeat(32)
+const database = { id: "00000000-0000-4000-8000-000000000001", name: "example", accountId }
+const d1Input = { account_id: accountId, database_id: database.id }
+const toolResult = (data: object) => ({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data })
+
 test("the small catalog grant reads D1 without giving the client Code Mode or discovery tools", async t => {
+  assert.match(skill, /one account with Account Settings Read and D1 Read/)
   const setup = skill.match(/```sh d1\n([\s\S]*?)```/)![1]!
   assert.match(setup, /--url https:\/\/mcp\.cloudflare\.com\/mcp --bearer-token-env-var CLOUDFLARE_READ_TOKEN/)
   const names = [...setup.matchAll(/--allow (\S+)/g)].map(match => match[1]!)
   assert.deepEqual(names, ["cloudflare.whoami", "cloudflare.d1_studio"])
-  const { run } = gateway(t)
-  const [list, denied] = await run([
+  const identity = { id: `account:${accountId}` }
+  const response = { database, tables: [{ name: "workspace" }] }
+  const { run } = gateway(t, { whoami: toolResult(identity), d1_studio: toolResult(response) })
+  const [list, whoami, d1, denied] = await run([
     request("search", {}),
+    request("call", { path: "cloudflare.whoami", input: {} }),
+    request("call", { path: "cloudflare.d1_studio", input: d1Input }),
     request("call", { path: "cloudflare.d1_list", input: {} }),
   ], names.map(name => name.slice("cloudflare.".length)))
   assert.deepEqual(JSON.parse(list.result.content[0].text).map((tool: { path: string }) => tool.path), names)
+  assert.deepEqual(whoami.result.structuredContent, identity)
+  assert.equal(d1.result.isError, undefined)
+  const safe = { ...response, database: { id: database.id, name: database.name } }
+  assert.deepEqual(d1.result.structuredContent, safe)
+  assert.deepEqual(JSON.parse(d1.result.content[0].text), safe)
   assert.equal(denied.result.isError, true)
+})
+
+test("the gateway still withholds sensitive D1 rows, mismatched account metadata and other providers", async t => {
+  for (const [label, result, origin] of [
+    ["secret row", toolResult({ database, rows: [{ password: "not-a-real-password" }] }), undefined],
+    ["account ID row", toolResult({ database, rows: [{ accountId }] }), undefined],
+    ["wrong account", toolResult({ database: { ...database, accountId: "b".repeat(32) } }), undefined],
+    ["other provider", toolResult({ database }), "https://example.com"],
+  ] as const) {
+    const { run } = gateway(t, { d1_studio: result }, origin)
+    const [read] = await run([request("call", { path: "cloudflare.d1_studio", input: d1Input })], ["d1_studio"])
+    assert.equal(read.result.isError, true, label)
+    assert.match(read.result.content[0].text, /potentially sensitive data/, label)
+  }
 })
