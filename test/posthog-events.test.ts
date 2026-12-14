@@ -1,175 +1,144 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import * as v from "valibot"
-import { checkConnection, checkProject, checkQuery } from "../plugins/everyplace/skills/posthog-events/scripts/check.mjs"
+// @ts-expect-error plain JavaScript package
+import { checkQuery, posthogEvents, projectGet } from "../cli/src/posthog-events.mjs"
 
-// The hosted PostHog MCP exposes one `exec` tool. Input schemas below are from its `info` output in December 2026:
-// exec { command, context, llm_model?, conversation_id? }, project-get { id? }, query-trends { series (required),
-// kind, dateRange, interval, filterTestAccounts, properties, breakdownFilter, compareFilter, trendsFilter, aggregation_group_type_index }.
-const Exec = v.strictObject({ command: v.string(), context: v.string(), llm_model: v.optional(v.string()), conversation_id: v.optional(v.string()) })
+const Exec = v.strictObject({ command: v.string(), context: v.string() })
 const ProjectGet = v.strictObject({ id: v.optional(v.pipe(v.number(), v.integer())) })
-const EventsNode = v.object({ kind: v.literal("EventsNode"), event: v.string(), math: v.optional(v.string()) })
 const QueryTrends = v.strictObject({
-  kind: v.optional(v.literal("TrendsQuery")),
-  series: v.pipe(v.array(EventsNode), v.minLength(1)),
+  series: v.pipe(v.array(v.object({ kind: v.literal("EventsNode"), event: v.string(), math: v.optional(v.string()) })), v.minLength(1)),
   dateRange: v.optional(v.object({ date_from: v.string() })),
   interval: v.optional(v.picklist(["second", "minute", "hour", "day", "week", "month", "quarter", "year"])),
   filterTestAccounts: v.optional(v.boolean()),
-  properties: v.optional(v.array(v.unknown())),
-  breakdownFilter: v.optional(v.record(v.string(), v.unknown())),
-  compareFilter: v.optional(v.record(v.string(), v.unknown())),
-  trendsFilter: v.optional(v.record(v.string(), v.unknown())),
-  aggregation_group_type_index: v.optional(v.pipe(v.number(), v.integer())),
 })
-
-const SKILL_DIR = "plugins/everyplace/skills/posthog-events"
-const skill = readFileSync(`${SKILL_DIR}/SKILL.md`, "utf8")
-const examples = [...skill.matchAll(/```json exec\n([\s\S]*?)```/g)].map(match => v.parse(Exec, JSON.parse(match[1]!)))
-const call = (command: string) => /^call --json ([a-z-]+) (\{[\s\S]*\})$/.exec(command)!
-const queries = examples.filter(input => input.command.includes("query-trends"))
-const pageviews = queries[0]!
-
-const report = (rows: object[]) => ({ toolsCalled: false, executor: false, connections: rows })
-const posthog = { origin: "workspace", name: "PostHog", server: "posthog", status: "discovered", auth: "oAuth", tools: 1, executor: false }
-// Synthetic project; the token field shows the check drops it.
-const project = { id: 4242, name: "Example app", api_token: "phc_synthetic", timezone: "UTC" }
-const trends = (query: object) => ({ command: `call --json query-trends ${JSON.stringify(query)}`, context: "count" })
+const skill = readFileSync(new URL("../plugins/everyplace/skills/posthog-events/SKILL.md", import.meta.url), "utf8")
+const examples = [...skill.matchAll(/^\s*(\{ "command": .+\})$/gm)].map(match => v.parse(Exec, JSON.parse(match[1]!)))
+const pageviews = examples[0]!
 const series = [{ kind: "EventsNode", event: "$pageview" }]
+const trends = (query: object) => ({
+  command: `call --json query-trends ${JSON.stringify({ series, interval: "day", dateRange: { date_from: "-7d" }, ...query })}`,
+  context: "count",
+})
 
-test("every example matches PostHog's exec and sub-tool schemas", () => {
-  assert.equal(examples.length, 3)
-  const [check, ...rest] = examples
-  const [, tool, args] = call(check!.command)
-  assert.equal(tool, "project-get")
-  assert.deepEqual(v.parse(ProjectGet, JSON.parse(args!)), {})
-  assert.equal(rest.length, 2)
-  for (const input of rest) {
-    const [, name, query] = call(input.command)
-    assert.equal(name, "query-trends")
-    v.parse(QueryTrends, JSON.parse(query!))
+test("the skill's queries match PostHog's schema and the bounded local check", () => {
+  assert.deepEqual(v.parse(ProjectGet, JSON.parse(v.parse(Exec, projectGet).command.replace("call --json project-get ", ""))), {})
+  assert.equal(examples.length, 2)
+  for (const input of examples) {
+    assert.match(input.command, /^call --json query-trends /)
+    v.parse(QueryTrends, JSON.parse(input.command.replace("call --json query-trends ", "")))
+  }
+  assert.deepEqual(examples.map(input => checkQuery(input).days), [7, 30])
+})
+
+test("the query validator rejects anything but bounded Trends counts", () => {
+  for (const query of [
+    { series: [] }, { series: Array(6).fill(series[0]) }, { series: [{ kind: "ActionsNode", id: 1 }] },
+    { series: [{ ...series[0], event: " " }] }, { series: [{ ...series[0], math: "sum" }] },
+    { series: [{ ...series[0], properties: [] }] }, { dateRange: undefined }, { dateRange: { date_from: ["-7d"] } },
+    { dateRange: { date_from: "-91d" } }, { dateRange: { date_from: "-0d" } }, { dateRange: { date_from: "2026-01-01" } },
+    { dateRange: { date_from: "-7d", date_to: "-1d" } }, { interval: undefined }, { interval: "hour" },
+    { breakdownFilter: {} }, { properties: [] }, { kind: "HogQLQuery" }, { filterTestAccounts: "yes" },
+  ]) assert.equal(checkQuery(trends(query)).ok, false, JSON.stringify(query))
+  for (const input of [null, { ...pageviews, context: " " }, { ...pageviews, llm_model: "x" },
+    ...["switch-project {}", "execute-sql {}", "query-trends {invalid}"].map(command => ({ command: `call --json ${command}`, context: "read" })),
+  ]) assert.equal(checkQuery(input).ok, false, JSON.stringify(input))
+})
+
+const url = "https://mcp.posthog.com/mcp"
+const configured = { name: "posthog", enabled: true, transport: { type: "streamable_http", url } }
+const live = { name: "posthog", httpOrigin: "https://mcp.posthog.com", runtimeStatus: "connected", authStatus: "oAuth", tools: { exec: {} } }
+const project = { id: 4242, name: "Example app", api_token: "phc_synthetic", timezone: "UTC" }
+const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
+const counts = { results: [{ days: ["2026-12-09"], data: [17], label: "phc_trend_secret" }] }
+const responses = [text(project), text(counts), { structuredContent: project, ...text(project) }]
+
+async function run(fixture: {
+  registrations?: unknown[], servers?: unknown[], replies?: unknown[], input?: string
+} = {}) {
+  const calls: unknown[] = []
+  const runs: unknown[] = []
+  const output: string[] = []
+  const env = { CODEX_HOME: join(tmpdir(), "posthog-profile") }
+  const replies = [...(fixture.replies ?? responses)]
+  type Invoke = (server: unknown, tool: string, input: unknown) => Promise<unknown>
+  const status = await posthogEvents(["posthog", "4242", "Example app"], {
+    env, input: fixture.input ?? JSON.stringify(pageviews), log: (line: string) => output.push(line),
+    list: async (profile: unknown, cwd: string) => {
+      runs.push(["list", profile, cwd])
+      return fixture.registrations ?? [configured]
+    },
+    connect: async (profile: unknown, cwd: string, use: (servers: unknown[], invoke: Invoke) => unknown, overrides: string[]) => {
+      runs.push(["connect", profile, cwd, overrides])
+      return use(fixture.servers ?? [live], async (server, tool, input) => {
+        calls.push({ server, tool, input })
+        return replies.shift()
+      })
+    },
+  })
+  assert.equal(output.length, 1)
+  assert.doesNotMatch(output[0]!, /phc_/)
+  return { status, out: JSON.parse(output[0]!), calls, runs, env }
+}
+
+const exec = (input: unknown) => ({ server: live, tool: "exec", input })
+
+test("the CLI verifies the active project around one bounded read and only prints counts", async () => {
+  const result = await run()
+  assert.equal(result.status, 0)
+  assert.deepEqual(result.runs, [
+    ["list", result.env, process.cwd()],
+    ["connect", result.env, process.cwd(), ["-c", 'mcp_servers.posthog.url="https://mcp.posthog.com/mcp"']],
+  ])
+  assert.deepEqual(result.calls, [exec(projectGet), exec(pageviews), exec(projectGet)])
+  assert.deepEqual(result.out, {
+    ok: true, project: { id: 4242, name: "Example app" }, days: 7, interval: "day",
+    counts: [{ event: "$pageview", math: "total", buckets: [{ date: "2026-12-09", count: 17 }] }],
+  })
+})
+
+test("the CLI never calls exec for missing, duplicate, or unverified registrations", async () => {
+  for (const registrations of [[], [configured, configured], ...[
+    "https://other.invalid/mcp", "https://mcp.posthog.com/not-mcp", `${url}?connection=one`, "https://mcp.executor.sh/mcp",
+  ].map(url => [{ ...configured, transport: { ...configured.transport, url } }])]) {
+    const result = await run({ registrations })
+    assert.equal(result.status, 1)
+    assert.match(result.out.reason, /one enabled registration/)
+    assert.deepEqual(result.calls, [])
+  }
+  for (const servers of [[], [live, live], ...[
+    { httpOrigin: null }, { httpOrigin: "https://other.invalid" }, { httpUrl: `${url}?connection=one` }, { pluginId: "plugin" },
+    { authStatus: "notLoggedIn" }, { authStatus: "bearerToken" }, { runtimeStatus: "failed" }, { tools: {} },
+  ].map(fields => [{ ...live, ...fields }])]) {
+    const result = await run({ servers })
+    assert.equal(result.status, 1)
+    assert.match(result.out.reason, /did not discover/)
+    assert.deepEqual(result.calls, [])
   }
 })
 
-test("every query example passes the bounded check", () => {
-  assert.deepEqual(checkQuery(pageviews), { ok: true, events: ["$pageview"], days: 7 })
-  assert.deepEqual(checkQuery(queries[1]), { ok: true, events: ["$pageview", "user signed up"], days: 30 })
-})
-
-test("the connection check passes one direct OAuth registration", () => {
-  assert.deepEqual(checkConnection(report([posthog, { ...posthog, server: "drop", name: "Drop" }]), "posthog"), { ok: true, server: "posthog" })
-})
-
-test("the connection check fails closed", () => {
-  const cases: [unknown, string | undefined, RegExp][] = [
-    [report([posthog]), undefined, /Name the PostHog server/],
-    [report([{ ...posthog, server: "[hidden]" }]), "[hidden]", /Name the PostHog server/],
-    [{}, "posthog", /Not an everyplace/],
-    [report([]), "posthog", /found 0/],
-    [report([posthog, { ...posthog, origin: "local" }]), "posthog", /found 2/],
-    [report([{ ...posthog, executor: true }]), "posthog", /Executor/],
-    [report([{ ...posthog, status: "login-required" }]), "posthog", /login-required/],
-    [report([{ ...posthog, status: "missing" }]), "posthog", /missing/],
-    [report([{ ...posthog, auth: "bearerToken" }]), "posthog", /bearerToken/],
-    [report([{ ...posthog, server: "[hidden]" }]), "posthog", /found 0/],
-  ]
-  for (const [input, server, reason] of cases) {
-    const result = checkConnection(input, server!)
-    assert.equal(result.ok, false)
-    assert.match(result.reason, reason)
+test("the CLI withholds the query on an unverified project and withholds counts on a failed recheck", async () => {
+  for (const invalid of [null, { ...project, id: "4242" }, { ...project, id: 7 }, { ...project, name: "phc_hidden" }]) {
+    const before = await run({ replies: [text(invalid)] })
+    assert.equal(before.status, 1)
+    assert.match(before.out.reason, /before the query/)
+    assert.deepEqual(before.calls, [exec(projectGet)])
   }
+  const after = await run({ replies: [text(project), text(counts), text({ ...project, id: 7 })] })
+  assert.equal(after.status, 1)
+  assert.deepEqual(after.calls, [exec(projectGet), exec(pageviews), exec(projectGet)])
+  assert.deepEqual(after.out, { ok: false, reason: "Could not reverify the active PostHog project; counts discarded." })
 })
 
-test("the project check passes only the expected project and drops the token", () => {
-  const result = checkProject(project, "4242", "Example app")
-  assert.deepEqual(result, { ok: true, project: { id: 4242, name: "Example app" } })
-  assert.doesNotMatch(JSON.stringify(result), /phc_/)
-})
-
-test("the project check fails closed on a missing or wrong project", () => {
-  const cases: [unknown, string, string, RegExp][] = [
-    [project, "", "Example app", /expected project/],
-    [project, "4242", "", /expected project/],
-    [project, "0x1092", "Example app", /expected project/],
-    [project, "abc", "Example app", /expected project/],
-    [null, "4242", "Example app", /not a project/],
-    [{ name: "Example app" }, "4242", "Example app", /not a project/],
-    [{ ...project, id: "4242" }, "4242", "Example app", /not a project/],
-    [{ ...project, id: 7 }, "4242", "Example app", /active project is 7/],
-    [{ ...project, name: "Other app" }, "4242", "Example app", /named "Other app"/],
-  ]
-  for (const [input, id, name, reason] of cases) {
-    const result = checkProject(input, id, name)
-    assert.equal(result.ok, false)
-    assert.match(result.reason, reason)
-    assert.doesNotMatch(JSON.stringify(result), /phc_/)
-  }
-})
-
-test("the query check rejects anything but a bounded trends count", () => {
-  const cases: [unknown, RegExp][] = [
-    [null, /exec input/],
-    [{ ...pageviews, llm_model: "x" }, /Unexpected exec fields: llm_model/],
-    [{ ...pageviews, context: " " }, /context/],
-    [{ command: "call --json execute-sql {\"query\":\"select 1\"}", context: "x" }, /Only/],
-    [{ command: "call --json switch-project {\"projectId\":1}", context: "x" }, /Only/],
-    [{ command: "call query-trends {}", context: "x" }, /Only/],
-    [{ command: "call --json query-trends {nope}", context: "x" }, /not JSON/],
-    [trends({ series }), /dateRange/],
-    [trends({ series: [], dateRange: { date_from: "-7d" } }), /1 to 5 series/],
-    [trends({ series: Array(6).fill(series[0]), dateRange: { date_from: "-7d" } }), /1 to 5 series/],
-    [trends({ series: [{ kind: "ActionsNode", id: 1 }], dateRange: { date_from: "-7d" } }), /\{ kind, event, math\? \}/],
-    [trends({ series: [{ kind: "ActionsNode", event: "x" }], dateRange: { date_from: "-7d" } }), /EventsNode/],
-    [trends({ series: [{ kind: "EventsNode", event: "" }], dateRange: { date_from: "-7d" } }), /names one event/],
-    [trends({ series: [{ ...series[0], math: "sum" }], dateRange: { date_from: "-7d" } }), /math/],
-    [trends({ series: [{ ...series[0], properties: [] }], dateRange: { date_from: "-7d" } }), /\{ kind, event, math\? \}/],
-    [trends({ series: [{ ...series[0], event: " " }], dateRange: { date_from: "-7d" } }), /names one event/],
-    [trends({ series, dateRange: { date_from: ["-7d"] } }), /-1d to -90d/],
-    [trends({ series, dateRange: { date_from: "-91d" } }), /-1d to -90d/],
-    [trends({ series, dateRange: { date_from: "-0d" } }), /-1d to -90d/],
-    [trends({ series, dateRange: { date_from: "2026-01-01" } }), /-1d to -90d/],
-    [trends({ series, dateRange: { date_from: "-7d", date_to: "-1d" } }), /dateRange must be/],
-    [trends({ series, dateRange: { date_from: "-7d" }, interval: "hour" }), /interval/],
-    [trends({ series, dateRange: { date_from: "-7d" }, breakdownFilter: {} }), /breakdownFilter/],
-    [trends({ series, dateRange: { date_from: "-7d" }, properties: [] }), /properties/],
-    [trends({ series, dateRange: { date_from: "-7d" }, kind: "HogQLQuery" }), /TrendsQuery/],
-    [trends({ series, dateRange: { date_from: "-7d" }, filterTestAccounts: "yes" }), /boolean/],
-  ]
-  for (const [input, reason] of cases) {
-    const result = checkQuery(input)
-    assert.equal(result.ok, false, JSON.stringify(input))
-    assert.match(result.reason, reason)
-  }
-})
-
-test("the script exits 1 with a reason and 0 on a pass", () => {
-  const run = (args: string[], input: string) => {
-    try {
-      return { code: 0, out: JSON.parse(execFileSync(process.execPath, [`${SKILL_DIR}/scripts/check.mjs`, ...args], { input, encoding: "utf8" })) }
-    } catch (error) {
-      const { status, stdout } = error as { status: number, stdout: string }
-      return { code: status, out: JSON.parse(stdout) }
-    }
-  }
-  assert.deepEqual(run(["project", "4242", "Example app"], JSON.stringify(project)), { code: 0, out: { ok: true, project: { id: 4242, name: "Example app" } } })
-  assert.equal(run(["project", "4242", "Example app"], JSON.stringify({ ...project, id: 1 })).code, 1)
-  assert.equal(run(["query"], JSON.stringify(pageviews)).code, 0)
-  assert.equal(run(["query"], "not json").code, 1)
-  assert.equal(run(["connection", "posthog"], JSON.stringify(report([{ ...posthog, auth: "notLoggedIn" }]))).code, 1)
-  for (const command of ["nope", "constructor", "__proto__", "toString"]) {
-    const rejected = run([command], JSON.stringify(project))
-    assert.equal(rejected.code, 1)
-    assert.match(rejected.out.reason, /Usage/)
-    assert.doesNotMatch(JSON.stringify(rejected.out), /phc_synthetic/)
-  }
-})
-
-test("the skill stays read-only and keeps the token out", () => {
-  assert.match(skill, /Never call `switch-project`, `switch-organization`, `execute-sql`/)
-  assert.match(skill, /never capture events/)
-  assert.match(skill, /A check in one profile proves nothing about another/)
-  assert.match(skill, /run the project check from step 3 again\. If the project changed, discard the counts/)
-  assert.match(skill, /Never repeat, store or log it/)
-  assert.match(skill, /Never pick another project from `projects-get`/)
+test("the CLI rejects invalid input and never prints unrecognized provider responses", async () => {
+  const invalid = await run({ input: JSON.stringify(trends({ dateRange: { date_from: ["-7d"] } })) })
+  assert.equal(invalid.status, 1)
+  assert.match(invalid.out.reason, /-1d to -90d/)
+  assert.deepEqual(invalid.calls, [])
+  const bad = await run({ replies: [text(project), text({ error: "phc_private" }), text(project)] })
+  assert.equal(bad.status, 1)
+  assert.match(bad.out.reason, /recognizable Trends counts/)
 })

@@ -42,6 +42,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
+  everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
@@ -274,6 +275,10 @@ async function uploadReports(where, config, usage, activity) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+  if (argv[0] === "posthog-events") {
+    const { posthogEvents } = await import("./posthog-events.mjs")
+    return posthogEvents(argv.slice(1), { env, input, log })
+  }
   if (argv[0] === "bundles") {
     const { bundles } = await import("./bundles.mjs")
     return bundles(argv.slice(1), paths(env), { log, input, output, post })
