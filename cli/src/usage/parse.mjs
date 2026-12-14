@@ -40,6 +40,10 @@ function project(cwd) {
   if (name !== "other" && !SENSITIVE_FILE.test(name) && !containsSecret(name) && existsSync(join(cwd, ".git"))) return name
 }
 
+// Token counts are the only numbers read from a model message. Names that are not a plain model id become "other".
+const tokens = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0)
+const model = (value) => (typeof value === "string" ? label(value.replace(/\[[^\]]*\]$/, "")) : "other")
+
 export function claudeLine(o, ctx, emit) {
   const session = opaque(o.sessionId)
   const ts = time(o.timestamp)
@@ -53,6 +57,12 @@ export function claudeLine(o, ctx, emit) {
   } else if (o.type === "system" && o.subtype === "turn_duration") status = "done"
   if (o.cwd && ctx.project === undefined) ctx.project = project(o.cwd) ?? null
   emit({ source: "claude", session, key: `session:${session}`, kind: "session", name: "claude", server: "", ts, endTs: ts, status, project: ctx.project })
+  const usage = o.type === "assistant" ? o.message?.usage : undefined
+  const message = opaque(o.message?.id)
+  if (usage && message && o.message.model !== "<synthetic>") emit({
+    source: "claude", session, key: `tokens:${message}`, kind: "model", name: model(o.message.model), server: "", ts,
+    tokens: { input: tokens(usage.input_tokens), cacheRead: tokens(usage.cache_read_input_tokens), cacheWrite: tokens(usage.cache_creation_input_tokens), output: tokens(usage.output_tokens) },
+  })
   if (!Array.isArray(content)) return
   for (const c of content) {
     const id = opaque(c?.id ?? c?.tool_use_id)
@@ -91,6 +101,7 @@ export function codexLine(o, ctx, emit) {
   const p = o.payload
   if (ts === null || !p || typeof p !== "object") return
   if (o.type === "session_meta" && opaque(p.id)) ctx.session = digest(p.id)
+  if (o.type === "turn_context" && opaque(p.model)) ctx.model = model(p.model)
   const session = ctx.session
   if (!session) return
   const base = { source: "codex", session }
@@ -102,6 +113,13 @@ export function codexLine(o, ctx, emit) {
   } else if (o.type === "response_item" && ["function_call", "custom_tool_call", "local_shell_call"].includes(p.type)) status = "running"
   emit({ ...base, key: `session:${session}`, kind: "session", name: "codex", server: "", ts, endTs: ts,
     status, project: o.type === "session_meta" ? project(p.cwd) : undefined })
+  const last = o.type === "event_msg" && p.type === "token_count" ? p.info?.last_token_usage : undefined
+  if (last && ctx.model && tokens(p.info.total_token_usage?.total_tokens) > 0) {
+    // Codex counts cached tokens inside input and reasoning inside output.
+    const cacheRead = Math.min(tokens(last.cached_input_tokens), tokens(last.input_tokens))
+    emit({ ...base, key: `tokens:${tokens(p.info.total_token_usage?.total_tokens)}`, kind: "model", name: ctx.model, server: "", ts,
+      tokens: { input: tokens(last.input_tokens) - cacheRead, cacheRead, cacheWrite: 0, output: tokens(last.output_tokens) } })
+  }
   if (o.type === "event_msg" && p.type === "item_completed" && p.item?.type === "McpToolCall") {
     const item = p.item
     const key = opaque(item.id)

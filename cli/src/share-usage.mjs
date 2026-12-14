@@ -5,15 +5,18 @@ import { label } from "./usage/parse.mjs"
 
 const MAX_ROWS = 256
 const KINDS = ["tool", "skill", "mcp"]
-const rowKey = (row) => `${row.kind}\0${row.server}\0${row.name}`
+const rowKey = (row) => `${row.kind}\0${row.source ?? ""}\0${row.server}\0${row.name}`
+const TOKENS = ["input", "cacheRead", "cacheWrite", "output"]
 
 // Only the fields the server accepts leave this computer.
-function pick({ kind, name, server, calls, errors, timed, durationMs }) {
-  return { kind, name: label(name), server: kind === "mcp" ? label(server) : "", calls, errors, timed, durationMs }
+function pick({ kind, name, server, calls, errors, timed, durationMs, source, tokens }) {
+  const row = { kind, name: label(name), server: kind === "mcp" ? label(server) : "", calls, errors, timed, durationMs }
+  return kind === "model" ? { ...row, source, tokens: Object.fromEntries(TOKENS.map(field => [field, tokens[field]])) } : row
 }
 
 function add(into, row) {
   for (const field of ["calls", "errors", "timed", "durationMs"]) into[field] += row[field]
+  if (row.tokens) for (const field of TOKENS) into.tokens[field] += row.tokens[field]
 }
 
 // Keeps sessions and the busiest rows; the rest of each kind becomes one "Other" row.
@@ -26,8 +29,8 @@ function bound(rows) {
   }
   const all = [...merged.values()]
   if (all.length <= MAX_ROWS) return all
-  const sessions = all.filter((row) => row.kind === "session")
-  const rest = all.filter((row) => row.kind !== "session").sort((a, b) => b.calls - a.calls || rowKey(a).localeCompare(rowKey(b)))
+  const sessions = all.filter((row) => row.kind === "session" || row.kind === "model")
+  const rest = all.filter((row) => row.kind !== "session" && row.kind !== "model").sort((a, b) => b.calls - a.calls || rowKey(a).localeCompare(rowKey(b)))
   const room = MAX_ROWS - sessions.length - KINDS.length
   const kept = new Map([...sessions, ...rest.slice(0, room)].map((row) => [rowKey(row), row]))
   for (const row of rest.slice(room)) {

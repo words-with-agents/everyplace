@@ -5,7 +5,7 @@ import { MAX_BODY, regularFile, SKILL_NAME } from "../files.mjs"
 import { initLogger, log } from "evlog"
 import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { readNew, walk } from "./read.mjs"
-import { DAY, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, writer } from "./store.mjs"
+import { DAY, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, tokensQuery, writer } from "./store.mjs"
 
 const SOURCES = [
   { parse: claudeLine, root: (home) => join(home, ".claude", "projects"), match: /\.jsonl$/ },
@@ -14,7 +14,7 @@ const SOURCES = [
   { parse: proxyLine, root: (_home, data) => join(data, "usage", "inbox"), match: /\.jsonl$/, depth: 0 },
 ]
 const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
-const CODEX_CURSOR_VERSION = 1
+const CODEX_CURSOR_VERSION = 2
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 
 export async function collect({ home, data, now = Date.now() }) {
@@ -139,6 +139,10 @@ export function summary(data, { now = Date.now(), start = 0, end = Math.floor(no
   return read(data, (db) => db.prepare(summaryQuery).all(start, end, limit, offset).map((r) => ({ ...r })))
 }
 
+export function tokenSummary(data, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY } = {}) {
+  return read(data, (db) => db.prepare(tokensQuery).all(start, end).map((r) => ({ ...r })))
+}
+
 export function activitySessions(data, now = Date.now()) {
   return read(data, db => db.prepare(`
     SELECT id, source AS agent, ts AS startedAt, end_ts AS updatedAt, project,
@@ -150,7 +154,11 @@ export function activitySessions(data, now = Date.now()) {
 
 export function sharedSummary(data, now = Date.now()) {
   const end = Math.floor(now / DAY) * DAY + DAY
-  return summary(data, { start: end - 30 * DAY, end })
+  const range = { start: end - 30 * DAY, end }
+  const models = tokenSummary(data, range).map(({ calls, input, cacheRead, cacheWrite, output, ...row }) => ({
+    ...row, kind: "model", server: "", calls, errors: 0, timed: 0, durationMs: 0, tokens: { input, cacheRead, cacheWrite, output },
+  }))
+  return [...summary(data, range), ...models]
 }
 
 export function recent(data, limit = 50, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY, offset = 0 } = {}) {
