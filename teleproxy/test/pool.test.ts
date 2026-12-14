@@ -11,6 +11,7 @@ import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
 import { Pool } from "../src/pool.ts"
 import { fresh, login } from "../src/accounts.ts"
+import { observeWebSocketTurnState } from "../src/continuations.ts"
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "subscriptions-"))
@@ -164,8 +165,39 @@ test("Responses preserves stream bytes and never sends continuations to another 
   assert.deepEqual(calls[2], [calls[0][0], null])
 })
 
-test("WebSocket turn state survives HTTP fallback with a different model affinity key", { timeout: 5000 }, async t => {
+test("WebSocket handshake turn state survives HTTP fallback", { timeout: 5000 }, t => websocketFallback(t, false))
+test("WebSocket metadata turn state survives HTTP fallback", { timeout: 5000 }, t => websocketFallback(t, true))
+
+function metadataFrames() {
+  const message = Buffer.from(JSON.stringify({ type: "response.metadata", headers: { "x-codex-turn-state": "socket-turn" } }))
+  return Buffer.concat([
+    Buffer.from([0x01, 7]), message.subarray(0, 7),
+    Buffer.from([0x89, 0]),
+    Buffer.from([0x80, message.length - 7]), message.subarray(7),
+  ])
+}
+
+test("the pool rejects unknown frame state, then routes only to its issuing account", async t => {
+  const calls: Array<string | null> = []
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    calls.push(new Headers(init?.headers).get("authorization"))
+    return new Response("ok")
+  })
+  const [other, owner] = pool.accounts
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  const send = () => pool.request("/v1/responses", new URLSearchParams(), new Headers({ "x-codex-turn-state": "socket-turn" }),
+    Buffer.from(JSON.stringify({ model: "test" })), new AbortController().signal)
+  assert.equal((await send()).status, 503)
+  observeWebSocketTurnState(state => pool.bindTurnState(state, owner))(metadataFrames())
+  assert.equal((await send()).status, 200)
+  owner.blockedUntil = Date.now() + 60_000
+  assert.equal((await send()).status, 503)
+  assert.deepEqual(calls, [`Bearer ${owner.credentials.access_token}`])
+})
+
+async function websocketFallback(t: TestContext, metadata: boolean) {
   const dir = fixture(t)
+  const frames = metadataFrames()
   const calls: Array<string | null | undefined> = []
   const pool = new Pool(dir, {}, async (_, init) => {
     const headers = new Headers(init?.headers)
@@ -179,7 +211,10 @@ test("WebSocket turn state survives HTTP fallback with a different model affinit
     if (calls.length === 1) return socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
     socket.on("end", () => socket.destroy())
     const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-codex-turn-state: socket-turn\r\nSet-Cookie: private\r\n\r\n`)
+    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n${metadata ? "" : "x-codex-turn-state: socket-turn\r\n"}Set-Cookie: private\r\n\r\n`
+    socket.write(Buffer.concat([Buffer.from(handshake), frames.subarray(0, metadata ? 1 : 0)]), () => {
+      if (metadata) socket.write(frames.subarray(1))
+    })
   })
   provider.listen(0, "127.0.0.1")
   await once(provider, "listening")
@@ -198,18 +233,30 @@ test("WebSocket turn state survives HTTP fallback with a different model affinit
     request(url, { headers: { ...headers, connection: "Upgrade", upgrade: "websocket",
       "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
       .once("response", response => { response.resume(); resolve(response) })
-      .once("upgrade", (response, socket) => { socket.destroy(); resolve(response) })
+      .once("upgrade", (response, socket, head) => {
+        t.after(() => { socket.destroy() })
+        if (!metadata) { socket.destroy(); return resolve(response) }
+        let received = head
+        function consume(chunk: Buffer) {
+          received = Buffer.concat([received, chunk])
+          if (received.length < frames.length) return
+          socket.destroy()
+          try { assert.deepEqual(received, frames); resolve(response) } catch (error) { reject(error) }
+        }
+        socket.on("data", consume)
+        consume(Buffer.alloc(0))
+      })
       .once("error", reject).end()
   })
   assert.equal((await connect()).statusCode, 403)
   assert.equal(pool.accounts.some(account => account.needsLogin), false)
   const upgraded = await connect()
   assert.equal(upgraded.statusCode, 101)
-  assert.equal(upgraded.headers["x-codex-turn-state"], "socket-turn")
+  assert.equal(upgraded.headers["x-codex-turn-state"], metadata ? undefined : "socket-turn")
   assert.equal(upgraded.headers["set-cookie"], undefined)
   const other = pool.accounts.find(account => "Bearer " + account.credentials.access_token !== calls[1])!
   other.week = { left: 100, renews: Date.now() + 60_000 }
-  const fallback = (turn: string) => fetch(url, { method: "POST", headers: { ...headers, "content-type": "application/json", "x-codex-turn-state": turn },
+  const fallback = (turn: string) => fetch(url, { method: "POST", headers: { "x-api-key": config.clientToken, "content-type": "application/json", "x-codex-turn-state": turn },
     body: JSON.stringify({ model: "test", prompt_cache_key: "different" }),
   })
   const http = await fallback("socket-turn")
@@ -218,7 +265,10 @@ test("WebSocket turn state survives HTTP fallback with a different model affinit
   assert.equal(http.headers.get("x-codex-turn-state"), "http-turn")
   assert.equal(await (await fallback(http.headers.get("x-codex-turn-state")!)).text(), "ok")
   assert.deepEqual(calls.slice(2), [calls[1], calls[1]])
-})
+  pool.accounts.find(account => account !== other)!.blockedUntil = Date.now() + 60_000
+  assert.equal((await fallback("socket-turn")).status, 503)
+  assert.equal(calls.length, 4)
+}
 
 test("login records stay private, control uses opaque handles, logout removes only the chosen account", async t => {
   const dir = fixture(t)

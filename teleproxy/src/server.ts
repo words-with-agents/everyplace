@@ -114,6 +114,7 @@ export function createTeleproxy(
         return upgradeResponses(req, socket, head, {
           ...target, id, timeoutMs: config.timeoutMs,
           onOpen: turnState => pool.acceptWebSocket(headers, turnState, account),
+          onTurnState: turnState => pool.bindTurnState(turnState, account),
           finish(status) {
             if (status === 401) account.needsLogin = true
             if (status === 429) account.blockedUntil = Date.now() + 60_000

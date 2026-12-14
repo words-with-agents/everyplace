@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
 import type { Duplex } from "node:stream"
-import { turnStateHeader } from "./continuations.ts"
+import { observeWebSocketTurnState, turnStateHeader } from "./continuations.ts"
 
 const websocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -12,7 +12,7 @@ export function upgradeResponses(
   client: Duplex,
   head: Buffer,
   options: { target: URL, headers: Headers, timeoutMs: number, id: string, finish: (status: number) => void,
-    onOpen?: (turnState: string | undefined) => void },
+    onOpen?: (turnState: string | undefined) => void, onTurnState?: (turnState: string) => void },
 ): void {
   const { target, headers, timeoutMs, id, finish } = options
   const key = req.headers["sec-websocket-key"]
@@ -69,8 +69,13 @@ export function upgradeResponses(
     const forwarded = options.onOpen && typeof turnState === "string" ? turnState : undefined
     options.onOpen?.(forwarded)
     client.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded ? `${turnStateHeader}: ${forwarded}\r\n` : ""}\r\n`)
-    if (peerHead.length) client.write(peerHead)
+    const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState)
+    if (peerHead.length) {
+      observe?.(peerHead)
+      client.write(peerHead)
+    }
     if (head.length) peer.write(head)
+    if (observe) peer.on("data", observe)
     client.pipe(peer).pipe(client)
     settle(101)
   })

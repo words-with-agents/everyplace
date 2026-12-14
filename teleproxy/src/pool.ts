@@ -109,6 +109,10 @@ export class Pool {
   acceptWebSocket(headers: Headers, turnState: string | undefined, account: Account) {
     const session = headers.get("session_id")
     if (session) this.#bind("websocket-session", session, account)
+    this.bindTurnState(turnState, account)
+  }
+
+  bindTurnState(turnState: string | null | undefined, account: Account) {
     if (turnState) this.#bind("turn-state", turnState, account)
   }
 
@@ -196,8 +200,7 @@ export class Pool {
       if (result.status !== 429) {
         if (chat) return chatReply(result)
         if (result.ok && endpoint === "/v1/responses") {
-          const turnState = result.headers.get(turnStateHeader)
-          if (turnState) this.#bind("turn-state", turnState, account)
+          this.bindTurnState(result.headers.get(turnStateHeader), account)
           return trackResponseIds(result, id => this.#bind("response", id, account))
         }
         return result
