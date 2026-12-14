@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -71,8 +71,8 @@ async function run(fixture: {
       runs.push(["list", profile, cwd])
       return fixture.registrations ?? [configured]
     },
-    connect: async (profile: unknown, cwd: string, use: (servers: unknown[], invoke: Invoke) => unknown, overrides: string[]) => {
-      runs.push(["connect", profile, cwd, overrides])
+    connect: async (profile: unknown, cwd: string, use: (servers: unknown[], invoke: Invoke) => unknown, options: unknown) => {
+      runs.push(["connect", profile, cwd, options])
       return use(fixture.servers ?? [live], async (server, tool, input) => {
         calls.push({ server, tool, input })
         return replies.shift()
@@ -91,13 +91,71 @@ test("the CLI verifies the active project around one bounded read and only print
   assert.equal(result.status, 0)
   assert.deepEqual(result.runs, [
     ["list", result.env, process.cwd()],
-    ["connect", result.env, process.cwd(), ["-c", 'mcp_servers.posthog.url="https://mcp.posthog.com/mcp"']],
+    ["connect", result.env, process.cwd(), {
+      overrides: ["-c", 'mcp_servers.posthog.url="https://mcp.posthog.com/mcp"'], waitFor: "posthog",
+    }],
   ])
   assert.deepEqual(result.calls, [exec(projectGet), exec(pageviews), exec(projectGet)])
   assert.deepEqual(result.out, {
     ok: true, project: { id: 4242, name: "Example app" }, days: 7, interval: "day",
     counts: [{ event: "$pageview", math: "total", buckets: [{ date: "2026-12-09", count: 17 }] }],
   })
+})
+
+test("the CLI waits only for the selected PostHog server", async context => {
+  for (const starting of [false, true]) {
+    await context.test(starting ? "PostHog starts on refresh" : "PostHog is already connected", async subtest => {
+      const root = mkdtempSync(join(tmpdir(), "everyplace-posthog-"))
+      subtest.after(() => rmSync(root, { recursive: true, force: true }))
+      writeFileSync(join(root, "codex"), `#!${process.execPath}
+const assert = require("node:assert/strict")
+const { createReadStream, writeSync } = require("node:fs")
+const reply = value => writeSync(1, JSON.stringify(value) + "\\n")
+if (process.argv.slice(2).join(" ") === "mcp list --json") {
+  reply(${JSON.stringify([configured])})
+} else {
+  const live = ${JSON.stringify(live)}
+  const replies = ${JSON.stringify(responses)}
+  const inputs = ${JSON.stringify([projectGet, pageviews, projectGet])}
+  let snapshots = 0
+  require("node:readline").createInterface({ input: createReadStream(null, { fd: 0 }) }).on("line", line => {
+    const { id, method, params } = JSON.parse(line)
+    let result
+    switch (method) {
+      case "initialize": result = {}; break
+      case "initialized": return
+      case "thread/start": result = { thread: { id: "thread" } }; break
+      case "mcpServerStatus/list": {
+        const starting = ${starting} && snapshots === 0
+        if (++snapshots > ${starting ? 2 : 1}) return
+        result = { data: [starting ? { ...live, runtimeStatus: "starting" } : live,
+          { name: "unrelated", runtimeStatus: "starting" }], nextCursor: null }
+        break
+      }
+      case "mcpServer/tool/call":
+        assert.equal(params.server, live.name)
+        assert.equal(params.tool, "exec")
+        assert.deepEqual(params.arguments, inputs.shift())
+        result = replies.shift()
+        break
+      default: assert.fail(method)
+    }
+    reply({ id, result })
+  })
+}
+`, { mode: 0o700 })
+      const output: string[] = []
+      const status = await posthogEvents(["posthog", "4242", "Example app"], {
+        env: { PATH: root, CODEX_HOME: root }, input: JSON.stringify(pageviews),
+        log: (line: string) => output.push(line),
+      })
+      assert.equal(status, 0, output.join("\n"))
+      assert.doesNotMatch(output.join("\n"), /phc_/)
+      assert.deepEqual(JSON.parse(output[0]!).counts, [
+        { event: "$pageview", math: "total", buckets: [{ date: "2026-12-09", count: 17 }] },
+      ])
+    })
+  }
 })
 
 test("the CLI never calls exec for missing, duplicate, or unverified registrations", async () => {

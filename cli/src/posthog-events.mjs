@@ -106,7 +106,7 @@ async function readEvents(env, cwd, server, id, name, input, { list, connect }) 
       const counts = countSeries(jsonResult(result), query.series)
       if (!counts) return fail("PostHog did not return recognizable Trends counts.")
       return { ok: true, project: { id: Number(id), name }, days, interval: query.interval, filterTestAccounts: query.filterTestAccounts, counts }
-    }, overrides)
+    }, { overrides, waitFor: server })
   } catch {
     return fail("Could not complete the checked PostHog read. Check Codex and the selected profile.")
   }

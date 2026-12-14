@@ -8,7 +8,7 @@ import { promisify } from "node:util"
 import { containsSecret } from "./redaction.mjs"
 
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
-export async function withCodexMcp(env, cwd, use, overrides = []) {
+export async function withCodexMcp(env, cwd, use, { overrides = [], waitFor } = {}) {
   const timeout = 45_000
   const deadline = performance.now() + timeout
   const child = spawn("codex", [...overrides, "app-server", "--stdio"], {
@@ -53,7 +53,8 @@ export async function withCodexMcp(env, cwd, use, overrides = []) {
       threadId: thread.id, server: server.name, environmentId: server.environmentId, tool, arguments: args,
     }))
     let servers = await snapshot()
-    const pending = () => servers.some(server => server.runtimeStatus === "starting")
+    const pending = () => servers.some(server => server.runtimeStatus === "starting" &&
+      (waitFor === undefined || server.name === waitFor))
     if (!pending()) return await run(servers)
     const startupDeadline = Math.min(deadline, performance.now() + 5_000)
     let expired = false
