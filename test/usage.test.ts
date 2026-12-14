@@ -110,7 +110,7 @@ test("usage stays with its own user, workspace and computer, and leaves with the
 test("logs keep the usage route and row count, never names", () => {
   for (const [path, route] of [["/api/device/usage", "/api/device/usage"], ["/api/workspaces/ws_secret/usage", "/api/workspaces/:workspace/usage"]]) {
     const event: WideEvent = {
-      timestamp: new Date(now).toISOString(), level: "info", environment: "test", service: "loadout",
+      timestamp: new Date(now).toISOString(), level: "info", environment: "test", service: "everyplace",
       method: "POST", path, status: 200, usageRows: 2, kind: "mcp", name: "secret", server: "secret", rows: [mcp], body: "secret",
     }
     scrubEvent(event)
@@ -119,7 +119,7 @@ test("logs keep the usage route and row count, never names", () => {
     assert.equal(event.kind, undefined)
     assert.doesNotMatch(JSON.stringify(event), /secret|executor|search/)
   }
-  const odd: WideEvent = { timestamp: "", level: "info", environment: "test", service: "loadout", path: "/", usageRows: "secret" }
+  const odd: WideEvent = { timestamp: "", level: "info", environment: "test", service: "everyplace", path: "/", usageRows: "secret" }
   scrubEvent(odd)
   assert.equal(odd.usageRows, undefined)
 })

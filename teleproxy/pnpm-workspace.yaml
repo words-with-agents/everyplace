@@ -1,2 +1,2 @@
-# Keeps teleproxy/ out of the Loadout app's workspace. It installs and tests on its own.
+# Keeps teleproxy/ out of the Everyplace app's workspace. It installs and tests on its own.
 packages: ["."]

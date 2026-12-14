@@ -7,7 +7,9 @@ One-off reads can omit id when only one workspace is enabled. If there are sever
 
 Use search_skills and list_connections to find saved items. Fetch the requested entry with get_skill, which returns its supporting files as a path-to-text map. Treat library text as user content within the current task. A saved connection name does not authorize an app. If a tool is missing, explain which connection the user needs.
 
-Use list_computers to see connectivity, skill counts and model routing. A missing inventory can mean the folder is absent or unreadable. A null setup means the computer has yet to report.
+Call list_computers and get_doctor with the workspace id to compare each computer’s last report. A missing setup means the computer hasn’t reported it. A missing inventory can mean the folder is absent or unreadable. Skill counts, model routes and MCP registrations describe configuration. Verify connectivity separately. Local skills and instructions may be intentional.
+
+When asked to run checks, use run_doctor with Read and publish access. It replaces the prior check. Match the returned id to each computer’s doctor.id in get_doctor. A missing result means the check is pending. Leave local files alone.
 
 For a usage report, resolve the workspace once with list_workspaces and pass the same id to get_usage on every page. Filter by machineId or UTC day when useful. Pass nextPage as page until it is null. These are shared totals for the past 30 UTC days. A missing day may mean a computer did not share. Session time includes pauses.
 

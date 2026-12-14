@@ -47,6 +47,7 @@ test("unlinked accounts require the same verified email on both surfaces, never 
 })
 
 test("every prompt points to an exposed CLI and MCP operation", () => {
+  for (const operation of operations) assert.match(operation.name, /^everyplace\./)
   const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "usage", "doctor", "feedback"]
   const exposed = new Set(operations.filter(o => o.mcp !== false && o.cli !== false).map(o => o.name))
   for (const action of actions) {
@@ -140,7 +141,7 @@ test("publishing, removing, sharing and issuing credentials require confirmation
 })
 
 test("linking different emails requires approval from both verified accounts", async () => {
-  const operation = operations.find(o => o.name === "loadout.link-console")
+  const operation = operations.find(o => o.name === "everyplace.link-console")
   assert.equal(operation?.kind, "destructive")
   assert.equal(operation?.cli, false)
   assert.notEqual(operation?.mcp, false)
@@ -193,7 +194,7 @@ test("a verified direct match takes precedence over an existing Console link", a
 })
 
 test("an expired request cannot be approved or replace a matching verified account", async () => {
-  const operation = operations.find(o => o.name === "loadout.link-console")
+  const operation = operations.find(o => o.name === "everyplace.link-console")
   assert.equal(operation?.kind, "destructive")
   const { consoleLink, requestConsoleLink, acceptConsoleLink, revokeConsoleLink } = await import("../server/utils/console-link.ts")
   const { consoleLinks } = await import("../server/databases/default/everyplace.ts")

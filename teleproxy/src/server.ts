@@ -303,7 +303,7 @@ function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers = 
   target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
   if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
   else headers.set("x-api-key", config.upstreamKey)
-  headers.set("user-agent", "loadout-teleproxy-pilot")
+  headers.set("user-agent", "everyplace-teleproxy-pilot")
   return { target, headers, timeoutMs: config.timeoutMs }
 }
 

@@ -14,7 +14,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; set -a; . "$HOME/.config/everyplace/teleproxy.env"; set +a; TELEPROXY_UPSTREAM_KEY="$(cat "$TELEPROXY_UPSTREAM_KEY_FILE")" exec node "$HOME/.local/share/everyplace/teleproxy/current/node_modules/@loadout/teleproxy/dist/src/cli.js" &gt;&gt; "$HOME/Library/Logs/everyplace-teleproxy.log" 2&gt;&amp;1</string>
+    <string>PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; set -a; . "$HOME/.config/everyplace/teleproxy.env"; set +a; TELEPROXY_UPSTREAM_KEY="$(cat "$TELEPROXY_UPSTREAM_KEY_FILE")" exec node "$HOME/.local/share/everyplace/teleproxy/current/node_modules/.bin/teleproxy-pilot" &gt;&gt; "$HOME/Library/Logs/everyplace-teleproxy.log" 2&gt;&amp;1</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

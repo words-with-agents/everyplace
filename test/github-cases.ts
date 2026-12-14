@@ -178,7 +178,7 @@ test("everyplace github accepts one valid login and one owner/name repo", async 
 })
 
 test("the everyplace binary serves the tools through the gh on PATH, without shell or network", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "loadout-gh-"))
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-gh-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const log = join(dir, "calls.log")
   writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "$*" in\n  *" user") echo '{"login":"octo"}';;\n  *) echo '${JSON.stringify(repoBody)}';;\nesac\n`)

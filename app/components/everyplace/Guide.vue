@@ -8,7 +8,7 @@ useHead({ title: "Documentation · Everyplace" })
 const origin = useRequestURL().origin
 const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => {
   const [title, ...body] = section.split("\n")
-  const migration = title === "Moving from Loadout"
+  const migration = title === "Switching domains"
   if (migration && !isHostedOrigin(origin)) return []
   const markdown = body.join("\n")
   return [{ title, id: title!.toLowerCase().replaceAll(" ", "-"), body: migration ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }]
