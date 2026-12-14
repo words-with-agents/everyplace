@@ -178,7 +178,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.run-doctor", section, kind: "write",
-    description: "Ask all paired computers to check their Everyplace files and links at the next sync. Read results with everyplace.doctor.",
+    description: "Check files and links on the next sync. Full pairings also scan for reclaimable space. Read results with everyplace.doctor.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
@@ -187,7 +187,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.doctor", section, kind: "read",
-    description: "Check sync, free memory and disk space, skill descriptions and startup context.",
+    description: "Check sync, free memory, disk space, whatfrees estimates, skill descriptions and startup context.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)

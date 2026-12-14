@@ -545,8 +545,15 @@ async function readDeviceSync(db: Db, machine: typeof everyplaceMachines.$inferS
   if (report.doctor?.id !== check.id) return { ...response, doctorId: check.id }
 
   // Match both the authenticated machine and its pending request, even if another run started during this poll.
+  const result = {
+    completedAt: Date.now(),
+    changed: report.doctor.changed,
+    mcp: report.doctorMcp,
+    files: report.doctorFiles,
+    disk: skillsOnly ? undefined : report.doctorDisk,
+  }
   await db.update(everyplaceMachines)
-    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed, mcp: report.doctorMcp, files: report.doctorFiles } } })
+    .set({ doctor: { ...check, result } })
     .where(and(eq(everyplaceMachines.id, machine.id), eq(everyplaceMachines.doctor, check)))
   return response
 }
