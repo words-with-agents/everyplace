@@ -1,0 +1,7 @@
+{
+  "cloudflare": {
+    "migrations": [
+      "vitehub-rate-limit-v1"
+    ]
+  }
+}

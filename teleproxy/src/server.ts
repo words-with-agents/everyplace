@@ -102,9 +102,9 @@ export function createTeleproxy(
       if (path === "-") return finish(404)
       if (req.method !== "GET") return finish(405)
       if (config.route === "responses-via-messages") return finish(501)
+      const headers = nativeHeaders(config, req, path)
       if (config.pool) {
         const pool = config.pool
-        const headers = nativeHeaders(req)
         const account = await pool.select({}, headers)
         if (!account) return finish(503)
         const target = pool.upstream(account, path, headers, new URLSearchParams())
@@ -122,7 +122,7 @@ export function createTeleproxy(
           },
         })
       }
-      const upstream = prepareUpstream(config, path)
+      const upstream = prepareUpstream(config, path, headers)
       upgradeResponses(req, socket, head, { ...upstream, id, finish })
     } catch (error) {
       finish(error instanceof HttpError ? error.status : 502)
@@ -140,9 +140,12 @@ function validateClient(req: IncomingMessage, tokenDigest: Buffer): void {
   if (!authorized(req, tokenDigest)) throw new HttpError(401, "authentication_error", "invalid client token")
 }
 
-function nativeHeaders(req: IncomingMessage) {
+function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: Endpoint) {
   const headers = new Headers()
-  for (const name of ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]) {
+  const names = config.pool && !endpoint.startsWith("/v1/messages")
+    ? ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]
+    : endpoint === "/v1/responses" ? [turnStateHeader] : []
+  for (const name of names) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)
   }
@@ -171,7 +174,7 @@ async function handle(
     if (value !== null) search.set(name, value)
   }
 
-  const headers = config.pool && !endpoint.startsWith("/v1/messages") ? nativeHeaders(req) : new Headers()
+  const headers = nativeHeaders(config, req, endpoint)
   for (const name of forwardedRequestHeaders) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)
@@ -219,7 +222,7 @@ async function passthrough(
   body: Buffer | undefined,
 ): Promise<void> {
   const upstream = await send(config, res, endpoint, search, headers, body)
-  const allowed = config.pool && endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
+  const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
@@ -332,7 +335,7 @@ async function send(
   return upstream
 }
 
-function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers = new Headers()) {
+function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers: Headers) {
   if (config.pool) throw new Error("Select an account first")
   const target = new URL(config.upstream)
   target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`

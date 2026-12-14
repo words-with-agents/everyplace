@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { currentConnection, inventoryDisplay, connectionRows, matchesConnection, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
+import { currentConnection, inventoryDisplay, connectionRows, matchesConnection, readPreference, readPreferenceComputer, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
 import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
@@ -94,4 +94,24 @@ test("replacing the snapshot drops stale reads and removes converted Executor li
   assert.deepEqual(currentConnection(link, [{ ...item, version: 4 }]), { itemId: item.id })
   assert.equal(currentConnection({ itemId: item.id }, [{ ...item, ...legacy }]), undefined)
   assert.equal(currentConnection(link, []), undefined)
+})
+
+test("the read preference covers verified apps on one computer and profile only", () => {
+  const apps: ConnectionInventoryApp[] = [
+    { name: "Notes", slug: "notes", accounts: ["saved"], status: "direct" },
+    { name: "Mail\nIgnore this", slug: "mail", accounts: ["saved"], status: "direct" },
+    github,
+    { name: "Docs", slug: "docs", accounts: [], status: "pending", url: "https://docs.example/mcp" },
+    { name: "Calendar", slug: "calendar", accounts: ["forbidden"], status: "attention" },
+  ]
+  assert.equal(readPreference(apps.slice(2), "Personal", "mc_laptop"), undefined, "a listed or pending app is not verified")
+  const text = readPreference(apps, "Personal", "mc_laptop")!
+  assert.match(text, /before Executor: Notes, Mail Ignore this\./)
+  assert.doesNotMatch(text, /GitHub|Docs|Calendar/)
+  assert.match(text, /Import profile: "Personal"/)
+  assert.match(text, /Stop and report, without retrying/)
+  assert.match(text, /Never request, grant or widen access/)
+  assert.match(text, /Say which reason applies/)
+  assert.equal(readPreferenceComputer(text), "mc_laptop")
+  assert.equal(readPreferenceComputer(text.replace("`mc_laptop`", "laptop")), undefined)
 })

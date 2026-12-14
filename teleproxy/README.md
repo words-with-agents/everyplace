@@ -15,22 +15,33 @@ The development dependency pins the [ai-protocols preview](https://github.com/on
 
 ## Run Claude Code on a subscription
 
-Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. You can use the same directory as the Codex pool. Claude profiles also work without a running HTTP service.
+Use the installed Claude Code binary and Node.js 24. Choose a private directory outside projects and synced folders. Start the [native service](#run-a-native-codex-pool) with this directory, even if you have no Codex accounts. Automatic rotation uses its private control socket. A named profile works independently.
 
 ```sh
 export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
 everyplace teleproxy login claude studio
+everyplace teleproxy login claude personal
 everyplace teleproxy status claude
-everyplace teleproxy claude studio
+everyplace teleproxy claude
 ```
 
 The standalone package accepts the same commands with `teleproxy-pilot` in place of `everyplace teleproxy`. Its library exports are `@everyplace/teleproxy/commands`, `@everyplace/teleproxy/claude` and `@everyplace/teleproxy/routing`. The Everyplace CLI bundles the commands from this package.
 
 Choose a different alias for each account. Use lowercase letters, digits, underscores and hyphens, starting with a letter or digit. Sign-in runs `claude auth login --claudeai` in a [separate Claude configuration directory](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts). Claude Code owns sign-in, storage and renewal. The launcher clears inherited Anthropic, gateway and Teleproxy credentials. Keep project and managed settings free of provider overrides.
 
-For T3 Code, add a Claude provider for each profile. Set its Claude Code executable to the path printed at sign-in and its home to the matching `home` from `status claude`. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams. Keep each conversation on its original provider when you resume it.
+For T3 Code, add one Claude provider on the primary. Run `everyplace teleproxy claude --launcher` to install or update the shared launcher, including for previously registered profiles. Use the printed absolute path (`$TELEPROXY_POOL_DIR/claude/auto.mjs`) as the Claude Code executable. Leave the home override empty. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams.
 
-New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Existing settings are left alone. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear. Local status lists profiles with capacity in order of earliest renewal, then unknown and exhausted profiles. Choose the profile explicitly. Teleproxy never retries a Claude request on another subscription.
+`everyplace teleproxy claude` and `everyplace teleproxy claude --auto -p "…"` use all registered Claude profiles in this pool. Only pool accounts that may receive the same conversation history, including tool results. Use separate pools for separate workspaces or pin an account with `everyplace teleproxy claude studio`.
+
+- New sessions prefer available profiles closest to reset. Equally ranked profiles take turns, including when none has a quota reading.
+- A conversation stays on the same profile until it runs out of quota. With Claude Code 2.1.302 or newer, the next `--resume <id>` or `--continue` uses an available profile and [Claude Code’s native transcript resume](https://code.claude.com/docs/en/sessions#resume-a-session). The session ID and transcript stay in place. The replacement stays selected across restarts while it is available; if it is signed out, another available profile can take over.
+- A rate limit puts the profile on hold until the reported reset, or for 15 minutes when the reset is unknown. The caller receives the failed turn. Teleproxy never resends the prompt or repeats a tool call. A 403 does not trigger a handoff.
+- For a live SDK stream, the launcher closes the exhausted process’s input after a confirmed quota failure if another profile can resume. The client must wait for the old query to exit and reopen with the same session ID before sending another prompt. In an interactive terminal, exit Claude and run `everyplace teleproxy claude --continue` to switch. Interactive continuation skips print and SDK sessions.
+- Teleproxy keeps hashes of session IDs and working directories. It only switches when the original profile is still registered and exactly one local transcript matches. If no account is available or the transcript is missing, it stops.
+
+New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Before starting Claude, the automatic launcher adds session and failure hooks to the selected profile, including profiles registered before rotation was introduced. It preserves existing settings and hooks. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear.
+
+If `settings.json` is symlinked, the automatic launcher loads its tracking hooks with `--plugin-dir` rather than editing the link or its target. If managed Claude Code policy disables plugin sideloading (`disableSideloadFlags`), pin that profile by name instead.
 
 Run `everyplace teleproxy logout claude studio` to sign out and remove the launcher and quota snapshot. Claude settings and history remain in the profile. A new login installs the current launcher.
 
@@ -62,6 +73,18 @@ For automatic renewal set `TELEPROXY_CODEX_CLIENT_ID` to the registered OAuth cl
 For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only directory of existing `codex-*.json` subscription files. The process needs permission to create its control socket. It reads the current access grants once and disables refresh, logout, reset and automatic messages. Use a separate directory for new sign-ins. Before transferring ownership, stop the previous refresh owner and its weekly scheduler. After a successful refresh, only the updated records hold the current grants. Preserve them on rollback.
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
+
+### Codex background compaction in T3 Code
+
+In Codex 0.177.4, add this line to the active `[model_providers.<id>]` table in `~/.codex/config.toml` when using the native pool or a Responses upstream that supports remote compaction v2.
+
+```toml
+capabilities.remote_compaction = "v2"
+```
+
+In T3 Code nightly, turn on **Settings → Labs → Background compaction** and start a new thread. T3 enables `features.async_compaction` for Codex. The old `features.remote_compaction_v2` flag has been removed.
+
+Codex sends a `compaction_trigger` item in a streaming HTTP POST to `/v1/responses`, even when the foreground turn uses a WebSocket. Teleproxy relays `x-codex-turn-state` on both transports so the background request can reuse the foreground routing token. Leave this capability unset for `responses-via-messages`.
 
 ### Anthropic HTTP access
 
@@ -126,8 +149,8 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 ### What the pilot forwards over HTTP
 
-- Only the configured upstream credential. The client's `Authorization`, `x-api-key`, cookies and any other headers stay local. It forwards `accept`, `content-type`, `anthropic-version` and `anthropic-beta` on native routes.
-- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. Only `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id` come back.
+- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions.
+- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. The other response headers allowed through are `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id`.
 - Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
 - An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.
 

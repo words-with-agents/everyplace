@@ -201,6 +201,9 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
     const view = await getWorkspace(db, "u1", ws!.id)
     assert.equal(view.machines[0]!.revision, view.revision)
+    log.length = 0
+    assert.equal(await run("status"), 0)
+    assert.ok(log.includes(`Computer ${view.machines[0]!.id}`))
 
     await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
     const project = join(home, "repo")
@@ -377,6 +380,20 @@ test("project sync links only requested settings, preserves local files and deta
   apply({ items, store, home })
   assert.ok(!existsSync(join(project, "AGENTS.md")))
   assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "local")
+})
+
+test("project sync keeps an opt-in instruction out of project files", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  mkdirSync(project)
+  mkdirSync(join(home, ".claude"))
+  apply({ items: [
+    item("instruction", "shared.md", "Shared."),
+    { ...item("instruction", "prefer.md", "Only Claude."), optIn: true, disabledAgents: ["codex", "gemini", "antigravity"] },
+  ], store, home, project })
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Shared.")
+  assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "Shared.")
+  assert.match(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8"), /Only Claude\./)
 })
 
 test("project sync preserves original MCP keys across upgrades and names new connections everyplace", t => {
