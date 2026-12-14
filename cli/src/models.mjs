@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process"
-import { lstatSync, rmSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { lstatSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { standardPlaces } from "fleethosts/places"
 import { agentLocations } from "@loadsheet/harnesses/locations"
@@ -23,15 +23,46 @@ function reportModel(model, config) {
     .map(([key]) => [key, settings[key]]))
 }
 
-function buildCatalog(home, rules, config) {
-  // The provider cache includes private models absent from the bundled catalog.
-  const source = readText(join(home, "models_cache.json")) ?? execFileSync("codex", ["debug", "models", "--bundled"], {
-    cwd: home, env: { ...process.env, CODEX_HOME: home }, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
-  })
+// Codex treats model_catalog_json as authoritative, even for "debug models".
+// Give just the refresh process a private home without our line. The user's
+// active config, credentials and provider cache stay in place.
+function providerModels(home, snapshot, settings) {
+  const cache = join(home, "models_cache.json")
+  const local = stat(cache)
+  const saved = JSON.parse(readText(snapshot) ?? "null")
+  const native = local && (!saved || local.mtimeMs > saved.checkedAt)
+  const source = native ? JSON.parse(readText(cache)) : saved
+  const checkedAt = native ? local.mtimeMs : saved?.checkedAt
+  const fetchedAt = source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
+  if (source && Date.now() - fetchedAt < 300_000) return source.models
+
+  const dir = mkdtempSync(join(home, ".everyplace-refresh-"))
+  try {
+    writeFile(join(dir, "config.toml"), settings)
+    const auth = join(home, "auth.json")
+    if (stat(auth)) symlinkSync(auth, join(dir, "auth.json"), "file")
+    const run = spawnSync("codex", ["debug", "models"], {
+      cwd: dir, env: { ...process.env, CODEX_HOME: dir }, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+      timeout: 8000, stdio: ["ignore", "pipe", "ignore"],
+    })
+    // Offline Codex can exit successfully with bundled models. Only a new
+    // provider cache can supersede an existing list (including private models).
+    const fetched = run.status === 0 ? readText(join(dir, "models_cache.json")) : undefined
+    const fresh = fetched && JSON.parse(fetched).models
+    const models = fresh?.length ? fresh : source?.models ?? (run.status === 0 && JSON.parse(run.stdout).models)
+    if (!models?.length) throw new Error("No Codex catalog")
+    writeFile(snapshot, JSON.stringify({ checkedAt: Date.now(), models }))
+    return models
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function buildCatalog(source, rules, config) {
   const effective = []
   const pending = new Set(Object.keys(rules).filter(key => rules[key]))
   let applied = false
-  const models = JSON.parse(source).models.map(model => {
+  const models = source.map(model => {
     const { slug } = model
     if (!slug.startsWith("gpt-")) return model
     const family = slug.split("-").at(-1)
@@ -67,7 +98,10 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     const at = agentLocations("codex", { home, env: agentEnv, cwd: home })
     const file = at.mcp.files[0]
     const path = join(at.home, "everyplace-models.json")
-    const receipt = join(store, `codex-models-${hash(path)}.json`)
+    const id = hash(path)
+    const receipt = join(store, `codex-models-${id}.json`)
+    const snapshot = join(store, `codex-provider-${id}.json`)
+    if (!enabled) rmSync(snapshot, { force: true })
     const legacy = join(store, "codex-models.json")
     const scopedEntry = stat(receipt)
     const legacyEntry = !scopedEntry && stat(legacy)
@@ -92,8 +126,10 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     if (!owned && (previous !== undefined || config.model_catalog_json !== undefined)) return conflict
     const current = previousHash !== undefined && previousHash === owned
     if (enabled && previous !== undefined && !current) return conflict
-    const { text, report } = enabled ? buildCatalog(at.home, rules, config) : { report: off }
-    const edit = manageTomlString(before ?? "", "model_catalog_json", path, text !== undefined)
+    const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
+    if ("refused" in original) return conflict
+    const { text, report } = enabled ? buildCatalog(providerModels(at.home, snapshot, original.text), rules, config) : { report: off }
+    const edit = text === undefined ? original : manageTomlString(before ?? "", "model_catalog_json", path, true)
     if ("refused" in edit) return conflict
     if (text !== undefined) {
       if (text !== previous && !replaceIfUnchanged(places, path, previous, text, 0o600)) return conflict

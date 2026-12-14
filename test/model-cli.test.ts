@@ -159,3 +159,49 @@ test("an earlier receipt is adopted only in the home with the matching catalog",
   assert.equal(existsSync(catalog), false)
   assert.equal(readFileSync(file, "utf8"), original)
 })
+
+test("watch refreshes the provider behind a managed catalog and retains it offline", t => {
+  const { home, sync, source, file, catalog } = setup(t)
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  const codex = join(bin, "codex")
+  const oldPath = process.env.PATH
+  process.env.PATH = bin + ":" + oldPath
+  t.after(() => { process.env.PATH = oldPath })
+  const hits = join(home, "calls")
+  const probe = (body: string) => writeFileSync(codex, `#!/usr/bin/env node
+    const fs = require("node:fs")
+    fs.appendFileSync(${JSON.stringify(hits)}, "x")
+    const dir = process.env.CODEX_HOME
+    const original = ${JSON.stringify(original)}
+    if (process.argv.slice(2).join(" ") !== "debug models" ||
+        fs.readFileSync(dir + "/config.toml", "utf8") !== original ||
+        !fs.lstatSync(dir + "/auth.json").isSymbolicLink() ||
+        !fs.readFileSync(${JSON.stringify(file)}, "utf8").includes("model_catalog_json")) process.exit(1)
+    ${body}
+  `, { mode: 0o700 })
+  writeFileSync(join(home, ".codex/auth.json"), "local only")
+  const next = { ...astra, slug: "gpt-7-astra" }
+  const fresh = { models: [astra, next, { ...sol, context_window: 600000 }] }
+  probe(`fs.writeFileSync(dir + "/models_cache.json", JSON.stringify(${JSON.stringify(fresh)}))
+    console.log(JSON.stringify(${JSON.stringify(fresh)}))`)
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  assert.equal(sync(rules).status, "applied")
+  const active = readFileSync(file, "utf8")
+  assert.equal(existsSync(hits), false)
+  const stale = readFileSync(source, "utf8")
+  t.mock.timers.tick(301000)
+  assert.equal(sync(rules).status, "applied")
+  const updated = readFileSync(catalog, "utf8")
+  assert.deepEqual(JSON.parse(updated).models.map((m: typeof astra) => m.context_window), [271000, 271000, 600000])
+  assert.equal(readFileSync(file, "utf8"), active)
+  assert.equal(readFileSync(source, "utf8"), stale)
+  probe('console.log(JSON.stringify({models: []}))')
+  t.mock.timers.tick(301000)
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(sync(rules).status, "applied")
+  assert.equal(readFileSync(hits, "utf8"), "xx")
+  assert.equal(readFileSync(catalog, "utf8"), updated)
+  assert.equal(sync({}).status, "off")
+  assert.equal(existsSync(join(home, `store/codex-provider-${hash(catalog)}.json`)), false)
+})
