@@ -6,6 +6,7 @@ interface Listener {
   host: "127.0.0.1" | "::1"
   port: number
   clientToken: string
+  clientTokenHashes?: string[]
   maxTokens: number
   timeoutMs: number
 }
@@ -26,8 +27,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): TeleproxyConfig {
   const clientToken = env.TELEPROXY_CLIENT_TOKEN ?? ""
   if (clientToken.length < 32) throw new Error("TELEPROXY_CLIENT_TOKEN must be at least 32 characters")
 
+  const clientTokenHashes = env.TELEPROXY_CLIENT_TOKEN_HASHES?.split(",")
+  if (clientTokenHashes?.some(value => !/^[0-9a-f]{64}$/.test(value)))
+    throw new Error("Specify comma-separated SHA-256 client token hashes")
+
   const common: Listener = {
-    host,
+    host, clientTokenHashes,
     port: integer(env, "TELEPROXY_PORT", 8318, 0, 65535),
     clientToken,
     maxTokens: integer(env, "TELEPROXY_MAX_TOKENS", 4096, 1, 1_000_000),
