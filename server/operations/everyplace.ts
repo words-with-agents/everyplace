@@ -8,6 +8,7 @@ import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspace
 import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, UsageQuery, WorkspaceBody, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
+import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
@@ -17,9 +18,10 @@ async function session(context: OperationContext) {
   const user = await operationUser(db, context)
   // The Console supplies a Request with ViteHub Standard Context for both CLI and MCP.
   const event = context.event as NonNullable<Parameters<typeof useServerEnv>[0]>
-  if (!event || !isMember(user, useServerEnv(event)))
+  const env = event && useServerEnv(event)
+  if (!env || !isMember(user, env))
     throw new HTTPError({ status: 403, message: "This account does not have access to Everyplace." })
-  return { db, user, event }
+  return { db, user, event, env }
 }
 
 const section = "everyplace"
@@ -134,6 +136,24 @@ export default [
     async run({ id, machineId, previous }, context) {
       const { db, user } = await session(context)
       return setPrimary(db, user.id, id, machineId, previous)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.endpoint", section, kind: "read",
+    description: "Read the primary server’s direct model gateway, DNS record and Caddyfile. Requires gateway access. Keep the server IP private.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, context) {
+      const { db, user, env } = await session(context)
+      return proxyEndpoint(db, user.id, id, env.everyplace.teleproxyUsers.unseal())
+    },
+  }),
+  defineOperation({
+    name: "everyplace.set-endpoint", section, kind: "destructive",
+    description: "Save a direct model gateway for the primary machineId. Pass endpoint with hostname and server IP address, or null to forget. Never pass keys. DNS, Caddy and client changes require separate approval.",
+    input: v.strictObject({ ...WorkspaceParams.entries, ...EndpointBody.entries }), cli: workspace,
+    async run({ id, ...edit }, context) {
+      const { db, user, env } = await session(context)
+      return proxyEndpoint(db, user.id, id, env.everyplace.teleproxyUsers.unseal(), edit)
     },
   }),
   defineOperation({

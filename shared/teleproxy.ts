@@ -49,3 +49,9 @@ export function remainingTime(renews: number | null, now: number) {
   if (hours >= 24) return [Math.floor(hours / 24) + "d", hours % 24 ? hours % 24 + "h" : ""].join(" ").trim()
   return [hours ? hours + "h" : "", minutes % 60 ? minutes % 60 + "m" : ""].join(" ").trim()
 }
+
+export const ProxyEndpoint = v.strictObject({
+  hostname: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.domain(), v.check(name => name.split(".").length >= 3)),
+  address: v.pipe(v.string(), v.trim(), v.ip(), v.check(ip => !ip.includes("%"))),
+})
+export type ProxyEndpoint = v.InferOutput<typeof ProxyEndpoint>

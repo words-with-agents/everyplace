@@ -11,7 +11,7 @@ This reference covers the repository version. The hosted app and CLI can differ.
 
 ## Workspaces
 
-Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or a passkey. Your account starts with Personal and Work. Switch workspaces or create another one from your user menu at the bottom of the sidebar. Each workspace belongs to one account and has its own library and computers. Switch between light and dark in the same menu, which also holds Settings, Usage, Documentation, Doctor, Feedback and What's new. Press ⌘K (Ctrl+K on Windows and Linux) or choose **Search** in the sidebar to find a page, computer, skill, connection, script or instruction in the current workspace. In **Settings → Appearance**, choose **System** to follow your device.
+Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or a passkey. Your account starts with Personal and Work. Use the workspace logo at the top of the sidebar to switch workspaces or create another one. Personal uses your account photo until you upload a logo. Each workspace belongs to one account and has its own library and computers. Open your account menu at the bottom for Settings, Documentation, Doctor, Feedback, What's new and the theme switch. Above it, open **Usage**, **Sessions** across all computers, or **Skill activity** to sort skills by calls. Press ⌘K (Ctrl+K on Windows and Linux) or choose **Search** in the sidebar to find a page, computer, skill, connection, script or instruction in the current workspace. Search also lets you switch workspaces, add a computer or start a new library item. In **Settings → Appearance**, choose **System** to follow your device.
 
 ## Share a skill with your team
 
@@ -180,6 +180,32 @@ Reports and the read-only API include accounts listed by the proxy's `auth-files
 
 Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
+### Direct model endpoint
+
+In **Teleproxy settings → Direct endpoint**, enter a subdomain you control and the primary server’s IP address. A paired computer only reports a name. Check its address before publishing it in DNS. Everyplace saves the plan for this computer. Switching the primary never moves the endpoint or changes DNS, Workers or client settings.
+
+1. Open Cloudflare or Vercel from the saved plan. Add the displayed A or AAAA record in the correct DNS zone. Use **DNS only** in Cloudflare. Remove conflicting records for this hostname.
+2. Keep CLIProxyAPI on `127.0.0.1:8317`. Configure a dedicated random client key of at least 32 characters in CLIProxyAPI. Never use your management key. Follow [Set the Caddy client key](#set-the-caddy-client-key) before giving Caddy the key. Allow HTTP and HTTPS to Caddy for certificate issuance and HTTPS traffic. Use **Copy site block**, paste it into your Caddyfile and validate it before applying it.
+3. Before connecting any clients, check that HTTPS resolves to your server, that `/v1/models` requires the client key and that `/management.html` returns 404 even with that key. Use **Copy gateway URL** for `CLIPROXY_URL` and supply `CLIPROXY_API_KEY` from your client’s secret store for ViteHub’s [`cliproxy()` gateway](https://vitehub.dev/docs/gateways). This site block supports Codex and Claude Code, not Gemini. It does not forward Gemini’s `/v1beta/models/...` routes or accept `x-goog-api-key`.
+
+ViteHub CLI and MCP expose `everyplace.endpoint` with the workspace `id`. To save a plan after approval, call `everyplace.set-endpoint` with `id`, the current `machineId` and `endpoint` containing `hostname` and `address`. Pass `endpoint: null` to forget it. Keep keys out of both operations. To retire the route, also remove the DNS record and site block and revoke the client key.
+
+#### Set the Caddy client key
+
+The stock Caddy systemd service starts with `--environ`, which writes environment values to the journal. **Remove `--environ` before giving Caddy the key.** If Caddy already started with the key and `--environ`, treat that key as exposed: revoke it and generate a replacement.
+
+1. Run `sudo systemctl edit caddy` and add this drop-in for the stock Caddyfile service. If your unit uses a different binary or config path, preserve your existing start command and remove only `--environ`.
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/usr/bin/caddy run --config /etc/caddy/Caddyfile
+   EnvironmentFile=/etc/caddy/teleproxy.env
+   ```
+
+2. Run `sudo systemctl daemon-reload` and check `systemctl show -p ExecStart -p ExecReload caddy`. Neither command should use `--environ`. Only then create `/etc/caddy/teleproxy.env` as a root-owned file with mode `0600`. Set `CLIPROXY_API_KEY` to the same dedicated client key as in CLIProxyAPI. Do not put the key in the Caddyfile or the unit itself. For installs without systemd, use your service manager’s private environment configuration and disable environment logging before adding the key.
+3. With the site block in place and validated, run `sudo systemctl restart caddy`. Restart whenever you add or rotate the key so the process gets the new environment. Use `sudo systemctl reload caddy` only for Caddyfile changes when the service environment is unchanged.
+
 ### Read-only Teleproxy API
 
 Create a key in **Teleproxy settings → Read-only API**. One key per workspace follows the selected primary. Store it privately and use HTTPS. Revoking the key stops access immediately. Send `GET /api/teleproxy/v1/summary` with `Authorization: Bearer <read key>`. Invalid or revoked keys return 401. The key cannot request resets or report data.
@@ -208,7 +234,7 @@ Each sample gets an automatic assessment. `failed` means a recorded skill error.
 
 To check the instructions too, set `EVERYPLACE_SKILL_AUDITOR` before starting the CLI or local MCP server. Use the absolute path of a trusted local module exporting `audit([{ path, text }])`. It runs with your permissions and reads the current synced `SKILL.md` once per matching name on the page. The `currentSkills` results count recognized clauses, `logic.conflict` diagnostics and directives awaiting review. Missing files and names without a local match are skipped. The current file may differ from the version used in the sampled session. The agent sees the counts, while the skill text and diagnostic messages stay out of the report. Workspace sync excludes these checks.
 
-To share the last 30 UTC days, copy the sharing command from **Usage** in the Settings and help menu. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** follows the layout of T3 Code's usage page: filter by computer and provider, compare 7 or 30 days, and switch between cost, tokens and limits. Sharing also sends daily token counts per model (input, cache read, cache write and output) for Claude Code and Codex, never message text. Costs are estimates from a built-in price table; models without a known price show as unpriced until you set a price in the browser. Limits need Teleproxy. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
+To share the last 30 UTC days, copy the sharing command from **Usage** above the account menu. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** follows the layout of T3 Code's usage page: filter by computer and provider, compare 7 or 30 days, and switch between cost, tokens and limits. Sharing also sends daily token counts per model (input, cache read, cache write and output) for Claude Code and Codex, never message text. Costs are estimates from a built-in price table; models without a known price show as unpriced until you set a price in the browser. Limits need Teleproxy. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
 
 If a saved watcher command still points to a versioned `/loadout-cli/` archive, copy a fresh command from **Usage** on the hostname your computer is paired with. You do not need to pair again.
 
