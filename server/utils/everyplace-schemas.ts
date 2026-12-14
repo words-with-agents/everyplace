@@ -1,3 +1,4 @@
+import { ModelDefaults, ModelReport, ModelTarget } from "../../shared/model-settings.ts"
 import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
@@ -118,7 +119,17 @@ export const MachineSetup = v.strictObject({
 const Registrations = v.nullable(v.strictObject({ configured: Count, executor: Count }))
 export const DoctorMcp = v.strictObject({ claude: Registrations, codex: Registrations, antigravity: Registrations })
 
+export const ModelEdit = v.strictObject({
+  revision: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  machineId: v.nullable(MachineParams.entries.machineId),
+  target: ModelTarget,
+  defaults: v.nullable(ModelDefaults),
+  remove: v.boolean(),
+})
+
 export const SyncBody = v.object({
+  modelSettings: v.optional(v.boolean()),
+  modelReport: v.optional(ModelReport),
   skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
   connectionTargets: v.optional(v.boolean()),

@@ -113,6 +113,26 @@ npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watc
 
 Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Everyplace uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
 
+## Codex models
+
+Open **Models → Set up Astra** to limit the Astra family to 271,000 tokens. Choose **Add settings** for another family or enter a model ID such as `gpt-6.3-astra`. You can also set auto-compaction, reasoning effort, verbosity and the token limit for a tool result. Leave a field blank to keep its provider default. A model ID takes precedence over a family. A computer override replaces the workspace settings for the same selection. Choose **Use local defaults** to opt that computer out.
+
+Run `everyplace sync` on each computer. New Codex threads pick up the synced limits without a restart. To keep the conversation history, fork the thread after sync. A loaded thread keeps its original limits, even if you switch away and reopen it. Once Codex unloads the thread, resuming it picks up the new limits.
+
+**Models** shows the last limits reported by each computer, including overrides in `config.toml`. A 271,000-token window at 95% leaves 257,450 usable tokens. Codex caps ordinary auto-compaction at 243,900 in that window. A local `model_auto_compact_token_limit = 200000` still takes precedence. Project and session settings can also change the result. These client settings can’t guarantee a billing limit.
+
+With `everyplace sync --watch` running, Everyplace checks for new provider models every five minutes, even when the workspace hasn’t changed. A one-off sync checks when the catalog is due. The check uses Codex’s local cache and a temporary Codex home that does not use your saved sign-in. If the provider is offline, sync keeps the last list. While the managed catalog is installed, restarting Codex alone does not fetch models that require your saved sign-in.
+
+### Refresh a signed-in model list
+
+1. Stop `everyplace sync --watch` on the computer. In `config.toml` in your usual Codex home (`~/.codex` unless you set `CODEX_HOME`), temporarily comment out only Everyplace’s `model_catalog_json` line pointing to `everyplace-models.json`. Leave the catalog file in place.
+2. With the same Codex home and your usual Codex sign-in, run `codex debug models` outside any project. Check that the output includes the new model and that Codex updated `models_cache.json` in that home.
+3. Restore the exact catalog line, even if the refresh did not succeed. Then run `everyplace sync` or resume watch. Sync uses the updated native cache and reapplies your rules. If the new model is still missing from the picker, restart Codex or its app server after sync.
+
+Compatible rules still apply when other models are absent or don’t support the selected settings. **Models** lists missing selections and incompatible models separately. Only selected model IDs or families, limits, effort, verbosity and sync status go to the workspace. The catalog and configuration stay on the computer.
+
+Everyplace leaves an existing `model_catalog_json`, links and local edits alone. Removing the last setting or running `everyplace unpair` removes its own catalog line and unchanged file in the active Codex home. If you use multiple `CODEX_HOME` directories, sync with the settings removed in each one before unpairing. Removing a computer remotely stops future syncs and leaves files in place.
+
 ## Accounts and apps
 
 **Settings → Account** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
