@@ -117,10 +117,21 @@ const groups = computed(() => {
 const listbox = useTemplateRef("listbox")
 watch(groups, () => { if (term.value) listbox.value?.highlightFirstItem() }, { flush: "post" })
 
+let selection: Entry["target"] | undefined
 function choose(entry: Entry) {
+  selection = entry.target
   open.value = false
-  if ("onSelect" in entry.target) entry.target.onSelect()
-  else emit("select", entry.target)
+}
+
+async function closed(event: Event) {
+  const target = selection
+  selection = undefined
+  emit("closeAutoFocus", event)
+  if (!target) return
+  // Return focus before another dialog records its opener.
+  await nextTick()
+  if ("onSelect" in target) target.onSelect()
+  else emit("select", target)
 }
 </script>
 
@@ -130,7 +141,7 @@ function choose(entry: Entry) {
       <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
       <DialogContent
         class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
-        @close-auto-focus="emit('closeAutoFocus', $event)"
+        @close-auto-focus="closed"
       >
         <DialogTitle class="sr-only">Search</DialogTitle>
         <DialogDescription class="sr-only">Find a page, computer, skill, connection, script or instruction in {{ workspace?.name ?? "this workspace" }}.</DialogDescription>

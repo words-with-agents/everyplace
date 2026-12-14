@@ -47,7 +47,8 @@ const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyV
 const props = defineProps<{ user: SessionUser }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
 const skillsView = ref<InstanceType<typeof SkillsView>>()
-const finishEditing = () => skillsView.value?.finishEditing() ?? Promise.resolve(true)
+const itemsView = useTemplateRef("itemsView")
+const finishEditing = () => skillsView.value?.finishEditing() ?? itemsView.value?.finishEditing() ?? Promise.resolve(true)
 defineExpose({ finishEditing })
 
 const requestFetch = useRequestFetch()
@@ -142,6 +143,7 @@ function skillCreated(itemId: string) {
 }
 
 async function visit(next: View, action: () => void) {
+  if (!await finishEditing()) return
   const id = workspaceId.value
   const run = () => {
     if (workspaceId.value === id && view.value === next) action()
@@ -210,10 +212,15 @@ function restoreSearchFocus(event: Event) {
   const opener = searchOpener
   void nextTick(() => {
     if (searchOpen.value || (document.activeElement && document.activeElement !== document.body)) return
-    const target = fromSidebar ? openMenu.value?.$el : opener
+    const target = fromSidebar ? openMenu.value?.$el : opener === document.body ? main.value : opener
     if (target?.isConnected && !target.closest("[inert]")) target.focus({ preventScroll: true })
   })
 }
+watch([view, workspaceId, itemTargetKey], () => {
+  const active = document.activeElement
+  if (active === document.body || active === searchOpener || active === openMenu.value?.$el)
+    main.value?.focus({ preventScroll: true })
+}, { flush: "post" })
 const searchPages = computed(() => [
   ...sections.value,
   ...library.value,
@@ -223,7 +230,6 @@ const searchPages = computed(() => [
 ].filter(permitted))
 const computersView = useTemplateRef("computersView")
 const connectionsView = useTemplateRef("connectionsView")
-const itemsView = useTemplateRef("itemsView")
 // This view loads asynchronously. Keep its requested tab until the component mounts.
 const teleproxyActivity = ref(false)
 watch([view, workspaceId], () => { teleproxyActivity.value = false })
@@ -240,6 +246,7 @@ const activity = computed(() => [
 
 const connectionRequest = shallowRef<Exclude<PaletteTarget, { view: View }>>()
 async function openTarget(target: PaletteTarget) {
+  if (!await finishEditing()) return
   if (!("view" in target)) {
     connectionRequest.value = target
     if (view.value !== "connections") await go("connections")
@@ -516,7 +523,7 @@ const accountMenu = computed(() => [
       </div>
     </aside>
 
-    <main ref="main" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
+    <main ref="main" tabindex="-1" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
       <ComputersView
         v-if="computers && workspace" ref="computersView" :key="workspace.id" :workspace="workspace" :refresh="refresh"
         :machine-id="typeof route.query.item === 'string' ? route.query.item : undefined"

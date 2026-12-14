@@ -45,20 +45,26 @@ const machine = computed(() => draft.value ? null : computers.value.find((m) => 
 const selected = computed(() => draft.value ?? (machine.value ? null : items.value.find((item) => item.id === selectedId.value)) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
 
-function create() {
+const editor = useTemplateRef("editor")
+const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
+defineExpose({ create, finishEditing })
+
+async function create() {
   showList.value = false
+  if (!await finishEditing()) return
   machineId.value = null
   draft.value = { id: "", kind: props.kind, name: copy.value.name, body: copy.value.starter, source: "", version: 0, updatedAt: Date.now() }
 }
-defineExpose({ create })
-function select(id: string) {
+async function select(id: string) {
   showList.value = false
+  if (!await finishEditing()) return
   draft.value = null
   machineId.value = null
   selectedId.value = id
 }
-function selectMachine(id: string) {
+async function selectMachine(id: string) {
   showList.value = false
+  if (!await finishEditing()) return
   draft.value = null
   machineId.value = id
 }
@@ -90,11 +96,11 @@ function deleted() {
       </div>
       <ul class="min-h-0 flex-1 overflow-y-auto lg:px-2 lg:py-2.5">
         <li v-if="draft">
-          <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">
+          <button type="button" class="flex w-full items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm" @click="showList = false">
             <UiIcon :name="copy.icon" class="text-muted" />
             <span class="truncate font-medium">{{ draft.name }}</span>
             <span class="ml-auto text-[11px] text-dimmed">Draft</span>
-          </span>
+          </button>
         </li>
         <li v-for="item in items" :key="item.id">
           <button
@@ -151,9 +157,10 @@ function deleted() {
         size="sm"
         icon="i-lucide-arrow-left"
         :label="`All ${copy.title.toLowerCase()}`"
-        @click="draft = null; showList = true"
+        @click="showList = true"
       />
       <ItemEditor
+        ref="editor"
         :key="selected.id || 'draft'"
         :item="selected"
         :workspace="workspace"
