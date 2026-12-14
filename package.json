@@ -31,7 +31,7 @@
     "@iconify-json/mingcute": "^1.2.10",
     "@iconify-json/simple-icons": "^1.2.104",
     "@loadsheet/core": "0.4.1",
-    "@loadsheet/harnesses": "https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@92420f4f3d1007141ce2af014aa5caefd6157b68",
+    "@loadsheet/harnesses": "https://pkg.pr.new/words-with-agents/loadsheet/@loadsheet/harnesses@39da0dca359edc0eed43ef1f948d023f9147a995",
     "@nuxt/icon": "2.6.5",
     "@nuxtjs/color-mode": "4.2.0",
     "@tailwindcss/vite": "4.3.5",

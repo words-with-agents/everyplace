@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { hash, writeFile } from "./files.mjs"
-import { agentFiles } from "./agent-files.mjs"
+import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
@@ -125,7 +125,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
-    const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles })
+    const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store) })
     const digest = hash(JSON.stringify(files))
     if (!first && existsSync(sentFile) && readFileSync(sentFile, "utf8") === digest) return {}
     return { agentFiles: files, sent: () => writeFile(sentFile, digest) }
@@ -423,7 +423,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (existsSync(where.store)) {
       const backup = join(where.data, "backup-" + crypto.randomUUID())
-      detach(where.store)
+      detach(where.store, where.home, where.agentEnv)
       renameSync(where.store, backup)
       log(`Files kept in ${backup}`)
     }

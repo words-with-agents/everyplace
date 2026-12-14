@@ -1,81 +1,103 @@
 // Each agent's global instruction file and its memory, at the paths @loadsheet/harnesses/locations
 // names. The workspace's instructions go into a marked block of the instruction file; the user's own
-// text around it is never touched. Memory is only read.
+// text around it is never touched. Memory is only read. Nothing here fails a sync: an agent whose
+// file can't be written, or that the user took back, is reported and left alone.
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
 import { agentLocations } from "@loadsheet/harnesses/locations"
-import { hash, writeFile } from "./files.mjs"
+import { hash, manifestFile, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
-/** The agents whose global instruction file and memory Everyplace knows, by their `skills` id. */
-export const AGENTS = ["claude-code", "codex", "gemini-cli", "antigravity-cli"]
+/** Everyplace's agent ids (app/utils/agents.ts) and the loadsheet id of each. */
+export const AGENTS = { codex: "codex", claude: "claude-code", gemini: "gemini-cli", antigravity: "antigravity-cli" }
 
 const BEGIN = "<!-- everyplace:begin (edit in Everyplace; text outside this block is yours) -->"
 const END = "<!-- everyplace:end -->"
 const BLOCK = /<!-- everyplace:begin[^\n]*-->\n[\s\S]*?<!-- everyplace:end -->\n?/
 /** The most of one file a computer shares: what a session loads of Claude Code's MEMORY.md. */
 const MAX_SHARED = 25 * 1024
+/** The most text one report shares across every file, so a report stays small. */
+const MAX_SHARED_TOTAL = 100 * 1024
 const MAX_MEMORY_FILES = 20
 
-const locations = (agent, home, env = {}) => agentLocations(agent, { home, env, cwd: home })
+const locations = (agent, home, env = {}) => agentLocations(AGENTS[agent], { home, env, cwd: home })
+
+/** The block Everyplace wrote in each file, by hash; `null` where the user removed it. */
+export function managedBlocks(store) {
+  const file = manifestFile(store)
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).global ?? {} : {}
+}
+
+/** Why Everyplace leaves an agent's instruction file alone, or nothing when it may write it. */
+function hold(stat, found, ours) {
+  if (stat?.isSymbolicLink()) return "symlink"
+  if (stat && !stat.isFile()) return "not-a-file"
+  if (ours === null || (ours && !found)) return "removed"
+  if (found && hash(found) !== ours) return "edited"
+}
+
+const NOTES = {
+  symlink: "it is a symlink, so Everyplace doesn't write through it",
+  "not-a-file": "it is not a regular file",
+  removed: "you removed Everyplace's block, so it stays out on this computer",
+  edited: "you edited Everyplace's block on this computer",
+}
 
 /**
- * Writes `text` as Everyplace's block in the instruction file of every agent whose config folder
- * exists, or removes the block when `text` is empty. A block someone edited, a file that is a link
- * and a file that is not a regular file are left alone and reported as kept. `previous` maps each
- * file to the hash of the block Everyplace last wrote; the returned map is the next one.
+ * Writes `texts[agent]` as Everyplace's block in the instruction file of every agent whose config
+ * folder exists, and removes the block where an agent's text is empty. `previous` maps each file to
+ * the hash of the block Everyplace last wrote there; the returned map is the next one. A file that
+ * is a link, a block the user edited, and a block the user removed are left alone; a removed block
+ * stays out until the agent is turned off and on again for this computer. Each one and each error
+ * goes to `report.held` and never makes the sync a conflict.
  */
-export function writeGlobalInstructions({ text, home, env, previous = {}, report }) {
+export function writeGlobalInstructions({ texts, home, env, previous = {}, report }) {
   const next = {}
-  const block = text.trim() ? `${BEGIN}\n${text.trim()}\n${END}\n` : ""
-  for (const agent of AGENTS) {
+  for (const agent of Object.keys(AGENTS)) {
     const at = locations(agent, home, env)
     const file = at.instructions?.file
     if (!file) continue
+    const text = texts[agent]?.trim()
+    const block = text ? `${BEGIN}\n${text}\n${END}\n` : ""
     const ours = previous[file]
-    if (!block && !ours) continue
-    if (!existsSync(at.home) && !ours) continue
-    const stat = lstatSync(file, { throwIfNoEntry: false })
-    if (stat && !stat.isFile()) {
-      report.kept.push(file)
-      if (ours) next[file] = ours
-      continue
+    try {
+      const outcome = writeBlock({ file, block, ours, home: at.home })
+      if (outcome.held) report.held.push({ path: file, note: NOTES[outcome.held] })
+      if (outcome.wrote) report.written.push(file)
+      if (outcome.removed) report.removed.push(file)
+      if (outcome.next !== undefined) next[file] = outcome.next
+    } catch (error) {
+      report.held.push({ path: file, note: `couldn't update it (${error.code ?? error.message})` })
+      if (ours !== undefined) next[file] = ours
     }
-    const current = stat ? readFileSync(file, "utf8") : ""
-    const found = current.match(BLOCK)?.[0]
-    if (found && hash(found) === hash(block)) {
-      next[file] = hash(block)
-      continue
-    }
-    if (!found && !block) continue
-    // The block changed here, or someone removed one Everyplace wrote: theirs to keep.
-    if ((found && hash(found) !== ours) || (!found && ours && stat)) {
-      report.kept.push(file)
-      if (ours) next[file] = ours
-      continue
-    }
-    const updated = found
-      ? current.replace(found, block)
-      : block && (current ? `${current.replace(/\n*$/, "\n\n")}${block}` : block)
-    if (updated.trim()) {
-      writeFile(file, updated, stat ? stat.mode & 0o7777 : undefined)
-      report.written.push(file)
-    } else {
-      rmSync(file)
-      report.removed.push(file)
-    }
-    if (block) next[file] = hash(block)
   }
   return next
 }
 
-const tilde = (home, path) => (path.startsWith(home + "/") ? `~/${relative(home, path)}` : path)
-
-/** The text a computer shares of a file: none when it looks like it holds a secret. */
-function shared(text) {
-  const cut = text.length > MAX_SHARED ? text.slice(0, MAX_SHARED) : text
-  return containsSecret(cut) ? { withheld: true } : { text: cut, truncated: cut.length < text.length || undefined }
+function writeBlock({ file, block, ours, home }) {
+  if (!block && !ours) return {}
+  if (!existsSync(home) && ours === undefined) return {}
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  const current = stat?.isFile() ? readFileSync(file, "utf8") : ""
+  const found = current.match(BLOCK)?.[0]
+  // A block that is already the one to write is Everyplace's, after a new pairing too.
+  if (found && hash(found) === hash(block)) return { next: hash(block) }
+  // Nothing to remove: this also ends a removed block's opt-out.
+  if (!found && !block) return {}
+  const held = hold(stat, found, ours)
+  if (held) return { held, next: held === "removed" ? null : ours }
+  const updated = found
+    ? current.replace(found, block)
+    : `${current ? current.replace(/\n*$/, "\n\n") : ""}${block}`
+  if (!updated.trim()) {
+    rmSync(file)
+    return { removed: true }
+  }
+  writeFile(file, updated, stat ? stat.mode & 0o7777 : undefined)
+  return { wrote: true, next: block ? hash(block) : undefined }
 }
+
+const tilde = (home, path) => (path.startsWith(home + "/") ? `~/${relative(home, path)}` : path)
 
 const lineCount = (text) => text.split("\n").length - (text.endsWith("\n") ? 1 : 0)
 
@@ -101,48 +123,77 @@ function projectName(home, folder) {
 }
 
 /**
- * What each agent has on this computer: its global instruction file, and the memory it keeps.
- * Without `share`, only sizes and counts leave: no text, and no project names, since a memory
- * folder is named after a project's path. With `share`, the instruction files and each memory
- * folder's index go too, except a file that looks like it holds a secret.
+ * What each agent has on this computer: its global instruction file, why Everyplace leaves it alone
+ * if it does (`managed` is `managedBlocks`), and the memory it keeps. Without `share`, only sizes and
+ * counts leave: no text, and no project names, since a memory folder is named after a project's
+ * path. With `share`, the instruction files and each memory folder's index go too, up to 100 KB in
+ * all, except a file that looks like it holds a secret. An agent whose files can't be read reports
+ * the error code alone.
  */
-export function agentFiles({ home, env, share = false }) {
-  return AGENTS.flatMap(agent => {
+export function agentFiles({ home, env, share = false, managed = {} }) {
+  let budget = MAX_SHARED_TOTAL
+  const shared = (text) => {
+    if (!budget) return {}
+    const cut = text.slice(0, Math.min(MAX_SHARED, budget))
+    if (containsSecret(cut)) return { withheld: true }
+    budget -= cut.length
+    return { text: cut, truncated: cut.length < text.length || undefined }
+  }
+  return Object.keys(AGENTS).flatMap(agent => {
     const at = locations(agent, home, env)
-    if (!existsSync(at.home)) return []
-    const file = at.instructions?.file
-    const text = file && lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "utf8") : null
-    const instructions = file && {
+    try {
+      if (!existsSync(at.home)) return []
+      return [{ agent, ...instructionsOf(at, home, managed, share && shared), ...memoryOf(at, home, share && shared) }]
+    } catch (error) {
+      return [{ agent, error: String(error.code ?? "unreadable").slice(0, 40) }]
+    }
+  })
+}
+
+function instructionsOf(at, home, managed, shared) {
+  const file = at.instructions?.file
+  if (!file) return {}
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  const text = stat?.isFile() ? readFileSync(file, "utf8") : null
+  const found = text?.match(BLOCK)?.[0]
+  const held = hold(stat, found, managed[file])
+  return {
+    instructions: {
       path: tilde(home, file),
-      exists: text !== null,
+      exists: !!stat,
+      ...(held && { held }),
       ...(text !== null && {
         bytes: Buffer.byteLength(text),
         lines: lineCount(text),
-        everyplace: BLOCK.test(text),
-        ...(share && shared(text)),
+        everyplace: !!found,
+        ...(shared && shared(text)),
       }),
+    },
+  }
+}
+
+function memoryOf(at, home, shared) {
+  const cell = at.memory
+  if (!cell) return {}
+  const folders = cell.dirs.flatMap(memoryDirs)
+  const memory = {
+    path: cell.dirs.map(dir => tilde(home, dir)).join(", "),
+    inInstructions: cell.inInstructions,
+    folders: folders.length,
+    files: 0,
+    bytes: 0,
+    ...(shared && { indexes: [] }),
+  }
+  for (const { dir, project } of folders) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      memory.files++
+      memory.bytes += lstatSync(join(dir, entry.name)).size
     }
-    const cell = at.memory
-    const folders = cell ? cell.dirs.flatMap(memoryDirs) : []
-    const memory = cell && {
-      path: cell.dirs.map(dir => tilde(home, dir)).join(", "),
-      inInstructions: cell.inInstructions,
-      folders: folders.length,
-      files: 0,
-      bytes: 0,
-      ...(share && { indexes: [] }),
+    const index = cell.index && join(dir, cell.index)
+    if (shared && index && memory.indexes.length < MAX_MEMORY_FILES && lstatSync(index, { throwIfNoEntry: false })?.isFile()) {
+      memory.indexes.push({ project: project && projectName(home, project), file: cell.index, ...shared(readFileSync(index, "utf8")) })
     }
-    for (const { dir, project } of folders) {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isFile()) continue
-        memory.files++
-        memory.bytes += lstatSync(join(dir, entry.name)).size
-      }
-      const index = cell.index && join(dir, cell.index)
-      if (share && index && memory.indexes.length < MAX_MEMORY_FILES && lstatSync(index, { throwIfNoEntry: false })?.isFile()) {
-        memory.indexes.push({ project: project && projectName(home, project), file: cell.index, ...shared(readFileSync(index, "utf8")) })
-      }
-    }
-    return [{ agent, ...(instructions && { instructions }), ...(memory && { memory }) }]
-  })
+  }
+  return { memory }
 }

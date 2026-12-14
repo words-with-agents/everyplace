@@ -141,7 +141,7 @@ function deleted() {
         :label="`All ${copy.title.toLowerCase()}`"
         @click="showList = true"
       />
-      <AgentFiles :machine="machine" />
+      <AgentFiles :machine="machine" :workspace="workspace" @refresh="emit('refresh')" />
     </div>
     <div v-else-if="selected" class="explorer-panel flex min-w-0 flex-col gap-3" :class="showList && 'max-lg:hidden'">
       <UiButton

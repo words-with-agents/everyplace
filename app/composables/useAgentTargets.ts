@@ -1,5 +1,5 @@
 import { useIntervalFn } from "@vueuse/core"
-import type { Agent } from "../utils/agents"
+import type { Agent } from "../../shared/agents"
 import { online } from "../utils/computer"
 import type { Item, Machine, WorkspaceDetail } from "../components/Workspace.vue"
 

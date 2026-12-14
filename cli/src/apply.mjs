@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
-import { writeGlobalInstructions } from "./agent-files.mjs"
+import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
 import { regularFile, skillDestinations, hash, manifestFile, lexists, SKILL_NAME, writeFile } from "./files.mjs"
 import { releaseFiles } from "./skill-files.mjs"
 import { attachmentDigest, isDependencyDirectory, isTrackedDependency, sidecarFiles } from "./sidecars.mjs"
@@ -119,7 +119,7 @@ export function apply({ items, store, home, env = {}, project, sidecars }) {
   const destinations = Object.entries(skillDestinations(home))
   const enabled = name => destinations.some(([agent]) => !disabled.get(name)?.includes(agent))
   const { files, skills, skipped, published } = plan(items, enabled)
-  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [] }
+  const report = { written: [], removed: [], kept: [], local: [], linked: [], skipped, conflicts: [], held: [] }
   // A skill's files kept on this computer (see sidecars.mjs) join it only while its SKILL.md matches.
   const requirements = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, sidecarRequirement(item.source)]))
   const managedSkills = new Set()
@@ -191,7 +191,11 @@ export function apply({ items, store, home, env = {}, project, sidecars }) {
     }),
   )
   const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
-  const nextGlobal = writeGlobalInstructions({ text: instructions.join("\n\n"), home, env, previous: manifest.global, report })
+  // Each agent's global file gets the instructions turned on for it on this computer.
+  const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
+    .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
+    .map(item => item.body).join("\n\n")]))
+  const nextGlobal = writeGlobalInstructions({ texts, home, env, previous: manifest.global, report })
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
@@ -301,9 +305,13 @@ export function checkInstallation(store) {
   }
 }
 
-export function detach(store) {
+/** Removes the links and the global instruction blocks Everyplace made, where nobody changed them. */
+export function detach(store, home, env = {}) {
   const manifest = readOrNull(manifestFile(store))
-  if (manifest) removeLinks(JSON.parse(manifest).links, {}, [])
+  if (!manifest) return
+  const { links, global } = JSON.parse(manifest)
+  removeLinks(links, {}, [])
+  writeGlobalInstructions({ texts: {}, home, env, previous: global, report: { written: [], removed: [], held: [] } })
 }
 
 function removeLinks(links, nextLinks, removed) {
@@ -326,5 +334,6 @@ export function describe(report, store, home) {
   for (const path of report.kept) lines.push(`kept ${show(path)}: it was changed on this computer or is not Everyplace's`)
   for (const name of report.skipped) lines.push(`skipped ${name}: its name is not a safe file name`)
   for (const conflict of report.conflicts) lines.push(`left the local files of ${conflict}`)
+  for (const { path, note } of report.held) lines.push(`left ${show(path)} alone: ${note}`)
   return lines
 }

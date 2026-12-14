@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
@@ -148,6 +148,40 @@ test("scripts are plain files, unsafe names are skipped, connections are listed"
   assert.ok(!existsSync(join(home, "pwned")))
   assert.deepEqual(report.skipped, ["../evil"])
   assert.deepEqual(JSON.parse(readFileSync(join(store, "connections.json"), "utf8")), [{ name: "Linear", url: "https://mcp.linear.app/sse", source: "" }])
+})
+
+test("sync leaves a symlinked global file alone without a conflict, and unpair removes the blocks it wrote", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
+  const { home } = temp(t)
+  mkdirSync(join(home, ".claude"))
+  mkdirSync(join(home, ".codex"))
+  const dotfiles = join(home, "dotfiles", "CLAUDE.md")
+  mkdirSync(dirname(dotfiles))
+  writeFileSync(dotfiles, "Mine.\n")
+  symlinkSync(dotfiles, join(home, ".claude", "CLAUDE.md"))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
+  const server = await deviceServer(db)
+  try {
+    const { code } = await createPairing(db, "u1", ws!.id)
+    assert.equal(await run("pair", code, "--server", server.url), 0)
+    assert.equal(await run("sync"), 0)
+    assert.equal(readFileSync(dotfiles, "utf8"), "Mine.\n")
+    assert.match(readFileSync(join(home, ".codex", "AGENTS.md"), "utf8"), /Be brief\./)
+    assert.ok(log.some(line => /left ~\/\.claude\/CLAUDE\.md alone: it is a symlink/.test(line)))
+    const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+    assert.equal(machine!.conflict, false)
+    assert.deepEqual(machine!.agentFiles?.map(entry => [entry.agent, entry.instructions?.held]), [["codex", undefined], ["claude", "symlink"]])
+
+    assert.equal(await run("unpair"), 0)
+    assert.equal(existsSync(join(home, ".codex", "AGENTS.md")), false)
+    assert.equal(readFileSync(dotfiles, "utf8"), "Mine.\n")
+  } finally {
+    await server.close()
+  }
 })
 
 test("pair fetches everything, sync picks up changes, removal stops the computer", async (t) => {

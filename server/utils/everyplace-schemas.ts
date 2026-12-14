@@ -2,6 +2,7 @@ import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
+import { agentIds } from "../../shared/agents.ts"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
 
@@ -57,7 +58,7 @@ export const PairBody = v.object({
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
 export const SkillTargetBody = v.strictObject({
   itemId: Id("it_"),
-  agent: v.picklist(["codex", "claude"]),
+  agent: v.picklist(agentIds),
   enabled: v.boolean(),
 })
 const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
@@ -71,10 +72,14 @@ const SharedText = {
 }
 /** One agent's global instruction file and memory on a computer (cli/src/agent-files.mjs). */
 const AgentFilesEntry = v.strictObject({
-  agent: v.picklist(["claude-code", "codex", "gemini-cli", "antigravity-cli"]),
+  agent: v.picklist(agentIds),
+  /** Why the computer couldn't read this agent's files, as an error code. */
+  error: v.optional(v.pipe(v.string(), v.maxLength(40))),
   instructions: v.optional(v.strictObject({
     path: SharedPath,
     exists: v.boolean(),
+    /** Why the computer leaves the file alone. */
+    held: v.optional(v.picklist(["symlink", "not-a-file", "removed", "edited"])),
     bytes: v.optional(Size),
     lines: v.optional(Count),
     everyplace: v.optional(v.boolean()),
@@ -93,7 +98,13 @@ const AgentFilesEntry = v.strictObject({
     })), v.maxLength(20))),
   })),
 })
-export const AgentFilesBody = v.pipe(v.array(AgentFilesEntry), v.maxLength(4))
+/** The CLI shares at most 100 KB of text in one report; this leaves room for its JSON escapes. */
+const MAX_AGENT_FILES = 256 * 1024
+export const AgentFilesBody = v.pipe(
+  v.array(AgentFilesEntry),
+  v.maxLength(agentIds.length),
+  v.check(entries => JSON.stringify(entries).length <= MAX_AGENT_FILES, "Agent files report is too large."),
+)
 export type AgentFiles = v.InferOutput<typeof AgentFilesBody>
 
 export const SyncBody = v.object({

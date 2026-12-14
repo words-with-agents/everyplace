@@ -3,6 +3,7 @@ import type { ProxyAccount } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { AgentFiles, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
+import { agentIds } from "../../../shared/agents.ts"
 import { member, user } from "./auth.ts"
 import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
@@ -144,13 +145,13 @@ export const consoleLinks = sqliteTable("console_links", {
   expiresAt: integer("expires_at").notNull(),
 })
 
-/** Skills and connections reach both agents unless the owner turns a destination off. */
+/** Skills, connections and instructions reach every agent unless the owner turns a destination off. */
 export const skillExclusions = sqliteTable(
   "skill_exclusions",
   {
     machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
     itemId: text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" }),
-    agent: text("agent", { enum: ["codex", "claude"] }).notNull(),
+    agent: text("agent", { enum: agentIds }).notNull(),
   },
   table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
 )

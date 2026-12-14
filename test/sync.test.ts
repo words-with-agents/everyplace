@@ -79,3 +79,20 @@ test("connections get per-agent targets only on computers that report the capabi
   assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines[0]?.exclusions, [{ itemId: docs.id, agent: "claude" }])
   assert.deepEqual((await deviceSync(db, machine, old)).items, [])
 })
+
+test("instructions can be turned off per agent on a computer that reports its agents' files", async () => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+  const machine = await machineFromToken(db, "Bearer " + token)
+  const style = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
+  const pdf = await saveItem(db, "owner", ws!.id, { kind: "skill", name: "pdf", body: "pdf" })
+  const off = { itemId: style.id, agent: "gemini" as const, enabled: false }
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, off), { status: 409 })
+  const poll = { since: -1, applied: -1, skillTargets: true, agentFiles: [] }
+  await deviceSync(db, machine, poll)
+  await setSkillTarget(db, "owner", ws!.id, machine.id, off)
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, { ...off, itemId: pdf.id }), { status: 404 })
+  const items = (await deviceSync(db, machine, poll)).items!
+  assert.deepEqual(items.find(item => item.id === style.id), { ...style, disabledAgents: ["gemini"] })
+})
