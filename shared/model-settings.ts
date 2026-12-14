@@ -3,7 +3,7 @@ import * as v from "valibot"
 export const families = ["astra", "sol", "terra", "luna"] as const
 export const efforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const
 export const verbosities = ["low", "medium", "high"] as const
-const slug = v.pipe(v.string(), v.regex(/^gpt-[a-z0-9][a-z0-9.-]{0,62}$/))
+export const ModelId = v.pipe(v.string(), v.regex(/^gpt-[a-z0-9][a-z0-9.-]{0,62}$/))
 const tokens = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10_000_000))
 const fields = {
   contextWindow: v.optional(tokens),
@@ -12,14 +12,15 @@ const fields = {
   reasoning: v.optional(v.picklist(efforts)),
   verbosity: v.optional(v.picklist(verbosities)),
 }
+export const maxAutoCompact = (window: number) => Math.floor(window * 0.9)
 export const ModelDefaults = v.pipe(
   v.strictObject(fields),
-  v.check(value => Object.keys(value).length > 0, "Set at least one default."),
-  v.check(({ contextWindow, autoCompact }) => !contextWindow || !autoCompact || autoCompact <= Math.floor(contextWindow * 0.9),
+  v.check(value => Object.keys(value).length > 0, "Fill in at least one setting."),
+  v.check(({ contextWindow, autoCompact }) => !contextWindow || !autoCompact || autoCompact <= maxAutoCompact(contextWindow),
     "Auto-compaction must be at or below 90% of the context window."),
 )
 export type Defaults = v.InferOutput<typeof ModelDefaults>
-export const ModelTarget = v.union([v.picklist(families), slug])
+export const ModelTarget = v.union([v.picklist(families), ModelId])
 export interface ModelRule {
   machineId: string | null
   target: string
@@ -34,8 +35,13 @@ export function deviceRules(rules: ModelRule[], machineId: string) {
   return Object.fromEntries(selected)
 }
 
+export function modelRuleFor(rules: Record<string, Defaults | null>, slug: string) {
+  const key = Object.hasOwn(rules, slug) ? slug : slug.split("-").at(-1)!
+  return Object.hasOwn(rules, key) ? rules[key] : undefined
+}
+
 export const ReportedModel = v.strictObject({
-  ...fields, slug, usableTokens: v.optional(tokens),
+  ...fields, slug: ModelId, usableTokens: v.optional(tokens),
   reasoning: v.optional(v.picklist([...efforts, "none", "persistent"])),
 })
 export const maxReportedModels = 64

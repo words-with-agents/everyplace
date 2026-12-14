@@ -7,7 +7,7 @@ import { codexModelSettings } from "@loadsheet/harnesses/codex-models"
 import { codexModelWith } from "skillrc/definitions"
 import { lockFile, manageTomlString, readText, readToml, replaceIfUnchanged } from "skillrc/io"
 import * as v from "valibot"
-import { maxReportedModels, ModelDefaults, ModelTarget, ReportedModel } from "../../shared/model-settings.ts"
+import { maxReportedModels, ModelDefaults, modelRuleFor, ModelTarget, ReportedModel } from "../../shared/model-settings.ts"
 import { hash, writeFile } from "./files.mjs"
 
 const places = standardPlaces("everyplace")
@@ -65,12 +65,11 @@ function buildCatalog(source, rules, config) {
   const models = source.map(model => {
     const { slug } = model
     if (!slug.startsWith("gpt-")) return model
-    const family = slug.split("-").at(-1)
-    pending.delete(family)
+    pending.delete(slug.split("-").at(-1))
     pending.delete(slug)
-    const target = Object.hasOwn(rules, slug) ? slug : family
-    if (!Object.hasOwn(rules, target) || !rules[target]) return model
-    const updated = codexModelWith(model, rules[target])
+    const defaults = modelRuleFor(rules, slug)
+    if (!defaults) return model
+    const updated = codexModelWith(model, defaults)
     applied = true
     if (effective.length < maxReportedModels) {
       const report = reportModel(updated, config)

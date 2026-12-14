@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { parse, safeParse } from "valibot"
 import { claimPairing, createPairing, deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, saveModelRule } from "../server/utils/everyplace.ts"
 import { ModelEdit, SyncBody } from "../server/utils/everyplace-schemas.ts"
+import { ModelId, modelRuleFor } from "../shared/model-settings.ts"
 import { testDb } from "./helpers.ts"
 
 const defaults = { contextWindow: 271000, autoCompact: 230000, reasoning: "high", verbosity: "low", toolOutput: 10000 } as const
@@ -41,4 +42,12 @@ test("model settings and reports reject arbitrary keys and invalid budgets", () 
   for (const bad of [{ contextWindow: 0 }, { toolOutput: 1.5 }, { autoCompact: 244000 }, { model_catalog_json: "file" }, { reasoning: "unknown" }])
     assert.equal(safeParse(ModelEdit, { ...edit, defaults: { ...defaults, ...bad } }).success, false)
   assert.equal(safeParse(SyncBody, { applied: 1, since: 1, modelReport: { status: "applied", models: [{ slug: "gpt-6-astra", instructions: "private" }] } }).success, false)
+})
+
+test("an exact model selection cannot edit a family and reports use the same priority as sync", () => {
+  assert.equal(safeParse(ModelId, "astra").success, false)
+  const id = parse(ModelId, "gpt-6.3-astra")
+  assert.equal(modelRuleFor({ astra: defaults }, id), defaults)
+  assert.equal(modelRuleFor({ astra: defaults, [id]: null }, id), null)
+  assert.deepEqual(modelRuleFor({ astra: defaults, [id]: { contextWindow: 180000 } }, id), { contextWindow: 180000 })
 })
