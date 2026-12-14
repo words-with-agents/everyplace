@@ -32,7 +32,11 @@ const waiting = (machine: WorkspaceDetail["machines"][number]) => machine.revisi
     <table class="w-full text-left text-sm max-md:table-fixed">
       <thead>
         <tr>
-          <th scope="col" rowspan="2" class="sticky left-0 z-10 md:min-w-40 bg-default pr-3 pb-2 align-bottom text-xs font-medium text-muted" :aria-sort="sort">
+          <th
+            scope="col" rowspan="2" :aria-sort="sort"
+            class="sticky left-0 z-10 bg-default pr-3 pb-2 align-bottom text-xs font-medium text-muted md:min-w-40"
+            :class="noun === 'connection' && 'md:w-68'"
+          >
             <slot name="corner">{{ rowLabel }}</slot>
           </th>
           <slot v-if="activity" name="lead-head" />
@@ -45,7 +49,7 @@ const waiting = (machine: WorkspaceDetail["machines"][number]) => machine.revisi
         </tr>
         <tr v-if="machines.length">
           <template v-for="machine in machines" :key="machine.id">
-            <th v-for="(agent, index) in agents" :key="agent.id" scope="col" class="text-center md:min-w-24 px-1 pb-2 text-xs font-medium text-muted" :class="index === 0 && 'border-l border-default'">
+            <th v-for="(agent, index) in agents" :key="agent.id" scope="col" class="px-1 pb-2 text-center text-xs font-medium text-muted md:w-24 md:min-w-16" :class="index === 0 && 'border-l border-default'">
               <span class="inline-flex flex-col items-center gap-1">
                 <UiIcon :name="agent.icon" class="text-base" />{{ agent.name }}
               </span>
@@ -55,13 +59,14 @@ const waiting = (machine: WorkspaceDetail["machines"][number]) => machine.revisi
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="rowKey(row)" class="group border-t border-default hover:bg-muted">
-          <th scope="row" class="sticky left-0 z-10 bg-default pr-3 text-left font-normal group-hover:bg-muted">
+          <th scope="row" class="sticky left-0 z-10 bg-default pr-3 text-left font-normal group-hover:bg-muted md:max-w-0">
             <slot name="row-head" :row="row" />
           </th>
           <slot v-if="activity" name="lead" :row="row" />
           <template v-for="machine in machines" :key="machine.id">
             <td v-for="(agent, index) in agents" :key="agent.id" class="px-2 text-center" :class="index === 0 && 'border-l border-default'">
               <span v-if="!row.items.length" class="text-dimmed" aria-hidden="true">—</span>
+              <span v-else-if="machine.skillsOnly && noun === 'connection'" class="text-xs text-muted">Skills only</span>
               <span v-else-if="!targets.supported(machine, row.items)" class="text-xs text-warning" :title="`Update the CLI on ${machine.name} to choose agents.`">
                 Update CLI<span class="sr-only"> on {{ machine.name }} to choose whether {{ agent.name }} uses {{ rowName(row) }}</span>
               </span>

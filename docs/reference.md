@@ -56,7 +56,7 @@ Sign in to [Everyplace](https://everyplace.dev) and choose **Personal**. Each wo
 
 | Where you work | What the agent gets | How to use it |
 | --- | --- | --- |
-| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, choose **Use in Claude** or **Use in ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
+| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, under **Use your library**, choose **Claude** or **ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
 | An agent connected over MCP | The current published skills, instructions and app names in an authorized workspace. | [Connect the agent](https://everyplace.dev/docs#connect-an-agent) and ask it to read the latest version. |
 | Claude Code or Codex on a paired computer | Published skills on disk, plus instructions and MCP server addresses when you link a project. | [Pair the computer](#pair-a-computer) and run sync in your project. |
 
@@ -88,7 +88,7 @@ The instruction names the computer ID that `everyplace status` prints and the wo
 
 ## Use a web chat
 
-On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
+On Home, under **Use your library**, choose **Claude** or **ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
 For current data, authorize the OAuth connector at `/mcp` and choose each workspace's **Agent access** (Off, Read only, Read and publish) on the consent page. On your first visit, choose **Set up Personal** if prompted. **Allow access** saves the access choices; **Deny** saves none. You can change them later under **Library settings → Agent access**, or under **Connect for live access** in a workspace's chat setup. Changes in Library settings save immediately, separate from name and logo edits.
 
@@ -98,7 +98,13 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 ## Pair a computer
 
-Open **Computers → Add computer**. Use Node.js 22.20 or newer. Copy both commands before the dialog closes.
+Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then **Create pairing code**. Copy both commands before the dialog closes.
+
+**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Activity sharing, usage sharing and separately authorized OAuth clients have independent permissions.
+
+- Use `everyplace pair --skills-only` with a regular code or `everyplace sync --skills-only` on an existing computer. A restricted code works even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
+- Change the mode in **Computers → Settings → Skills only**. On the next sync Everyplace removes unchanged managed files and links for excluded items. Local edits, backups and manually configured servers remain. Previously applied agent preferences stay in place but no longer receive updates. Turning the setting off resumes the previous assignments and sends workspace connection URLs again.
+- The OAuth MCP tool `list_computers` reports `skillsOnly`. With owner access, use the ViteHub CLI or Console MCP operations `everyplace.pair` with `skillsOnly: true` or `everyplace.sync-scope` with `id`, `machineId` and `skillsOnly`. Confirm the computer and the change before writing.
 
 - **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
 - **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there. Self-hosted workspaces use this method.

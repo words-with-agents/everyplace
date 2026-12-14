@@ -102,7 +102,7 @@ const added = (date?: string | Date | null) =>
 </script>
 
 <template>
-  <UiModal v-model:open="open" title="Settings" description="Manage your account and appearance.">
+  <UiModal v-model:open="open" title="Settings" description="Your account and appearance." hide-description>
     <template #navigation>
       <nav aria-label="Settings" class="flex gap-1 px-3 pb-3 md:flex-col">
         <button
@@ -115,7 +115,7 @@ const added = (date?: string | Date | null) =>
       </nav>
     </template>
     <template #body>
-      <h2 class="mb-7 text-xl font-semibold tracking-tight text-highlighted">{{ section }}</h2>
+      <h2 class="mb-6 text-lg font-semibold text-highlighted">{{ section }}</h2>
       <div v-if="section === 'Appearance'" class="flex flex-wrap items-center justify-between gap-4">
         <div class="text-sm">
           <h3 class="font-medium">Theme</h3>
@@ -138,7 +138,7 @@ const added = (date?: string | Date | null) =>
           </div>
         </div>
 
-        <section class="mt-8">
+        <section class="mt-6">
           <div class="flex items-center justify-between gap-3">
             <h3 class="text-sm font-semibold text-highlighted">Passkeys</h3>
             <UiButton size="sm" variant="outline" class="rounded-full" icon="i-lucide-plus" label="Add passkey" :loading="busy === 'add'" @click="addPasskey" />
@@ -163,7 +163,7 @@ const added = (date?: string | Date | null) =>
           </ul>
         </section>
 
-        <section class="mt-8">
+        <section class="mt-6">
           <h3 class="text-sm font-semibold text-highlighted">Connected accounts</h3>
           <ul class="mt-4 space-y-4">
             <li v-for="provider in linked" :key="provider.id" class="flex items-center gap-3">
@@ -176,7 +176,7 @@ const added = (date?: string | Date | null) =>
           </ul>
         </section>
         <AccountConsoleLink v-if="open" :user="user" />
-        <UiButton class="mt-8" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
+        <UiButton class="mt-6" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
         <section v-if="data?.agents.length" class="mt-6">
           <h3 class="text-sm font-medium">Authorized agents</h3>
           <div v-for="agent in data.agents" :key="agent.id" class="flex items-center justify-between gap-3 py-2">

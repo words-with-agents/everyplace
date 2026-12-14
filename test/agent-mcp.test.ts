@@ -180,11 +180,11 @@ test("MCP checks the caller and workspace permissions on every call", async () =
 test("list_computers shows each computer's setup only to agents with access", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "First")
-  const pair = async (name: string) => {
-    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, name)
+  const pair = async (name: string, skillsOnly = false) => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id, skillsOnly)).code, name)
     return machineFromToken(db, `Bearer ${token}`)
   }
-  const current = await pair("current")
+  const current = await pair("current", true)
   const older = await pair("older")
   const setup = { skills: { claude: { everyplace: 4, elsewhere: 0 } }, routing: { claude: "teleproxy" as const, codex: "remote-proxy" as const } }
   await deviceSync(db, current, { applied: 0, since: 0, setup })
@@ -198,8 +198,8 @@ test("list_computers shows each computer's setup only to agents with access", as
   assert.equal(implicit.content[0].text, (await call()).content[0].text)
   const computers = JSON.parse(implicit.content[0].text)
   assert.deepEqual(computers.map(({ lastSeen, ...rest }: { lastSeen: string }) => (assert.ok(Date.parse(lastSeen)), rest)), [
-    { id: current.id, name: "current", setup, online: true, primary: true },
-    { id: older.id, name: "older", setup: null, online: true, primary: false },
+    { id: current.id, name: "current", skillsOnly: true, setup, online: true, primary: true },
+    { id: older.id, name: "older", skillsOnly: false, setup: null, online: true, primary: false },
   ])
 })
 

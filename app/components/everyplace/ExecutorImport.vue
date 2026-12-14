@@ -214,7 +214,7 @@ async function save() {
           <label for="executor-origin" class="block font-medium">Self-hosted Executor address</label>
           <p>Enter the HTTPS origin for this batch. Use a separate file for each installation.</p>
           <UiInput id="executor-origin" v-model="origin" type="url" placeholder="https://executor.example.com" />
-          <p v-if="origin && !executorOrigin(origin)" role="alert">Enter the origin only. Leave out paths, credentials and query parameters.</p>
+          <p v-if="origin && !executorOrigin(origin)" role="alert" class="text-error">Enter the origin only. Leave out paths, credentials and query parameters.</p>
           <UiButton label="Review connections" :disabled="!executorOrigin(origin)" @click="useServer" />
         </template>
         <template v-else-if="!rows.length">
@@ -224,20 +224,21 @@ async function save() {
           </p>
           <div class="space-y-2">
             <h3 class="font-medium">1. Ask your agent to prepare the import</h3>
-            <p class="text-muted">Paste the prompt into an agent with Executor access. It can check recent use with your permission and suggest changes to your skills.</p>
-            <p>Executor profile · <strong>{{ workspace.importProfile }}</strong></p>
-            <CopyPrompt action="migrate-from-executor" :import-profile="workspace.importProfile" />
-            <p class="text-muted">If your agent cannot open the link, <a :href="migrationGuidePath" download class="underline">download the migration guide</a> and attach it to the chat.</p>
+            <p class="text-muted">Use an agent with Executor access. It checks recent use only with your permission and may suggest skill changes.</p>
+            <div class="flex flex-wrap items-center gap-2">
+              <CopyPrompt action="migrate-from-executor" :import-profile="workspace.importProfile" />
+              <span class="text-xs text-muted">Executor profile · <strong class="text-default">{{ workspace.importProfile }}</strong></span>
+            </div>
+            <p class="text-xs text-muted">Agent can’t open the link? <a :href="migrationGuidePath" download class="underline">Download the migration guide</a> and attach it.</p>
           </div>
           <div class="space-y-2 border-t border-default pt-4">
             <h3 class="font-medium">2. Review the file here</h3>
-            <p class="text-muted">Choose an account inventory to review locally or an import file such as everyplace-executor.json. The file stays in this browser. Only the items you select for import will sync.</p>
+            <p class="text-muted">Choose an account inventory or everyplace-executor.json. The file stays in this browser. Only selected items sync.</p>
           </div>
         </template>
         <template v-else>
           <p role="status" class="font-medium tabular-nums">{{ saved }} of {{ rows.length }} saved</p>
-          <p v-if="profile" class="text-muted">Destination workspace · <strong>{{ workspace.name }}</strong></p>
-          <p v-else class="text-muted">Everyplace cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
+          <p v-if="!profile" class="text-muted">Everyplace cannot verify the permissions in this file. Check access in Executor and remove any secrets before importing. A direct server may grant different permissions.</p>
           <p v-if="rows.some(row => row.status === 'Update file list')" class="text-muted">
             Select “Update file list” to record which local files an existing skill needs. Its text stays the same.
           </p>
@@ -259,7 +260,7 @@ async function save() {
               <pre v-else class="mt-2 max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{{ row.body }}</pre>
             </li>
           </ul>
-          <p v-if="saved && rows.some(row => row.kind === 'connection' && row.status === 'Saved')" class="text-muted">Saved servers still need a sign-in check. Copy the configuration from Connections and test a familiar task in your agent. Use OAuth for each Executor scope.</p>
+          <p v-if="saved && rows.some(row => row.kind === 'connection' && row.status === 'Saved')" class="text-muted">Check sign-in on saved servers. Copy the configuration from Connections, sign in with OAuth for each Executor scope and test a familiar task.</p>
         </template>
         <p v-if="skipped.length" role="alert" class="text-warning">
           Skipped invalid entries at positions {{ skipped.join(", ") }}. Correct those entries and choose the file again to retry.

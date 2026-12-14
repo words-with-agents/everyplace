@@ -36,17 +36,20 @@ async function logout() {
   await $auth.signOut()
   await refresh()
 }
+
+// Passkey sign-in opens the workspace without a page load.
+const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => {})
 </script>
 
 <template>
   <UiApp v-if="entry !== 'redirect'">
     <LazyLandingHome v-if="entry === 'landing'" />
-    <EveryplaceGuide v-else-if="path === '/docs'" />
-    <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
+    <LazyEveryplaceGuide v-else-if="path === '/docs'" />
+    <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
-      <Workspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = true" @logout="logout" />
-      <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
+      <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = true" @logout="logout" />
+      <LazyAccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
-    <AccountSignIn v-else :providers="providers" @signed-in="refresh" />
+    <AccountSignIn v-else :providers="providers" @signed-in="refresh" @passkey-intent="preloadWorkspace" />
   </UiApp>
 </template>

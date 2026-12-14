@@ -24,7 +24,7 @@ const props = defineProps<{
   /** An app to add, or a term to find in all apps, chosen in the search. */
   request?: Exclude<PaletteTarget, { view: unknown }>
 }>()
-const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: [] }>()
+const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: []; search: [event: MouseEvent] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
@@ -242,7 +242,7 @@ const actions = (item: Item) => [
         <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Connections</h1>
-        <UiTooltip text="Add custom connection">
+        <UiTooltip v-if="rows.length || term" text="Add custom connection">
           <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
         </UiTooltip>
       </div>
@@ -278,11 +278,13 @@ const actions = (item: Item) => [
       <p v-if="itemId === undefined && linkedAppReady && linkedApp?.saved" role="status" class="text-sm text-muted">The linked app already has a saved connection.</p>
       <p v-else-if="itemId === undefined && (linkedAppId === null || (linkedAppId && !linkedAppReady && ['error', 'success'].includes(catalogStatus)))" role="status" class="text-sm text-muted">The linked app is unavailable.</p>
       <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
-      <div v-if="!rows.length && !term" class="flex flex-col items-start gap-3 pt-4">
+      <div v-if="!rows.length && !term" class="flex flex-col items-start gap-4 pt-4">
         <UiIcon name="i-mingcute-plugin-2-line" class="text-2xl text-action" />
-        <h2 class="text-xl font-semibold">No connections yet</h2>
-        <p class="max-w-sm text-sm text-muted">Find an app in Search or add a connection by its address.</p>
-        <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
+        <h2 class="text-lg font-semibold">No connections yet</h2>
+        <div class="flex flex-wrap gap-2">
+          <UiButton icon="i-lucide-search" label="Search apps" aria-haspopup="dialog" @click="emit('search', $event)" />
+          <UiButton variant="ghost" label="Add custom connection" @click="edit()" />
+        </div>
       </div>
 
       <section v-else-if="filtered.length" class="flex flex-col gap-3">
@@ -297,14 +299,14 @@ const actions = (item: Item) => [
           @refresh="emit('refresh')"
         >
           <template #row-head="{ row }">
-            <button type="button" class="everyplace-row gap-x-3 gap-y-1 py-3 max-md:mx-0 max-md:w-full max-md:flex-wrap max-md:gap-x-1.5 max-md:px-0" @click="select(row)">
+            <button type="button" class="everyplace-row flex-wrap gap-x-3 gap-y-1 py-3 max-md:mx-0 max-md:w-full max-md:gap-x-1.5 max-md:px-0" @click="select(row)">
               <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
               <span class="min-w-0 flex-1">
                 <span class="block text-sm font-medium wrap-anywhere md:truncate">{{ rowName(row) }}</span>
                 <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
               </span>
-              <span v-if="row.app" class="min-w-0 max-md:basis-full md:shrink-0">
+              <span v-if="row.app" class="min-w-0 basis-full">
                 <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" compact />
               </span>
             </button>
@@ -333,7 +335,7 @@ const actions = (item: Item) => [
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-sm text-dimmed">
             <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
-            {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
+            {{ workspace.machines.length ? `${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer has' : 'computers have'} the latest workspace revision.` : "No computers paired yet." }}
             Copy the configuration into your agent to use it.
           </p>
           <UiButton variant="outline" icon="i-lucide-copy" :label="hasInventory ? 'Copy saved' : 'Copy all'" @click="copyConfig(connections)" />
