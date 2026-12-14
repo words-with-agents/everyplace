@@ -240,6 +240,27 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   }
 })
 
+test("sync accepts either hosted alias without changing the saved destination", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const requests: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    requests.push(url.origin)
+    return Response.json({ revision: 1 })
+  })
+  const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
+  const current = "https://everyplace.dev"
+  const legacy = "https://loadout.wordswithagents.com"
+  for (const [server, alias] of [[current, legacy], [legacy, current]] as const) {
+    writeFileSync(paths(env).config, JSON.stringify({ server, workspaceId: "ws_demo", token: "test" }))
+    await assert.rejects(sync(alias, "ws_other"), /does not match/)
+    await assert.rejects(sync(alias + ".example"), /does not match/)
+    await assert.rejects(sync(alias + ":8443"), /does not match/)
+    assert.equal(await sync(alias), 0)
+  }
+  assert.deepEqual(requests, [current, legacy])
+})
+
 test("sync acknowledges a disabled skill without its required local files", async (t) => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "u1")

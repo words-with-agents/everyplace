@@ -68,10 +68,10 @@ watch(joined, (machine) => {
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const commands = computed(() => [
   activeTarget.value
-    ? { label: `Pair ${activeTarget.value.peer.name} from ${activeTarget.value.source}`, command: pairingCommand(origin, true, activeTarget.value.peer.id) }
+    ? { label: `Pair ${activeTarget.value.peer.name} from ${activeTarget.value.source}`, command: pairingCommand(origin, archive, true, activeTarget.value.peer.id) }
     : method.value === "tailscale"
-      ? { label: "Find computers on Tailscale", command: pairingCommand(origin, true) }
-      : { label: "Pair this computer", command: pairingCommand(origin) },
+      ? { label: "Find computers on Tailscale", command: pairingCommand(origin, archive, true) }
+      : { label: "Pair this computer", command: pairingCommand(origin, archive) },
   { label: "Keep syncing on the paired computer", command: pairedSyncCommand(origin, props.workspace.id, method.value === "tailscale", archive) },
 ])
 </script>

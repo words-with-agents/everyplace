@@ -90,6 +90,10 @@ test("dashboard sync commands check the selected workspace and server", () => {
     const command = syncCommand(kind, origin, workspace.id)
     assert.ok(command.endsWith("--workspace 'ws_demo' --server 'https://everyplace.dev'"))
     assert.ok(actionPrompt({ action, workspace }, origin).includes(command))
+    const archive = "everyplace-cli/abc.tgz"
+    const prompt = actionPrompt({ action, workspace }, origin, archive)
+    assert.ok(prompt.includes(syncCommand(kind, origin, workspace.id, archive)))
+    assert.doesNotMatch(prompt, /everyplace\.tgz/)
   }
   assert.match(syncCommand("files", origin, workspace.id), /--watch --share-agent-files --workspace 'ws_demo'/)
 })
