@@ -108,6 +108,11 @@ test("gateway advertises four MCP tools and filters the selected profile before 
   ])
   assert.equal(init.result.protocolVersion, "2025-06-18")
   assert.deepEqual(list.result.tools.map((tool: {name: string}) => tool.name), ["search", "describe", "call", "execute"])
+  const execute = list.result.tools.find((tool: {name: string}) => tool.name === "execute")
+  const use = execute.inputSchema.properties.calls.items.properties.use
+  assert.equal(use.minProperties, 1)
+  assert.equal(use.maxProperties, 8)
+  assert.equal(use.additionalProperties.properties.select.maxLength, 256)
   assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document" }])
   assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
@@ -165,6 +170,37 @@ test("direct calls preserve MCP results and execute runs a prechecked batch in o
   assert.deepEqual(calls(), ["hello", "two", "hello"])
 })
 
+test("execute passes a selected value from an earlier result to a later read", async t => {
+  const { run, calls } = fixture(t)
+  const next = { path: read.path, use: { page: { from: 0, select: "/structuredContent/page" } } }
+  const [batch, missing, whole] = await run([
+    request("execute", { calls: [{ ...read, input: { page: "two" } }, next] }),
+    request("execute", { calls: [read, { ...next, use: { page: { from: 0, select: "/structuredContent/cursor" } } }, read] }),
+    request("execute", { calls: [read, { ...next, use: { page: { from: 0, select: "/structuredContent" } } }] }),
+  ])
+  assert.deepEqual(JSON.parse(batch.result.content[0].text).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "two"])
+  for (const reply of [missing, whole]) assert.deepEqual(reply.result, {
+    isError: true, content: [{ type: "text", text: "Read 2 could not use the selected value. No further calls were made." }],
+  })
+  assert.deepEqual(calls(), ["two", "two", "hello", "hello"])
+})
+
+test("dependent plans are checked before any read and never reach call or the watch prompt", async t => {
+  const { run, home, calls } = fixture(t)
+  const use = { page: { from: 0, select: "/structuredContent/page" } }
+  const replies = await run([
+    request("call", { ...read, use }),
+    request("execute", { calls: [{ ...read, use }] }),
+    request("execute", { calls: [read, { ...read, use: { page: { from: 1, select: "/structuredContent/page" } } }] }),
+    request("execute", { calls: [read, { ...read, use: { page: { from: 0, select: "/structuredContent/page", code: "run()" } } }] }),
+    request("execute", { calls: [read, { ...read, use: { page: { from: 0, select: "structuredContent.page" } } }] }),
+    request("execute", { calls: [read, { path: "my-docs.write", use }] }),
+    request("execute", { calls: [read, { path: watch.path, use: { drops: use.page } }] }),
+  ], ["--codex-home", home, "--allow", read.path, "--allow", watch.path], watchUrl)
+  assert.ok(replies.every(r => r.error?.code === -32602 || r.result?.isError))
+  assert.deepEqual(calls(), [])
+})
+
 test("Drop reads omit watch data in both representations and still screen the document", async t => {
   const { run, home } = fixture(t)
   const path = "my-docs.read_drop"
@@ -202,6 +238,52 @@ test("watch access is separate from document reads and never runs in batches or 
     ...["foreign", "secret", "duplicate", "fail"].map(harness => request("call", { ...watch, input: { ...watch.input, harness } })),
   ], [...flags, "--allow", watch.path])
   assert.ok(replies.every(reply => reply.result.isError))
+  assert.deepEqual(calls(), Array(4).fill("prompt"))
+})
+
+test("allowed Drop watch prompts are listed and returned through native MCP prompts", async t => {
+  const { run, home, calls } = fixture(t)
+  const servers = ["reviews", "signed-out", "unknown", "insecure"]
+  const flags = ["--codex-home", home, ...servers.flatMap(server => ["--allow", `${server}.get_watch_prompt`])]
+  const [init, list, prompt] = await run([
+    { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "prompts/list" },
+    { method: "prompts/get", params: { name: watch.path, arguments: watch.input } },
+  ], flags, watchUrl)
+  assert.deepEqual(init.result.capabilities, { tools: {}, prompts: {} })
+  assert.deepEqual(list.result.prompts, [{ name: watch.path, description: "Get the Drop watch prompt",
+    arguments: ["drops", "folder", "events", "from", "harness"].map(name => ({ name, required: false })) }])
+  assert.deepEqual(prompt.result, { description: "Get the Drop watch prompt", messages: [
+    { role: "user", content: { type: "text", text: `Watch URL for what you named: ${watchUrl}\nKeep safe.` } },
+  ] })
+  assert.deepEqual(calls(), ["prompt"])
+})
+
+test("profiles without an allowed, signed-in Drop connection expose no watch prompts", async t => {
+  const { run, home, calls } = fixture(t)
+  const absent = await run([
+    { method: "initialize", params: {} }, { method: "prompts/list" }, { method: "prompts/get", params: { name: watch.path } },
+  ], ["--codex-home", home, "--allow", read.path])
+  assert.deepEqual(absent[0].result.capabilities, { tools: {} })
+  assert.ok(absent.slice(1).every(reply => reply.error?.code === -32601))
+  const denied = ["signed-out", "unknown", "insecure"]
+  const [list, ...gets] = await run([{ method: "prompts/list" }, ...denied.map(server =>
+    ({ method: "prompts/get", params: { name: `${server}.get_watch_prompt`, arguments: watch.input } }))],
+  ["--codex-home", home, ...denied.flatMap(server => ["--allow", `${server}.get_watch_prompt`])])
+  assert.deepEqual(list.result.prompts, [])
+  assert.ok(gets.every(reply => reply.error?.code === -32602))
+  assert.deepEqual(calls(), [])
+})
+
+test("watch prompt arguments are validated and unsafe replies become errors", async t => {
+  const { run, home, calls } = fixture(t)
+  const get = (params: object) => ({ method: "prompts/get", params })
+  const replies = await run([
+    get({}), get({ name: 1 }), get({ name: watch.path, arguments: [] }), get({ name: watch.path, arguments: { drops: 1 } }),
+    get({ name: watch.path, arguments: { other: "x" } }), get({ name: "my-docs.get-page" }), get({ name: "reviews.read_drop" }),
+    ...["foreign", "secret", "duplicate", "fail"].map(harness => get({ name: watch.path, arguments: { ...watch.input, harness } })),
+  ], ["--codex-home", home, "--allow", watch.path, "--allow", read.path])
+  assert.ok(replies.slice(0, 7).every(reply => reply.error?.code === -32602))
+  assert.ok(replies.slice(7).every(reply => reply.error?.code === -32603 && !reply.result))
   assert.deepEqual(calls(), Array(4).fill("prompt"))
 })
 

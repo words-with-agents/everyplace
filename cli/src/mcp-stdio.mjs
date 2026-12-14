@@ -1,16 +1,26 @@
 import { createInterface } from "node:readline"
+import { isRecord } from "skillrc/io"
 
 const error = (code, message) => ({ error: { code, message } })
 const versions = ["2025-11-25", "2025-06-18"]
 
-export async function serveTools(input, output, name, tools, call) {
+// `prompts` is optional: { list(), get(name, args) }. Without it the server advertises tools only.
+export async function serveTools(input, output, name, tools, call, prompts) {
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
-      protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0], capabilities: { tools: {} },
+      protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
+      capabilities: prompts ? { tools: {}, prompts: {} } : { tools: {} },
       serverInfo: { name, version: "1.0.0" },
     } }
     if (method === "ping") return { result: {} }
     if (method === "tools/list") return { result: { tools } }
+    if (prompts && method === "prompts/list") return prompts.list()
+    if (prompts && method === "prompts/get") {
+      const args = params?.arguments === undefined ? {} : params.arguments
+      if (typeof params?.name !== "string" || !isRecord(args) || Object.values(args).some(value => typeof value !== "string"))
+        return error(-32602, "Unknown prompt or invalid arguments")
+      return prompts.get(params.name, args)
+    }
     if (method !== "tools/call") return error(-32601, "Method not found")
     const tool = tools.find(t => t.name === params?.name)
     const args = params?.arguments === undefined ? {} : params.arguments
