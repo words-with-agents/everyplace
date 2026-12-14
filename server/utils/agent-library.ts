@@ -29,7 +29,7 @@ export function agentLibrary(db: Db, userId: string) {
   const inSpace = (id: string) => and(visible, eq(spaces.id, id))
   async function requirePublishing(id: string) {
     const workspace = await ownWorkspace(db, userId, id)
-    if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publishing is disabled." })
+    if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Nothing changed. Ask the workspace owner to choose Read and publish under Agent access in Everyplace." })
   }
   async function proposalLibrary(id: string) {
     await requirePublishing(id)

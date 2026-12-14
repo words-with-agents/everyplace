@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createMemoryHistory, createRouter, type RouteLocationRaw, type Router } from "vue-router"
-import { navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
+import { actionPrompt } from "../app/utils/action-prompt.ts"
+import { initialComputerId } from "../app/utils/computer.ts"
+import { connectionRows, linkedConnection } from "../app/utils/connection-migration.ts"
+import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
 import type { View } from "../shared/workspace-routes.ts"
 
 function harness(start: string) {
@@ -62,6 +65,58 @@ function harness(start: string) {
     completeSkill: (workspace: string, itemId: string) => replaceWithCreatedSkill(router, workspace, itemId),
   }
 }
+
+const origin = "https://example.test"
+
+test("a copied computer action opens the linked machine, not the primary", () => {
+  const workspace = { id: "work", primaryMachineId: "desktop", machines: [{ id: "desktop" }, { id: "laptop" }] }
+  const prompt = actionPrompt({ action: "primary", workspace, machineId: "laptop" }, origin)
+  const route = new URL(prompt.match(/ at (https:\/\/\S+)\. /)![1]!)
+  const query = Object.fromEntries(route.searchParams)
+  const select = (current: typeof workspace) => initialComputerId(current, linkedTargetId(current.id, query.workspace, query.machineId))
+  assert.equal(select(workspace), "laptop")
+  assert.equal(select({ ...workspace, machines: [{ id: "desktop" }] }), null)
+  assert.equal(select({ ...workspace, id: "personal" }), null)
+  assert.equal(initialComputerId(workspace), "desktop")
+  assert.equal(workspaceDestination({ query }, "computers", "personal").query.machineId, undefined)
+})
+
+test("a copied app action resolves the exact catalog entry once loaded", () => {
+  const prompt = actionPrompt({ action: "connection", workspace: { id: "work" }, appId: "work-mail" }, origin)
+  const route = new URL(prompt.match(/ at (https:\/\/\S+)\. /)![1]!)
+  const query = Object.fromEntries(route.searchParams)
+  const app = { id: "work-mail", name: "Mail", category: "Productivity" }
+  const other = { ...app, id: "personal-mail" }
+  const id = linkedTargetId("work", query.workspace, query.appId)
+  assert.equal(linkedConnection(id, []), undefined)
+  assert.equal(linkedConnection(id, [], [other]), undefined)
+  assert.equal(linkedConnection(id, [], [other, app])?.app, app)
+  assert.equal(linkedConnection(linkedTargetId("personal", query.workspace, query.appId), [], [app]), undefined)
+  const row = { app: { slug: app.id, name: app.name, accounts: [], status: "pending" as const }, items: [], setup: { ...app, url: "https://mail.example.test/mcp" } }
+  assert.deepEqual(linkedConnection(id, [row], [app]), { row, app: row.setup })
+  assert.equal(workspaceDestination({ query }, "connections", "personal").query.appId, undefined)
+})
+
+test("Back preserves the original workspace of a stale copied target", async () => {
+  for (const [view, key] of [["connections", "appId"], ["computers", "machineId"]] as const) {
+    const link = `/${view}?workspace=deleted&${key}=target`
+    const app = harness(link)
+    await app.go("home", "personal")
+    app.traverse(-1)
+    assert.equal(app.current(), link)
+    const query = app.router.currentRoute.value.query
+    assert.equal(linkedTargetId("personal", query.workspace, query[key]), null)
+  }
+})
+
+test("a copied app action does not offer setup for an already-saved catalog app", () => {
+  const app = { id: "work-mail", name: "Mail", category: "Productivity", url: "https://mail.example.test/mcp" }
+  const resolve = (saved: { name: string; body: string }[]) => linkedConnection(app.id, connectionRows(saved, [], [app]), [app])
+  assert.equal(resolve([])?.app, app)
+  assert.deepEqual(resolve([{ name: "Work mail", body: "https://mail.example.test/other" }]), { saved: true })
+  assert.deepEqual(resolve([{ name: "Mail", body: "https://executor.example.test/mcp" }]), { saved: true })
+  assert.equal(linkedConnection("unknown", [], [app]), undefined)
+})
 
 test("switching workspaces keeps both the section and its workspace in history", async () => {
   const app = harness("/?changelog=1")

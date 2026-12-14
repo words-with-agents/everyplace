@@ -10,6 +10,21 @@ export type ConnectionInventoryApp = {
 }
 
 type Connection = { name: string; body: string }
+export function connectionHost(url: string) {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
+export function availableConnectionApps(catalog: CatalogApp[], connections: Connection[], inventory: ConnectionInventoryApp[]) {
+  const slugs = new Set(inventory.map(app => app.slug))
+  const names = new Set(connections.map(connection => connection.name))
+  const hosts = new Set(connections.map(connection => connectionHost(connection.body)))
+  return catalog.filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(connectionHost(app.url))))
+}
+
 export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {
   if (!connection) return
   const item = items.find(item => item.kind === "connection" && item.id === connection.itemId)
@@ -38,6 +53,16 @@ export type ConnectionRow<T extends Connection> = {
   icon?: number
   items: T[]
   setup?: CatalogApp
+}
+
+export function linkedConnection<T extends Connection>(id: string | null | undefined, rows: ConnectionRow<T>[], catalog?: CatalogApp[]) {
+  if (!id) return
+  const row = rows.find(row => row.app?.slug === id)
+  if (row) return { row, app: row.setup }
+  const app = catalog?.find(app => app.id === id)
+  if (!app) return
+  if (!availableConnectionApps([app], rows.flatMap(row => row.items), []).length) return { saved: true }
+  return { app }
 }
 
 export function connectionRows<T extends Connection>(items: T[], inventory: ConnectionInventoryApp[] = [], catalog: CatalogApp[]) {

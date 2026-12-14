@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { useTimeoutFn } from "@vueuse/core"
-import skill from "../../../skills/migrate-from-executor/SKILL.md?raw"
-import { directServers } from "~/utils/connection-catalog"
-import { actionPrompt, type PromptContext } from "../../utils/action-prompt"
+import { actionPrompt, migrationPrompt, type PromptContext } from "../../utils/action-prompt"
 
 const props = defineProps<(PromptContext & { importProfile?: never }) | { action: "migrate-from-executor"; importProfile: string }>()
 const copied = ref(false)
@@ -12,7 +10,7 @@ const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const manual = ref("")
 async function copyPrompt() {
   const prompt = props.action === "migrate-from-executor"
-    ? `Help me migrate from Executor to Everyplace. The destination import profile is ${JSON.stringify(props.importProfile)}. The direct MCP options are ${[...directServers.keys()].join(", ")}. Follow this skill.\n\n${skill}`
+    ? migrationPrompt(origin, props.importProfile)
     : actionPrompt(props, origin, archive)
   try {
     await navigator.clipboard.writeText(prompt)
@@ -34,7 +32,7 @@ async function copyPrompt() {
   />
   <UiModal v-if="manual" :open="true" title="Copy prompt" description="Clipboard access is blocked. Select and copy the prompt below." @update:open="manual = ''">
     <template #body>
-      <textarea class="w-full font-mono text-sm" aria-label="Prompt" rows="9" readonly :value="manual" @focus="($event.target as HTMLTextAreaElement).select()" />
+      <textarea class="w-full font-mono text-sm" aria-label="Prompt" rows="4" readonly :value="manual" @focus="($event.target as HTMLTextAreaElement).select()" />
     </template>
   </UiModal>
 </template>

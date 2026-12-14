@@ -48,6 +48,8 @@ When you authorize an agent, the consent page lists your workspaces with an **Ag
 - **Read only** lets agents read published skills, instructions, connection names and paired computer details. Computer details include names, online and last-seen status, which computer is primary, skill counts and model routing categories. This also applies to existing read grants. To give your authorized connectors access to shared daily totals, opt in separately on the **Usage** page.
 - **Read and publish** also allows agents to create or replace skills. This is standing permission. A change can reach all paired computers. Turn it off when you finish.
 
+After changing **Agent access**, refresh the client's tool list or reconnect if it still shows the old tools. Everyplace checks the current permissions when each tool runs.
+
 ### Claude on the web
 
 Choose **Connect to Claude**. Check the server address in Claude’s dialog, then confirm. Choose OAuth with automatic registration (DCR) if asked. Sign in to Everyplace and review the return destination before allowing access. You can also [download the Claude plugin](/everyplace-claude.zip) and upload it from Plugins if your account supports it. Connect its server on the plugin page.

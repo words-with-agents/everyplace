@@ -45,10 +45,17 @@ test("MCP supports discovery for July 2026 clients", async () => {
 })
 
 test("MCP lists every tool and still validates rules JSON Schema cannot express", async () => {
-  const rpc = client()
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  await setAgentAccess(db, "owner", id, "publish")
+  const rpc = client(db)
   const { tools } = await rpc("tools/list")
   assert.doesNotMatch(JSON.stringify(tools), /teleproxy/i)
   const byName = Object.fromEntries(tools.map((tool: { name: string }) => [tool.name, tool]))
+  for (const tool of tools) {
+    assert.ok(tool.title, tool.name)
+    assert.equal(typeof tool.annotations.readOnlyHint, "boolean", tool.name)
+  }
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_doctor", "get_skill", "get_skill_proposal_base", "get_usage", "list_computers", "list_connections",
@@ -99,7 +106,11 @@ test("implicit reads keep item and usage permissions", async () => {
   assert.match((await call("search_skills", { query: "note" })).content[0].text, /notes/)
   assert.match((await call("get_skill", { itemId: skill.id })).content[0].text, /Summarize/)
   assert.equal((await call("get_skill", {})).isError, true)
+  const second = await createWorkspace(db, "owner", "Work")
+  await setAgentAccess(db, "owner", second.id, "publish")
   assert.equal((await call("get_skill_proposal_base", { itemId: skill.id })).isError, true)
+  assert.equal((await call("get_skill_proposal_base", { id, itemId: skill.id })).isError, true)
+  await setAgentAccess(db, "owner", second.id, "off")
   assert.equal((await call("get_usage")).isError, true)
   await setAgentUsageAccess(db, "owner", id, true)
   assert.deepEqual(JSON.parse((await call("get_usage")).content[0].text), { snapshot: null, nextPage: null })
@@ -135,6 +146,8 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   const rpc = client(db)
   const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
   assert.equal((await call("list_connections", { id })).content[0].text, "[]")
+  const disabled = (await rpc("tools/list")).tools
+  assert.match(disabled[0].description, /OAuth consent page.*Edit workspace/)
   await setAgentAccess(db, "owner", id, "read")
   const other = await client(db, "other")("tools/call", { name: "list_connections", arguments: { id } })
   assert.equal(other.content[0].text, "[]")
@@ -143,7 +156,19 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   assert.doesNotMatch(JSON.stringify(visible), /private.example/)
   assert.equal((await call("list_connections", { id: 12 })).isError, true)
   const skill = { id, name: "test-skill", body: "Hello" }
-  assert.equal((await call("create_skill", skill)).isError, true)
+  const { tools } = await rpc("tools/list")
+  assert.ok(tools.every((tool: { annotations: { readOnlyHint: boolean } }) => tool.annotations.readOnlyHint))
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "get_doctor"))
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "run_doctor"))
+  assert.match(tools[0].description, /Read and publish/)
+  const second = await createWorkspace(db, "owner", "Second")
+  await setAgentAccess(db, "owner", second.id, "publish")
+  assert.ok((await rpc("tools/list")).tools.some((tool: { name: string }) => tool.name === "run_doctor"))
+  assert.match((await call("run_doctor", { id })).content[0].text, /Publish access required/)
+  const denied = await call("create_skill", skill)
+  assert.equal(denied.isError, true)
+  assert.match(denied.content[0].text, /Nothing changed.*Read and publish/)
+  assert.equal((await call("search_skills", { id })).content[0].text, "[]")
   await setAgentAccess(db, "owner", id, "publish")
   const item = JSON.parse((await call("create_skill", skill)).content[0].text)
   assert.equal(item.version, 1)
@@ -186,7 +211,6 @@ test("Doctor checks access on each call and never returns local file content", a
   const call = (name: string, user = "owner") => client(db, user)("tools/call", { name, arguments: { id } })
   assert.equal((await call("get_doctor")).isError, true)
   await setAgentAccess(db, "owner", id, "read")
-  assert.equal((await call("run_doctor")).isError, true)
   assert.equal((await machine()).doctor, null)
   await setAgentAccess(db, "owner", id, "publish")
   const run = JSON.parse((await call("run_doctor")).content[0].text)
@@ -275,7 +299,8 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
 })
 
 test("MCP describes folder files as a path-to-text map", async () => {
-  const { tools } = await client()("tools/list")
+  const { db } = await folderSpace()
+  const { tools } = await client(db)("tools/list")
   for (const name of ["create_skill", "update_skill", "propose_skill"]) {
     const schema = tools.find((tool: { name: string }) => tool.name === name).inputSchema
     assert.equal(schema.properties.files.type, "object")
@@ -340,5 +365,9 @@ test("MCP rejects skill files the CLI publish would reject", async () => {
   assert.equal((await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), files: { "references/a.md": 1 } } })).isError, true)
   assert.equal(await create(folder("one").files), false)
   await setAgentAccess(db, "owner", id, "read")
+  const { tools } = await rpc("tools/list")
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "create_skill"))
+  const second = await createWorkspace(db, "owner", "Work")
+  await setAgentAccess(db, "owner", second.id, "publish")
   assert.equal((await rpc("tools/call", { name: "create_skill", arguments: { id, ...folder("one"), name: "other-skill", body: folder("one").body.replace("name: checkout", "name: other-skill") } })).isError, true)
 })

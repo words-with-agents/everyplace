@@ -25,7 +25,7 @@ import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery }
 import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
-import { navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
+import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
@@ -112,6 +112,8 @@ const workspace = computed(() => detail.value?.id === workspaceId.value ? detail
 
 const view = computed(() => workspaceView(route.path, props.user.views))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
+const linkedMachineId = computed(() => linkedTargetId(workspace.value?.id, route.query.workspace, route.query.machineId))
+const linkedAppId = computed(() => linkedTargetId(workspace.value?.id, route.query.workspace, route.query.appId))
 const itemReplay = ref(0)
 const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item, itemReplay.value]))
 const main = ref<HTMLElement>()
@@ -167,7 +169,7 @@ const inventory = computed(() => inventoryDisplay(workspace.value?.inventory, co
 const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<CatalogApp[]>("/executor-catalog.json", {
   server: false, deep: false, transform: connectionCatalog, immediate: false,
 })
-const needsCatalog = computed(() => inventory.value.length > 0 || (view.value === "connections" && connections.value.length > 0))
+const needsCatalog = computed(() => inventory.value.length > 0 || (view.value === "connections" && (connections.value.length > 0 || !!linkedAppId.value)))
 function loadCatalogIfNeeded() {
   if (needsCatalog.value && catalogStatus.value === "idle") void loadCatalog()
 }
@@ -530,6 +532,7 @@ const accountMenu = computed(() => [
       <ComputersView
         v-if="computers && workspace" ref="computersView" :key="workspace.id" :workspace="workspace" :refresh="refresh"
         :machine-id="typeof route.query.item === 'string' ? route.query.item : undefined"
+        :linked-machine-id="linkedMachineId"
         @home="followBreadcrumb('home')"
       >
         <UiButton
@@ -593,6 +596,7 @@ const accountMenu = computed(() => [
             :catalog="catalog"
             :catalog-status="catalogStatus"
             :item-id="itemId"
+            :linked-app-id="linkedAppId"
             :request="connectionRequest"
             @handled="connectionRequest = undefined"
             @load-catalog="loadCatalog()"

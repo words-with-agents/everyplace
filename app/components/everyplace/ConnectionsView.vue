@@ -3,7 +3,7 @@ import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/con
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, connectionHost as host, linkedConnection, matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
@@ -15,6 +15,7 @@ import type { PaletteTarget } from "./CommandPalette.vue"
 const props = defineProps<{
   workspace: WorkspaceDetail
   itemId?: string
+  linkedAppId?: string | null
   inventory: ConnectionInventoryApp[]
   rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
@@ -26,13 +27,6 @@ const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
-const host = (url: string) => {
-  try {
-    return new URL(url).host
-  } catch {
-    return url
-  }
-}
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
 const query = ref("")
 const term = computed(() => query.value.trim())
@@ -68,12 +62,7 @@ const categories = computed(() => {
   const values = new Set(props.catalog?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
 })
-const available = computed(() => {
-  const slugs = new Set(props.inventory?.map(app => app.slug))
-  const names = new Set(connections.value.map(c => c.name))
-  const hosts = new Set(connections.value.map(c => host(c.body)))
-  return (props.catalog ?? []).filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
-})
+const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, props.inventory))
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
 const page = ref(1)
@@ -177,6 +166,18 @@ onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
+const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, props.catalog))
+const linkedAppReady = computed(() => !!linkedApp.value && (props.catalogStatus === "success" || !!linkedApp.value.app))
+watch([() => props.linkedAppId, linkedAppReady], ([id, ready]) => {
+  if (id === undefined) return
+  if (props.itemId !== undefined) return
+  form.open = false
+  selectedId.value = undefined
+  if (!ready) return
+  const target = linkedApp.value
+  if (target?.row) selectedId.value = rowId(target.row)
+  if (target?.app) edit({ app: target.app })
+}, { immediate: true })
 watch(() => props.request, request => {
   if (!request) return
   if ("app" in request) edit({ app: request.app })
@@ -244,6 +245,8 @@ const actions = (item: Item) => [
     </aside>
 
     <div ref="panel" tabindex="-1" class="explorer-panel flex scroll-mt-20 flex-col gap-6 outline-none">
+      <p v-if="itemId === undefined && linkedAppReady && linkedApp?.saved" role="status" class="text-sm text-muted">The linked app already has a saved connection.</p>
+      <p v-else-if="itemId === undefined && (linkedAppId === null || (linkedAppId && !linkedAppReady && ['error', 'success'].includes(catalogStatus)))" role="status" class="text-sm text-muted">The linked app is unavailable.</p>
       <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
       <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
         <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />

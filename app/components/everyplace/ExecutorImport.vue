@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { migrationGuidePath } from "../../utils/action-prompt"
 import { useFileDialog } from "@vueuse/core"
 import CopyPrompt from "./CopyPrompt.vue"
 import { currentConnection } from "~/utils/connection-migration"
@@ -226,6 +227,7 @@ async function save() {
             <p class="text-muted">Paste the prompt into an agent with Executor access. It can check recent use with your permission and suggest changes to your skills.</p>
             <p>Executor profile · <strong>{{ workspace.importProfile }}</strong></p>
             <CopyPrompt action="migrate-from-executor" :import-profile="workspace.importProfile" />
+            <p class="text-muted">If your agent cannot open the link, <a :href="migrationGuidePath" download class="underline">download the migration guide</a> and attach it to the chat.</p>
           </div>
           <div class="space-y-2 border-t border-default pt-4">
             <h3 class="font-medium">2. Review the file here</h3>
