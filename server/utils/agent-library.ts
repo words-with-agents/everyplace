@@ -1,7 +1,7 @@
-import { and, eq, inArray, ne } from "drizzle-orm"
+import { and, asc, eq, inArray, ne } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
-import { everyplaceItems as items, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
+import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
 import { type Db, ownWorkspace, saveItem } from "./everyplace.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
@@ -41,6 +41,17 @@ export function agentLibrary(db: Db, userId: string) {
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
       return item && { ...item, files: item.files ?? {} }
+    },
+    async computers(id: string) {
+      const rows = await db.select({
+        id: machines.id, name: machines.name, lastSeen: machines.lastSeen, setup: machines.setup, primaryMachineId: spaces.primaryMachineId,
+      }).from(machines).innerJoin(spaces, eq(spaces.id, machines.workspaceId))
+        .where(inSpace(id)).orderBy(asc(machines.createdAt))
+      const now = Date.now()
+      // Same two-minute window as the Computers page.
+      return rows.map(({ primaryMachineId, lastSeen, ...machine }) => ({
+        ...machine, online: now - lastSeen < 120_000, lastSeen: new Date(lastSeen).toISOString(), primary: machine.id === primaryMachineId,
+      }))
     },
     proposalBase: async (id: string, itemId: string) => (await proposalLibrary(id)).proposalBase(itemId),
     propose: async (id: string, proposal: SkillFolder & { itemId: string; version: number }) =>

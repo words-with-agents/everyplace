@@ -102,6 +102,11 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
         annotations: read, input: schemaFor(readParams),
         handler: async ({ id }) => library.list(await readWorkspace(id), "connections"),
       }),
+      tool("list_computers", {
+        description: "List paired computers: online state, last seen, primary flag, and setup. setup counts each agent's skills from Everyplace and from elsewhere, and says whether Claude Code and Codex use Teleproxy, another local or remote proxy, or the default endpoint. setup is null until the computer's CLI reports it.",
+        annotations: read, input: schemaFor(readParams),
+        handler: async ({ id }) => library.computers(await readWorkspace(id)),
+      }),
       tool("get_usage", {
         description: "Read shared daily totals for a workspace that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass the same workspace id on every page and nextPage as page. If you omitted id on the first page, use the returned id for subsequent pages.",
         annotations: read, input: schemaFor(v.partial(UsageQuery, ["id"])),

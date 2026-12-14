@@ -24,6 +24,8 @@ test("adopt replaces a link into the named folder only, then unpair restores it"
   for (const dir of ["managed/a", "managed/c", "elsewhere/b"]) mkdirSync(join(home, dir), { recursive: true })
   const skills = join(home, ".claude", "skills")
   mkdirSync(join(skills, "d"), { recursive: true })
+  writeFileSync(join(elsewhere, "b", "SKILL.md"), "external skill")
+  writeFileSync(join(skills, "d", "SKILL.md"), "local skill")
   mkdirSync(skills, { recursive: true })
   symlinkSync(join(managed, "a"), join(skills, "a"))
   symlinkSync(join(elsewhere, "b"), join(skills, "b"))
