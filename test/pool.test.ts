@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -44,21 +44,33 @@ function pool(t: TestContext) {
 }
 
 test("Teleproxy sign-in stays hidden by default and requires a terminal", async (t) => {
-  const { run, output, env, lines } = pool(t)
+  const { run, output, env, home, lines } = pool(t)
   const log = (line: string) => lines.push(line)
   const { request } = localService(t)
-  await main(["--help"], { env: {}, log })
-  assert.equal(await main(["pool", "login", "claude"], { env: {}, log }), 1)
+  const standalone = { EVERYPLACE_HOME: home }
+  await main(["--help"], { env: standalone, log })
+  assert.equal(await main(["pool", "login", "claude"], { env: standalone, log }), 1)
   assert.doesNotMatch(lines.join(""), /\beveryplace (?:pool|teleproxy) login\b/)
-  assert.match(lines.join(""), /\beveryplace mcp --teleproxy-usage\b/)
+  assert.doesNotMatch(lines.join(""), /teleproxy/i)
   lines.length = 0
   await main(["--help"], { env, log })
   assert.match(lines.join(""), /pool login/)
   assert.match(lines.join(""), /teleproxy login/)
+  assert.match(lines.join(""), /teleproxy share/)
+  assert.doesNotMatch(lines.join(""), /--teleproxy-usage/)
   await assert.rejects(run("other"), /claude\|codex/)
   output.isTTY = false
   await assert.rejects(run("codex"), /terminal/)
   assert.equal(request.mock.callCount(), 0)
+})
+
+test("standalone Teleproxy usage appears in help without management commands", async (t) => {
+  const { home, lines } = pool(t)
+  mkdirSync(join(home, "usage"))
+  writeFileSync(join(home, "usage", "teleproxy.db"), "")
+  await main(["--help"], { env: { EVERYPLACE_HOME: home }, log: (line: string) => lines.push(line) })
+  assert.match(lines.join("\n"), /everyplace mcp --teleproxy-usage/)
+  assert.doesNotMatch(lines.join("\n"), /everyplace (?:teleproxy|pool) (?:login|share)/)
 })
 
 test("each login uses a fresh browser session and leaves the accounts with the local service", async (t) => {

@@ -1,4 +1,4 @@
-import { isHostedOrigin } from "../../shared/origin.ts"
+import { HOSTED_ORIGIN, isHostedOrigin } from "../../shared/origin.ts"
 import { viewPath } from "../../shared/workspace-routes.ts"
 
 const tasks = {
@@ -55,28 +55,41 @@ export function supportsTailscalePairing(origin: string) {
 
 export const cliPrefix = (origin: string, archive = "everyplace.tgz") => `npx --yes --package=${origin}/${archive} everyplace`
 
-function shareCommand(kind: "usage" | "activity", origin: string, workspaceId: string, archive?: string) {
+const syncFlags = {
+  library: "--watch",
+  tailscale: "--tailscale --watch",
+  files: "--watch --share-agent-files",
+  usage: "--watch --share-usage",
+  activity: "--share-activity",
+}
+
+export function syncCommand(kind: keyof typeof syncFlags, origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-  return `${cliPrefix(origin, archive)} sync${kind === "usage" ? " --watch" : ""} --share-${kind} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
+  return `${cliPrefix(origin, archive)} sync ${syncFlags[kind]} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
 }
 
 export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
-  return shareCommand("usage", origin, workspaceId, archive)
+  return syncCommand("usage", origin, workspaceId, archive)
 }
 
 export function activityShareCommand(origin: string, workspaceId: string, archive?: string) {
-  return shareCommand("activity", origin, workspaceId, archive)
+  return syncCommand("activity", origin, workspaceId, archive)
 }
 
-export function pairingCommand(origin: string, tailscale?: boolean, peerId?: string) {
+export function pairedSyncCommand(origin: string, workspaceId: string, tailscale: boolean, archive?: string) {
+  // pair --tailscale always installs the CLI from Everyplace's current hosted origin.
+  return syncCommand("library", tailscale && supportsTailscalePairing(origin) ? HOSTED_ORIGIN : origin, workspaceId, archive)
+}
+
+export function pairingCommand(origin: string, archive?: string, tailscale?: boolean, peerId?: string) {
   const args = supportsTailscalePairing(origin) && (peerId || tailscale)
     ? `--tailscale${peerId ? ` --peer ${peerId}` : ""}`
     : `--server ${origin}`
-  return `${cliPrefix(origin)} pair ${args}`
+  return `${cliPrefix(origin, archive)} pair ${args}`
 }
 
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
-export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string) {
+export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string, archive?: string) {
   const [page, command, task] = tasks[action]
   const link = new URL(viewPath(item?.id ? pages[item.kind] : page), origin)
   if (workspace) link.searchParams.set("workspace", workspace.id)
@@ -91,14 +104,16 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   ]
   if (item?.id) lines.push(`Read everyplace.item first. Stop if version ${item.version} has changed. Preserve the source and version when editing.`)
   if (command === "save") lines.push(`Use kind "${item?.kind ?? action}". Show the proposed changes before publishing to every paired computer.`)
-  const cli = cliPrefix(origin)
   if (action === "pair") {
+    const cli = cliPrefix(origin, archive)
     lines.push(
       "Only issue the code if you can pass it privately. Otherwise ask me to enter one from Pair computer.",
-      `Run \`${pairingCommand(origin, tailscale, peerId)}\`. Enter a fresh one-use code only at the terminal prompt. Never put it in chat, logs or command arguments.`,
-      `On the paired computer verify with ${cli} status and offer to start sync --watch.`,
+      `Run \`${pairingCommand(origin, archive, tailscale, peerId)}\`. Enter a fresh one-use code only at the terminal prompt. Never put it in chat, logs or command arguments.`,
+      `On the paired computer verify with ${cli} status and check the workspace before starting sync.`,
     )
+    if (workspace) lines.push(`Offer to run ${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}.`)
   }
-  if (action === "tailscale") lines.push(`On the chosen computer run ${cli} sync --tailscale --watch and verify sharing with everyplace.show.`)
+  if (action === "tailscale" && workspace)
+    lines.push(`On the chosen computer run ${syncCommand("tailscale", origin, workspace.id, archive)} and verify sharing with everyplace.show.`)
   return lines.join("\n")
 }

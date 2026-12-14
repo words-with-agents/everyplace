@@ -205,7 +205,11 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     const project = join(home, "repo")
     mkdirSync(project)
     writeFileSync(join(project, "AGENTS.md"), "project rules")
-    assert.equal(await run("sync", "--project", project), 0)
+    const sync = (id: string, origin: string) => run("sync", "--project", project, "--workspace", id, "--server", origin)
+    await assert.rejects(sync("ws_other", server.url), /does not match/)
+    await assert.rejects(sync(ws!.id, "https://other.example"), /does not match/)
+    assert.equal(existsSync(join(project, "CLAUDE.md")), false)
+    assert.equal(await sync(ws!.id, server.url), 0)
     assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "project rules")
     assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "Be brief.")
     assert.equal((await getWorkspace(db, "u1", ws!.id)).machines[0]!.conflict, false)
@@ -234,6 +238,27 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   } finally {
     await server.close()
   }
+})
+
+test("sync accepts either hosted alias without changing the saved destination", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const requests: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    requests.push(url.origin)
+    return Response.json({ revision: 1 })
+  })
+  const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
+  const current = "https://everyplace.dev"
+  const legacy = "https://loadout.wordswithagents.com"
+  for (const [server, alias] of [[current, legacy], [legacy, current]] as const) {
+    writeFileSync(paths(env).config, JSON.stringify({ server, workspaceId: "ws_demo", token: "test" }))
+    await assert.rejects(sync(alias, "ws_other"), /does not match/)
+    await assert.rejects(sync(alias + ".example"), /does not match/)
+    await assert.rejects(sync(alias + ":8443"), /does not match/)
+    assert.equal(await sync(alias), 0)
+  }
+  assert.deepEqual(requests, [current, legacy])
 })
 
 test("sync acknowledges a disabled skill without its required local files", async (t) => {
