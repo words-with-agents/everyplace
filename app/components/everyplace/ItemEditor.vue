@@ -424,7 +424,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
       v-model:open="confirmDelete"
       :title="`Remove ${item.name}?`"
       :description="item.shared
-        ? `This removes the skill from your computers on the next sync. ${organization ? 'You can install it again in Organizations.' : 'You can accept it again in Invitations and CLI.'}`
+        ? `This removes the skill from your computers on the next sync. ${organization ? 'Switch to the organization to install it again.' : 'You can accept it again in Invitations and CLI.'}`
         : item.managed
           ? 'People who use this skill will lose access. The public listing and release history will be removed.'
           : `Every computer in ${workspace.name} removes it on its next sync.`"

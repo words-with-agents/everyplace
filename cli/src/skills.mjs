@@ -8,7 +8,7 @@ import { inspectSidecars } from "./sidecars.mjs"
 import { checkPublishedName, MAX_FOLDER, releaseFiles } from "./skill-files.mjs"
 import { validateSkillFolder } from "./skill-folder.mjs"
 
-const HELP = `Manage Everyplace skills with everyplace skills <command> --workspace <id> [--server <url>] [--json]
+const HELP = `Manage Everyplace skills with everyplace skills <command> [--workspace <id>] [--server <url>] [--json]
 
   list                                      skills, invitations and paired computers
   import <directory> --org <slug>           publish new skills and list the exact revisions
@@ -36,7 +36,8 @@ const HELP = `Manage Everyplace skills with everyplace skills <command> --worksp
   private <item> --version N                remove the public listing
 
 Use --org <slug> for list, show, publish, propose, approve, reject and rollback.
-Team skills use EVERYPLACE_ORG_TOKEN. Other skills use EVERYPLACE_SKILLS_TOKEN.
+Team skills use EVERYPLACE_ORG_TOKEN, which selects the installation destination.
+Personal skills need --workspace <id> and EVERYPLACE_SKILLS_TOKEN.
 EVERYPLACE_WORKSPACE and EVERYPLACE_SERVER supply defaults. Preview changes
 locally, then repeat with --yes to apply. Run everyplace sync on a selected
 computer to fetch the new files.`
@@ -211,7 +212,6 @@ export async function skills(argv, { command, env, log, post }) {
     return 0
   }
   const workspace = values.workspace ?? env.EVERYPLACE_WORKSPACE
-  if (!/^ws_[a-z0-9]{1,40}$/.test(workspace)) throw new Error("Set --workspace to the workspace id from Everyplace.")
   const server = new URL(values.server ?? env.EVERYPLACE_SERVER ?? "https://everyplace.dev")
   const local = server.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(server.hostname)
   if ((!local && server.protocol !== "https:") || server.href !== server.origin + "/") throw new Error("Use the HTTPS origin of your Everyplace server.")
@@ -221,6 +221,9 @@ export async function skills(argv, { command, env, log, post }) {
   const version = values.version === undefined ? undefined : Number(values.version)
   if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) throw new Error("Specify a positive version.")
   const direct = membership ? organizationRequest(positionals, org) : organizationInstall(positionals, { org, version })
+  const organization = Boolean(direct || org)
+  if ((!organization || workspace !== undefined) && !/^ws_[a-z0-9]{1,40}$/.test(workspace))
+    throw new Error("Set --workspace to the workspace id from Everyplace.")
   const body = direct ?? request(positionals, { org, version })
   const library = direct ? undefined : org
   if (library && !["list", "show", "publish", "propose", "review", "rollback", "import"].includes(body.action)) {
@@ -230,7 +233,7 @@ export async function skills(argv, { command, env, log, post }) {
   if (!values.yes && !["list", "show", "browse", "preview", "members"].includes(body.action)) {
     if (values.json) log(JSON.stringify({ preview: true, server: server.origin, workspace, org: library, ...body }))
     else {
-      print("Preview · " + server.origin + " · " + workspace + (library ? " · " + library : ""))
+      print(["Preview", server.origin, workspace, library].filter(Boolean).join(" · "))
       const { body: text, files, skills, ...details } = body
       log(JSON.stringify(details, null, 2))
       if (files) printFolder({ body: text, files }, print)
@@ -242,10 +245,9 @@ export async function skills(argv, { command, env, log, post }) {
     }
     return 0
   }
-  const organization = Boolean(direct || library)
   const key = organization ? "EVERYPLACE_ORG_TOKEN" : "EVERYPLACE_SKILLS_TOKEN"
-  if (!env[key]) throw new Error(`Set ${key} to a management token from your workspace.`)
-  const path = `/api/workspaces/${workspace}/${organization ? "organizations" : "skills"}`
+  if (!env[key]) throw new Error(`Set ${key} to a management token from ${organization ? "Organization CLI" : "Invitations and CLI"}.`)
+  const path = !workspace ? "/api/organizations" : `/api/workspaces/${workspace}/${organization ? "organizations" : "skills"}`
   const send = input => post(server, path, library ? { action: "skills", slug: library, input } : input, env[key], "error")
   const result = body.action === "import" ? await importSkills(body.skills, send) : await send(body)
   if (out) saveFolder(out, result.release)

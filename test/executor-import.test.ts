@@ -6,7 +6,7 @@ import { ItemBody } from "../server/utils/everyplace-schemas.ts"
 import { executorImport, importSource, importStatus, legacySkillUpdate, reviewImport, reviewInventory } from "../app/utils/executor-import.ts"
 import { createWorkspace, initializeWorkspaces, saveItem, getWorkspace, updateWorkspace } from "../server/utils/everyplace.ts"
 import { saveInventory } from "../server/utils/connection-inventory.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const app = { kind: "app", name: "GitHub", slug: "github" }
 const scope = { kind: "scope", name: "Inbox", id: "inbox-1", access: { gmail: "readOnly" }, recent: true }
@@ -136,7 +136,7 @@ test("the entire file must target the current workspace before selecting any row
 
 test("renaming and reusing a workspace name cannot retarget Executor files", async () => {
   const db = testDb()
-  const [personal, work] = await initializeWorkspaces(db, "user")
+  const [personal, work] = await privateWorkspaces(db, "user")
   assert.ok(personal && work)
   const skill = { kind: "skill" as const, name: "notes", body: "Read.", profile: "Work" }
   const report = { profile: "Work", apps: [{ slug: "github", accounts: [] }] }
@@ -162,7 +162,7 @@ test("renaming and reusing a workspace name cannot retarget Executor files", asy
 
 test("every selected skill checks its profile against the owned workspace before saving", async () => {
   const db = testDb()
-  const [personal, work] = await initializeWorkspaces(db, "user")
+  const [personal, work] = await privateWorkspaces(db, "user")
   assert.ok(personal && work)
   const rows = executorImport(["notes", "review"].map(name => ({ kind: "skill", name, body: "Read.", profile: "Work" })), "", work.name)
   const item = v.parse(ItemBody, { ...rows[1], profile: work.name })

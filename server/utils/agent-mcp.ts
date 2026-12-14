@@ -90,7 +90,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
             ? "Find the workspace for a request. Check its access before publishing a skill."
             : workspaces.length
               ? "Find workspaces enabled for reading. To publish skills, the owner must select Read and publish on the OAuth consent page or under Agent access in Everyplace."
-              : "No workspaces are enabled for agents. Choose Read only or Read and publish on the OAuth consent page, or later in Everyplace under Edit workspace → Agent access.",
+              : "No workspaces are enabled for agents. Choose Read only or Read and publish on the OAuth consent page, or later in Everyplace under Library settings → Agent access.",
           annotations: read, input: schemaFor(v.object({})),
           handler: () => workspaces,
         }),

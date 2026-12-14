@@ -1,6 +1,6 @@
 import { SKILL_NAME } from "./files.mjs"
 
-export const ORG_HELP = `Manage organizations with everyplace org <command> --workspace <id> [--server <url>] [--json]
+export const ORG_HELP = `Manage organizations with everyplace org <command> [--server <url>] [--json]
 
   list                                 organizations and pending invitations
   create <slug>                        create an organization you own
@@ -12,8 +12,8 @@ export const ORG_HELP = `Manage organizations with everyplace org <command> --wo
   remove <member-id> --org <slug>      remove a member
 
 Roles are owner, admin and member. Use everyplace skills list --org <slug> for releases.
-Set EVERYPLACE_ORG_TOKEN to an organization management token. EVERYPLACE_WORKSPACE
-and EVERYPLACE_SERVER supply defaults. Preview changes locally, then repeat with --yes.`
+Set EVERYPLACE_ORG_TOKEN to the token from Organization CLI.
+The token chooses which private library receives installed skills. Preview changes locally, then repeat with --yes.`
 
 export function organizationSlug(slug) {
   if (!SKILL_NAME.test(slug) || slug.length > 63) throw new Error("Use a lowercase organization slug with single hyphens.")

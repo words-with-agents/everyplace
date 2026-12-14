@@ -1,17 +1,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { parse, safeParse } from "valibot"
-import { claimPairing, createPairing, deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, saveModelRule } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, machineFromToken, saveModelRule } from "../server/utils/everyplace.ts"
 import { ModelEdit, SyncBody } from "../server/utils/everyplace-schemas.ts"
 import { ModelId, modelRuleFor } from "../shared/model-settings.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const defaults = { contextWindow: 271000, autoCompact: 230000, reasoning: "high", verbosity: "low", toolOutput: 10000 } as const
 const edit = { target: "astra", machineId: null, defaults, remove: false, revision: 0 }
 
 test("only paired computers in the workspace receive defaults and their own overrides", async () => {
   const db = testDb()
-  const [ws, outside] = await initializeWorkspaces(db, "owner")
+  const [ws, outside] = await privateWorkspaces(db, "owner")
   const pair = async (id: string) => {
     const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
     return machineFromToken(db, "Bearer " + token)

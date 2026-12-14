@@ -6,6 +6,10 @@ const props = defineProps<{ slug: string; role: OrganizationRole; people: Organi
 const emit = defineEmits<{ change: [action: OrganizationAction] }>()
 const email = ref("")
 const inviteRole = ref<OrganizationRole>("member")
+watch(() => props.people.invitations, () => {
+  email.value = ""
+  inviteRole.value = "member"
+})
 const roles = ["member", "admin", "owner"] as const
 const editing = ref("")
 const nextRole = ref<OrganizationRole>("member")
@@ -16,14 +20,14 @@ const members = computed(() => props.people.members.map(m => ({ ...m, ...memberP
 <template>
   <form v-if="role !== 'member'" class="space-y-2" @submit.prevent="emit('change', { action: 'invite', slug, email: email.trim(), role: inviteRole })">
     <label for="org-email" class="block font-medium">Invite a teammate</label>
-    <UiInput id="org-email" v-model="email" class="w-full" type="email" required placeholder="name@company.com" />
-    <div class="flex items-center gap-2">
-      <select v-if="role === 'owner'" v-model="inviteRole" aria-label="Invitation role" class="pointer-coarse:min-h-11" data-slot="select-trigger">
+    <div class="flex flex-wrap gap-2">
+      <UiInput id="org-email" v-model="email" class="min-w-48 flex-1" type="email" required placeholder="name@company.com" />
+      <select v-if="role === 'owner'" v-model="inviteRole" aria-label="Invitation role" class="w-auto! pointer-coarse:min-h-11" data-slot="select-trigger">
         <option v-for="r in roles" :key="r" :value="r">{{ r }}</option>
       </select>
       <UiButton label="Invite" type="submit" />
     </div>
-    <p class="text-xs text-muted">They can accept in Skills → Organizations with their verified email.</p>
+    <p class="text-xs text-muted">Invitations appear in Everyplace. Ask them to sign in with this verified email and open the sidebar switcher.</p>
   </form>
   <section v-if="people.invitations.length" class="space-y-2">
     <h3 class="font-medium">Pending invitations</h3>
@@ -33,7 +37,7 @@ const members = computed(() => props.people.members.map(m => ({ ...m, ...memberP
     </div>
   </section>
   <section class="space-y-3">
-    <h3 class="font-medium">Members</h3>
+    <h3 class="font-medium">Current members</h3>
     <p class="text-xs text-muted">Members can propose edits. Admins can publish skills and manage members and agents. Owners can also change roles.</p>
     <div v-for="m in members" :key="m.id" class="flex flex-wrap items-center gap-2">
       <div class="min-w-32 flex-1">

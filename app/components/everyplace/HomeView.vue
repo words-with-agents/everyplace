@@ -52,7 +52,7 @@ const stats = computed(() => [
     hint: `Revision ${props.workspace.revision}`,
     view: "computers" as const,
   },
-  { label: "Skills", value: count("skill"), hint: "In this workspace", view: "skills" as const },
+  { label: "Skills", value: count("skill"), hint: "In your library", view: "skills" as const },
   { label: "Connections", value: count("connection"), hint: "Saved apps", view: "connections" as const },
 ])
 </script>

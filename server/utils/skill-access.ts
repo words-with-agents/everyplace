@@ -16,17 +16,23 @@ function bearerHash(authorization: string | null) {
   return sha256(match[1]!)
 }
 
-export async function organizationCliUser(db: Db, authorization: string | null, workspaceId: string, input: OrganizationAction) {
-  const [person] = await db.select({ userId: user.id, email: user.email, emailVerified: user.emailVerified })
+export async function organizationCliUser(db: Db, authorization: string | null, workspaceId: string | undefined, input: OrganizationAction) {
+  const [person] = await db.select({ workspaceId: organizationTokens.workspaceId, userId: user.id, email: user.email, emailVerified: user.emailVerified })
     .from(organizationTokens)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, organizationTokens.workspaceId))
     .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
     .where(and(eq(organizationTokens.tokenHash, await bearerHash(authorization)),
-      eq(organizationTokens.workspaceId, workspaceId), isNull(organizationTokens.itemIds)))
+      workspaceId === undefined ? undefined : eq(organizationTokens.workspaceId, workspaceId), isNull(organizationTokens.itemIds)))
   if (!person) throw unauthorized()
   if (["cli-token", "revoke-cli", "agent-token", "revoke-agent"].includes(input.action))
     throw new HTTPError({ status: 403, message: "Manage tokens on the website." })
   return person
+}
+
+export async function authorizedOrganizationToken(db: Db, event: H3Event, input: OrganizationAction, workspaceId?: string) {
+  const token = await organizationCliUser(db, event.req.headers.get("authorization"), workspaceId, input)
+  if (!isMember(token, useServerEnv(event))) throw new HTTPError({ status: 403 })
+  return token
 }
 
 export async function readAgentRelease(db: Db, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {

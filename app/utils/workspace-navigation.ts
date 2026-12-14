@@ -11,12 +11,16 @@ function rememberSkillsOrigin(browser: BrowserHistory, workspace: string) {
 }
 
 export function workspaceDestination(route: Pick<RouteLocationNormalized, "query">, next: View, workspaceId: string | null) {
-  return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, view: undefined, item: undefined, machineId: undefined, appId: undefined } }
+  return { path: viewPath(next), query: { ...route.query, workspace: workspaceId ?? undefined, org: undefined, tab: undefined, view: undefined, item: undefined, machineId: undefined, appId: undefined } }
 }
 
 export function linkedTargetId(workspaceId: string | undefined, workspaceQuery: unknown, targetQuery: unknown) {
   if (targetQuery === undefined) return undefined
   return workspaceId && workspaceId === workspaceQuery && typeof targetQuery === "string" && targetQuery ? targetQuery : null
+}
+
+export function openOrganizationRoute(router: Router, slug: string, tab: string, workspaceId: string | null) {
+  return router.push({ path: "/dashboard", query: { org: slug, tab: tab === "Skills" ? undefined : tab, workspace: workspaceId ?? undefined } })
 }
 
 export async function openWorkspaceItem(router: Router, next: View, workspaceId: string | null, itemId: string) {
@@ -46,12 +50,12 @@ export async function navigateWorkspace(router: Router, browser: BrowserHistory,
     await router.replace(target)
     return
   }
-  if (from.path === target.path && workspaceId === targetWorkspace) {
+  if (!from.query.org && from.path === target.path && workspaceId === targetWorkspace) {
     await router.replace(target)
     return
   }
   const copiedTarget = from.query.appId !== undefined || from.query.machineId !== undefined
-  if (!copiedTarget && workspaceId && from.query.workspace !== workspaceId) {
+  if (!from.query.org && !copiedTarget && workspaceId && from.query.workspace !== workspaceId) {
     const scoped = { path: from.path, query: { ...from.query, workspace: workspaceId }, hash: from.hash }
     await router.replace(scoped)
     if (router.currentRoute.value.fullPath !== router.resolve(scoped).fullPath) return

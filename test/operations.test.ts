@@ -51,7 +51,7 @@ test("operations use the Everyplace namespace", () => {
 })
 
 test("every action fits on one line and points to its workspace", () => {
-  const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "usage", "doctor", "feedback"]
+  const actions: PromptContext["action"][] = ["home", "create-organization", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "usage", "doctor", "feedback"]
   for (const action of actions) {
     const prompt = actionPrompt({ action, workspace: { id: "ws_test" } }, "https://everyplace.example")
     assert.ok(prompt.includes("workspace=ws_test"), action)
