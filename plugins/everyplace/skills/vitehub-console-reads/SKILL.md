@@ -66,16 +66,7 @@ Call `read_operation` only for an operation whose `kind` is `read` in the `list_
 { "path": "vitehub.read_operation", "input": { "team": "acme", "id": "app_1", "operation": "kv.list", "input": { "prefix": "settings:" } } }
 ```
 
-To read the operations and then one read in a single request, use `execute`. It stops at the first failure.
-
-```json execute
-{
-  "calls": [
-    { "path": "vitehub.list_operations", "input": { "team": "acme", "id": "app_1" } },
-    { "path": "vitehub.read_operation", "input": { "team": "acme", "id": "app_1", "operation": "kv.list", "input": {} } }
-  ]
-}
-```
+Make these two calls separately. An `execute` batch cannot check the operation's kind before starting the next call. If the operation is missing, its kind is unclear or its input schema differs from what you expected, stop.
 
 ## Stop on errors
 

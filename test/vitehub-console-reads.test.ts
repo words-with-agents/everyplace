@@ -31,8 +31,7 @@ const READS = ["whoami", "list_teams", "list_apps", "list_operations", "read_ope
 
 const skill = readFileSync("plugins/everyplace/skills/vitehub-console-reads/SKILL.md", "utf8")
 const blocks = (tag: string) => [...skill.matchAll(new RegExp("```" + tag + "\\n([\\s\\S]*?)```", "g"))].map(match => match[1]!)
-const examplesOf = blocks("json call").map(text => JSON.parse(text) as { path: string, input: Record<string, unknown> })
-const batches = blocks("json execute").map(text => JSON.parse(text) as { calls: typeof examplesOf })
+const examples = blocks("json call").map(text => JSON.parse(text) as { path: string, input: Record<string, unknown> })
 const [gatewayCommand] = blocks("sh gateway")
 const allowed = [...gatewayCommand!.matchAll(/--allow (\S+)/g)].map(match => match[1]!)
 
@@ -132,8 +131,10 @@ const parsed = (result: { content: { text: string }[] }) => JSON.parse(result.co
 test("the skill's examples match the Console tool inputs and always name the team", () => {
   assert.deepEqual(allowed, READS)
   assert.doesNotMatch(skill, /--allow vitehub\.(run_operation|run_destructive_operation|link_app|unlink_app|check_app)/)
-  const examples = [...examplesOf, ...batches.flatMap(batch => batch.calls)]
-  assert.ok(examples.length >= 6)
+  assert.deepEqual(examples.map(call => call.path), [
+    "vitehub.list_teams", "vitehub.whoami", "vitehub.list_apps", "vitehub.list_operations", "vitehub.read_operation",
+  ])
+  assert.equal(blocks("json execute").length, 0)
   for (const { path, input } of examples) {
     assert.ok(allowed.includes(path), path)
     const name = path.slice("vitehub.".length)
@@ -145,7 +146,7 @@ test("the skill's examples match the Console tool inputs and always name the tea
 
 test("the skill's examples run through the gateway against the chosen team only", async t => {
   const { gateway, calls, writes } = profile(t, alice)
-  const results = await gateway([...examplesOf.map(call => tool("call", call)), ...batches.map(batch => tool("execute", batch))])
+  const results = await gateway(examples.map(call => tool("call", call)))
   for (const result of results) assert.equal(result.isError, undefined, JSON.stringify(result))
   const [teams, whoami, apps, operations, keys] = results.map(parsed)
   assert.deepEqual(teams.teams.map((team: { slug: string }) => team.slug), ["acme", "beta"])
