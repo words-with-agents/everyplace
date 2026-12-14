@@ -43,40 +43,46 @@ const reports = computed(() => props.workspace.machines.map(machine => {
 </script>
 
 <template>
-  <div class="flex max-w-3xl flex-col gap-8 text-sm">
+  <div class="flex max-w-3xl flex-col gap-6 text-sm">
     <PageHeader title="Models">
       <UiButton ref="add" label="Add settings" icon="i-lucide-plus" @click="editor = { preset: false }" />
     </PageHeader>
-    <section>
-      <h2 class="flex items-center gap-2 text-base font-semibold"><UiIcon name="i-simple-icons-openai" /> Codex defaults</h2>
-      <p class="mt-1 text-muted">Start a new thread or fork the current one to use the latest limits.</p>
-      <p class="mt-1 mb-4 text-muted">Watch checks for new models every five minutes without using your saved Codex sign-in. If your model list requires sign-in, <a href="/docs#codex-models" target="_blank" rel="noreferrer" class="underline">refresh it manually</a> on this computer.</p>
-      <div v-if="!rules.length" class="border-t border-default pt-4">
-        <h3 class="font-medium">Limit Astra to 271,000 tokens</h3>
-        <p class="mt-1 mb-3 text-muted">Set a window for every Astra model and leave the other models alone.</p>
-        <UiButton variant="outline" label="Set up Astra" @click="editor = { preset: true }" />
-      </div>
-      <div v-for="rule in rules" :key="rule.target + rule.machineId" class="border-t border-default">
-        <button class="everyplace-row gap-3 py-3" @click="editor = { rule, preset: false }">
-          <span class="min-w-0 flex-1">
-            <span class="sr-only">Edit settings for </span>
-            <span class="font-medium wrap-anywhere">{{ label(rule.target) }} · {{ rule.machineId ? names.get(rule.machineId) : 'Workspace' }}</span>
-            <span class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
-              <template v-if="rule.defaults">
-                <template v-for="[key, title] in fields" :key="key"><span v-if="rule.defaults[key]">{{ title }} {{ display(rule.defaults[key]) }}</span></template>
-              </template>
-              <span v-else>Use local defaults</span>
+    <section class="flex flex-col gap-3">
+      <h2 class="flex items-center gap-2 text-lg font-semibold"><UiIcon name="i-simple-icons-openai" /> Codex defaults</h2>
+      <div>
+        <div v-if="!rules.length" class="flex flex-wrap items-center justify-between gap-3 border-y border-default py-3">
+          <p>Limit every Astra model to 271,000 tokens</p>
+          <UiButton variant="outline" label="Set up Astra" @click="editor = { preset: true }" />
+        </div>
+        <div v-for="rule in rules" :key="rule.target + rule.machineId" class="border-t border-default last:border-b">
+          <button class="everyplace-row gap-3 py-3" @click="editor = { rule, preset: false }">
+            <span class="min-w-0 flex-1">
+              <span class="sr-only">Edit settings for </span>
+              <span class="font-medium wrap-anywhere">{{ label(rule.target) }} · {{ rule.machineId ? names.get(rule.machineId) : 'Workspace' }}</span>
+              <span class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
+                <template v-if="rule.defaults">
+                  <template v-for="[key, title] in fields" :key="key"><span v-if="rule.defaults[key]">{{ title }} {{ display(rule.defaults[key]) }}</span></template>
+                </template>
+                <span v-else>Use local defaults</span>
+              </span>
             </span>
-          </span>
-          <UiIcon name="i-lucide-pencil" class="text-muted" />
-        </button>
+            <UiIcon name="i-lucide-pencil" class="text-muted" />
+          </button>
+        </div>
       </div>
+      <p class="text-xs text-muted">New limits apply when you start or fork a thread.</p>
+      <details class="text-xs text-muted">
+        <summary class="w-fit cursor-pointer pointer-coarse:py-3">How Watch finds new models</summary>
+        <p class="mt-2 max-w-[65ch]">Watch checks for new models every five minutes without using your saved Codex sign-in. If your model list requires sign-in, <a href="/docs#codex-models" target="_blank" rel="noreferrer" class="underline">refresh it manually</a> on this computer.</p>
+      </details>
     </section>
-    <section>
-      <h2 class="text-base font-semibold">Last reported by each computer</h2>
-      <p class="mt-1 mb-4 text-muted">Includes local config.toml overrides. A project or session can still change these defaults.</p>
+    <section class="flex flex-col gap-3">
+      <div class="flex flex-col gap-1">
+        <h2 class="text-lg font-semibold">Last reported by each computer</h2>
+        <p class="text-xs text-muted">Includes local config.toml overrides. A project or session can still change these defaults.</p>
+      </div>
       <p v-if="!reports.length" class="text-muted">Pair a computer to see its settings after sync.</p>
-      <div v-for="report in reports" :key="report.id" class="border-t border-default py-4">
+      <div v-for="report in reports" :key="report.id" class="border-t border-default pt-4">
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <h3 class="font-medium wrap-anywhere">{{ report.name }}</h3>
           <span v-if="!report.warning" class="text-xs text-muted">{{ report.message }}</span>
