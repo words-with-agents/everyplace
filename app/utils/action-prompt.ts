@@ -63,6 +63,8 @@ const syncFlags = {
   activity: "--share-activity",
 }
 
+export const tailscaleWatcherHandoff = "Before starting Tailscale sync, stop the existing foreground watcher or uninstall the background service for this pairing. Keep the same HOME, EVERYPLACE_HOME and --adopt-links-from options."
+
 export function syncCommand(kind: keyof typeof syncFlags, origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
   return `${cliPrefix(origin, archive)} sync ${syncFlags[kind]} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
@@ -113,7 +115,8 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
     )
     if (workspace) lines.push(`Offer to run ${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}.`)
   }
-  if (action === "tailscale" && workspace)
-    lines.push(`On the chosen computer run ${syncCommand("tailscale", origin, workspace.id, archive)} and verify sharing with everyplace.show.`)
+  if (action === "tailscale" && workspace) {
+    lines.push(tailscaleWatcherHandoff, `On the chosen computer run ${syncCommand("tailscale", origin, workspace.id, archive)} and verify sharing with everyplace.show.`)
+  }
   return lines.join("\n")
 }

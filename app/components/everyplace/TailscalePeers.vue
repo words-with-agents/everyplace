@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
 import { useClipboard, useTimeAgo } from "@vueuse/core"
-import { supportsTailscalePairing, syncCommand } from "../../utils/action-prompt"
+import { supportsTailscalePairing, syncCommand, tailscaleWatcherHandoff } from "../../utils/action-prompt"
 import type { Machine, TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machine: Machine }>()
@@ -50,6 +50,10 @@ async function toggle() {
       </p>
       <p v-else-if="!discovery.peers">Start Tailscale on {{ machine.name }} and sign in.</p>
       <p v-else-if="!discovery.peers.length">No other computers found.</p>
+      <p v-if="!discovery.checkedAt || stale">
+        {{ tailscaleWatcherHandoff }}
+        <a href="https://github.com/words-with-agents/everyplace/blob/main/docs/reference.md#pair-a-computer" class="underline" target="_blank" rel="noopener noreferrer">See how to switch watchers</a>.
+      </p>
       <div v-if="!discovery.checkedAt || stale" class="flex items-center gap-2 rounded-lg bg-muted pr-1 pl-2">
         <code class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">{{ command }}</code>
         <UiButton size="sm" variant="ghost" :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'" aria-label="Copy Tailscale sync command" @click="copy(command)" />
