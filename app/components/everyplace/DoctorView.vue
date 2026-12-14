@@ -19,7 +19,7 @@ const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
 const startup = computed(() => startupCost(props.workspace))
 const empty = computed(() => !props.workspace.machines.length && !findings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine), files: machine.doctor?.result?.files })))
+const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine), result: machine.doctor?.result })))
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
 const running = computed(() => props.workspace.machines.some(m => waiting(m) && now.value.getTime() - m.lastSeen < 120_000))
 
@@ -72,7 +72,7 @@ async function run() {
     </ul>
 
     <section v-if="workspace.machines.length" class="divide-y divide-default border-y border-default text-sm">
-      <details v-for="{ machine, agents, files } in computers" :key="machine.id" class="group">
+      <details v-for="{ machine, agents, result } in computers" :key="machine.id" class="group">
         <summary class="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 py-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] [&::-webkit-details-marker]:hidden">
           <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-muted group-open:rotate-90" />
           <span class="min-w-0 flex-1">
@@ -83,14 +83,20 @@ async function run() {
         </summary>
         <div class="space-y-3 pb-4">
           <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
-            <span v-if="machine.doctor?.result?.changed != null">{{ machine.doctor.result.changed ? `${machine.doctor.result.changed} changed` : "Files match" }}</span>
+            <span v-if="result?.changed != null">{{ result.changed ? `${result.changed} changed` : "Files match" }}</span>
             <span>{{ bytes(machine.diskFree) }} disk free</span>
             <span>{{ bytes(machine.memoryFree) }} memory free</span>
-            <button v-if="files && files.settings !== 'off'" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', 'scripts')">
-              Agent settings {{ files.settings === "conflict" ? "need review" : files.settings }}
+            <button v-if="result?.files && result.files.settings !== 'off'" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', 'scripts')">
+              Agent settings {{ result.files.settings === "conflict" ? "need review" : result.files.settings }}
             </button>
-            <span v-if="files?.skills?.required">Local skill backups · {{ files.skills.protected }} of {{ files.skills.required }}</span>
+            <span v-if="result?.files?.skills?.required">Local skill backups · {{ result.files.skills.protected }} of {{ result.files.skills.required }}</span>
           </div>
+          <p v-if="result?.disk" class="text-xs text-muted">
+            <template v-if="result.disk.atLeast">About {{ bytes(result.disk.atLeast) }} reclaimable</template>
+            <template v-else>No confirmed savings</template>
+            · whatfrees{{ result.disk.complete ? "" : " (partial scan)" }}
+            <span v-if="result.disk.mirrors"> · {{ result.disk.mirrors }} Fleetjobs {{ result.disk.mirrors === 1 ? "copy" : "copies" }} scanned</span>
+          </p>
           <p v-if="!machine.setup" class="text-sm text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
           <div v-if="agents.length" class="divide-y divide-default border-y border-default">
             <div v-for="row in agents" :key="row.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2.5 text-sm sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">

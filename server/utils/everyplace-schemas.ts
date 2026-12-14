@@ -143,6 +143,7 @@ export const SyncBody = v.object({
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
   doctorMcp: v.optional(DoctorMcp),
+  doctorDisk: v.optional(v.strictObject({ atLeast: Size, entries: Count, complete: v.boolean(), mirrors: Count })),
   doctorFiles: v.optional(v.strictObject({
     settings: v.picklist(["off", "synced", "pending", "conflict"]),
     skills: v.nullable(v.strictObject({ required: SkillCount, protected: SkillCount, issues: SkillCount })),

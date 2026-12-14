@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -333,17 +333,26 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   const codexHome = join(home, "codex-profile")
   mkdirSync(codexHome)
   writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.tool]\ncommand = "executor"')
-  async function check() {
+  async function check(extraEnv = {}) {
     await requestDoctor(db, "u1", id)
-    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome }, log() {} })
+    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome, ...extraEnv }, log() {} })
     return (await getWorkspace(db, "u1", id)).machines[0]!.doctor!.result
   }
   writeFileSync(join(home, ".claude.json"), JSON.stringify({
     mcpServers: { proxy: { url: "https://executor.example/mcp" } },
     projects: { private: { mcpServers: { tool: { command: "private" } } } },
   }))
+  const mirror = join(home, "overflow/mirror/private-project")
+  mkdirSync(mirror, { recursive: true })
+  const marker = join(mirror, ".fleetjobs-mirror-used")
+  writeFileSync(marker, "private marker")
+  const old = new Date(Date.now() - 4 * 86_400_000)
+  utimesSync(marker, old, old)
   const first = await check()
   assert.equal(first?.changed, 0)
+  assert.equal(first?.disk?.mirrors, 1)
+  assert.deepEqual(Object.keys(first.disk).sort(), ["atLeast", "complete", "entries", "mirrors"])
+  assert.equal(readFileSync(marker, "utf8"), "private marker")
   assert.deepEqual(first?.mcp?.claude, { configured: 1, executor: 1 })
   assert.deepEqual(first?.mcp?.codex, { configured: 1, executor: 1 })
   assert.doesNotMatch(JSON.stringify(first), /private|example|proxy/)
@@ -352,7 +361,8 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   writeFileSync(file, "private local changes")
   const link = join(home, ".agents/skills/pdf")
   rmSync(link)
-  const result = await check()
+  const result = await check({ NODE_OPTIONS: "--invalid-option" })
+  assert.equal(result?.disk, undefined)
   assert.equal(result?.changed, 2)
   assert.equal(result?.mcp?.claude, null)
   assert.equal(readFileSync(file, "utf8"), "private local changes")
@@ -689,7 +699,11 @@ test("skills-only sync removes managed project connections and keeps local files
     for (const file of [".mcp.json", ".codex/config.toml", "CLAUDE.md"])
       assert.equal(existsSync(join(project, file)), !restricted)
     if (!restricted) assert.equal(await run("sync", "--skills-only", "--project", project), 0)
+    await requestDoctor(db, "owner", id)
     assert.equal(await run("sync", "--project", project), 0)
+    const checked = (await getWorkspace(db, "owner", id)).machines.find(m => m.doctor?.result)
+    assert.ok(checked?.doctor?.result)
+    assert.equal(checked.doctor.result.disk, undefined)
     assert.deepEqual(connections(), [])
     for (const file of [".mcp.json", ".codex/config.toml", "CLAUDE.md"])
       assert.equal(existsSync(join(project, file)), false)

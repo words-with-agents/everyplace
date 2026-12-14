@@ -219,7 +219,11 @@ test("Doctor requests stay in the owner's workspace and accept each device's cur
   const doctor = { id: current.id, changed: 1 }
   assert.ok(!v.safeParse(SyncBody, { ...poll, doctor: { ...doctor, path: "/private" } }).success)
   assert.ok(!v.safeParse(SyncBody, { ...poll, doctor: { ...doctor, changed: -1 } }).success)
-  await deviceSync(db, pending, v.parse(SyncBody, { ...poll, doctor }))
+  const doctorDisk = { atLeast: 4096, entries: 1, complete: false, mirrors: 2 }
+  assert.ok(!v.safeParse(SyncBody, { ...poll, doctor, doctorDisk: { ...doctorDisk, path: "/private" } }).success)
+  assert.ok(!v.safeParse(SyncBody, { ...poll, doctor, doctorDisk: { ...doctorDisk, atLeast: -1 } }).success)
+  await deviceSync(db, pending, v.parse(SyncBody, { ...poll, doctor, doctorDisk }))
+  assert.deepEqual((await first()).doctor?.result?.disk, doctorDisk)
   await deviceSync(db, pending, { ...poll, doctor: { ...doctor, changed: 0 } })
   assert.equal((await first()).doctor?.result?.changed, 1)
   assert.equal((await second()).doctor?.result, undefined)

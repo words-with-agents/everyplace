@@ -5,7 +5,8 @@ import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
-import { parseArgs } from "node:util"
+import { fileURLToPath } from "node:url"
+import { parseArgs, promisify } from "node:util"
 import { hostProblem } from "fleethosts"
 import { syncSettings } from "./settings.mjs"
 import { syncModels } from "./models.mjs"
@@ -138,6 +139,17 @@ function macMemoryPressure() {
   })
 }
 
+async function diskCheck(home, env) {
+  const script = fileURLToPath(new URL("./doctor-disk.mjs", import.meta.url))
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [script], { cwd: home, env: { ...env, HOME: home }, timeout: 10_000 })
+    return JSON.parse(stdout)
+  } catch {
+    // A missing disk report must not prevent the rest of Doctor from reaching the workspace.
+    return undefined
+  }
+}
+
 async function machineState(home, jobs) {
   let diskFree = null
   try {
@@ -182,8 +194,9 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
   const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
   const doctorFiles = doctor ? { settings, skills: localSkills(where, config, "check") } : undefined
+  const doctorDisk = doctor && !res.skillsOnly ? await diskCheck(home, env) : undefined
   const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
   where.lastModelReport = digest
   after.sent?.()
   return revision
