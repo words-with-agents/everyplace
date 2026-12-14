@@ -43,7 +43,7 @@ Use the client token as the API key and choose the base URL for your SDK:
 
 The pilot accepts:
 
-- `GET /v1/models`, forwarding `limit`, `after_id` and `before_id`.
+- `GET /v1/models`, forwarding `limit`, `after_id`, `before_id` and `client_version`.
 - `POST /v1/messages`, forwarding `beta`.
 - `POST /v1/responses`.
 - `POST /v1/messages/count_tokens`, forwarding `beta` to an upstream that supports token counting.
@@ -102,10 +102,10 @@ This setup lets a second Linux computer use a CLIProxyAPI server that runs on an
 
 On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UPSTREAM_URL=http://127.0.0.1:8317`, copy only the teleproxy unit, and delete its `Requires=` and `After=` lines.
 
-1. Build the archive with `pnpm archive`. On the second computer, install it into a directory named after the commit and point `current` at it:
+1. Build the archive with `pnpm archive` and transfer it to the second computer. Use Node.js 24 for the service examples, which enable SQLite usage recording. Install the archive into a directory named after the commit and point `current` at it (replace `YOUR_COMMIT` and the archive path):
 
    ```sh
-   dir=~/.local/share/everyplace/teleproxy/<commit>
+   dir="$HOME/.local/share/everyplace/teleproxy/YOUR_COMMIT"
    mkdir -p "$dir" && cd "$dir" && tar xzf /path/to/teleproxy-pilot-offline.tgz
    echo '{"private":true,"type":"module"}' > package.json
    npm install --offline --ignore-scripts --no-audit --no-fund \
@@ -115,7 +115,14 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
 
    Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository.
 
-2. Create `~/.config/everyplace/teleproxy.env` with mode 600:
+2. Before starting the service, provision the CLIProxyAPI **inference key** on this computer. The SSH tunnel forwards the API port, not this file. For example, transfer a file containing only the key over a trusted channel, then install it privately:
+
+   ```sh
+   mkdir -p "$HOME/.config/cliproxy" "$HOME/.config/everyplace"
+   install -m 600 /path/to/private-key-file "$HOME/.config/cliproxy/api-key"
+   ```
+
+   Replace the source path with your private copy and remove any temporary copy afterward. Do not use the CLIProxyAPI management key. Create `~/.config/everyplace/teleproxy.env` with mode 600. Use plain `NAME=value` assignments and quote values containing spaces:
 
    ```sh
    TELEPROXY_CLIENT_TOKEN=<output of openssl rand -hex 32>
@@ -126,7 +133,15 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
 
    The unit reads the upstream key from `TELEPROXY_UPSTREAM_KEY_FILE` when it starts, so the env file holds no copy of it. With Everyplace profiles, use the profile's `data/usage` directory for `TELEPROXY_USAGE_DIR`.
 
-3. Copy both units to `~/.config/systemd/user/`, replace `USER@HOST` in the tunnel unit with the SSH login of the CLIProxyAPI computer, then start them:
+3. Install the units from the archive:
+
+   ```sh
+   mkdir -p "$HOME/.config/systemd/user"
+   units="$HOME/.local/share/everyplace/teleproxy/current/teleproxy-pilot/systemd"
+   cp "$units/everyplace-teleproxy.service" "$HOME/.config/systemd/user/"
+   ```
+
+   If using the tunnel, also copy `"$units/everyplace-cliproxy-tunnel.service"` into `~/.config/systemd/user/` and replace `USER@HOST` in the installed copy with the SSH login of the CLIProxyAPI computer. Make sure `node` on the user manager's `PATH` is Node.js 24, or replace `exec node` in the installed teleproxy unit with `exec` followed by the absolute path to your Node.js 24 executable. A Node installed through shell startup files alone is not necessarily visible to systemd. Then start the units (omit the tunnel unit for a direct connection):
 
    ```sh
    systemctl --user daemon-reload
@@ -135,12 +150,30 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
 
    The SSH login must work with a key and no prompt. Run `loginctl enable-linger` once so the units keep running after you log out.
 
-4. Check `curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8318/v1/models` and one turn from each client before you change any client settings.
+4. Verify the pilot with the **client token**, not the upstream key:
 
-5. Save copies of both client files below, then point the clients at the pilot with the client token:
+   ```sh
+   TOKEN=$(sed -n 's/^TELEPROXY_CLIENT_TOKEN=//p' "$HOME/.config/everyplace/teleproxy.env")
+   curl --fail-with-body -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8318/v1/models
+   unset TOKEN
+   ```
+
+5. Before making the switch permanent, save copies of both client files below and apply these settings provisionally with the same client token:
 
    - **Claude Code:** in `~/.claude/settings.json`, set `env.ANTHROPIC_BASE_URL` to `http://127.0.0.1:8318` and `env.ANTHROPIC_AUTH_TOKEN` to the client token. Remove any `ANTHROPIC_CUSTOM_HEADERS` meant for the old endpoint.
-   - **Codex:** in `~/.codex/config.toml`, set the provider's `base_url` to `http://127.0.0.1:8318/v1` and `experimental_bearer_token` to the client token, and remove its `http_headers` meant for the old endpoint. Keep `wire_api = "responses"` and `supports_websockets = true`. Codex 0.177 ignores `model_catalog_url`, so leave it out.
+   - **Codex:** in `~/.codex/config.toml`, select your custom provider via `model_provider` and set these keys in its `[model_providers.<id>]` table (`<id>` is your provider ID). Remove any `http_headers` meant for the old endpoint.
+
+     ```toml
+     base_url = "http://127.0.0.1:8318/v1"
+     experimental_bearer_token = "YOUR_CLIENT_TOKEN"
+     wire_api = "responses"
+     supports_websockets = true
+     model_catalog_url = "http://127.0.0.1:8318/v1/models"
+     ```
+
+   Start a fresh session in each client and run one turn. Check the pilot log for the matching requests. If either test fails, restore the saved settings; otherwise keep the new settings.
+
+   A successful Codex turn does not prove that the catalog loaded. In Codex 0.177.4, automatic gateway discovery requires HTTPS; set the provider-level `model_catalog_url` explicitly for this loopback HTTP setup. To verify discovery, look for a successful `/v1/models` request from the fresh Codex session in the pilot log, then use `/model` to look for a model offered by your upstream but not bundled with Codex. The earlier `curl` check alone only verifies API reachability.
 
 `journalctl --user -u everyplace-teleproxy` shows one line per request.
 
@@ -150,18 +183,24 @@ To roll back, copy the saved `settings.json` and `config.toml` back, then stop t
 systemctl --user disable --now everyplace-teleproxy.service everyplace-cliproxy-tunnel.service
 ```
 
-Codex 0.164 and older stop at "response body exceeds the 1048576 byte limit" when they read the model catalog, because CLIProxyAPI's catalog for Codex is larger than 1 MB. Update Codex to 0.177 or later before you switch it.
+For catalogs larger than 1 MiB, use Codex 0.177.4 with the explicit URL above. Codex 0.165 still capped responses from explicit catalog URLs at 1 MiB; 0.166 removed the limit for that path.
 
 ### On macOS
 
-Steps 1, 2, 4 and 5 are the same, with `/Users/<user>` in the env file. Instead of the systemd units, use the launchd agent in [`launchd/`](launchd/). It reads the same env file and the upstream key file, finds `node` in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`, and logs to `~/Library/Logs/everyplace-teleproxy.log`. It does not open a tunnel, so keep the SSH tunnel to CLIProxyAPI you already run, or start one yourself, on the port in `TELEPROXY_UPSTREAM_URL`.
+Follow steps 1 and 2, using `/Users/<user>` in the env file. Replace step 3 with the commands below, then follow steps 4 and 5. The launchd agent comes in the offline archive. It reads the same env file and upstream key file, finds `node` in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`, and logs to `~/Library/Logs/everyplace-teleproxy.log`. It does not open a tunnel, so keep the SSH tunnel to CLIProxyAPI running on the port in `TELEPROXY_UPSTREAM_URL`. If CLIProxyAPI runs on this Mac, point the pilot at `http://127.0.0.1:8317` instead.
 
 ```sh
-cp launchd/dev.everyplace.teleproxy.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.everyplace.teleproxy.plist
+mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+cp "$HOME/.local/share/everyplace/teleproxy/current/teleproxy-pilot/launchd/dev.everyplace.teleproxy.plist" "$HOME/Library/LaunchAgents/"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.everyplace.teleproxy.plist"
 ```
 
-To roll back, run `launchctl bootout gui/$(id -u)/dev.everyplace.teleproxy` after you restore the client files.
+To roll back, restore the client files, then unload the agent and remove its installed plist so it does not load at the next login:
+
+```sh
+launchctl bootout "gui/$(id -u)/dev.everyplace.teleproxy"
+rm "$HOME/Library/LaunchAgents/dev.everyplace.teleproxy.plist"
+```
 
 ## Test
 
