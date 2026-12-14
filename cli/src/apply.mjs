@@ -179,7 +179,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     const blocked = !importConflict && refreshSkill({ store, prefix, desired, previous: manifest.files, previousModes: oldModes, report })
     const conflict = importConflict || (blocked && `${name} as they were: the installed skill has local changes`)
     if (conflict) {
-      if (requirement) pendingSidecars.push(name)
+      if (requirement !== undefined) pendingSidecars.push(name)
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
       preserveSkill(name, previous)

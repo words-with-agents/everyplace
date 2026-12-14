@@ -558,7 +558,7 @@ test("the first sync reports a required import to Doctor and sidecars check", as
   mkdirSync(data, { recursive: true })
   writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }))
   let doctorSkills: unknown
-  let items = [{ ...skill(), source: required() }]
+  let items = [{ ...skill(), source: "file:skillrc-local" }]
   t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
     const report = JSON.parse(String(init?.body))
     if (!report.doctorFiles) return Response.json({ items, revision: 1, doctorId: "doctor" })
@@ -567,6 +567,12 @@ test("the first sync reports a required import to Doctor and sidecars check", as
   })
   const logs: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line) })
+  assert.equal(await run("sync"), 2)
+  assert.ok(logs.some(line => line.includes("re-export")))
+  assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 1 })
+  assert.equal(await run("sidecars", "check"), 2)
+  assert.deepEqual(JSON.parse(logs.at(-1)!), doctorSkills)
+  items = [{ ...skill(), source: required() }]
   assert.equal(await run("sync"), 2)
   assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 1 })
   assert.equal(await run("sidecars", "check"), 2)
