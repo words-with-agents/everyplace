@@ -6,13 +6,13 @@ import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { HOSTED_ORIGIN, isHostedOrigin } from "./origin.mjs"
 import { hash, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 import { machineSetup } from "./setup.mjs"
 
-const DEFAULT_SERVER = "https://everyplace.dev"
 const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
 
@@ -36,13 +36,12 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
-Use everyplace mcp --teleproxy-usage to read local Teleproxy request totals.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
 from all projects on this computer with the paired workspace. Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
 Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
-Use --workspace <id> and --server <url> together to require a specific pairing for usage or activity sync.
+Use --workspace <id> and --server <url> together to require a specific pairing for sync.
 Add --jobs to share running fleetjobs project names with your workspace.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Sync writes your workspace instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
@@ -67,10 +66,16 @@ export function paths(env = process.env) {
   const legacyMarker = join(legacy, UNPAIRED)
   // A test home keeps every agent's folder inside it, whatever moves them on this computer.
   return { home, agentEnv: testHome ? {} : env, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
-    config: join(data, "config.json"), adopted: join(data, "adopted-links.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
+    config: join(data, "config.json"), adopted: join(data, "adopted-links.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars"), teleproxyUsage: join(data, "usage", "teleproxy.db") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
+
+function pairingOrigin(server) {
+  const { origin } = new URL(server)
+  return isHostedOrigin(origin) ? HOSTED_ORIGIN : origin
+}
+
 function writeConfig(file, config) {
   mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
   writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
@@ -295,8 +300,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
-    if (keyFile) log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
-    if (keyFile) log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+    if (existsSync(where.teleproxyUsage)) log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
+    if (keyFile) {
+      log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
+      log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
+    }
     return 0
   }
 
@@ -358,12 +366,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
       const { pairPeer } = await import("./tailscale.mjs")
-      return pairPeer({ input, output, log, server: DEFAULT_SERVER, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
+      return pairPeer({ input, output, log, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
       throw new Error("Already paired. Run everyplace unpair before switching workspaces.")
     }
-    const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || DEFAULT_SERVER
+    const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || HOSTED_ORIGIN
     let code = arg
     if (!code) {
       const rl = createInterface({ input, output })
@@ -510,14 +518,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const expectedWorkspace = values.workspace
     const expectedServer = values.server
     const bound = expectedWorkspace !== undefined || expectedServer !== undefined
-    if (bound && (!(values["share-usage"] || enable || disable) || !expectedWorkspace || !expectedServer))
-      throw new Error("Use both --workspace and --server with usage or activity sharing.")
+    if (bound && (!expectedWorkspace || !expectedServer))
+      throw new Error("Use both --workspace and --server to check the pairing.")
     const config = readConfig(where.config)
     if (!config) {
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    if (bound && (config.workspaceId !== expectedWorkspace || new URL(config.server).origin !== new URL(expectedServer).origin))
+    if (bound && (config.workspaceId !== expectedWorkspace || pairingOrigin(config.server) !== pairingOrigin(expectedServer)))
       throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
     if (values.project) where.project = resolve(values.project)
     const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))
