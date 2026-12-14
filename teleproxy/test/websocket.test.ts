@@ -79,6 +79,24 @@ function frame(event: unknown, masked = false) {
   return Buffer.concat([Buffer.from([0x81, 0x80 | data.length]), mask, data])
 }
 
+test("opens a Codex WebSocket through the standby when the primary tunnel stalls", { timeout: 5000 }, async t => {
+  const standby = createServer()
+  const port = Number(new URL(await listen(t, standby)).port)
+  const token = randomBytes(32).toString("hex")
+  const { mock, attempts, connect } = await setup(t, { timeoutMs: 500, codexFallback: { port, key: token } })
+  mock.on("request", req => assert.equal(req.method, "HEAD"))
+  mock.on("upgrade", (_, peer) => peer.end("HTTP/1.1 503 Unavailable\r\n\r\n"))
+  standby.on("upgrade", (req, peer) => {
+    t.after(() => { peer.destroy() })
+    assert.equal(req.url, "/v1/responses")
+    assert.equal(req.headers.authorization, `Bearer ${token}`)
+    peer.write(handshake)
+  })
+  const { response } = await connect()
+  assert.equal(response.statusCode, 101)
+  assert.equal(attempts.length, 0)
+})
+
 test("keeps Responses turns on one WebSocket using only the upstream credential", { timeout: 5000 }, async t => {
   const { mock, attempts, connect, log } = await setup(t)
   mock.on("upgrade", (_, socket) => socket.write(handshake))

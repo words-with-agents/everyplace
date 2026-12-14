@@ -122,8 +122,8 @@ export function createTeleproxy(
           },
         })
       }
-      const upstream = prepareUpstream(config, path, headers)
-      upgradeResponses(req, socket, head, { ...upstream, id, finish })
+      const upstream = await prepareUpstream(config, path, headers)
+      if (!socket.destroyed) upgradeResponses(req, socket, head, { ...upstream, id, finish })
     } catch (error) {
       finish(error instanceof HttpError ? error.status : 502)
     }
@@ -317,7 +317,7 @@ async function send(
     if (config.pool) {
       upstream = await config.pool.request(endpoint, search, headers, body, controller.signal)
     } else {
-      const { target } = prepareUpstream(config, endpoint, headers)
+      const { target } = await prepareUpstream(config, endpoint, headers)
       target.search = search.toString()
       upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal: controller.signal })
     }
@@ -335,9 +335,21 @@ async function send(
   return upstream
 }
 
-function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers: Headers) {
+async function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers: Headers) {
   if (config.pool) throw new Error("Select an account first")
   const target = new URL(config.upstream)
+  const fallback = config.codexFallback
+  if (fallback && (endpoint === "/v1/models" || endpoint === "/v1/responses")) {
+    // A dead SSH tunnel can still accept TCP. Probe without sending a credential or replaying a turn.
+    try {
+      await fetch(new URL("/v1/models", target), {
+        method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(Math.min(2000, Math.floor(config.timeoutMs / 2))),
+      })
+    } catch {
+      headers.set("authorization", `Bearer ${fallback.key}`)
+      return { target: new URL(`http://127.0.0.1:${fallback.port}${endpoint}`), headers, timeoutMs: config.timeoutMs }
+    }
+  }
   target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
   if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
   else headers.set("x-api-key", config.upstreamKey)
