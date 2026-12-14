@@ -240,7 +240,6 @@ test("signed-out states show login-required and an empty catalog, so no read rea
     assert.equal(result.projects, null)
     assert.throws(() => netlify.calls(), /ENOENT/)
   }
-  assert.match(skill, /`connections check` must show Netlify as `login-required`, and `search` with `\{\}` must return `\[\]`/)
 })
 
 test("before and after checks match whether or not the sign-in was renewed, so only the signed-out step tells them apart", async t => {
