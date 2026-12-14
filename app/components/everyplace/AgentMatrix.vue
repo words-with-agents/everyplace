@@ -34,8 +34,8 @@ const waiting = (machine: WorkspaceDetail["machines"][number]) => machine.revisi
         <tr>
           <th
             scope="col" rowspan="2" :aria-sort="sort"
-            class="sticky left-0 z-10 bg-default pr-3 pb-2 align-bottom text-xs font-medium text-muted"
-            :class="noun === 'connection' ? 'md:min-w-68' : 'md:min-w-40'"
+            class="sticky left-0 z-10 bg-default pr-3 pb-2 align-bottom text-xs font-medium text-muted md:min-w-40"
+            :class="noun === 'connection' && 'md:w-68'"
           >
             <slot name="corner">{{ rowLabel }}</slot>
           </th>
