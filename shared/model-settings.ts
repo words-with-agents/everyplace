@@ -1,0 +1,44 @@
+import * as v from "valibot"
+
+export const families = ["astra", "sol", "terra", "luna"] as const
+export const efforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const
+export const verbosities = ["low", "medium", "high"] as const
+const slug = v.pipe(v.string(), v.regex(/^gpt-[a-z0-9][a-z0-9.-]{0,62}$/))
+const tokens = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10_000_000))
+const fields = {
+  contextWindow: v.optional(tokens),
+  autoCompact: v.optional(tokens),
+  toolOutput: v.optional(tokens),
+  reasoning: v.optional(v.picklist(efforts)),
+  verbosity: v.optional(v.picklist(verbosities)),
+}
+export const ModelDefaults = v.pipe(
+  v.strictObject(fields),
+  v.check(value => Object.keys(value).length > 0, "Set at least one default."),
+  v.check(({ contextWindow, autoCompact }) => !contextWindow || !autoCompact || autoCompact <= Math.floor(contextWindow * 0.9),
+    "Auto-compaction must be at or below 90% of the context window."),
+)
+export type Defaults = v.InferOutput<typeof ModelDefaults>
+export const ModelTarget = v.union([v.picklist(families), slug])
+export interface ModelRule {
+  machineId: string | null
+  target: string
+  defaults: Defaults | null
+}
+
+export function deviceRules(rules: ModelRule[], machineId: string) {
+  const selected = new Map<string, Defaults | null>()
+  for (const id of [null, machineId]) {
+    for (const rule of rules) if (rule.machineId === id) selected.set(rule.target, rule.defaults)
+  }
+  return Object.fromEntries(selected)
+}
+
+export const ModelReport = v.strictObject({
+  status: v.picklist(["off", "applied", "missing", "conflict", "unavailable", "unsupported"]),
+  models: v.pipe(v.array(v.strictObject({
+    ...fields, slug, usableTokens: v.optional(tokens),
+    reasoning: v.optional(v.picklist([...efforts, "none", "persistent"])),
+  })), v.maxLength(64)),
+})
+export type ModelStatus = v.InferOutput<typeof ModelReport>

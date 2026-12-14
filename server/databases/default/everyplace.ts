@@ -1,3 +1,4 @@
+import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
@@ -13,6 +14,7 @@ export const everyplaceWorkspaces = sqliteTable(
   {
     id: text("id").primaryKey(),
     userId: text("user_id").notNull(),
+    modelRules: text("model_rules", { mode: "json" }).$type<ModelRule[]>(),
     primaryMachineId: text("primary_machine_id").references((): AnySQLiteColumn => everyplaceMachines.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     logo: text("logo"),
@@ -90,6 +92,7 @@ export const everyplaceMachines = sqliteTable(
     }>(),
     jobs: text("jobs").notNull().default("[]"),
     /** Each agent's global instruction file and memory, as the computer last reported them. */
+    modelReport: text("model_report", { mode: "json" }).$type<ModelStatus>(),
     agentFiles: text("agent_files", { mode: "json" }).$type<AgentFiles>(),
     createdAt: integer("created_at").notNull(),
   },

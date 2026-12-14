@@ -1,0 +1,95 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { parse } from "valibot"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { syncModels } from "../cli/src/models.mjs"
+import { createPairing, getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
+import { ModelReport } from "../shared/model-settings.ts"
+import { deviceServer, testDb } from "./helpers.ts"
+
+const astra = { slug: "gpt-6.3-astra", context_window: 272000, max_context_window: 872000, model_messages: "private" }
+const sol = { slug: "gpt-6.2-sol", context_window: 500000 }
+const rules = { astra: { contextWindow: 271000, autoCompact: 230000 } }
+const original = '# Local\nmodel_auto_compact_token_limit = 200000\n[mcp_servers.mine]\nurl = "https://example.test"\n'
+
+function setup(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-models-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = join(home, ".codex")
+  mkdirSync(dir)
+  const file = join(dir, "config.toml")
+  const catalog = join(dir, "everyplace-models.json")
+  const source = join(dir, "models_cache.json")
+  writeFileSync(source, JSON.stringify({ models: [astra, sol], identity: "private" }))
+  writeFileSync(file, original, { mode: 0o600 })
+  const sync = (settings: object) => syncModels({ home, store: join(home, "store") }, settings)
+  return { home, file, catalog, source, sync }
+}
+
+test("pair installs the selected models, reports local limits, refreshes the source and unpairs cleanly", async t => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const server = await deviceServer(db)
+  t.after(async () => { await server.close() })
+  const { home, file, catalog, source } = setup(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const run = (...args: string[]) => main(args, { env, log: () => {} })
+  await saveModelRule(db, "owner", ws!.id, { target: "astra", defaults: rules.astra, machineId: null, remove: false, revision: 0 })
+  const { code } = await createPairing(db, "owner", ws!.id)
+  assert.equal(await run("pair", code, "--server", server.url), 0)
+  const installed = () => JSON.parse(readFileSync(catalog, "utf8"))
+  assert.deepEqual(installed(), { models: [{ ...astra, context_window: 271000, max_context_window: 271000, auto_compact_token_limit: 230000 }, sol] })
+  assert.equal(statSync(catalog).mode & 0o777, 0o600)
+  const report = (await getWorkspace(db, "owner", ws!.id)).machines[0]!.modelReport
+  assert.deepEqual(parse(ModelReport, report), { status: "applied", models: [{ slug: astra.slug, contextWindow: 271000, usableTokens: 257450, autoCompact: 200000 }] })
+  writeFileSync(source, JSON.stringify({ models: [astra, sol, { ...astra, slug: "gpt-7-astra" }] }))
+  await run("sync")
+  assert.equal(installed().models[2].context_window, 271000)
+  await run("unpair")
+  assert.equal(readFileSync(file, "utf8"), original)
+  assert.equal(existsSync(catalog), false)
+})
+
+test("exact settings win and an unsupported change leaves the working catalog intact", t => {
+  const { sync, catalog, source } = setup(t)
+  writeFileSync(source, JSON.stringify({ models: [astra, { ...astra, slug: "gpt-6-astra" }] }))
+  const report = sync({ ...rules, [astra.slug]: { contextWindow: 150000 } })
+  assert.deepEqual(report.models.map((m: { contextWindow: number }) => m.contextWindow), [150000, 271000])
+  const installed = readFileSync(catalog, "utf8")
+  assert.equal(sync({ astra: { contextWindow: 1000000 } }).status, "unsupported")
+  assert.equal(sync({ astra: { base_url: "elsewhere" } }).status, "unsupported")
+  assert.equal(readFileSync(catalog, "utf8"), installed)
+  assert.equal(sync({ astra: null }).status, "off")
+  assert.equal(existsSync(catalog), false)
+})
+
+test("local catalog paths, edits and links are never overwritten", t => {
+  const { sync, file, catalog, source } = setup(t)
+  writeFileSync(file, 'model_catalog_json = "my.json"\n')
+  assert.equal(sync(rules).status, "conflict")
+  assert.equal(existsSync(catalog), false)
+  rmSync(file)
+  symlinkSync(source, file)
+  assert.equal(sync(rules).status, "conflict")
+  rmSync(file)
+  writeFileSync(file, original)
+  assert.equal(sync(rules).status, "applied")
+  writeFileSync(catalog, "mine")
+  assert.equal(sync(rules).status, "conflict")
+  sync({})
+  assert.equal(readFileSync(catalog, "utf8"), "mine")
+  assert.equal(readFileSync(file, "utf8"), original)
+})
+
+test("an exact override can cover the only installed member of a family", t => {
+  const { sync } = setup(t)
+  const report = sync({ ...rules, [astra.slug]: { contextWindow: 180000 } })
+  assert.equal(report.status, "applied")
+  assert.equal(report.models[0].contextWindow, 180000)
+  assert.equal(sync({ ...rules, [astra.slug]: null }).status, "off")
+})

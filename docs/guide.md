@@ -113,6 +113,16 @@ npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace sync --watc
 
 Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links HTTP server definitions as `.codex/config.toml` and `.mcp.json`. Review the links and keep personal configuration out of Git. Existing project settings take precedence. The terminal lists the files it kept. Everyplace uses stable server keys based on each connection ID to avoid conflicts with your own server names. Running sync without the flag removes the project links it owns. Agents may require project trust, a restart and separate sign-in to each service.
 
+## Codex models
+
+Open **Models → Set up Astra** to limit the Astra family to 271,000 tokens. Choose **Add settings** for another family or enter a model ID such as `gpt-6.3-astra`. You can also set auto-compaction, reasoning effort, verbosity and the token limit for a tool result. Leave a field blank to keep its provider default. A model ID takes precedence over a family. A computer override replaces the workspace settings for the same selection. Choose **Use local defaults** to opt that computer out.
+
+Run the latest Everyplace sync on each computer, then restart Codex or the app server that hosts it. **Models** shows the last limits reported by each computer, including overrides in `config.toml`. A 271,000-token window at 95% leaves 257,450 usable tokens. Codex caps ordinary auto-compaction at 243,900 in that window. A local `model_auto_compact_token_limit = 200000` still takes precedence. Project and session settings can also change the result. These client settings can’t guarantee a billing limit.
+
+Everyplace builds `everyplace-models.json` in the Codex home from the local provider cache, or the installed Codex catalog when the cache is absent. Sync picks up changes to the source catalog. A custom catalog can stop Codex refreshing the provider cache. To fetch a new provider list, remove the settings, sync, restart Codex and reapply the settings after the cache refreshes. Only selected model IDs, limits, effort, verbosity and sync status go to the workspace. The catalog and configuration stay on the computer.
+
+Everyplace leaves an existing `model_catalog_json`, links and local edits alone. Removing the last setting or running `everyplace unpair` removes its own catalog line and unchanged file. Removing a computer remotely stops future syncs and leaves files in place.
+
 ## Accounts and apps
 
 **Settings → Account** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.

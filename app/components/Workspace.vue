@@ -37,6 +37,7 @@ import HomeView from "./everyplace/HomeView.vue"
 import SkillsView from "./everyplace/SkillsView.vue"
 import ItemsView from "./everyplace/ItemsView.vue"
 import ConnectionsView from "./everyplace/ConnectionsView.vue"
+import ModelsView from "./everyplace/ModelsView.vue"
 import TeleproxyView from "./everyplace/TeleproxyView.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
 import UsageView from "./everyplace/UsageView.vue"
@@ -166,6 +167,7 @@ const rows = computed(() => connectionRows(connections.value, inventory.value, c
 const library = computed(() => [
   { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },
   { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: rows.value.length },
+  { view: "models" as const, label: "Models", icon: "i-lucide-brain-circuit", count: workspace.value?.modelRules?.length ?? 0 },
   ...(props.user.teleproxy ? [{ view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 }] : []),
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
@@ -499,6 +501,7 @@ const railMenu = computed(() => [
             :item-id="itemId"
             @refresh="refresh"
           />
+          <ModelsView v-else-if="view === 'models'" :key="workspace.id" :workspace="workspace" :refresh="refresh" />
           <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
