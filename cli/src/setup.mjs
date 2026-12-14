@@ -57,12 +57,13 @@ export function codexBaseUrl(toml) {
 /** Skill counts per agent folder and model routing categories, sent with each sync. */
 export function machineSetup(store, home, env) {
   const claudeHome = locations("claude", home, env).home
-  const skills = Object.fromEntries(skillCounts(store, home, { installedOnly: true, claudeHome }).map(({ agent, mine, elsewhere }) => [agent, { everyplace: mine, elsewhere }]))
+  const codex = locations("codex", home, env)
+  const skills = Object.fromEntries(skillCounts(store, home, { installedOnly: true, claudeHome, codexSkillDirs: codex.skills.also }).map(({ agent, mine, elsewhere }) => [agent, { everyplace: mine, elsewhere }]))
   return {
     skills,
     routing: {
       claude: routeOf(claudeBaseUrl(join(claudeHome, "settings.json"), env)),
-      codex: routeOf(codexBaseUrl(readText(join(locations("codex", home, env).home, "config.toml")))),
+      codex: routeOf(codexBaseUrl(readText(codex.mcp.files[0]))),
     },
   }
 }

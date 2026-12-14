@@ -51,15 +51,15 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const byName = Object.fromEntries(tools.map((tool: { name: string }) => [tool.name, tool]))
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
-    "create_skill", "get_skill", "get_skill_proposal_base", "get_usage", "list_computers", "list_connections",
-    "list_workspaces", "propose_skill", "search_skills", "update_skill",
+    "create_skill", "get_doctor", "get_skill", "get_skill_proposal_base", "get_usage", "list_computers", "list_connections",
+    "list_workspaces", "propose_skill", "run_doctor", "search_skills", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  for (const name of ["list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage"])
+  for (const name of ["get_doctor", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
-  for (const name of ["create_skill", "update_skill", "propose_skill"])
+  for (const name of ["create_skill", "update_skill", "propose_skill", "run_doctor"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
@@ -176,6 +176,59 @@ test("list_computers shows each computer's setup only to agents with access", as
     { id: current.id, name: "current", setup, online: true, primary: true },
     { id: older.id, name: "older", setup: null, online: true, primary: false },
   ])
+})
+
+test("Doctor checks access on each call and never returns local file content", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const machine = () => machineFromToken(db, `Bearer ${token}`)
+  const call = (name: string, user = "owner") => client(db, user)("tools/call", { name, arguments: { id } })
+  assert.equal((await call("get_doctor")).isError, true)
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await call("run_doctor")).isError, true)
+  assert.equal((await machine()).doctor, null)
+  await setAgentAccess(db, "owner", id, "publish")
+  const run = JSON.parse((await call("run_doctor")).content[0].text)
+  assert.equal(run.computers, 1)
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await call("get_doctor", "other")).isError, true)
+  const setup = { skills: { codex: { everyplace: 3, elsewhere: 2 } }, routing: { claude: "default" as const, codex: "teleproxy" as const } }
+  await deviceSync(db, await machine(), {
+    applied: 0, since: 0, setup, jobs: ["private-project"], doctor: { id: run.id, changed: 1 },
+    agentFiles: [
+      { agent: "codex", instructions: { path: "private-path", exists: true, text: "private-body" } },
+      { agent: "claude", instructions: { path: "private-path", exists: false, held: "removed" } },
+    ],
+    doctorMcp: { codex: { configured: 1, executor: 1 }, claude: null, antigravity: null },
+  })
+  const response = (await call("get_doctor")).content[0].text
+  assert.equal((await client(db)("tools/call", { name: "get_doctor", arguments: {} })).content[0].text, response)
+  assert.doesNotMatch(response, /private-/)
+  const { computers, findings } = JSON.parse(response)
+  assert.deepEqual(computers[0].setup, setup)
+  assert.equal(computers[0].doctor.result.changed, 1)
+  assert.equal(computers[0].agents[0].mcp.executor, 1)
+  assert.equal(computers[0].agents[1].instructions, "removed")
+  assert.match(findings[0].title, /changes on disk/)
+  assert.match(findings[1].title, /MCP settings/)
+  await setAgentAccess(db, "owner", id, "off")
+  assert.equal((await call("get_doctor")).isError, true)
+})
+
+test("Doctor prefers memory pressure to free bytes and falls back for older clients", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  await setAgentAccess(db, "owner", id, "read")
+  const setup = { skills: {}, routing: { claude: "default" as const, codex: "default" as const } }
+  for (const [memoryPressure, memoryFree, expected] of [
+    ["normal", 1024, false], ["warning", 2 ** 31, true], ["critical", 1024, true], [undefined, 1024, true],
+  ] as const) {
+    await deviceSync(db, await machineFromToken(db, `Bearer ${token}`), { applied: 0, since: 0, memoryPressure, memoryFree, setup })
+    const response = await client(db)("tools/call", { name: "get_doctor", arguments: { id } })
+    assert.equal(JSON.parse(response.content[0].text).findings.length, Number(expected), memoryPressure)
+  }
 })
 
 const folder = (step: string) => ({

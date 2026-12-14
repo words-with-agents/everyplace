@@ -39,6 +39,7 @@ export interface Machine {
   conflict: boolean
   diskFree: number | null
   memoryFree: number | null
+  setup: typeof everyplaceMachines.$inferSelect.setup
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
   modelReport: typeof everyplaceMachines.$inferSelect.modelReport
@@ -214,6 +215,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         conflict: m.conflict,
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
+        setup: m.setup,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
         modelReport: m.modelReport,
@@ -455,7 +457,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       // A poll without them means nothing changed since the last report.
       ...(report.modelReport && { modelReport: report.modelReport }),
       ...(report.agentFiles && { agentFiles: report.agentFiles }),
-      setup: report.setup ?? null,
+      setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure } : null,
     })
     .where(eq(everyplaceMachines.id, machine.id))
   const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report)
@@ -470,7 +472,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
 
   // Match both the authenticated machine and its pending request, even if another run started during this poll.
   await db.update(everyplaceMachines)
-    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed } } })
+    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed, mcp: report.doctorMcp } } })
     .where(and(eq(everyplaceMachines.id, machine.id), eq(everyplaceMachines.doctor, check)))
   return response
 }
