@@ -102,7 +102,7 @@ test("the CLI verifies the active project around one bounded read and only print
   })
 })
 
-test("the CLI waits only for the selected PostHog server", async context => {
+test("the CLI discovers and waits only for the selected PostHog server", async context => {
   for (const starting of [false, true]) {
     await context.test(starting ? "PostHog starts on refresh" : "PostHog is already connected", async subtest => {
       const root = mkdtempSync(join(tmpdir(), "everyplace-posthog-"))
@@ -126,6 +126,8 @@ if (process.argv.slice(2).join(" ") === "mcp list --json") {
       case "initialized": return
       case "thread/start": result = { thread: { id: "thread" } }; break
       case "mcpServerStatus/list": {
+        assert.equal(params.threadId, "thread")
+        assert.equal(params.serverName, live.name)
         const starting = ${starting} && snapshots === 0
         if (++snapshots > ${starting ? 2 : 1}) return
         result = { data: [starting ? { ...live, runtimeStatus: "starting" } : live,

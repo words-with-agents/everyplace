@@ -43,7 +43,7 @@ export async function withCodexMcp(env, cwd, use, { overrides = [], waitFor } = 
       const servers = []
       let cursor
       do {
-        const page = await request("mcpServerStatus/list", { threadId: thread.id, detail: "toolsAndAuthOnly", cursor })
+        const page = await request("mcpServerStatus/list", { threadId: thread.id, serverName: waitFor, detail: "toolsAndAuthOnly", cursor })
         servers.push(...page.data)
         cursor = page.nextCursor
       } while (cursor)
