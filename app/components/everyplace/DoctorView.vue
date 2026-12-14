@@ -19,7 +19,7 @@ const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
 const startup = computed(() => startupCost(props.workspace))
 const empty = computed(() => !props.workspace.machines.length && !findings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine) })))
+const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine), files: machine.doctor?.result?.files })))
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
 const running = computed(() => props.workspace.machines.some(m => waiting(m) && now.value.getTime() - m.lastSeen < 120_000))
 
@@ -72,7 +72,7 @@ async function run() {
     </ul>
 
     <section v-if="workspace.machines.length" class="divide-y divide-default border-y border-default text-sm">
-      <details v-for="{ machine, agents } in computers" :key="machine.id" class="group">
+      <details v-for="{ machine, agents, files } in computers" :key="machine.id" class="group">
         <summary class="flex cursor-pointer list-none items-center gap-3 py-3 [&::-webkit-details-marker]:hidden">
           <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-muted group-open:rotate-90" />
           <span class="min-w-0 flex-1">
@@ -86,6 +86,10 @@ async function run() {
             <span v-if="machine.doctor?.result?.changed != null">{{ machine.doctor.result.changed ? `${machine.doctor.result.changed} changed` : "Files match" }}</span>
             <span>{{ bytes(machine.diskFree) }} disk free</span>
             <span>{{ bytes(machine.memoryFree) }} memory free</span>
+            <button v-if="files && files.settings !== 'off'" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', 'scripts')">
+              Agent settings {{ files.settings === "conflict" ? "need review" : files.settings }}
+            </button>
+            <span v-if="files?.skills?.required">Local skill backups · {{ files.skills.protected }} of {{ files.skills.required }}</span>
           </div>
           <p v-if="!machine.setup" class="text-[13px] text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
           <div v-if="agents.length" class="divide-y divide-default border-y border-default">

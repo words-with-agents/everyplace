@@ -135,6 +135,10 @@ export const SyncBody = v.object({
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
   doctorMcp: v.optional(DoctorMcp),
+  doctorFiles: v.optional(v.strictObject({
+    settings: v.picklist(["off", "synced", "pending", "conflict"]),
+    skills: v.nullable(v.strictObject({ required: SkillCount, protected: SkillCount, issues: SkillCount })),
+  })),
   doctor: v.optional(v.strictObject({
     id: Id("dc_"),
     changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),

@@ -6,12 +6,13 @@ import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { syncSettings } from "./settings.mjs"
 import { syncModels } from "./models.mjs"
 import { HOSTED_ORIGIN, isHostedOrigin } from "./origin.mjs"
-import { hash, writeFile } from "./files.mjs"
+import { hash, pairingKey, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
-import { describeImport, importSidecars } from "./sidecars.mjs"
+import { describeImport, importSidecars, localSkills } from "./sidecars.mjs"
 import { machineSetup } from "./setup.mjs"
 
 const UNPAIRED = ".unpaired"
@@ -23,6 +24,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
   everyplace sync --adopt-links-from <dir>...                  replace another manager's skill links into <dir> with Everyplace's
+  everyplace sidecars protect|check|export <directory>         keep a local recovery copy or transfer required files
+  everyplace settings enable <profile>|check|apply|disable       follow matching preferences from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
@@ -174,15 +177,22 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
   if (res.items) {
+    localSkills(where, config, "repair")
     const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
+  const settings = syncSettings(where, config, res.items ? "sync" : "check")
+  if (settings === "conflict") {
+    log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
+    if (res.items) conflict = true
+  }
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
   const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
+  const doctorFiles = doctor ? { settings, skills: localSkills(where, config, "check") } : undefined
   const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
   where.lastModelReport = digest
   after.sent?.()
   return revision
@@ -190,7 +200,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
 
 function activityClient(where, config) {
   const file = join(where.data, "activity.json")
-  const pairing = hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
+  const pairing = pairingKey(config)
   const epochFile = attempt => join(where.data, `activity-epoch-${hash(attempt)}.json`)
   const setAttempt = attempt => {
     const previous = readConfig(file)?.attempt
@@ -484,6 +494,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     restoreAdopted(where.adopted, log)
     if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
+    syncSettings(where, config, "disable")
     unlinkSync(where.config)
     if (where.staleMarker && existsSync(where.staleMarker)) {
       try {
@@ -502,6 +513,29 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     const { checkConnections } = await import("./connections.mjs")
     return checkConnections(where.store, env, log, values.json)
+  }
+
+  if (command === "sidecars") {
+    const exporting = arg === "export" && positionals.length === 3 && positionals[2]
+    if (Object.keys(values).length || !(exporting || ["protect", "check"].includes(arg) && positionals.length === 2))
+      throw new Error("Use sidecars protect, check or export <new directory>.")
+    const config = readConfig(where.config)
+    if (!config) throw new Error("Pair this computer first.")
+    const report = localSkills(where, config, arg, exporting ? resolve(positionals[2]) : undefined, log)
+    if (!report) throw new Error("Run sync before checking local skill files.")
+    log(JSON.stringify(report))
+    return report.issues ? 2 : 0
+  }
+
+  if (command === "settings") {
+    if (Object.keys(values).length || !(arg === "enable" && positionals.length === 3 && positionals[2]
+      || ["check", "apply", "disable"].includes(arg) && positionals.length === 2))
+      throw new Error("Use settings enable <profile>, check, apply or disable.")
+    const config = readConfig(where.config)
+    if (!config) throw new Error("Pair this computer first.")
+    const status = syncSettings(where, config, arg, positionals[2])
+    log("Agent settings: " + status)
+    return status === "synced" || arg === "disable" && status === "off" ? 0 : 2
   }
 
   if (command === "status") {
@@ -583,7 +617,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let since = -1
     let applied = -1
     let failures = 0
+    let nextRecovery = Date.now() + 30 * 60_000
     while (true) {
+      if (Date.now() >= nextRecovery) {
+        if (existsSync(join(where.data, "private", "skill-recovery", pairingKey(config)))) since = -1
+        nextRecovery = Date.now() + 30 * 60_000
+      }
       try {
         if (!consentOnly)
           applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
