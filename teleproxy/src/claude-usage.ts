@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process"
-import { claudeEnvironment, replaceFile, snapshot } from "./claude-launch.mjs"
+import { activeQuotaWindow, claudeEnvironment, replaceFile, snapshot } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { claudeIdle } from "./claude-rotation.ts"
-import { parseLimits, remaining } from "./routing.ts"
+import { parseLimits, remaining, type Window } from "./routing.ts"
 import type { Pool } from "./pool.ts"
 
 const interval = 15 * 60_000
@@ -43,14 +43,21 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
     try {
       const raw = await usage(profile)
       const now = Date.now()
-      const limits = parseLimits("claude", raw, now)
-      const { session, week, models } = limits
+      const parsed = parseLimits("claude", raw, now)
+      const active = (limit?: Window) => activeQuotaWindow(limit?.left, limit?.renews, now)
+      const session = active(parsed.session)
+      const week = active(parsed.week)
+      const models = new Map<string, Window>()
+      for (const [name, limit] of parsed.models ?? []) {
+        const current = active(limit)
+        if (current) models.set(name, current)
+      }
       const current = claudeProfiles(pool.dir).find(p => p.registration === registration)
-      if (!current || (current.checked ?? 0) >= checked || !week || (week.renews && week.renews <= now)) continue
-      next.set(registration, Math.min(checked + interval, week.renews ?? Infinity))
-      replaceFile(snapshot(home), JSON.stringify({ session, week, checked, models: Object.fromEntries(models ?? []) }), 0o600)
-      if (!model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
-        || (session && session.left !== 100) || !remaining(limits, now, model).left
+      if (!current || (current.checked ?? 0) >= checked || (!session && !week && !models.size)) continue
+      next.set(registration, Math.min(checked + interval, week?.renews ?? Infinity))
+      replaceFile(snapshot(home), JSON.stringify({ session, week, checked, models: Object.fromEntries(models) }), 0o600)
+      if (!week || !model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
+        || (session && session.left !== 100) || !remaining(parsed, now, model).left
         || !claudeIdle(pool.dir, registration, checked - interval) || !pool.reserve("claude-" + name, week, now)) continue
       await claude(profile, ["--model", model, "--max-turns", "1", "--system-prompt", "Reply with one word."], "hey")
       console.error(JSON.stringify({ event: "claude_warm_complete" }))

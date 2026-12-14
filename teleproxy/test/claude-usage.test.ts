@@ -98,3 +98,20 @@ test("an exhausted model bucket only blocks Claude launches requesting that mode
   assert.equal(selectClaude(dir, pool.router, { model: "claude-opus-4-6" }).error, "no_capacity")
   assert.equal(selectClaude(dir, pool.router, { model: "sonnet" }).name, "studio")
 })
+
+test("Claude keeps active short and model limits without an active weekly reading", async t => {
+  const { dir, report, renews, env, attempts } = fixture(t)
+  for (const seven_day of [null, { utilization: 0, resets_at: new Date(Date.now() - 60_000) }]) {
+    const utilization = seven_day ? 0 : 100
+    report({ seven_day, five_hour: { utilization, resets_at: new Date(renews) },
+      seven_day_opus: { utilization: 100, resets_at: new Date(renews) } })
+    const pool = new Pool(dir, env)
+    await pool.tick()
+    const [profile] = claudeProfiles(dir)
+    assert.deepEqual(profile.session, { left: 100 - utilization, renews })
+    assert.deepEqual(profile.models?.get("opus"), { left: 0, renews })
+    assert.equal(profile.week, undefined)
+    assert.equal(selectClaude(dir, pool.router, { model: seven_day ? "opus" : "haiku" }).error, "no_capacity")
+    assert.equal(existsSync(attempts), false)
+  }
+})

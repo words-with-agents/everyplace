@@ -74,6 +74,7 @@ if (env.AUTO_TEST) {
   } else {
     if (args.some(arg => arg.startsWith("--session-id")) || env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN !== "1") process.exit(8)
     if (fs.readFileSync(args[resume + 1], "utf8") !== "history") process.exit(9)
+    if (env.EXPECT_MODEL && !args.includes("--model=" + env.EXPECT_MODEL)) process.exit(10)
   }
   if (process.stdin.isTTY) {
     if (resume !== -1) {
@@ -320,9 +321,18 @@ test("the interactive launcher continues a rejected prompt on a second profile w
   assert.match(output, /continued on two/)
 })
 
-async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}, flags: string[] = []) {
+async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}, flags: string[] = [], blockedModels: string[] = []) {
   const { dir, launcher, env, auth } = await rotation(t)
   assert.equal(auth("login", "zeta").status, 0)
+  if (blockedModels.length) {
+    const checked = Date.now()
+    for (const [index, name] of ["one", "two", "zeta"].entries()) {
+      const renews = checked + (index + 1) * 3600_000
+      const week = { left: 100, renews }
+      const models = blockedModels.includes(name) ? { opus: { left: 0, renews } } : {}
+      writeFileSync(join(dir, "claude", name, "everyplace-quota.json"), JSON.stringify({ checked, week, models }))
+    }
+  }
   const id = crypto.randomUUID()
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--session-id=" + id, ...flags]
   const child = spawn(launcher, args, { env: { ...env, ...overrides, AUTO_TEST: id }, cwd: dir, timeout: 10000 })
@@ -363,6 +373,28 @@ test("one SDK query continues after a no-op prompt hook and stops after tool use
   assert.equal((await receive()).message.content[0].type, "tool_use")
   assert.equal((await receive()).error, "rate_limit")
   assert.equal((await receive()).api_error_status, 429)
+  assert.deepEqual(await closed, [0, null])
+})
+
+test("SDK handoff skips profiles with no capacity for the explicit model", { skip: process.platform !== "linux" }, async t => {
+  const model = "claude-opus-4-6"
+  const { child, closed, receive, prompt } = await sdkFixture(t, { EXPECT_MODEL: model }, ["--model=" + model], ["two"])
+  prompt("first")
+  assert.equal((await receive()).profile, "one")
+  prompt("blocked")
+  const resumed = await receive()
+  assert.equal(resumed.result, "continued")
+  assert.equal(resumed.profile, "zeta")
+  child.stdin.end()
+  assert.deepEqual(await closed, [0, null])
+})
+
+test("SDK handoff leaves the original rate-limit response when no profile can serve the explicit model", { skip: process.platform !== "linux" }, async t => {
+  const { child, closed, receive, prompt } = await sdkFixture(t, {}, ["--model=opus"], ["two", "zeta"])
+  prompt("blocked")
+  assert.equal((await receive()).error, "rate_limit")
+  assert.equal((await receive()).api_error_status, 429)
+  child.stdin.end()
   assert.deepEqual(await closed, [0, null])
 })
 
