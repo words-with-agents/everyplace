@@ -25,7 +25,7 @@ Repeat these steps for every Codex profile the user selects. A check in one prof
    { "command": "call --json project-get {}", "context": "Confirm the active project before an event count" }
    ```
 
-   Pipe the returned text to `node "$SKILL/scripts/check.mjs" project <id> "<name>"`. It passes only when both id and name match and prints only those two. The result also holds the project's API token. Never repeat, store or log it.
+   The result can contain the project's API token. Never repeat, store or log it. Do not copy the full response into a shell command, file or another tool. Extract only the numeric `id` and string `name` from the returned project object. If either is missing or ambiguous, stop. Pass just those two fields as JSON on stdin to `node "$SKILL/scripts/check.mjs" project <id> "<name>"` with the expected values as arguments. Both must match.
 
 ## Count events
 
@@ -49,7 +49,7 @@ The check allows `kind`, `series`, `dateRange`, `interval` and `filterTestAccoun
 
 Call `exec` with the checked input exactly as checked. Then run the project check from step 3 again. If the project changed, discard the counts and stop.
 
-Report the profile, project id and name, events, date range and the totals per interval. Say that the counts came from PostHog's trends query and that test accounts follow the project's setting unless `filterTestAccounts` was passed. If the tool reports a schema error, read `info query-trends`, fix the input, check it again and retry once.
+Report the profile, project id and name, events, date range and the totals per interval. Say that the counts came from PostHog's trends query and that test accounts follow the project's setting unless `filterTestAccounts` was passed. If the tool reports a schema error, read `info query-trends`, fix the input and repeat all project and query checks for a single retry.
 
 ## Stop on errors
 

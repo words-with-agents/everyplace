@@ -18,7 +18,7 @@ const isObject = value => typeof value === "object" && value !== null && !Array.
 const fail = reason => ({ ok: false, reason })
 
 export function checkConnection(report, server) {
-  if (!server) return fail("Name the PostHog server registration.")
+  if (typeof server !== "string" || !server.trim() || server === "[hidden]") return fail("Name the PostHog server registration.")
   const rows = isObject(report) && Array.isArray(report.connections) ? report.connections : null
   if (!rows) return fail("Not an everyplace connections check --json report.")
   const matches = rows.filter(row => row?.server === server)
@@ -32,7 +32,7 @@ export function checkConnection(report, server) {
 
 export function checkProject(result, id, name) {
   const expectedId = Number(id)
-  if (!Number.isSafeInteger(expectedId) || expectedId <= 0 || !name) return fail("Give the expected project id and name.")
+  if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(expectedId) || typeof name !== "string" || !name.trim()) return fail("Give the expected project id and name.")
   if (!isObject(result) || !Number.isSafeInteger(result.id) || typeof result.name !== "string") return fail("The result is not a project.")
   if (result.id !== expectedId) return fail(`The active project is ${result.id}, not ${expectedId}.`)
   if (result.name !== name) return fail(`Project ${expectedId} is named ${JSON.stringify(result.name)}, not ${JSON.stringify(name)}.`)
@@ -64,26 +64,25 @@ export function checkQuery(input) {
   for (const node of series) {
     if (!isObject(node) || Object.keys(node).some(key => !SERIES_KEYS.has(key))) return fail("Each series is { kind, event, math? }.")
     if (node.kind !== "EventsNode") return fail("Each series must be an EventsNode.")
-    if (typeof node.event !== "string" || !node.event || node.event.length > 200) return fail("Each series names one event.")
+    if (typeof node.event !== "string" || !node.event.trim() || node.event.length > 200) return fail("Each series names one event.")
     if (node.math !== undefined && !MATH.has(node.math)) return fail("math must be omitted (total count) or dau.")
   }
   if (!isObject(dateRange) || Object.keys(dateRange).some(key => key !== "date_from")) return fail("dateRange must be { date_from: \"-<n>d\" }.")
-  const days = /^-([1-9]\d*)d$/.exec(dateRange.date_from ?? "")
+  const days = typeof dateRange.date_from === "string" && /^-([1-9]\d*)d$/.exec(dateRange.date_from)
   if (!days || Number(days[1]) > MAX_DAYS) return fail(`date_from must be -1d to -${MAX_DAYS}d.`)
   return { ok: true, events: series.map(node => node.event), days: Number(days[1]) }
 }
 
 async function main([command, ...args]) {
   const checks = { connection: checkConnection, project: checkProject, query: checkQuery }
-  const check = checks[command]
-  if (!check) return fail("Usage: check.mjs connection <server> | project <id> <name> | query")
+  if (!Object.hasOwn(checks, command)) return fail("Usage: check.mjs connection <server> | project <id> <name> | query")
   let input
   try {
     input = JSON.parse(await new Response(process.stdin).text())
   } catch {
     return fail("stdin is not JSON.")
   }
-  return check(input, ...args)
+  return checks[command](input, ...args)
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

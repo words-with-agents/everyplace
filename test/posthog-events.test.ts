@@ -64,6 +64,7 @@ test("the connection check passes one direct OAuth registration", () => {
 test("the connection check fails closed", () => {
   const cases: [unknown, string | undefined, RegExp][] = [
     [report([posthog]), undefined, /Name the PostHog server/],
+    [report([{ ...posthog, server: "[hidden]" }]), "[hidden]", /Name the PostHog server/],
     [{}, "posthog", /Not an everyplace/],
     [report([]), "posthog", /found 0/],
     [report([posthog, { ...posthog, origin: "local" }]), "posthog", /found 2/],
@@ -90,6 +91,7 @@ test("the project check fails closed on a missing or wrong project", () => {
   const cases: [unknown, string, string, RegExp][] = [
     [project, "", "Example app", /expected project/],
     [project, "4242", "", /expected project/],
+    [project, "0x1092", "Example app", /expected project/],
     [project, "abc", "Example app", /expected project/],
     [null, "4242", "Example app", /not a project/],
     [{ name: "Example app" }, "4242", "Example app", /not a project/],
@@ -122,6 +124,8 @@ test("the query check rejects anything but a bounded trends count", () => {
     [trends({ series: [{ kind: "EventsNode", event: "" }], dateRange: { date_from: "-7d" } }), /names one event/],
     [trends({ series: [{ ...series[0], math: "sum" }], dateRange: { date_from: "-7d" } }), /math/],
     [trends({ series: [{ ...series[0], properties: [] }], dateRange: { date_from: "-7d" } }), /\{ kind, event, math\? \}/],
+    [trends({ series: [{ ...series[0], event: " " }], dateRange: { date_from: "-7d" } }), /names one event/],
+    [trends({ series, dateRange: { date_from: ["-7d"] } }), /-1d to -90d/],
     [trends({ series, dateRange: { date_from: "-91d" } }), /-1d to -90d/],
     [trends({ series, dateRange: { date_from: "-0d" } }), /-1d to -90d/],
     [trends({ series, dateRange: { date_from: "2026-01-01" } }), /-1d to -90d/],
@@ -153,7 +157,12 @@ test("the script exits 1 with a reason and 0 on a pass", () => {
   assert.equal(run(["query"], JSON.stringify(pageviews)).code, 0)
   assert.equal(run(["query"], "not json").code, 1)
   assert.equal(run(["connection", "posthog"], JSON.stringify(report([{ ...posthog, auth: "notLoggedIn" }]))).code, 1)
-  assert.equal(run(["nope"], "{}").code, 1)
+  for (const command of ["nope", "constructor", "__proto__", "toString"]) {
+    const rejected = run([command], JSON.stringify(project))
+    assert.equal(rejected.code, 1)
+    assert.match(rejected.out.reason, /Usage/)
+    assert.doesNotMatch(JSON.stringify(rejected.out), /phc_synthetic/)
+  }
 })
 
 test("the skill stays read-only and keeps the token out", () => {
