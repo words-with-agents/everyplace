@@ -36,6 +36,7 @@ const current = computed(() => props.workspace.machines.filter((m) => m.revision
 const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
+const assignmentMachine = ref<string>()
 const selectedId = ref(props.itemId)
 const selected = computed(() => filtered.value.find(row => rowId(row) === selectedId.value || row.items.some(item => item.id === selectedId.value)))
 const pendingSetup = (row: ConnectionRow<Item>) => row.app?.status === "pending" || !row.items.length
@@ -263,18 +264,20 @@ const actions = (item: Item) => [
           </h2>
         </header>
         <AgentMatrix
-          v-if="!selected" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
+          v-if="!selected" v-model:machine-id="assignmentMachine" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
           @refresh="emit('refresh')"
         >
           <template #row-head="{ row }">
-            <button type="button" class="everyplace-row gap-3 py-3" @click="select(row)">
+            <button type="button" class="everyplace-row gap-x-3 gap-y-1 py-3 max-md:mx-0 max-md:w-full max-md:flex-wrap max-md:gap-x-1.5 max-md:px-0" @click="select(row)">
               <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm font-medium">{{ rowName(row) }}</span>
+                <span class="block text-sm font-medium wrap-anywhere md:truncate">{{ rowName(row) }}</span>
                 <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
               </span>
-              <ConnectionAccountStatus v-if="row.app" :app="row.app" :saved="!!row.items.length" compact />
+              <span v-if="row.app" class="min-w-0 max-md:basis-full md:shrink-0">
+                <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" compact />
+              </span>
             </button>
           </template>
         </AgentMatrix>
