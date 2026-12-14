@@ -36,3 +36,14 @@ test("normalize provider limits, including scoped exclusions", () => {
   assert.equal(router.choose([a], "claude", "opus", undefined, 0), undefined)
   assert.equal(router.choose([a], "claude", "sonnet", undefined, 0), a)
 })
+
+test("an active cache key stays on its account for one sliding hour", () => {
+  const router = new Router()
+  const a = account("a", 19_000_000), b = account("b", 18_000_000)
+  const pick = (minute: number) => router.choose([a, b], "codex", "m", "prefix", minute * 60_000)
+  assert.equal(pick(0), b)
+  a.week!.renews = 17_000_000
+  assert.equal(pick(45), b)
+  assert.equal(pick(90), b)
+  assert.equal(pick(150), a)
+})
