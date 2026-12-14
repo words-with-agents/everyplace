@@ -18,6 +18,7 @@ const states = { ready: "Available", signin: "Sign in", paused: "Paused", unavai
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
 const path = `/api/workspaces/${props.workspace.id}/teleproxy` as const
 const { data, error, status, refresh: reload } = useFetch(path, { server: false, watch: [() => primary.value?.id] })
+const loading = computed(() => status.value === "idle" || status.value === "pending")
 const report = computed(() => data.value?.report?.machineId === primary.value?.id ? data.value?.report : null)
 const accounts = computed(() => report.value?.accounts ?? [])
 const clock = useClock(10_000)
@@ -142,14 +143,14 @@ async function applyReset() {
         <UiButton v-if="detail" variant="ghost" icon="i-lucide-arrow-left" :aria-label="`Back to ${page}`" @click="open()" />
         <h1 class="min-w-0 flex-1 truncate font-medium">{{ detail?.name ?? page }}</h1>
         <span v-if="report" class="hidden text-xs text-muted sm:inline">Reported {{ checked }}</span>
-        <UiButton icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="status === 'pending'" @click="reload()" />
+        <UiButton icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="loading" @click="reload()" />
         <UiButton v-if="primary" icon="i-lucide-plus" aria-label="Add account" size="sm" variant="outline" @click="settings = true">
           <span class="hidden sm:inline">Add account</span>
         </UiButton>
       </header>
       <div :key="detail?.id ?? page" class="min-h-0 flex-1 space-y-6 overflow-auto p-4 lg:p-7">
         <p v-if="error" role="alert" class="text-error">Couldn't load Teleproxy. Reload the report to try again.</p>
-        <p v-else-if="!data && status === 'pending'" role="status">Loading accounts…</p>
+        <p v-else-if="!data && loading" role="status">Loading accounts…</p>
         <div v-else-if="!accounts.length" class="everyplace-empty">
           <h2 class="font-medium">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>
           <p class="text-muted">{{ primary ? 'Connect an account and run account reporting on ' + primary.name + '.' : 'Pair a computer and choose where Teleproxy runs.' }}</p>
@@ -205,7 +206,7 @@ async function applyReset() {
       </div>
     </div>
 
-    <UiModal v-model:open="settings" title="Teleproxy settings" description="Choose a primary server, share quotas or add an account.">
+    <UiModal v-model:open="settings" title="Teleproxy settings" hide-description description="Choose a primary server, share quotas or add an account.">
       <template #body><TeleproxySettings :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
     </UiModal>
     <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" description="The sidebar shows the lower of the 5-hour and weekly quotas." @update:open="peek = ''">

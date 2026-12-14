@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useClipboard, useTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import TeleproxyEndpoint from "./TeleproxyEndpoint.vue"
 import { cliPrefix } from "../../utils/action-prompt"
 
 const props = defineProps<{ workspace: WorkspaceDetail; hasReader?: boolean; refresh: () => Promise<void> }>()
@@ -28,7 +29,7 @@ async function changeReader(action: "create" | "revoke") {
     const result = await $fetch(`/api/workspaces/${props.workspace.id}/teleproxy-reader`, { method: "POST", body: { action } })
     token.value = result.token
   } catch {
-    toast.add({ title: "Couldn't update the read key. Check your connection and try again.", color: "error" })
+    toast.add({ title: "Couldn't update the key. Check your connection and try again.", color: "error" })
   } finally {
     changing.value = false
     emit("readerChanged")
@@ -44,11 +45,11 @@ async function changeReader(action: "create" | "revoke") {
         <UiButton label="Computers" size="sm" variant="outline" icon="i-lucide-monitor" @click="$emit('computers')" />
       </div>
       <p v-if="!workspace.machines.length" class="text-sm text-muted">
-        Pair the computer that runs your proxy in Computers. Then choose it here to add accounts.
+        Pair a computer first.
       </p>
       <template v-else>
         <p class="text-sm text-muted">
-          Choose the computer running the proxy. This also sets the workspace primary. Changing it leaves the service and accounts on the original computer.
+          Switching servers won’t move the proxy or accounts.
         </p>
         <select
           aria-label="Primary server" data-slot="select-trigger" class="w-full cursor-pointer pointer-coarse:min-h-11"
@@ -58,45 +59,47 @@ async function changeReader(action: "create" | "revoke") {
           <option value="">No primary server</option>
           <option v-for="machine in workspace.machines" :key="machine.id" :value="machine.id">{{ machine.name }}</option>
         </select>
-        <p v-if="primary" class="text-xs text-muted">Computer last seen {{ seen }}. This shows Everyplace sync activity only.</p>
+        <p v-if="primary" class="text-xs text-muted">Last synced {{ seen }}.</p>
       </template>
     </section>
+
+    <TeleproxyEndpoint v-if="primary" :key="primary.id" :workspace-id="workspace.id" :machine="primary" />
 
     <section v-if="primary" class="space-y-3 text-sm">
       <h2 class="font-medium">Account reporting</h2>
       <p class="text-muted">
-        On {{ primary.name }}, set <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> to the path of the local proxy management key file.
-        Run this command to share limits, saved reset counts and recent request counts every five minutes.
-        Anthropic API keys configured in the proxy's YAML file are not reported.
-        Set a proxy account note like <code>alias: Studio</code> to replace its generated name.
+        On {{ primary.name }}, set <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> to your proxy management key file.
       </p>
+      <details>
+        <summary class="cursor-pointer font-medium">What’s reported</summary>
+        <p class="mt-2 text-muted">Limits, saved resets and request counts every 5 minutes. Reports exclude Anthropic keys in YAML. Rename an account with a proxy note like <code>alias: Studio</code>.</p>
+      </details>
       <label class="flex items-center gap-2">
         <input v-model="allowResets" type="checkbox" />
         Allow confirmed Codex resets from this workspace
       </label>
       <code class="block rounded-md bg-muted p-3 text-xs wrap-anywhere">{{ share }}</code>
-      <UiButton :label="copied && text === share ? 'Copied' : 'Copy reporting command'" variant="outline" size="sm" icon="i-lucide-copy" :disabled="!everyplaceCliArchive || busy" @click="copy(share)" />
+      <UiButton :label="copied && text === share ? 'Copied' : 'Copy command'" variant="outline" size="sm" icon="i-lucide-copy" :disabled="!everyplaceCliArchive || busy" @click="copy(share)" />
     </section>
 
     <section class="space-y-3 text-sm">
       <h2 class="font-medium">Read-only API</h2>
-      <p class="text-muted">Give an app access to this workspace’s account aliases, limits and activity. It can’t apply resets. Send the key as a Bearer token.</p>
+      <p class="text-muted">Bearer tokens can read aliases, limits and activity.</p>
       <code class="block rounded-md bg-muted p-3 text-xs wrap-anywhere">{{ origin }}/api/teleproxy/v1/summary</code>
       <div v-if="token" class="space-y-2">
-        <p>Copy this key now. You won’t see it again.</p>
-        <UiButton :label="copied && text === token ? 'Copied' : 'Copy read key'" size="sm" icon="i-lucide-copy" @click="copy(token)" />
+        <p>Copy now. This key is shown once.</p>
+        <UiButton :label="copied && text === token ? 'Copied' : 'Copy key'" size="sm" icon="i-lucide-copy" @click="copy(token)" />
       </div>
-      <UiButton v-if="hasReader || token" label="Revoke read key" size="sm" variant="outline" :loading="changing" @click="changeReader('revoke')" />
-      <UiButton v-else label="Create read key" size="sm" variant="outline" :loading="changing" :disabled="hasReader === undefined" @click="changeReader('create')" />
+      <UiButton v-if="hasReader || token" label="Revoke key" size="sm" variant="outline" :loading="changing" @click="changeReader('revoke')" />
+      <UiButton v-else label="Create key" size="sm" variant="outline" :loading="changing" :disabled="hasReader === undefined" @click="changeReader('create')" />
     </section>
 
     <section class="space-y-3">
       <h2 class="font-medium">OAuth accounts</h2>
       <p v-if="primary" class="text-sm text-muted wrap-anywhere">
-        Run a command in a private terminal on <strong>{{ primary.name }}</strong>. Follow the link there and choose an account.
-        Repeat to add another account. Credentials stay on that server.
+        Run in a private terminal on <strong>{{ primary.name }}</strong> and open the link. Credentials stay there.
       </p>
-      <p v-else class="text-sm text-muted">Choose a primary server to get the sign-in commands.</p>
+      <p v-else class="text-sm text-muted">Choose a primary server first.</p>
       <p v-if="primary && !everyplaceCliArchive" class="text-sm text-muted">The CLI archive is not available on this deployment.</p>
       <ul class="divide-y divide-default">
         <li v-for="provider in providers" :key="provider.id" class="flex flex-wrap items-center gap-3 py-3">
@@ -110,12 +113,11 @@ async function changeReader(action: "create" | "revoke") {
         </li>
       </ul>
       <details v-if="primary" class="text-sm">
-        <summary class="cursor-pointer font-medium">Where do I sign in?</summary>
-        <div class="mt-3 space-y-2 text-muted">
-          <p>On the primary server, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> and choose Claude Code or Codex. The proxy must have a management key configured, but the panel does not need an Everyplace key file. Enter the key only in the proxy panel.</p>
-          <p>For a remote server, forward its loopback port 8317 over SSH to reach the panel. If the browser's loopback callback fails to load, submit the full callback URL only in the same proxy panel.</p>
-          <p>Direct sign-in from the terminal requires a stable 8.x service from 8.1.23 onward and <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> on the server.</p>
-        </div>
+        <summary class="cursor-pointer font-medium">Sign-in options</summary>
+        <ul class="mt-3 list-disc space-y-2 pl-4 text-muted">
+          <li>Open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> on {{ primary.name }}. For remote access, forward port 8317 over SSH. Enter the management key and any failed callback URL only in this panel.</li>
+          <li>Terminal sign-in requires stable 8.x from 8.1.23 and <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code>.</li>
+        </ul>
       </details>
     </section>
   </div>

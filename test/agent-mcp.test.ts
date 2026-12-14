@@ -47,6 +47,7 @@ test("MCP supports discovery for July 2026 clients", async () => {
 test("MCP lists every tool and still validates rules JSON Schema cannot express", async () => {
   const rpc = client()
   const { tools } = await rpc("tools/list")
+  assert.doesNotMatch(JSON.stringify(tools), /teleproxy/i)
   const byName = Object.fromEntries(tools.map((tool: { name: string }) => [tool.name, tool]))
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
