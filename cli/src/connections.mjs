@@ -8,10 +8,10 @@ import { promisify } from "node:util"
 import { containsSecret } from "./redaction.mjs"
 
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
-export async function withCodexMcp(env, cwd, use) {
+export async function withCodexMcp(env, cwd, use, { overrides = [], waitFor } = {}) {
   const timeout = 45_000
   const deadline = performance.now() + timeout
-  const child = spawn("codex", ["app-server", "--stdio"], {
+  const child = spawn("codex", [...overrides, "app-server", "--stdio"], {
     env, cwd, stdio: ["pipe", "pipe", "ignore"], timeout, killSignal: "SIGKILL",
   })
   await once(child, "spawn")
@@ -43,7 +43,7 @@ export async function withCodexMcp(env, cwd, use) {
       const servers = []
       let cursor
       do {
-        const page = await request("mcpServerStatus/list", { threadId: thread.id, detail: "toolsAndAuthOnly", cursor })
+        const page = await request("mcpServerStatus/list", { threadId: thread.id, serverName: waitFor, detail: "toolsAndAuthOnly", cursor })
         servers.push(...page.data)
         cursor = page.nextCursor
       } while (cursor)
@@ -53,7 +53,8 @@ export async function withCodexMcp(env, cwd, use) {
       threadId: thread.id, server: server.name, environmentId: server.environmentId, tool, arguments: args,
     }))
     let servers = await snapshot()
-    const pending = () => servers.some(server => server.runtimeStatus === "starting")
+    const pending = () => servers.some(server => server.runtimeStatus === "starting" &&
+      (waitFor === undefined || server.name === waitFor))
     if (!pending()) return await run(servers)
     const startupDeadline = Math.min(deadline, performance.now() + 5_000)
     let expired = false
@@ -103,6 +104,11 @@ const authStates = new Set(configuredAuth.values())
 export function isExecutorUrl(url) {
   return url.hostname === "mcp.executor.sh" || url.hostname.startsWith("executor.") ||
     (url.pathname === "/mcp" && url.searchParams.has("connection"))
+}
+
+export async function configuredMcpServers(env, cwd) {
+  const { stdout } = await promisify(execFile)("codex", ["mcp", "list", "--json"], { env, cwd, timeout: 15_000 })
+  return JSON.parse(stdout)
 }
 
 function describe(name, server, live, url) {
@@ -167,8 +173,8 @@ export async function checkConnections(store, env, log, json) {
   }
   let report
   try {
-    const { stdout } = await promisify(execFile)("codex", ["mcp", "list", "--json"], { env, timeout: 15_000 })
-    report = compare(workspace, JSON.parse(stdout), await withCodexMcp(env, process.cwd(), servers => servers))
+    const cwd = process.cwd()
+    report = compare(workspace, await configuredMcpServers(env, cwd), await withCodexMcp(env, cwd, servers => servers))
   } catch {
     throw new Error("Cannot check MCP servers. Check Codex and the selected CODEX_HOME.")
   }
