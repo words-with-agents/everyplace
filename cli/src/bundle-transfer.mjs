@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto"
 import { readFileSync, readdirSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { hostProblem, sshRun, standardPlaces } from "fleethosts"
+import { withExecSignal } from "fleethosts/exec"
 import { linkOnPath } from "skillrc/io"
 import { hash, lexists, PRIVATE_BUNDLES, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 import { folderFiles, inspect, install, destinations } from "./bundles.mjs"
@@ -59,7 +60,7 @@ async function serve(where, root, config, { input, output, post }) {
   return 0
 }
 
-async function receive(where, config, request, log) {
+async function receive(where, config, request, log, signal) {
   const saved = readFileSync(request, "utf8")
   const { name, host, source, revision, target } = JSON.parse(saved)
   if (config.machineId !== target || !SKILL_NAME.test(name) || !MACHINE.test(source) || !DIGEST.test(revision) || hostProblem(host))
@@ -67,9 +68,11 @@ async function receive(where, config, request, log) {
   const expires = Date.now() + 60_000
   const proof = createHmac("sha256", hash(config.token)).update(["bundle", source, target, revision, expires].join(":")).digest("hex")
   const input = JSON.stringify({ name, peer: { machineId: target, revision, expires, proof } })
-  const { run } = await sshRun(standardPlaces("everyplace"), host, 'PATH="$HOME/.local/bin:$PATH" everyplace bundles serve', 90_000, {
+  const runSsh = () => sshRun(standardPlaces("everyplace"), host, 'PATH="$HOME/.local/bin:$PATH" everyplace bundles serve', 90_000, {
     once: { input, connectTimeoutMs: 10_000 },
   })
+  const { run } = await (signal ? withExecSignal(signal, runSsh) : runSsh())
+  signal?.throwIfAborted()
   if (!run || run.code !== 0 || run.timedOut || run.truncated) {
     const hint = run?.code === 127
       ? "Check that everyplace runs in the source's noninteractive SSH shell."
@@ -94,14 +97,16 @@ async function receive(where, config, request, log) {
   return 0
 }
 
-export async function retryBundles(where, config, log) {
+export async function retryBundles(where, config, log, signal) {
   const pending = join(where.data, "private/bundle-requests")
   if (!lexists(pending) || linkOnPath(where.data, "private/bundle-requests")) return
   for (const name of readdirSync(pending)) {
+    if (signal.aborted) return
     if (!SKILL_NAME.test(name) || !regularFile(pending, name)) continue
     try {
-      await receive(where, config, join(pending, name), log)
+      await receive(where, config, join(pending, name), log, signal)
     } catch {
+      if (signal.aborted) return
       log("Could not verify or install " + name + ". Check the restore request.")
     }
   }

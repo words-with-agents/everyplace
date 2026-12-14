@@ -45,7 +45,7 @@ const hours = (ms: number) => {
   return h < 1 ? `${Math.max(1, Math.round(ms / 60_000))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`
 }
 
-type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills" | "instructions" | "connections"; action: string }
+type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills" | "instructions" | "connections" | "scripts"; action: string }
 export function diagnose(workspace: Report, t = Date.now()) {
   const list: Finding[] = []
   for (const m of workspace.machines) {
@@ -71,6 +71,11 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "watch", icon: "i-lucide-file-text", title: `Review instructions on ${m.name}`, detail: `Everyplace left these files alone or couldn't read them. Check ${affected.map(row => row.name).join(", ")} before changing anything.`, view: "instructions", action: "Open instructions" })
     if (result?.mcp && Object.values(result.mcp).includes(null))
       list.push({ level: "watch", icon: "i-lucide-plug", title: `Couldn’t read MCP settings on ${m.name}`, detail: "Check the agent configuration on this computer and run Doctor again.", view: "connections", action: "Open connections" })
+    if (result?.files?.settings === "conflict")
+      list.push({ level: "watch", icon: "i-lucide-settings", title: `Review agent settings on ${m.name}`, detail: "Check agent-settings.json against the enrolled Codex and Claude preferences. Local edits take priority.", view: "scripts", action: "Open scripts" })
+    const local = result?.files?.skills
+    if (local === null || local?.issues)
+      list.push({ level: "watch", icon: "i-lucide-files", title: `Check local skill files on ${m.name}`, detail: "Everyplace couldn’t verify the local files or their recovery copies. Run everyplace sidecars check on this computer.", view: "skills", action: "Open skills" })
     if (m.diskFree != null && m.diskFree < 10 * GB)
       list.push({ level: m.diskFree < 2 * GB ? "act" : "watch", icon: "i-lucide-hard-drive", title: `${m.name} is low on disk`, detail: `${(m.diskFree / GB).toFixed(1)} GB free. Builds and caches start failing near zero.`, view: "computers", action: "Open computers" })
     const pressure = m.setup?.memoryPressure
