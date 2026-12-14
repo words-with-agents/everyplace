@@ -11,8 +11,10 @@ const transcript = Array.from({ length: 5 }, (_, i) => `Speaker ${i % 2 ? "B" : 
 const meetingSchema = {
   type: "object", required: ["meeting_id"], additionalProperties: false,
   properties: {
-    meeting_id: { type: "string" }, view_transcript: { type: "boolean" },
-    char_limit: { type: "integer" }, offset: { type: "integer" },
+    meeting_id: { type: "string" },
+    view_transcript: {
+      type: "object", properties: { start_char: { type: "integer" }, char_limit: { type: "integer", maximum: 40000 } },
+    },
   },
 }
 
@@ -27,6 +29,7 @@ const tools = {
   get_meeting: { name: "get_meeting", description: "Get a meeting", annotations: ro, inputSchema: fixture.schema },
   rename_meeting: { name: "rename_meeting", description: "Rename a meeting", annotations: { readOnlyHint: false }, inputSchema: { type: "object" } },
 }
+if (fixture.partial) delete tools[fixture.partial]
 const servers = fixture.servers.map(server => ({ environmentId: "local", runtimeStatus: "connected", authStatus: "oAuth", tools, ...server }))
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line)
@@ -38,13 +41,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     fs.appendFileSync(path.join(home, "calls"), JSON.stringify({ tool: params.tool, arguments: params.arguments }) + "\\n")
     if (params.tool === "search_meetings") result = { content: [{ type: "text", text: JSON.stringify([{ id: "m-1", title: "Synthetic sync" }]) }] }
     else {
-      const { offset, char_limit } = params.arguments
-      const text = ${JSON.stringify(transcript)}.slice(offset, offset + char_limit)
-      const next = offset + char_limit < ${transcript.length} ? offset + char_limit : null
-      result = fixture.paging === "server"
-        ? { content: [{ type: "text", text }], structuredContent: { meeting: { transcript: text }, next_offset: next } }
-        : fixture.paging === "secret" ? { content: [{ type: "text", text: "token=synthetic-secret-value" }] }
-        : { content: [{ type: "text", text }] }
+      const { start_char, char_limit } = params.arguments.view_transcript
+      const text = ${JSON.stringify(transcript)}.slice(start_char, start_char + char_limit)
+      const next = start_char + text.length
+      const marker = next < ${transcript.length}
+        ? "\\n\\n(...truncated, " + (${transcript.length} - next) + " chars remaining; continue with view_transcript.start_char=" + next + "...)"
+        : ""
+      const data = { content: "Meeting notes", transcript: text + marker + "\\n<<<END TRANSCRIPT>>>" }
+      result = fixture.paging === "secret" ? { content: [{ type: "text", text: "token=synthetic-secret-value" }] }
+        : { content: [{ type: "text", text: JSON.stringify(data) }] }
     }
   }
   console.log(JSON.stringify({ id, result }))
@@ -62,7 +67,7 @@ function profiles(t: TestContext) {
   const profile = (name: string, fixture: object) => {
     const home = join(root, name)
     mkdirSync(home)
-    writeFileSync(join(home, "fixture.json"), JSON.stringify({ schema: meetingSchema, paging: "server", ...fixture }))
+    writeFileSync(join(home, "fixture.json"), JSON.stringify({ schema: meetingSchema, ...fixture }))
     return home
   }
   const personal = profile("personal", { servers: [{ name: "wispr" }] })
@@ -101,6 +106,14 @@ test("a profile without the grant reports it distinctly and confirms isolation",
   assert.equal(leaked.code, EXIT.isolation)
   assert.equal(leaked.out[0].status, "isolation-broken")
 
+  for (const partial of ["search_meetings", "get_meeting"]) {
+    const home = profile(partial, { servers: [{ name: "wispr" }], partial })
+    const check = await exec(["check", "--codex-home", home, "--expect", "unavailable"])
+    assert.equal(check.code, EXIT.isolation)
+    assert.equal(check.out[0].paths.length, 1)
+    assert.deepEqual(calls(home), [])
+  }
+
   const reads = await exec(["transcript", "--codex-home", work, "--meeting", "m-1"])
   assert.equal(reads.code, EXIT.grant)
   const signedOut = profile("signed-out", { servers: [{ name: "wispr", authStatus: "notLoggedIn" }] })
@@ -114,21 +127,20 @@ test("transcript reads consecutive chunks with the server's next offset", async 
   assert.equal(code, EXIT.ok)
   assert.equal(out.map(chunk => chunk.text).join(""), transcript)
   assert.deepEqual(out.map(chunk => chunk.offset), out.map((_, i) => i * 40))
-  assert.ok(out.every(chunk => chunk.status === "chunk" && chunk.paging === "server"))
+  assert.ok(out.every(chunk => chunk.status === "chunk"))
   assert.equal(out.at(-1).nextOffset, null)
   const made = calls(personal)
   assert.ok(made.every(call => call.tool === "get_meeting"))
-  assert.deepEqual(made[1].arguments, { meeting_id: "m-1", view_transcript: true, char_limit: 40, offset: 40 })
+  assert.deepEqual(made[1].arguments, { meeting_id: "m-1", view_transcript: { start_char: 40, char_limit: 40 } })
 })
 
-test("transcript infers paging from plain text and stops at --max-chunks", async t => {
-  const { profile, exec } = profiles(t)
-  const plain = profile("plain", { servers: [{ name: "wispr" }], paging: "text" })
-  const first = await exec(["transcript", "--codex-home", plain, "--meeting", "m-1", "--char-limit", "30", "--max-chunks", "2"])
+test("transcript resumes from the continuation marker after --max-chunks", async t => {
+  const { personal, exec } = profiles(t)
+  const first = await exec(["transcript", "--codex-home", personal, "--meeting", "m-1", "--char-limit", "30", "--max-chunks", "2"])
   assert.equal(first.code, EXIT.ok)
   assert.deepEqual(first.out.map(line => line.status), ["chunk", "chunk", "more"])
-  assert.equal(first.out[1].paging, "inferred")
-  const rest = await exec(["transcript", "--codex-home", plain, "--meeting", "m-1", "--char-limit", "30", "--offset", String(first.out[2].nextOffset), "--max-chunks", "10"])
+  assert.equal(first.out[2].nextOffset, 60)
+  const rest = await exec(["transcript", "--codex-home", personal, "--meeting", "m-1", "--char-limit", "30", "--offset", String(first.out[2].nextOffset), "--max-chunks", "10"])
   assert.equal([...first.out.slice(0, 2), ...rest.out].map(line => line.text).join(""), transcript)
 })
 
@@ -141,7 +153,7 @@ test("search, changed schemas, withheld reads and broken profiles stay distinct"
   const changed = profile("changed", { servers: [{ name: "wispr" }], schema: { ...meetingSchema, properties: { meeting_id: { type: "string" } } } })
   const contract = await exec(["transcript", "--codex-home", changed, "--meeting", "m-1"])
   assert.equal(contract.code, EXIT.contract)
-  assert.deepEqual(contract.out[0].missingFields, ["view_transcript", "char_limit", "offset"])
+  assert.deepEqual(contract.out[0].missingFields, ["view_transcript.start_char", "view_transcript.char_limit"])
   assert.deepEqual(calls(changed), [])
 
   const secret = profile("secret", { servers: [{ name: "wispr" }], paging: "secret" })
@@ -159,10 +171,11 @@ test("search, changed schemas, withheld reads and broken profiles stay distinct"
   assert.equal((await exec(["check", "--codex-home", personal, "--everyplace", join(personal, "nope")])).out[0].status, "profile-unavailable")
 })
 
-test("chunk parsing and the id field follow the server's schema", () => {
-  assert.deepEqual(transcriptContract(meetingSchema), { missing: [], idField: "meeting_id" })
-  assert.equal(transcriptContract({ ...meetingSchema, required: [] }).idField, null)
-  assert.deepEqual(readChunk({ structuredContent: { transcript: "abc", has_more: false } }, 0, 3), { text: "abc", nextOffset: null, paging: "server" })
-  assert.deepEqual(readChunk({ content: [{ type: "text", text: JSON.stringify({ transcript: "ab" }) }] }, 4, 2), { text: "ab", nextOffset: 6, paging: "inferred" })
-  assert.deepEqual(readChunk({ content: [{ type: "text", text: JSON.stringify({ title: "x" }) }] }, 0, 2), { text: null })
+test("only the transcript marker determines where to resume", () => {
+  assert.deepEqual(transcriptContract(meetingSchema), { missing: [] })
+  assert.deepEqual(transcriptContract({ ...meetingSchema, required: [] }).missing, ["meeting_id"])
+  const transcript = "abc\n\n(...truncated, 7 chars remaining; continue with view_transcript.start_char=41...)\n<<<END TRANSCRIPT>>>"
+  assert.deepEqual(readChunk({ structuredContent: { transcript } }), { text: "abc", nextOffset: 41 })
+  assert.deepEqual(readChunk({ structuredContent: { transcript: "abc" } }), { text: "abc", nextOffset: null })
+  assert.equal(readChunk({ structuredContent: { content: "notes" } }), null)
 })

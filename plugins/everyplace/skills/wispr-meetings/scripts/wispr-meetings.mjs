@@ -8,7 +8,6 @@ import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
 
 export const EXIT = { ok: 0, usage: 2, grant: 3, profile: 4, contract: 5, read: 6, isolation: 7 }
-const TRANSCRIPT_FIELDS = ["view_transcript", "char_limit", "offset"]
 const usage = `Usage:
   wispr-meetings check --codex-home <dir> [--server wispr] [--expect ready|unavailable]
   wispr-meetings search --codex-home <dir> [--input <json>]
@@ -61,20 +60,26 @@ function openGateway({ bin, home, server, env }) {
   }
 }
 
-// The schema decides the meeting id field: the one required property that is not a transcript option.
 export function transcriptContract(schema) {
-  const properties = schema?.properties ?? {}
-  const missing = TRANSCRIPT_FIELDS.filter(field => !Object.hasOwn(properties, field))
-  const ids = (schema?.required ?? []).filter(field => !TRANSCRIPT_FIELDS.includes(field))
-  return { missing, idField: ids.length === 1 && properties[ids[0]] ? ids[0] : null }
+  const fields = schema?.properties
+  const range = fields?.view_transcript
+  const missing = []
+  if (fields?.meeting_id?.type !== "string" || schema.required?.length !== 1 || schema.required[0] !== "meeting_id") missing.push("meeting_id")
+  for (const key of ["start_char", "char_limit"]) {
+    if (range?.type !== "object" || range.properties?.[key]?.type !== "integer") missing.push(`view_transcript.${key}`)
+  }
+  return { missing }
 }
 
-async function verify(gateway, server) {
+async function verify(gateway, server, expectUnavailable) {
   const listed = await gateway.json("search", { query: server + "." })
   if (listed.error !== undefined) throw new Stop(EXIT.profile, { status: "profile-unavailable", reason: "The profile's Codex servers could not be listed." })
-  const paths = new Set(listed.value.map(entry => entry.path))
-  const wanted = [`${server}.search_meetings`, `${server}.get_meeting`]
-  const missing = wanted.filter(path => !paths.has(path))
+  const paths = listed.value.map(entry => entry.path)
+  if (expectUnavailable) {
+    if (paths.length) throw new Stop(EXIT.isolation, { status: "isolation-broken", paths, reason: "This profile exposes Wispr reads." })
+    return { status: "isolated", reads: 0 }
+  }
+  const missing = [`${server}.search_meetings`, `${server}.get_meeting`].filter(path => !paths.includes(path))
   if (missing.length) {
     throw new Stop(EXIT.grant, {
       status: "grant-unavailable", missing,
@@ -84,10 +89,8 @@ async function verify(gateway, server) {
   const described = await gateway.json("describe", { path: `${server}.get_meeting` })
   if (described.error !== undefined) throw new Stop(EXIT.grant, { status: "grant-unavailable", missing: [`${server}.get_meeting`] })
   const contract = transcriptContract(described.value.inputSchema)
-  if (contract.missing.length || !contract.idField) {
-    throw new Stop(EXIT.contract, { status: "contract-changed", missingFields: contract.missing, idField: contract.idField })
-  }
-  return { paths: wanted, idField: contract.idField }
+  if (contract.missing.length) throw new Stop(EXIT.contract, { status: "contract-changed", missingFields: contract.missing })
+  return { status: "ready", paths, reads: 0 }
 }
 
 function payload(result) {
@@ -100,21 +103,12 @@ function payload(result) {
   return text
 }
 
-const has = (object, key) => object && typeof object === "object" && Object.hasOwn(object, key)
-const pick = (object, keys) => keys.filter(key => has(object, key)).map(key => object[key])[0]
-const hint = (data, nested, keys) => keys.some(key => has(data, key)) ? pick(data, keys) : pick(nested, keys)
-
-// Use the server's paging hints when present. Otherwise a full chunk means there may be more.
-export function readChunk(result, offset, limit) {
-  const data = payload(result)
-  const nested = pick(data, ["meeting"])
-  const text = typeof data === "string" ? data : pick(data, ["transcript", "text"]) ?? pick(nested, ["transcript", "text"])
-  if (typeof text !== "string") return { text: null }
-  const next = hint(data, nested, ["next_offset", "nextOffset"])
-  const more = hint(data, nested, ["has_more", "hasMore"])
-  if (typeof next === "number" || next === null) return { text, nextOffset: next, paging: "server" }
-  if (more === false) return { text, nextOffset: null, paging: "server" }
-  return { text, nextOffset: text.length >= limit ? offset + text.length : null, paging: "inferred" }
+export function readChunk(result) {
+  const transcript = payload(result)?.transcript
+  if (typeof transcript !== "string") return null
+  const body = transcript.replace(/\n<<<END TRANSCRIPT>>>$/, "")
+  const marker = /\n\n\(\.\.\.truncated, \d+ chars? remaining; continue with view_transcript\.start_char=(\d+)\.\.\.\)$/.exec(body)
+  return marker ? { text: body.slice(0, marker.index), nextOffset: Number(marker[1]) } : { text: body, nextOffset: null }
 }
 
 function integer(value, name, min) {
@@ -146,19 +140,12 @@ export async function run(argv, { env = process.env, write = line => process.std
     gateway = openGateway({ bin: values.everyplace, home, server: values.server, env })
     await gateway.start()
 
+    const check = await verify(gateway, values.server, command === "check" && values.expect === "unavailable")
     if (command === "check") {
-      try {
-        const { paths } = await verify(gateway, values.server)
-        if (values.expect === "unavailable") throw new Stop(EXIT.isolation, { status: "isolation-broken", paths, reason: "This profile exposes Wispr reads." })
-        emit({ status: "ready", paths, reads: 0 })
-      } catch (error) {
-        if (!(error instanceof Stop) || values.expect !== "unavailable" || error.code !== EXIT.grant) throw error
-        emit({ ...error.report, status: "isolated", reads: 0 })
-      }
+      emit(check)
       return EXIT.ok
     }
 
-    const { idField } = await verify(gateway, values.server)
     const read = async (path, input) => {
       const reply = await gateway.call(path, input)
       if (reply.isError) {
@@ -183,11 +170,14 @@ export async function run(argv, { env = process.env, write = line => process.std
     const max = integer(values["max-chunks"], "max-chunks", 1)
     let offset = integer(values.offset, "offset", 0)
     for (let chunk = 1; chunk <= max; chunk++) {
-      const input = { [idField]: values.meeting, view_transcript: true, char_limit: limit, offset }
-      const { text, nextOffset, paging } = readChunk(await read(`${values.server}.get_meeting`, input), offset, limit)
-      if (text === null) throw new Stop(EXIT.contract, { status: "contract-changed", reason: "No transcript text in the result." })
-      emit({ status: "chunk", chunk, offset, nextOffset, paging, text })
-      if (nextOffset === null || nextOffset <= offset) return EXIT.ok
+      const input = { meeting_id: values.meeting, view_transcript: { start_char: offset, char_limit: limit } }
+      const page = readChunk(await read(`${values.server}.get_meeting`, input))
+      if (!page || (page.nextOffset !== null && (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset))) {
+        throw new Stop(EXIT.contract, { status: "contract-changed", reason: "Missing transcript or invalid continuation offset." })
+      }
+      const { text, nextOffset } = page
+      emit({ status: "chunk", chunk, offset, nextOffset, text })
+      if (nextOffset === null) return EXIT.ok
       offset = nextOffset
     }
     emit({ status: "more", nextOffset: offset, reason: "Stopped at --max-chunks. Continue with --offset." })
@@ -207,4 +197,4 @@ export async function run(argv, { env = process.env, write = line => process.std
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exitCode = await run(process.argv.slice(2))
+if (import.meta.main) process.exitCode = await run(process.argv.slice(2))
