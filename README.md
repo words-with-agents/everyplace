@@ -27,6 +27,8 @@ Copy both commands before the dialog closes. Run the first command and enter the
 
 To replace skill links another manager made, run `everyplace sync --adopt-links-from <folder>`. `everyplace unpair` puts them back. See [Pair a computer](docs/reference.md#pair-a-computer).
 
+To keep `sync --watch` running after you log in, run `everyplace service install --name <name>`. It sets up a systemd user unit on Linux or a launchd agent on macOS. Check it with `everyplace service status --name <name>`.
+
 When **Computers** shows **Up to date**, start a new agent session and ask it to use `meeting-notes`.
 
 ## More guides

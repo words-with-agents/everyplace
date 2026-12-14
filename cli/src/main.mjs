@@ -21,6 +21,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
   everyplace sync --adopt-links-from <dir>...                  replace another manager's skill links into <dir> with Everyplace's
+  everyplace service install|uninstall|status [--name <name>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]...
+                                                               keep sync --watch running in the background (systemd or launchd)
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
@@ -232,7 +234,7 @@ async function uploadReports(where, config, usage, activity) {
   if (failure) throw failure.reason
 }
 
-export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout } = {}) {
+export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
   if (argv[0] === "skills" || argv[0] === "org") {
     const { skills } = await import("./skills.mjs")
     return skills(argv.slice(1), { command: argv[0], env, log, post })
@@ -240,6 +242,18 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")
     return antigravity(argv.slice(1), paths(env), log)
+  }
+  if (argv[0] === "service") {
+    const { service } = await import("./service.mjs")
+    const { values, positionals } = parseArgs({
+      args: argv.slice(1),
+      allowPositionals: true,
+      options: {
+        name: { type: "string" }, data: { type: "string" }, home: { type: "string" }, label: { type: "string" }, interval: { type: "string" },
+        "adopt-links-from": { type: "string", multiple: true }, "dry-run": { type: "boolean" },
+      },
+    })
+    return service(positionals[0], values, { where: paths(env), env, log, ...serviceDeps })
   }
   const { values, positionals } = parseArgs({
     args: argv,
