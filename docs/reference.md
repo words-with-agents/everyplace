@@ -138,6 +138,16 @@ To list peers in the app, select a paired computer and choose **Settings → Lin
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Everyplace keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
 - `unpair` disconnects the computer, removes the links Everyplace created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
 
+## Share fleetjobs
+
+On a paired computer with [fleetjobs](https://fleetjobs.wordswithagents.com) installed, open **Computers → Settings → Share fleetjobs** and run the command there. It checks the workspace and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-jobs`. Keep your usual watcher running with the current CLI. Sharing is off by default and independent of `--jobs`, which shares only running project names.
+
+**Computers → Jobs** shows up to 100 queued and running jobs per computer and the 20 most recent results. The queue expires after two minutes without an update. **Usage → Jobs** compares average queue and run times by UTC day for the past seven days, including today. Select Heavy or Light to see that lane. Jobs that never started are counted separately. Remote attempts and retries count once per job.
+
+The CLI reads `fj status --json` and the current and rotated fleetjobs logs for this OS account, including jobs from before pairing. It sends project folder names, lanes, timings, outcomes, local or remote placement and retry counts. Project names can reveal private work. Commands, output, environment variables, full paths and remote host names stay on the computer.
+
+Each sync replaces the previous report. Reports disappear from the workspace after seven days without a sync. Run `everyplace sync --no-share-jobs` to stop sharing and delete the stored report. Removing the computer also deletes the report. Local fleetjobs logs stay intact.
+
 ## Share agent activity
 
 Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the workspace and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.

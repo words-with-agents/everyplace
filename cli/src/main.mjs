@@ -64,6 +64,8 @@ Use sync --no-share-activity to stop and delete shared activity. Run either comm
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
 Use --workspace <id> and --server <url> together to require a specific pairing for sync.
 Add --jobs to share running fleetjobs project names with your workspace.
+Run sync --share-jobs to share the fleetjobs queue, recent outcomes and seven days of project and timing
+summaries on future syncs. Run sync --no-share-jobs to stop and delete the shared report.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Sync writes your workspace instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
 inside a marked block, and shares which instruction and memory files each agent has, with sizes only.
@@ -118,19 +120,14 @@ async function post(server, path, body, token, redirect, signal) {
   return data
 }
 
-/** Project names of the fleetjobs jobs queued or running here, when `fj` is installed. */
-function fleetJobs() {
-  return new Promise((resolve) => {
-    execFile("fj", ["status", "--json"], { timeout: 3000 }, (error, stdout) => {
-      if (error) return resolve([])
-      try {
-        const jobs = JSON.parse(stdout).jobs.filter((job) => job.state === "running")
-        resolve([...new Set(jobs.map((job) => basename(job.cwd).slice(0, 120)))].slice(0, 50))
-      } catch {
-        resolve([])
-      }
-    })
-  })
+async function fleetJobs(env) {
+  try {
+    const { fleetStatus } = await import("./fleetjobs.mjs")
+    const running = (await fleetStatus(env)).filter(job => job.state === "running")
+    return [...new Set(running.map(job => basename(job.cwd).slice(0, 120)))].slice(0, 50)
+  } catch {
+    return []
+  }
 }
 
 // macOS uses spare RAM for caches, so few free pages alone don't mean pressure.
@@ -153,21 +150,21 @@ async function diskCheck(home, env) {
   }
 }
 
-async function machineState(home, jobs) {
+async function machineState(home, jobs, env) {
   let diskFree = null
   try {
     const stats = statfsSync(home)
     diskFree = stats.bavail * stats.bsize
   } catch {}
   const memoryPressure = process.platform === "darwin" ? await macMemoryPressure() : undefined
-  return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs() : [] }
+  return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
 }
 
 /** One poll. Returns the workspace revision now on disk. */
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const state = { ...await machineState(home, jobs), modelSettings: true, setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
+  const state = { ...await machineState(home, jobs, env), modelSettings: true, setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
@@ -235,10 +232,10 @@ async function applySyncResponse({ config, where, res, log, adopt }) {
   return { revision: conflict ? -1 : res.revision, conflict, settings, modelReport, digest }
 }
 
-function activityClient(where, config) {
-  const file = join(where.data, "activity.json")
+function sharingClient(where, config, kind) {
+  const file = join(where.data, kind + ".json")
   const pairing = pairingKey(config)
-  const epochFile = attempt => join(where.data, `activity-epoch-${hash(attempt)}.json`)
+  const epochFile = attempt => join(where.data, `${kind}-epoch-${hash(attempt)}.json`)
   const setAttempt = attempt => {
     const previous = readConfig(file)?.attempt
     writeFile(file, JSON.stringify({ pairing, attempt }))
@@ -267,24 +264,24 @@ function activityClient(where, config) {
     async enable() {
       const attempt = randomUUID()
       setAttempt(attempt)
-      const { epoch } = await request("activity", { epoch: true })
-      if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error("Everyplace did not return an activity epoch.")
+      const { epoch } = await request(kind, { epoch: true })
+      if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error(`Everyplace did not return a sharing epoch for ${kind}.`)
       writeFile(epochFile(attempt), JSON.stringify(epoch))
       if (readConfig(file)?.attempt !== attempt) rmSync(epochFile(attempt), { force: true })
     },
     async disable() {
       setAttempt(null)
-      writeFile(join(where.data, "activity-shared.json"), "{}")
-      if ((await request("activity", { clear: true })).ok !== true) throw new Error("Everyplace did not clear activity.")
+      if (kind === "activity") writeFile(join(where.data, "activity-shared.json"), "{}")
+      if ((await request(kind, { clear: true })).ok !== true) throw new Error(`Everyplace did not clear ${kind}.`)
     },
     reporter() {
       const epoch = consent()
       return {
         pairing, epoch,
         async send(path, body, timeout) {
-          if (epoch === null || consent() !== epoch) throw new Error("Enable activity for this pairing with everyplace sync --share-activity.")
-          const result = await request(path, path === "activity" ? { ...body, epoch } : body, timeout)
-          if (path === "activity" && result.ok !== true) throw new Error("Everyplace did not save activity.")
+          if (epoch === null || consent() !== epoch) throw new Error(`Enable ${kind} for this pairing with everyplace sync --share-${kind}.`)
+          const result = await request(path, path === kind ? { ...body, epoch } : body, timeout)
+          if (path === kind && result.ok !== true) throw new Error(`Everyplace did not save ${kind}.`)
           return result
         },
       }
@@ -367,6 +364,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       workspace: { type: "string" },
       tailscale: { type: "boolean" },
       jobs: { type: "boolean" },
+      "share-jobs": { type: "boolean" },
+      "no-share-jobs": { type: "boolean" },
       from: { type: "string" },
       to: { type: "string" },
       page: { type: "string" },
@@ -420,6 +419,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
 
+  if (command !== "sync" && (values["share-jobs"] || values["no-share-jobs"]))
+    throw new Error("Job sharing is configured with everyplace sync.")
   if (command !== "sync" && (values["share-activity"] || values["no-share-activity"]))
     throw new Error("Activity sharing is configured with everyplace sync.")
   if (command !== "ask" && (values.choice || values.timeout !== undefined))
@@ -627,7 +628,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
-    log(`Activity sharing: ${activityClient(where, config).enabled() ? "on" : "off"}`)
+    log(`Job sharing: ${sharingClient(where, config, "jobs").enabled() ? "on" : "off"}`)
+    log(`Activity sharing: ${sharingClient(where, config, "activity").enabled() ? "on" : "off"}`)
     return 0
   }
 
@@ -660,11 +662,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const config = readConfig(where.config)
     if (!config) throw new Error("Pair this computer before asking a question.")
     const { ask } = await import("./share-activity.mjs")
-    return ask(arg, values, activityClient(where, config).reporter().send, log)
+    return ask(arg, values, sharingClient(where, config, "activity").reporter().send, log)
   }
 
   if (command === "sync") {
     const usageDays = values["share-usage"] ? Number(values["usage-days"] ?? 30) : 0
+    const shareJobs = values["share-jobs"]
+    const clearJobs = values["no-share-jobs"]
+    if (shareJobs && clearJobs) throw new Error("Choose whether to enable or disable job sharing.")
     const enable = values["share-activity"]
     const disable = values["no-share-activity"]
     if (enable && disable) throw new Error("Choose whether to enable or disable activity sharing.")
@@ -694,9 +699,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
-    const activity = activityClient(where, config)
-    const consentOnly = (enable || disable) && Object.keys(values).every(key =>
-      ["share-activity", "no-share-activity", "workspace", "server"].includes(key))
+    const activity = sharingClient(where, config, "activity")
+    const jobs = sharingClient(where, config, "jobs")
+    const consentOnly = (enable || disable || shareJobs || clearJobs) && Object.keys(values).every(key =>
+      ["share-activity", "no-share-activity", "share-jobs", "no-share-jobs", "workspace", "server"].includes(key))
+    if (shareJobs) await jobs.enable()
+    if (clearJobs) await jobs.disable()
     if (enable) await activity.enable()
     if (disable) await activity.disable()
     let since = -1
@@ -722,14 +730,27 @@ export async function main(argv, { env = process.env, log = console.log, input =
           }
         }
         failures = 0
+        let reportFailed = false
+        if ((!consentOnly || shareJobs) && jobs.enabled()) {
+          const reporter = jobs.reporter()
+          try {
+            const { jobReport } = await import("./fleetjobs.mjs")
+            await reporter.send("jobs", { report: await jobReport(where.home, env) })
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) throw error
+            log("Couldn't share jobs. Check fj status and the connection to Everyplace.")
+            reportFailed = true
+          }
+        }
         try {
           const sharing = activity.enabled()
-          if (usageDays || sharing) await uploadReports(where, config, usageDays, sharing && activity.reporter())
+          if ((!consentOnly || enable) && (usageDays || sharing)) await uploadReports(where, config, usageDays, sharing && activity.reporter())
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
           log("Couldn't share usage or activity. Run the same command again to retry.")
-          if (!values.watch) return 1
+          reportFailed = true
         }
+        if (!values.watch && reportFailed) return 1
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           restoreController.abort()

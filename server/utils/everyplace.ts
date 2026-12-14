@@ -9,7 +9,7 @@ import { agentIds, skillAgents } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
-import { connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
+import { computerJobs, connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
 // conditional statement (`WHERE version = ?`, `WHERE used_at IS NULL`).
@@ -46,6 +46,7 @@ export interface Machine {
   setup: typeof everyplaceMachines.$inferSelect.setup
   doctor: typeof everyplaceMachines.$inferSelect.doctor
   jobs: string[]
+  sharesJobs: boolean
   modelReport: typeof everyplaceMachines.$inferSelect.modelReport
   agentFiles: AgentFiles | null
   tailscale: { checkedAt: number | null; peers: InferOutput<typeof TailscaleBody>["peers"] } | null
@@ -196,7 +197,9 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
   const workspace = await ownWorkspace(db, userId, workspaceId)
   const [items, machines, exclusions] = await Promise.all([
     since === String(workspace.revision) ? null : itemsOf(db, workspaceId),
-    db.select().from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
+    db.select({ machine: everyplaceMachines, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
+      .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
+      .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
     db.select({ ...targetColumns, machineId: skillExclusions.machineId }).from(skillExclusions)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, skillExclusions.machineId))
       .where(eq(everyplaceMachines.workspaceId, workspaceId)),
@@ -209,10 +212,10 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
     agentAccess: workspace.agentAccess,
     agentUsageAccess: workspace.agentUsageAccess,
     primaryMachineId: workspace.primaryMachineId,
-    modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machines.some(m => m.id === rule.machineId)) ?? null,
+    modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machines.some(m => m.machine.id === rule.machineId)) ?? null,
     items,
     machines: machines.map(
-      (m): Machine => ({
+      ({ machine: m, jobsAt }): Machine => ({
         id: m.id,
         name: m.name,
         icon: m.icon,
@@ -229,6 +232,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         setup: m.setup,
         doctor: m.doctor,
         jobs: JSON.parse(m.jobs),
+        sharesJobs: jobsAt !== null && jobsAt > Date.now() - 7 * 86_400_000,
         modelReport: m.modelReport,
         agentFiles: m.agentFiles,
         tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,

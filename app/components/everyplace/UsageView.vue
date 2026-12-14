@@ -8,6 +8,7 @@ import type { ModelPrice, ModelTotals, UsageProvider } from "../../../shared/usa
 import { machineIds, shortDay, summarize, usageRanges } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import FleetJobs from "./FleetJobs.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
 import UsageActivity from "./UsageActivity.vue"
@@ -54,6 +55,9 @@ const range = computed({ get: () => preferences.value.range, set: (days) => { pr
 const metric = computed({ get: () => (preferences.value.metric === "limits" && !canSeeLimits.value ? "cost" : preferences.value.metric), set: (value) => { preferences.value.metric = value } })
 const prices = computed({ get: () => preferences.value.prices, set: (value) => { preferences.value.prices = value } })
 const hidden = computed(() => preferences.value.hidden)
+const hasJobs = computed(() => props.workspace.machines.some(m => m.sharesJobs))
+const showJobs = ref(false)
+watch(hasJobs, enabled => { if (!enabled) showJobs.value = false })
 const hasRows = computed(() => !!rows.value?.length)
 const machines = computed(() => machineIds(rows.value ?? []).map(id => ({ id, name: props.workspace.machines.find(m => m.id === id)?.name ?? "Removed computer" })))
 const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: now.value.getTime() }))
@@ -113,10 +117,17 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
 <template>
   <div class="flex min-w-0 flex-col gap-6">
     <PageHeader title="Usage">
-      <CopyPrompt action="usage" :workspace="workspace" />
-      <UiButton icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
+      <template v-if="!showJobs" #default>
+        <CopyPrompt action="usage" :workspace="workspace" />
+        <UiButton icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
+      </template>
     </PageHeader>
-    <div v-if="hasRows || (!rows && !failed)" :inert="!rows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
+    <div v-if="hasJobs" class="inline-flex self-start rounded-md border border-default p-0.5" role="group" aria-label="Usage type">
+      <button type="button" :class="toggle" :aria-pressed="!showJobs" @click="showJobs = false">Agents</button>
+      <button type="button" :class="toggle" :aria-pressed="showJobs" @click="showJobs = true">Jobs</button>
+    </div>
+    <FleetJobs v-if="showJobs" :workspace="workspace" analytics />
+    <div v-if="!showJobs && (hasRows || (!rows && !failed))" :inert="!rows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
       <div class="flex min-w-0 items-center gap-4 text-sm font-medium">
         <UiDropdownMenu :items="computerItems" :content="{ align: 'start' }">
           <button type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
@@ -135,12 +146,12 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
       </div>
     </div>
 
-    <div v-if="failed" role="alert" class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+    <div v-if="!showJobs && failed" role="alert" class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
       <span class="text-error">Couldn't load usage. {{ rows ? "Showing the last loaded data." : "Check your connection and try again." }}</span>
       <UiButton size="sm" variant="outline" label="Try again" :loading="loading" @click="load" />
     </div>
 
-    <div v-if="!rows && !failed" class="flex flex-col gap-6" aria-busy="true" aria-label="Loading usage">
+    <div v-if="!showJobs && !rows && !failed" class="flex flex-col gap-6" aria-busy="true" aria-label="Loading usage">
       <div class="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
         <div class="flex flex-col gap-5">
           <div class="flex flex-col gap-1"><UiSkeleton class="h-10 w-32" /><UiSkeleton class="h-5 w-40" /></div>
@@ -158,9 +169,9 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
       <UiSkeleton class="h-32 w-full" />
     </div>
 
-    <p v-else-if="!hasRows && rows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
+    <p v-else-if="!showJobs && !hasRows && rows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
 
-    <template v-else-if="hasRows">
+    <template v-else-if="!showJobs && hasRows">
       <UsageLimits v-if="metric === 'limits'" :workspace="workspace" :hidden="hidden" :refresh-key="limitsKey" />
 
       <p v-else-if="merged.empty && activity.empty" role="status" class="text-sm text-muted">No usage in this period{{ machineId ? " on this computer" : "" }}.</p>
@@ -278,7 +289,7 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
       </template>
     </template>
 
-    <UsageSharing v-if="rows || failed" :workspace="workspace" :open="!hasRows && !!rows" @refresh="emit('refresh')" />
+    <UsageSharing v-if="!showJobs && (rows || failed)" :workspace="workspace" :open="!hasRows && !!rows" @refresh="emit('refresh')" />
 
     <UsagePrices v-model:open="pricesOpen" v-model:prices="prices" :models="merged.models" :focus="priceFocus" />
     <UiModal :open="!!selectedModel" :title="selectedModel?.model ?? 'Model'" :description="selectedModel ? PROVIDERS[selectedModel.provider].label : ''" @update:open="selected = undefined">

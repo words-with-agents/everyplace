@@ -263,3 +263,32 @@ export const BundlePeer = v.strictObject({
   revision: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
   proof: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
 })
+
+const Project = v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/))
+const Lane = v.picklist(["heavy", "light"])
+const job = { project: Project, lane: Lane, submittedAt: Timestamp, startedAt: v.optional(Timestamp), remote: v.boolean() }
+const ordered = (row: { submittedAt: number; startedAt?: number }) => row.startedAt == null || row.startedAt >= row.submittedAt
+const times = { count: Timestamp, waitMs: Timestamp, runMs: Timestamp }
+const jobDay = v.strictObject({
+  day: v.pipe(v.string(), v.isoDate()), lane: Lane, ...times,
+  waitedLonger: Timestamp, failed: Timestamp, retried: Timestamp, remote: Timestamp, neverStarted: Timestamp,
+})
+const liveJob = v.pipe(v.strictObject({ ...job, estimateMs: v.optional(Timestamp) }), v.check(row => ordered(row)))
+const finishedJob = v.pipe(
+  v.strictObject({ ...job, endedAt: Timestamp, runMs: v.optional(Timestamp), failed: v.boolean(), retried: v.boolean() }),
+  v.check(row => ordered(row) && row.endedAt >= (row.startedAt ?? row.submittedAt)
+    && (row.runMs == null || (row.startedAt != null && row.runMs <= row.endedAt - row.submittedAt))),
+)
+export const JobReport = v.strictObject({
+  reportedAt: Timestamp,
+  liveCount: Timestamp,
+  queue: v.pipe(v.array(liveJob), v.maxLength(100)),
+  recent: v.pipe(v.array(finishedJob), v.maxLength(20)),
+  days: v.pipe(v.array(jobDay), v.maxLength(14)),
+  projects: v.pipe(v.array(v.strictObject({ project: Project, ...times })), v.maxLength(10)),
+})
+export const JobsBody = v.union([
+  v.strictObject({ clear: v.literal(true) }),
+  v.strictObject({ epoch: v.literal(true) }),
+  v.strictObject({ epoch: Timestamp, report: JobReport }),
+])

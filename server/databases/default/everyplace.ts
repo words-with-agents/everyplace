@@ -3,7 +3,7 @@ import type { ComputerIcon, ComputerSession } from "../../../shared/computer-act
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
-import type { AgentFiles, DoctorMcp, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds } from "../../../shared/agents.ts"
 import type { SkillIndexEntry } from "vite-hub/skills"
@@ -110,6 +110,13 @@ export const everyplaceMachines = sqliteTable(
   },
   (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],
 )
+
+export const computerJobs = sqliteTable("computer_jobs", {
+  machineId: text("machine_id").primaryKey().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+  epoch: integer("epoch").notNull().default(0),
+  reportedAt: integer("reported_at"),
+  report: text("report", { mode: "json" }).$type<Omit<InferOutput<typeof JobReport>, "reportedAt">>(),
+})
 
 /** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
 export const everyplacePairings = sqliteTable(
