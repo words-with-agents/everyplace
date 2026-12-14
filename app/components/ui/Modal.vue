@@ -16,10 +16,10 @@ watch(open, (visible) => {
 <template>
   <DialogRoot v-model:open="open">
     <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
+      <DialogOverlay class="fixed inset-0 z-50 bg-inverted/40 dark:bg-default/75" />
       <DialogContent
         data-slot="dialog-content"
-        class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] -translate-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
+        class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] -translate-1/2 flex-col overflow-hidden rounded-xl bg-default text-default ring-1 ring-surface"
         :class="$slots.navigation ? 'h-[min(85dvh,48rem)] max-w-5xl md:flex-row' : 'max-w-lg'"
         @open-auto-focus="emit('openAutoFocus', $event)"
         @close-auto-focus.prevent="opener?.isConnected ? opener.focus() : fallbackFocus?.()"

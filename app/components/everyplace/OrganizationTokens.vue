@@ -43,7 +43,7 @@ const tokens = computed(() => props.agents
     <UiInput id="org-agent" v-model="name" class="w-full" required maxlength="80" placeholder="Agent name" />
     <p class="text-xs text-muted">{{ skills.length ? "This token can read releases only for the skills you select." : "Publish a skill before creating an agent token." }}</p>
     <div>
-      <label v-for="s in skills" :key="s.itemId" class="flex min-h-8 cursor-pointer items-center gap-2 font-mono text-[13px] pointer-coarse:min-h-11">
+      <label v-for="s in skills" :key="s.itemId" class="flex min-h-8 cursor-pointer items-center gap-2 font-mono text-sm pointer-coarse:min-h-11">
         <input v-model="itemIds" type="checkbox" class="accent-inverted" :value="s.itemId" :disabled="itemIds.length >= 100 && !itemIds.includes(s.itemId)" />
         {{ s.name }}
       </label>

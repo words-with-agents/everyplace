@@ -44,7 +44,7 @@ function select(item: Item) {
               <img v-if="item.image" :src="item.image" alt="" class="size-5 rounded object-contain" />
               <UiIcon v-else-if="item.icon" :name="item.icon" />
               <span class="truncate">{{ item.label }}</span>
-              <span v-if="item.dot" class="ms-auto size-1.5 shrink-0 rounded-full bg-blue-500" aria-hidden="true" />
+              <span v-if="item.dot" class="ms-auto size-1.5 shrink-0 rounded-full bg-action" aria-hidden="true" />
               <UiIcon v-if="item.checked" name="i-mingcute-check-line" class="ms-auto" />
             </component>
           </template>

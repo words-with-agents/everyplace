@@ -22,7 +22,7 @@ const best = computed(() => rows.value.find(r => r.online && r.machine[sort.valu
 
 <template>
   <h1 class="text-2xl font-semibold tracking-tight text-highlighted">Capacity</h1>
-  <p class="mt-6 mb-5 text-sm text-muted">Last reported by each computer. Choose a column to sort.</p>
+  <p class="mt-2 mb-4 text-sm text-muted">Last reported by each computer. Choose a column to sort.</p>
   <div class="capacity border-b border-default text-xs text-muted">
     <span class="text-left">Computer</span>
     <span>Running</span>
@@ -32,11 +32,11 @@ const best = computed(() => rows.value.find(r => r.online && r.machine[sort.valu
   </div>
   <button
     v-for="{ machine, online, running } in rows" :key="machine.id" type="button"
-    class="capacity border-b border-default text-[13px] tabular-nums hover:bg-muted" @click="$emit('machine', machine.id)"
+    class="capacity border-b border-default text-sm tabular-nums hover:bg-muted" @click="$emit('machine', machine.id)"
   >
     <span class="flex min-w-0 items-center gap-2 text-left">
       <ComputerDevice :icon="machine.icon" class="w-9 shrink-0" />
-      <span class="min-w-0 truncate font-medium">{{ machine.name }}<small v-if="!online" class="block text-muted">Offline</small></span>
+      <span class="min-w-0 truncate font-medium">{{ machine.name }}<small v-if="!online" class="block text-xs text-muted">Offline</small></span>
     </span>
     <span>{{ running ?? "–" }}</span>
     <span>{{ bytes(machine.memoryFree) }}</span>
@@ -58,7 +58,7 @@ const best = computed(() => rows.value.find(r => r.online && r.machine[sort.valu
   text-align: right;
 }
 @container (width < 460px) {
-  .capacity { grid-template-columns: minmax(0, 1fr) 15% 21% 21%; font-size: 11px; }
+  .capacity { grid-template-columns: minmax(0, 1fr) 15% 21% 21%; font-size: var(--text-xs); }
   .capacity svg { display: none; }
 }
 </style>

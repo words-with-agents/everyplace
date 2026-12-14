@@ -37,8 +37,8 @@ async function remove() {
     </div>
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default py-5">
       <div class="min-w-0 flex-[1_1_16rem]">
-        <h2 class="text-[15px] font-semibold">Primary computer</h2>
-        <p class="mt-1.5 wrap-anywhere text-[13px] text-muted">Open this computer first in {{ workspace.name }}.</p>
+        <h2 class="text-base font-semibold">Primary computer</h2>
+        <p class="mt-1.5 wrap-anywhere text-sm text-muted">Open this computer first in {{ workspace.name }}.</p>
       </div>
       <div class="flex flex-wrap items-center gap-1">
         <CopyPrompt :action="primary ? 'clear-primary' : 'primary'" :workspace="workspace" :machine-id="machine.id" />
@@ -54,8 +54,8 @@ async function remove() {
     <TailscalePeers :workspace="workspace" :machine="machine" @refresh="refresh()" @pair="emit('pair', $event)" />
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default py-5">
       <div>
-        <h2 class="text-[15px] font-semibold">Remove computer</h2>
-        <p class="mt-1.5 text-[13px] text-muted">Stops updates and keeps local files.</p>
+        <h2 class="text-base font-semibold">Remove computer</h2>
+        <p class="mt-1.5 text-sm text-muted">Stops updates and keeps local files.</p>
       </div>
       <UiButton variant="outline" class="text-error" label="Remove" :disabled="busy" @click="removing = true" />
     </div>

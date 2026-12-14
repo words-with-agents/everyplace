@@ -143,7 +143,7 @@ function submit(body: string, action: "publish" | "propose") {
           </div>
           <div class="divide-y divide-[var(--ui-border)]">
             <details v-for="[path, contents] in skillFiles(detail.release)" :key="path">
-              <summary class="cursor-pointer py-3 font-mono text-[13px]">{{ path }}</summary>
+              <summary class="cursor-pointer py-3 font-mono text-sm">{{ path }}</summary>
               <pre class="max-h-64 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{{ contents }}</pre>
             </details>
           </div>
@@ -186,8 +186,8 @@ function submit(body: string, action: "publish" | "propose") {
             <p v-if="proposal.version !== detail.latest" class="text-warning">A newer version exists. Ask for a new proposal.</p>
             <div v-for="file in changedFiles(detail.release, proposal)" :key="file.path" class="space-y-1">
               <p class="font-mono text-xs">{{ file.path }}</p>
-              <pre v-if="file.before !== undefined" class="max-h-48 overflow-auto rounded-md bg-error/10 p-2 text-xs whitespace-pre-wrap"><span class="text-error">− </span>{{ file.before }}</pre>
-              <pre v-if="file.after !== undefined" class="max-h-48 overflow-auto rounded-md bg-success/10 p-2 text-xs whitespace-pre-wrap"><span class="text-success">+ </span>{{ file.after }}</pre>
+              <pre v-if="file.before !== undefined" class="max-h-48 overflow-auto rounded-md bg-muted text-error p-2 text-xs whitespace-pre-wrap"><span class="text-error">− </span>{{ file.before }}</pre>
+              <pre v-if="file.after !== undefined" class="max-h-48 overflow-auto rounded-md bg-muted p-2 text-xs whitespace-pre-wrap"><span class="text-success">+ </span>{{ file.after }}</pre>
             </div>
             <div v-if="canPublish" class="flex flex-wrap gap-2">
               <UiButton label="Approve and publish" :disabled="proposal.version !== detail.latest" @click="change({ action: 'review', itemId, proposalId: proposal.id, approve: true }, 'Proposal published')" />

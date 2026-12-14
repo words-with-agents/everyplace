@@ -57,21 +57,21 @@ const bands = computed(() => {
     return { provider, area: `M${top.join("L")}L${bottom.join("L")}Z`, line: `M${top.join("L")}` }
   })
 })
-const labels = computed(() => {
-  const every = Math.ceil(props.days.length / 7)
-  return props.days.map((day, i) => ({ i, text: shortDay(day.day) })).filter(({ i }) => i % every === 0 || i === props.days.length - 1)
-})
+const labels = computed(() => Array.from({ length: 7 }, (_, step) => {
+  const i = Math.round(step * (props.days.length - 1) / 6)
+  return { i, text: shortDay(props.days[i]!.day) }
+}))
 const active = ref<number>()
 const summary = (day: PeriodTotals) => `${shortDay(day.day)}: ${props.providers.map(p => `${PROVIDERS[p].label} ${format(value(day, p))}`).join(", ")}`
 </script>
 
 <template>
-  <figure class="flex flex-col gap-1">
-    <div class="relative ml-14">
-      <svg :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" class="h-56 w-full overflow-visible" role="img" :aria-label="metric === 'cost' ? 'Daily cost by provider' : 'Daily processed tokens by provider'" @mouseleave="active = undefined">
-        <line v-for="tick in scale.ticks" :key="tick" x1="0" :x2="W" :y1="y(tick)" :y2="y(tick)" stroke="currentColor" class="text-default" vector-effect="non-scaling-stroke" />
+  <figure class="flex flex-col gap-2">
+    <div class="relative mr-6 ml-14">
+      <svg :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" class="h-44 w-full sm:h-56 overflow-visible" role="img" :aria-label="metric === 'cost' ? 'Daily cost by provider' : 'Daily processed tokens by provider'" @mouseleave="active = undefined">
+        <line v-for="tick in scale.ticks" :key="tick" x1="0" :x2="W" :y1="y(tick)" :y2="y(tick)" stroke="currentColor" class="text-surface" vector-effect="non-scaling-stroke" />
         <g v-for="band in bands" :key="band.provider">
-          <path :d="band.area" :fill="PROVIDERS[band.provider].color" fill-opacity="0.18" />
+          <path :d="band.area" fill="var(--surface)" />
           <path :d="band.line" fill="none" :stroke="PROVIDERS[band.provider].color" stroke-width="2" vector-effect="non-scaling-stroke" />
         </g>
         <template v-if="active !== undefined">
@@ -85,8 +85,8 @@ const summary = (day: PeriodTotals) => `${shortDay(day.day)}: ${props.providers.
         <span v-for="tick in scale.ticks" :key="tick" class="absolute right-2 -translate-y-1/2" :style="{ top: `${(y(tick) / H) * 100}%` }">{{ scale.labeled ? (tick === 0 ? "0" : format(tick)) : "" }}</span>
       </div>
     </div>
-    <div class="relative ml-14 h-4 text-xs text-muted" aria-hidden="true">
-      <span v-for="label in labels" :key="label.i" class="absolute -translate-x-1/2 whitespace-nowrap" :style="{ left: `${(x(label.i) / W) * 100}%` }">{{ label.text }}</span>
+    <div class="relative mr-6 ml-14 h-4 text-xs text-muted" aria-hidden="true">
+      <span v-for="(label, index) in labels" :key="label.i" :class="index % 3 !== 0 && 'max-sm:hidden'" class="absolute -translate-x-1/2 whitespace-nowrap" :style="{ left: `${(x(label.i) / W) * 100}%` }">{{ label.text }}</span>
     </div>
     <table class="sr-only">
       <caption>{{ metric === "cost" ? "Daily cost by provider" : "Daily processed tokens by provider" }}</caption>

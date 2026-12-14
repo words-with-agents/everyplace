@@ -51,12 +51,12 @@ async function install(release: SkillRelease) {
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-2xl space-y-6 text-sm wrap-anywhere">
-    <PageHeader :title="slug">
+  <div class="w-full space-y-6 text-sm wrap-anywhere">
+    <PageHeader :title="section">
       <UiButton v-if="role !== 'member' && section !== 'Members'" icon="i-lucide-user-plus" variant="outline" label="Invite people" @click="emit('members')" />
       <UiButton variant="ghost" icon="i-lucide-terminal" label="CLI" @click="emit('cli')" />
     </PageHeader>
-    <h2 class="text-lg font-medium">{{ section }}</h2>
+    <p class="font-medium text-muted">{{ slug }}</p>
     <p v-if="error" role="alert" class="text-error">{{ error }}</p>
     <fieldset :disabled="!!pending" class="min-w-0 space-y-5">
       <template v-if="section === 'Skills'">
@@ -76,7 +76,7 @@ async function install(release: SkillRelease) {
         </div>
         <ul v-else class="divide-y divide-default">
           <li v-for="skill in skills" :key="skill.itemId" class="flex items-center gap-2 py-2">
-            <p class="min-w-0 flex-1 font-mono text-[13px]">{{ skill.name }} · v{{ skill.version }}</p>
+            <p class="min-w-0 flex-1 font-mono text-sm">{{ skill.name }} · v{{ skill.version }}</p>
             <UiButton size="sm" variant="outline" label="Review files" @click="review(skill.itemId)" />
           </li>
         </ul>
