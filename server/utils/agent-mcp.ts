@@ -3,7 +3,8 @@ import { defineHandler, HTTPError } from "h3"
 import { defineMcpHandler, defineTool } from "h3-mcp"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
 import * as v from "valibot"
-import type { Db } from "./everyplace.ts"
+import { doctorReport } from "../../shared/doctor.ts"
+import { type Db, getWorkspace, ownWorkspace, requestDoctor } from "./everyplace.ts"
 import { agentLibrary } from "./agent-library.ts"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { ProposalBody, SkillFiles } from "./skill-actions.ts"
@@ -115,6 +116,15 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
           annotations: read, input: schemaFor(readParams),
           handler: async ({ id }) => library.computers(await readWorkspace(id)),
         }),
+        tool("get_doctor", "Read Doctor results", {
+          description: "Read the last Doctor check, pending requests, setup, resources and findings by computer. Use run_doctor for a fresh check.",
+          annotations: read, input: schemaFor(readParams),
+          async handler({ id }) {
+            const workspace = await getWorkspace(db, userId, await readWorkspace(id))
+            if (workspace.agentAccess === "off") throw new HTTPError({ status: 404, message: "Workspace unavailable." })
+            return doctorReport(workspace)
+          },
+        }),
         tool("get_usage", "Review shared usage", {
           description: "Read shared daily totals for a workspace that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass the same workspace id on every page and nextPage as page. If you omitted id on the first page, use the returned id for subsequent pages.",
           annotations: read, input: schemaFor(v.partial(UsageQuery, ["id"])),
@@ -132,6 +142,16 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
           },
         }),
         ...(canPublish ? [
+          tool("run_doctor", "Request a Doctor check", {
+            description: "Queue a new check on all paired computers at their next sync. Requires publish access. Replaces the last check without editing files. Read results with get_doctor.",
+            annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+            input: schemaFor(WorkspaceParams),
+            async handler({ id }) {
+              const workspace = await ownWorkspace(db, userId, id)
+              if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Publish access required." })
+              return requestDoctor(db, userId, id)
+            },
+          }),
           tool("get_skill_proposal_base", "Read the source for a proposal", {
             description: "Read the latest upstream skill version, body and files for a proposal without changing the installed revision.",
             annotations: read, input: schemaFor(readItem),

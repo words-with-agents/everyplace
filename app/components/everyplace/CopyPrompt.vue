@@ -2,7 +2,7 @@
 import { useTimeoutFn } from "@vueuse/core"
 import { actionPrompt, migrationPrompt, type PromptContext } from "../../utils/action-prompt"
 
-const props = defineProps<PromptContext | { action: "migrate-from-executor"; importProfile: string }>()
+const props = defineProps<(PromptContext & { importProfile?: never }) | { action: "migrate-from-executor"; importProfile: string }>()
 const copied = ref(false)
 const { start: resetCopied } = useTimeoutFn(() => { copied.value = false }, 1500, { immediate: false })
 const origin = useRequestURL().origin

@@ -1,12 +1,15 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
-import { dirname, join, relative, sep } from "node:path"
+import { basename, dirname, join, relative, sep } from "node:path"
 import { parseMcpFile } from "skillrc/definitions"
-import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, readTomlTable, withoutBom } from "skillrc/io"
+import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, withoutBom } from "skillrc/io"
+import { parse as parseToml } from "smol-toml"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, manifestFile, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { agentSkillDirs, hash, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
+import { isExecutorUrl } from "./connections.mjs"
 import { antigravityFile } from "./antigravity.mjs"
+import { locations } from "./agent-files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
 
 const MAX_ENTRIES = 200
@@ -68,8 +71,8 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
       if (entry.name.startsWith(".") || !(entry.isDirectory() || entry.isSymbolicLink())) continue
       const path = join(dir, entry.name)
       const at = { path: show(path), problems: [], sidecars: [], sensitive: [], manager: null }
-      if (everyplaceLinks[path]) at.manager = { program: "everyplace" }
       for (const { program, links } of managers) if (links[entry.name]) at.manager = { program, source: links[entry.name].source }
+      if (everyplaceLinks[path] && readLink(path) === everyplaceLinks[path]) at.manager = { program: "everyplace" }
       readSkill(path, entry.name, at, states.get(at.manager?.program))
       found.set(entry.name, [...(found.get(entry.name) ?? []), at])
     }
@@ -91,8 +94,27 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
     return skill
   }).sort((a, b) => a.name.localeCompare(b.name))
 
-  const mcp = [...claudeServers(home, show, problems), ...codexServers(home, problems), ...antigravityServers(home, show, problems)]
+  const mcp = [...claudeServers(home, show, problems), ...codexServers(locations("codex", home).mcp.files[0], problems), ...antigravityServers(home, show, problems)]
   return { skills, mcp, problems, profile }
+}
+
+/** Count user registrations only. Never start a server or send its name, URL or credentials. */
+export function doctorMcp(home, env = {}) {
+  function count(read) {
+    const problems = []
+    try {
+      const servers = read(problems)
+      if (problems.length) return null
+      return { configured: servers.length, executor: servers.filter(server => server.executor).length }
+    } catch {
+      return null
+    }
+  }
+  return {
+    claude: count(problems => claudeServers(home, null, problems)),
+    codex: count(problems => codexServers(locations("codex", home, env).mcp.files[0], problems)),
+    antigravity: count(problems => antigravityServers(home, String, problems)),
+  }
 }
 
 function readSkill(path, name, at, state) {
@@ -142,10 +164,10 @@ function readSkill(path, name, at, state) {
 function claudeServers(home, show, problems) {
   const file = join(home, ".claude.json")
   const { root, error } = readConfigFile(file, "json")
-  if (error) problems.push(`${show(file)} could not be read`)
+  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push("~/.claude.json could not be read")
   if (!root) return []
   const scopes = [["user", root.mcpServers]]
-  for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
+  if (show) for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
   return scopes.flatMap(([scope, servers]) =>
     Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server)),
   )
@@ -169,17 +191,16 @@ function antigravityServers(home, show, problems) {
   })
 }
 
-/** Servers from `~/.codex/config.toml`, turned into the definition shape skillrc reads. */
-function codexServers(home, problems) {
-  const file = join(home, ".codex", "config.toml")
-  const text = readText(file)
-  if (text === undefined) return []
-  const names = new Set()
-  for (const [, raw] of text.matchAll(/^\s*\[\s*mcp_servers\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)/gm))
-    names.add(raw.startsWith('"') ? JSON.parse(raw) : raw.replace(/^'|'$/g, ""))
+/** Servers from Codex's config.toml, turned into the definition shape skillrc reads. */
+function codexServers(file, problems) {
   try {
-    return [...names].map((name) => {
-      const table = readTomlTable(text, "mcp_servers", name)
+    const text = readText(file)
+    if (text === undefined) return []
+    const { mcp_servers: servers } = parseToml(withoutBom(text), { integersAsBigInt: "asNeeded" })
+    if (servers === undefined) return []
+    if (!isRecord(servers) || servers instanceof Date) throw new Error("Expected an MCP servers table")
+    return Object.entries(servers).map(([name, table]) => {
+      if (!isRecord(table) || table instanceof Date) throw new Error("Expected an MCP server table")
       if (table.command !== undefined) return describeServer("codex", "user", name, { command: table.command, args: table.args, env: table.env, cwd: table.cwd })
       const headers = { ...table.http_headers }
       for (const [key, variable] of Object.entries(table.env_http_headers ?? {})) headers[key] = `\${${variable}}`
@@ -187,7 +208,7 @@ function codexServers(home, problems) {
       return describeServer("codex", "user", name, { type: "http", url: table.url, headers, headersHelper: table.http_headers_helper })
     })
   } catch {
-    problems.push("~/.codex/config.toml could not be read")
+    problems.push("Codex config.toml could not be read")
     return []
   }
 }
@@ -202,11 +223,13 @@ function describeServer(agent, scope, name, server) {
       const url = new URL(server.url)
       out.host = url.host
       if (url.search) auth.push("URL query")
-      if (url.host === "mcp.executor.sh") auth.push("Executor connection")
+      if (isExecutorUrl(url)) out.executor = true
     } catch {
       out.host = null
     }
   }
+  if (typeof server.command === "string" && basename(server.command) === "executor") out.executor = true
+  if (out.executor) auth.push("Executor connection")
   for (const [key, value] of Object.entries(server.headers ?? {}))
     auth.push(reference(value) ? `header ${key} from ${reference(value)}` : `literal header ${key}`)
   for (const [key, value] of Object.entries(server.env ?? {}))

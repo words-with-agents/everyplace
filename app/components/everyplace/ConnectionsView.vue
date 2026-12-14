@@ -3,7 +3,7 @@ import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/con
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { linkedConnection, matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, connectionHost as host, linkedConnection, matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
@@ -27,13 +27,6 @@ const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
-const host = (url: string) => {
-  try {
-    return new URL(url).host
-  } catch {
-    return url
-  }
-}
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
 const query = ref("")
 const term = computed(() => query.value.trim())
@@ -69,12 +62,7 @@ const categories = computed(() => {
   const values = new Set(props.catalog?.map(app => app.category))
   return ["All categories", "Direct MCP", ...Array.from(values).sort()]
 })
-const available = computed(() => {
-  const slugs = new Set(props.inventory?.map(app => app.slug))
-  const names = new Set(connections.value.map(c => c.name))
-  const hosts = new Set(connections.value.map(c => host(c.body)))
-  return (props.catalog ?? []).filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(host(app.url))))
-})
+const available = computed(() => availableConnectionApps(props.catalog ?? [], connections.value, props.inventory))
 const matches = computed(() => term.value ? searchCatalog(available.value, term.value, category.value) : [])
 const pageSize = 48
 const page = ref(1)
@@ -178,7 +166,7 @@ onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
-const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, props.catalog))
+const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, available.value))
 const linkedAppReady = computed(() => !!linkedApp.value && (props.catalogStatus === "success" || !!linkedApp.value.app))
 watch([() => props.linkedAppId, linkedAppReady], ([id, ready]) => {
   if (id === undefined) return

@@ -20,7 +20,7 @@ const tasks = {
   edit: ["home", "Ask what to change in the published item and keep its source"],
   remove: ["home", "Remove this item from the workspace and all paired computers"],
   usage: ["usage", "Summarize frequent skills, slow calls and errors by computer from shared usage"],
-  doctor: ["doctor", "Run a read-only check on all paired computers and suggest fixes"],
+  doctor: ["doctor", "Review skill sources, model routes, instructions and MCP setup across paired computers, and suggest fixes without editing files"],
   feedback: ["feedback", "Help me draft feedback for Everyplace without personal data or secrets"],
 } as const
 

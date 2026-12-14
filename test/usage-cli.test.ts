@@ -33,7 +33,7 @@ test("an unpaired Loadout installation retains its local usage after upgrading",
 })
 
 test("usage stays local until a paired sync explicitly shares it", async (t) => {
-  const home = mkdtempSync(join(tmpdir(), "loadout-cli-"))
+  const home = mkdtempSync(join(tmpdir(), "everyplace-cli-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const data = join(home, "data")
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
@@ -130,7 +130,7 @@ test("the local MCP only exposes Teleproxy totals when enabled at startup", asyn
 })
 
 test("stdio and CLI page through the same local dates, and only the startup flag enables sharing", async (t) => {
-  const home = mkdtempSync(join(tmpdir(), "loadout-mcp-"))
+  const home = mkdtempSync(join(tmpdir(), "everyplace-mcp-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const data = join(home, "data")
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }

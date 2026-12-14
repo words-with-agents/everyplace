@@ -193,6 +193,9 @@ importers:
       skillrc:
         specifier: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0
         version: https://pkg.pr.new/words-with-agents/skillrc/skillrc@8458cf6c38d621bd6e7b8393bdd0247f3cf8f9a0
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5

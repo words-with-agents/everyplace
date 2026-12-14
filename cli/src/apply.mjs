@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { dirname, join, posix, relative } from "node:path"
 import { linkOnPath } from "skillrc/io"
 import { AGENTS, writeGlobalInstructions } from "./agent-files.mjs"
@@ -117,6 +117,16 @@ export function plan(items, enabled = () => true) {
 export function apply({ items, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
+  // Clients associate credentials with server keys. Retry detection if a locally edited config is restored.
+  const legacyServerIds = new Set(manifest.legacyServerIds)
+  for (const rel of ["project/.mcp.json", "project/.codex/config.toml"]) {
+    if (!manifest.files[rel] || !regularFile(store, rel)) continue
+    const config = readFileSync(join(store, rel), "utf8")
+    if (hash(config) !== manifest.files[rel]) continue
+    for (const { kind, id } of items) {
+      if (kind === "connection" && config.includes(JSON.stringify(`loadout_${id}`))) legacyServerIds.add(id)
+    }
+  }
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
   // The server only knows claude and codex; Antigravity follows codex.
   const off = (name, agent) => disabled.get(name)?.includes(agent === "antigravity" ? "codex" : agent)
@@ -171,7 +181,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
       preserveSkill(name, previous)
-      // Loadout tracked the installed files before manifests recorded sidecar requirements.
+      // Older manifests tracked installed files without recording sidecar requirements.
       const requiredFiles = installedAttachments(attachments.map(rel => rel.slice(prefix.length)), oldRequirements[name], requirement)
       const installed = requiredFiles?.length && previous.includes(skillPath) && regularFile(store, skillPath)
         && requiredFiles.every(rel => regularFile(store, prefix + rel))
@@ -204,7 +214,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     // Only the local watcher chooses a project. No path or command comes from the website.
     const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
-      name: `loadout_${id}`, url: new URL(body.trim()).href,
+      name: legacyServerIds.has(id) ? `loadout_${id}` : `everyplace_${id}`, url: new URL(body.trim()).href,
     }))
     const add = (name, body) => {
       files.set(`project/${name}`, body)
@@ -298,7 +308,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal }, null, 2) + "\n")
+  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n")
   return report
 }
 
@@ -340,8 +350,44 @@ export function restoreAdopted(adoptedFile, log) {
   rmSync(adoptedFile)
 }
 
+function codexInventory(roots, ours) {
+  const pending = roots.map(path => ({ path, depth: 0 }))
+  const visited = new Set()
+  const skills = new Map()
+  for (let index = 0; index < pending.length && index < 2000; index++) {
+    const { path, depth } = pending[index]
+    try {
+      const resolved = realpathSync(path)
+      const managed = Boolean(ours[path] && readLink(path) === ours[path])
+      const seen = visited.has(resolved)
+      if (seen && !managed) continue
+      try {
+        const file = join(resolved, "SKILL.md")
+        if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
+          const key = realpathSync(file)
+          skills.set(key, managed || skills.get(key) === true)
+          visited.add(resolved)
+          continue
+        }
+      } catch {}
+      if (seen) continue
+      const entries = readdirSync(resolved, { withFileTypes: true })
+      visited.add(resolved)
+      if (depth >= 6) continue
+      for (const entry of entries) {
+        if (!entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink()))
+          pending.push({ path: join(path, entry.name), depth: depth + 1 })
+      }
+    } catch {}
+  }
+  if (visited.size === 0) return null
+  let mine = 0
+  for (const managed of skills.values()) if (managed) mine++
+  return { mine, elsewhere: skills.size - mine }
+}
+
 /** How many skills each agent folder holds, split by whether Everyplace links them. */
-export function skillCounts(store, home, { installedOnly = false, claudeHome } = {}) {
+export function skillCounts(store, home, { installedOnly = false, claudeHome, codexSkillDirs = [] } = {}) {
   let ours
   try {
     ours = JSON.parse(readOrNull(manifestFile(store)) ?? "null")?.links ?? {}
@@ -351,9 +397,14 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome } =
   const folders = skillDestinations(home)
   if (claudeHome) folders.claude = join(claudeHome, "skills")
   return Object.entries(folders).flatMap(([agent, dir]) => {
+    const display = "~/" + relative(home, dir)
+    if (agent === "codex" && installedOnly) {
+      const counts = codexInventory([dir, ...codexSkillDirs], ours)
+      return counts ? [{ agent, dir: display, ...counts }] : []
+    }
+    let mine = 0
+    let elsewhere = 0
     try {
-      let mine = 0
-      let elsewhere = 0
       for (const name of readdirSync(dir)) {
         if (name.startsWith(".")) continue
         const path = join(dir, name)
@@ -364,10 +415,10 @@ export function skillCounts(store, home, { installedOnly = false, claudeHome } =
         if (entry.isSymbolicLink() && ours[path] && readlinkSync(path) === ours[path]) mine++
         else elsewhere++
       }
-      return [{ agent, dir: "~/" + relative(home, dir), mine, elsewhere }]
     } catch {
       return []
     }
+    return [{ agent, dir: display, mine, elsewhere }]
   })
 }
 

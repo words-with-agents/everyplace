@@ -3,7 +3,7 @@ import { viewPath, type View } from "../../shared/workspace-routes.ts"
 
 const skills = viewPath("skills")
 const addSkill = viewPath("add-skill")
-const skillOrigin = "loadoutSkillOrigin"
+const skillOrigin = "everyplaceSkillOrigin"
 type BrowserHistory = Pick<Window, "history" | "location">
 
 function rememberSkillsOrigin(browser: BrowserHistory, workspace: string) {
@@ -50,7 +50,8 @@ export async function navigateWorkspace(router: Router, browser: BrowserHistory,
     await router.replace(target)
     return
   }
-  if (workspaceId && from.query.workspace !== workspaceId) {
+  const copiedTarget = from.query.appId !== undefined || from.query.machineId !== undefined
+  if (!copiedTarget && workspaceId && from.query.workspace !== workspaceId) {
     const scoped = { path: from.path, query: { ...from.query, workspace: workspaceId }, hash: from.hash }
     await router.replace(scoped)
     if (router.currentRoute.value.fullPath !== router.resolve(scoped).fullPath) return

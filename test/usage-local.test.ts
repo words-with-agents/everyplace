@@ -15,7 +15,7 @@ const SECRETS = ["sk-ant-api03-PLANTEDsecret1234567890", "ghp_PLANTEDtoken098765
 const jsonl = (lines: object[]) => lines.map((l) => JSON.stringify(l)).join("\n") + "\n"
 
 function setup(t: TestContext) {
-  const home = mkdtempSync(join(tmpdir(), "loadout-usage-"))
+  const home = mkdtempSync(join(tmpdir(), "everyplace-usage-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const data = join(home, "data")
   const write = (path: string, text: string) => {

@@ -10,6 +10,21 @@ export type ConnectionInventoryApp = {
 }
 
 type Connection = { name: string; body: string }
+export function connectionHost(url: string) {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
+export function availableConnectionApps(catalog: CatalogApp[], connections: Connection[], inventory: ConnectionInventoryApp[]) {
+  const slugs = new Set(inventory.map(app => app.slug))
+  const names = new Set(connections.map(connection => connection.name))
+  const hosts = new Set(connections.map(connection => connectionHost(connection.body)))
+  return catalog.filter(app => !slugs.has(app.id) && !names.has(app.name) && (!app.url || !hosts.has(connectionHost(app.url))))
+}
+
 export function currentConnection(connection: Inventory["apps"][number]["connection"], items: { kind: string; id: string; version: number; body: string }[]) {
   if (!connection) return
   const item = items.find(item => item.kind === "connection" && item.id === connection.itemId)

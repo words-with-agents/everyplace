@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createMemoryHistory, createRouter, type RouteLocationRaw, type Router } from "vue-router"
 import { actionPrompt } from "../app/utils/action-prompt.ts"
 import { initialComputerId } from "../app/utils/computer.ts"
-import { linkedConnection } from "../app/utils/connection-migration.ts"
+import { availableConnectionApps, linkedConnection } from "../app/utils/connection-migration.ts"
 import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
 import type { View } from "../shared/workspace-routes.ts"
 
@@ -95,6 +95,26 @@ test("a copied app action resolves the exact catalog entry once loaded", () => {
   const row = { app: { slug: app.id, name: app.name, accounts: [], status: "pending" as const }, items: [], setup: { ...app, url: "https://mail.example.test/mcp" } }
   assert.deepEqual(linkedConnection(id, [row], [app]), { row, app: row.setup })
   assert.equal(workspaceDestination({ query }, "connections", "personal").query.appId, undefined)
+})
+
+test("Back preserves the original workspace of a stale copied target", async () => {
+  for (const [view, key] of [["connections", "appId"], ["computers", "machineId"]] as const) {
+    const link = `/${view}?workspace=deleted&${key}=target`
+    const app = harness(link)
+    await app.go("home", "personal")
+    app.traverse(-1)
+    assert.equal(app.current(), link)
+    const query = app.router.currentRoute.value.query
+    assert.equal(linkedTargetId("personal", query.workspace, query[key]), null)
+  }
+})
+
+test("a copied app action does not offer setup for an already-saved catalog app", () => {
+  const app = { id: "work-mail", name: "Mail", category: "Productivity", url: "https://mail.example.test/mcp" }
+  const resolve = (saved: { name: string; body: string }[]) => linkedConnection(app.id, [], availableConnectionApps([app], saved, []))
+  assert.equal(resolve([])?.app, app)
+  assert.equal(resolve([{ name: "Work mail", body: "https://mail.example.test/other" }]), undefined)
+  assert.equal(resolve([{ name: "Mail", body: "https://executor.example.test/mcp" }]), undefined)
 })
 
 test("switching workspaces keeps both the section and its workspace in history", async () => {
