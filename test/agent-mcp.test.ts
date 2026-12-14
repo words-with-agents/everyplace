@@ -146,6 +146,8 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   const rpc = client(db)
   const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
   assert.equal((await call("list_connections", { id })).content[0].text, "[]")
+  const disabled = (await rpc("tools/list")).tools
+  assert.match(disabled[0].description, /OAuth consent page.*Edit workspace/)
   await setAgentAccess(db, "owner", id, "read")
   const other = await client(db, "other")("tools/call", { name: "list_connections", arguments: { id } })
   assert.equal(other.content[0].text, "[]")

@@ -166,7 +166,7 @@ onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
-const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, available.value))
+const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, props.catalog))
 const linkedAppReady = computed(() => !!linkedApp.value && (props.catalogStatus === "success" || !!linkedApp.value.app))
 watch([() => props.linkedAppId, linkedAppReady], ([id, ready]) => {
   if (id === undefined) return
@@ -245,7 +245,8 @@ const actions = (item: Item) => [
     </aside>
 
     <div ref="panel" tabindex="-1" class="explorer-panel flex scroll-mt-20 flex-col gap-6 outline-none">
-      <p v-if="itemId === undefined && (linkedAppId === null || (linkedAppId && !linkedAppReady && ['error', 'success'].includes(catalogStatus)))" role="status" class="text-sm text-muted">The linked app is unavailable.</p>
+      <p v-if="itemId === undefined && linkedAppReady && linkedApp?.saved" role="status" class="text-sm text-muted">The linked app already has a saved connection.</p>
+      <p v-else-if="itemId === undefined && (linkedAppId === null || (linkedAppId && !linkedAppReady && ['error', 'success'].includes(catalogStatus)))" role="status" class="text-sm text-muted">The linked app is unavailable.</p>
       <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
       <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
         <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />

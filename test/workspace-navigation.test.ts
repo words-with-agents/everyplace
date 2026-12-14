@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createMemoryHistory, createRouter, type RouteLocationRaw, type Router } from "vue-router"
 import { actionPrompt } from "../app/utils/action-prompt.ts"
 import { initialComputerId } from "../app/utils/computer.ts"
-import { availableConnectionApps, linkedConnection } from "../app/utils/connection-migration.ts"
+import { connectionRows, linkedConnection } from "../app/utils/connection-migration.ts"
 import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
 import type { View } from "../shared/workspace-routes.ts"
 
@@ -111,10 +111,11 @@ test("Back preserves the original workspace of a stale copied target", async () 
 
 test("a copied app action does not offer setup for an already-saved catalog app", () => {
   const app = { id: "work-mail", name: "Mail", category: "Productivity", url: "https://mail.example.test/mcp" }
-  const resolve = (saved: { name: string; body: string }[]) => linkedConnection(app.id, [], availableConnectionApps([app], saved, []))
+  const resolve = (saved: { name: string; body: string }[]) => linkedConnection(app.id, connectionRows(saved, [], [app]), [app])
   assert.equal(resolve([])?.app, app)
-  assert.equal(resolve([{ name: "Work mail", body: "https://mail.example.test/other" }]), undefined)
-  assert.equal(resolve([{ name: "Mail", body: "https://executor.example.test/mcp" }]), undefined)
+  assert.deepEqual(resolve([{ name: "Work mail", body: "https://mail.example.test/other" }]), { saved: true })
+  assert.deepEqual(resolve([{ name: "Mail", body: "https://executor.example.test/mcp" }]), { saved: true })
+  assert.equal(linkedConnection("unknown", [], [app]), undefined)
 })
 
 test("switching workspaces keeps both the section and its workspace in history", async () => {

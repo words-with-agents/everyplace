@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { chats, chatPrompt, claudeConnector } from "~~/shared/chat"
+import AgentAccessSelect from "./AgentAccessSelect.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; item?: Item }>()
@@ -12,7 +13,6 @@ const entries = computed(() => props.workspace.items.filter(item => item.kind !=
 const selected = ref<string[]>([])
 const prompt = computed(() => chatPrompt(entries.value.filter(item => selected.value.includes(item.id)), origin))
 const copied = ref("")
-const busy = ref(false)
 
 function open(chat: keyof typeof chats) {
   selected.value = props.item ? [props.item.id] : []
@@ -29,22 +29,6 @@ async function copy(text: string, launch = false) {
     if (launch && destination.value) window.open(chats[destination.value].url, "_blank", "noopener,noreferrer")
   } catch {
     toast.add({ title: "Copy the text manually, then paste it in your chat.", color: "error" })
-  }
-}
-
-async function changeAccess(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const access = select.value as WorkspaceDetail["agentAccess"]
-  busy.value = true
-  try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/access`, { method: "POST", body: { access } })
-    emit("refresh")
-    toast.add({ title: "Agent access saved" })
-  } catch {
-    select.value = props.workspace.agentAccess
-    toast.add({ title: "Couldn't change access. Try again.", color: "error" })
-  } finally {
-    busy.value = false
   }
 }
 </script>
@@ -76,14 +60,7 @@ async function changeAccess(event: Event) {
         <details class="border-t border-default pt-4">
           <summary class="cursor-pointer font-medium">Connect for live access</summary>
           <p class="mt-3 text-muted">Read access lets all agents you authorize see skills, instructions, app names and paired computer details in this workspace. This includes computer names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports. Reports include resource readings, instruction file status, memory file counts and MCP registration counts. You can separately allow them to see shared totals on the Usage page. Publishing also lets them create and update skills on every paired computer and request new checks.</p>
-          <label class="mt-3 flex flex-wrap items-center justify-between gap-2 font-medium">
-            Agent access
-            <select class="rounded-lg border border-default bg-default px-2 py-1.5" :value="workspace.agentAccess" :disabled="busy" @change="changeAccess">
-              <option value="off">Off</option>
-              <option value="read">Read only</option>
-              <option value="publish">Read and publish</option>
-            </select>
-          </label>
+          <AgentAccessSelect class="mt-3" :workspace-id="workspace.id" :access="workspace.agentAccess" @saved="emit('refresh')" />
           <p v-if="workspace.agentAccess === 'off'" class="mt-3 text-muted">Enable access here first. A copied prompt still works while access is off.</p>
           <template v-else>
             <p class="mt-3 text-muted">{{ destination === "Claude" ? "Review the connector and sign in to Everyplace. Choose automatic registration (DCR) if asked." : "If your workspace allows custom plugins, add this MCP address with OAuth, install the plugin and sign in." }}</p>

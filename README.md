@@ -23,9 +23,14 @@ The chat gets a copy. To let an agent fetch later edits, [connect it to your wor
 
 Install Node.js 22.20 or newer. Open **Computers → Add computer** and choose **Manual** to pair this computer. The hosted app defaults to [Tailscale](docs/reference.md#pair-a-computer) for pairing another computer over SSH.
 
-Copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted. Leave the second command (`sync --watch`) running on the paired computer to pick up later edits.
+Copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted.
 
 To replace skill links another manager made, run `everyplace sync --adopt-links-from <folder>`. `everyplace unpair` puts them back. See [Pair a computer](docs/reference.md#pair-a-computer).
+
+Choose one watcher per pairing:
+
+- **Foreground:** Leave the second command (`sync --watch`) running on the paired computer.
+- **Background (Linux or macOS):** Instead of running the second command, run `everyplace service install --name <name>` from a stable installation of the CLI. If the foreground watcher is already running, stop it with Ctrl+C first. Repeat any `--adopt-links-from <folder>` options from the foreground command when installing. Check the service with `everyplace service status --name <name>`.
 
 When **Computers** shows **Up to date**, start a new agent session and ask it to use `meeting-notes`.
 

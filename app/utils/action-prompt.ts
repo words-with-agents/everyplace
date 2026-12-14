@@ -63,6 +63,8 @@ const syncFlags = {
   activity: "--share-activity",
 }
 
+export const tailscaleWatcherHandoff = "Before starting Tailscale sync, stop the existing foreground watcher or uninstall the background service for this pairing. Keep the same HOME, EVERYPLACE_HOME and --adopt-links-from options."
+
 export function syncCommand(kind: keyof typeof syncFlags, origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
   return `${cliPrefix(origin, archive)} sync ${syncFlags[kind]} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
@@ -103,8 +105,11 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   }
   if (["home", "doctor", "usage", "feedback"].includes(action)) return target
   const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"
-  const sync = action === "tailscale" && workspace ? ` Run \`${syncCommand("tailscale", origin, workspace.id, archive)}\` on the chosen computer and verify sharing.` : ""
-  return `${target}. ${version} for my approval before making changes.${sync}`
+  const prompt = `${target}. ${version} for my approval before making changes.`
+  if (action === "tailscale" && workspace) {
+    return `${prompt} ${tailscaleWatcherHandoff} Run \`${syncCommand("tailscale", origin, workspace.id, archive)}\` on the chosen computer and verify sharing with everyplace.show.`
+  }
+  return prompt
 }
 
 export const migrationGuidePath = "/guides/migrate-from-executor/SKILL.md"

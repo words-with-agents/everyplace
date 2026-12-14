@@ -619,7 +619,7 @@ const accountMenu = computed(() => [
       </div>
     </main>
 
-    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" @close="editingWorkspace = false" @saved="workspaceSaved" />
+    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
     <Changelog v-model:open="changelogOpen" />
     <CommandPalette
       v-model:open="searchOpen" :workspace="workspace" :pages="searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"

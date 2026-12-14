@@ -60,7 +60,9 @@ export function linkedConnection<T extends Connection>(id: string | null | undef
   const row = rows.find(row => row.app?.slug === id)
   if (row) return { row, app: row.setup }
   const app = catalog?.find(app => app.id === id)
-  if (app) return { app }
+  if (!app) return
+  if (!availableConnectionApps([app], rows.flatMap(row => row.items), []).length) return { saved: true }
+  return { app }
 }
 
 export function connectionRows<T extends Connection>(items: T[], inventory: ConnectionInventoryApp[] = [], catalog: CatalogApp[]) {
