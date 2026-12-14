@@ -49,6 +49,8 @@ The result is `{"name","revision","file","content"}`. The revision changes when 
 
 The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It does not evaluate code.
 
+To restrict `describe`, `call`, or an individual read in `execute` to a known endpoint, add `expectedEndpoint` alongside `path`. The gateway compares it to the full HTTP(S) URL of the connection resolved for that request, including the path and query string. A missing URL or mismatch stops the request before any reads. This field is not forwarded to the upstream tool.
+
 ### Use a value from an earlier read
 
 To page through results or open an item you found, add `use` to a later read in `execute`. Each entry names an input field, the position of an earlier read in `from`, counting from 0, and a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into that result in `select`.
