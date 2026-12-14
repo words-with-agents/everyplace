@@ -32,8 +32,7 @@ const draft = reactive<Record<string, string | number>>({
 const values = computed(() => Object.fromEntries(Object.entries(draft).filter(([, value]) => value !== "")))
 const scope = computed(() => machineId.value ? props.workspace.machines.find(m => m.id === machineId.value)?.name ?? "Unpaired computer" : "Workspace")
 const model = computed(() => family.value ? family.value[0]!.toUpperCase() + family.value.slice(1) : exact.value)
-const description = computed(() => props.rule ? `${model.value} · ${scope.value}`
-  : "A model ID takes priority over its family. Computer settings replace workspace settings for the same selection.")
+const description = computed(() => props.rule ? `${model.value} · ${scope.value}` : "Computers apply these settings on their next sync.")
 const invalid = computed(() => {
   if (!submitted.value) return
   if (!family.value && !is(ModelId, target.value))
@@ -116,16 +115,18 @@ async function save(remove = false) {
         <fieldset class="flex min-w-0 flex-col gap-4" :disabled="!!busy">
           <template v-if="!rule">
             <UiFormField label="Apply to">
-              <select v-model="machineId" class="pointer-coarse:min-h-11" data-slot="select-trigger">
+              <select v-model="machineId" class="pointer-coarse:min-h-11" data-slot="select-trigger" aria-describedby="scope-hint">
                 <option value="">Entire workspace</option>
                 <option v-for="machine in workspace.machines" :key="machine.id" :value="machine.id">{{ machine.name }}</option>
               </select>
+              <span id="scope-hint" aria-hidden="true" class="text-xs text-muted">Computer settings replace workspace settings for the same selection.</span>
             </UiFormField>
             <UiFormField label="Models">
-              <select v-model="family" class="pointer-coarse:min-h-11" data-slot="select-trigger" :aria-invalid="invalid?.field === 'family'" :aria-describedby="invalid?.field === 'family' ? 'model-error' : undefined">
+              <select v-model="family" class="pointer-coarse:min-h-11" data-slot="select-trigger" :aria-invalid="invalid?.field === 'family'" :aria-describedby="invalid?.field === 'family' ? 'model-error' : 'model-hint'">
                 <option v-for="name in families" :key="name" :value="name">All {{ name[0]!.toUpperCase() + name.slice(1) }} models</option>
                 <option value="">One model ID</option>
               </select>
+              <span id="model-hint" aria-hidden="true" class="text-xs text-muted">A model ID takes priority over its family.</span>
               <span v-if="invalid?.field === 'family'" id="model-error" role="alert" class="text-error">{{ invalid.message }}</span>
             </UiFormField>
             <UiFormField v-if="!family" label="Model ID">

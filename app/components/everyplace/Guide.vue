@@ -28,7 +28,7 @@ const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => 
           <a v-for="section in sections" :key="section.id" :href="'#' + section.id" class="text-sm text-muted hover:text-highlighted">{{ section.title }}</a>
         </div>
       </nav>
-      <main class="guide min-w-0 max-w-[65ch]">
+      <main class="guide min-w-0">
         <section v-for="section in sections" :id="section.id" :key="section.id" class="scroll-mt-8 border-default not-first:mt-12 not-first:border-t not-first:pt-10">
           <h2 class="text-2xl font-semibold sm:text-3xl tracking-tight text-highlighted">{{ section.title }}</h2>
           <Markdown :value="section.body" />
@@ -39,7 +39,8 @@ const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => 
 </template>
 
 <style scoped>
-.guide { line-height: 1.6; overflow-wrap: anywhere; }
+/* 65ch of Geist in rem, so the column keeps its width when the font loads. */
+.guide { max-width: 44.6875rem; line-height: 1.6; overflow-wrap: anywhere; }
 .guide :deep(h3) { margin-top: 2rem; font-size: var(--text-xl); font-weight: 600; }
 .guide :deep(:is(p, ol, ul, pre)) { margin-top: 1rem; }
 .guide :deep(ol) { list-style: decimal; padding-left: 1.5rem; }

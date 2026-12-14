@@ -404,7 +404,7 @@ const accountMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
-    <PrimitiveRail v-if="desktop" label="Main">
+    <PrimitiveRail v-if="desktop" label="Main" :class="computers ? 'max-[661px]:hidden' : 'max-lg:hidden'">
       <template #header>
         <!-- Reka opens on click. Keep the label under the pointer until then. -->
         <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
@@ -600,9 +600,9 @@ const accountMenu = computed(() => [
       </ComputersView>
       <div
         v-else
-        :class="(explorer && desktop) || view === 'teleproxy'
+        :class="view === 'teleproxy'
           ? 'flex h-full flex-col'
-          : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12', view === 'usage' ? 'max-w-6xl' : 'max-w-4xl']"
+          : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10', explorer ? 'max-w-4xl lg:h-full lg:max-w-none lg:p-0' : ['lg:px-10 lg:py-12', view === 'usage' ? 'max-w-6xl' : 'max-w-4xl']]"
       >
         <div class="mb-3 flex items-center gap-2" :class="{ 'lg:hidden': explorer || view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
@@ -673,6 +673,7 @@ const accountMenu = computed(() => [
             @handled="connectionRequest = undefined"
             @load-catalog="loadCatalog()"
             @refresh="refresh"
+            @search="openSearch"
           />
           <ItemsView
             v-else-if="view === 'scripts' || view === 'instructions'" ref="itemsView"
