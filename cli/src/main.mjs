@@ -15,6 +15,7 @@ import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
 import { describeImport, importSidecars, localSkills } from "./sidecars.mjs"
 import { machineSetup } from "./setup.mjs"
+import { applySyncRevision } from "./sync-revision.mjs"
 
 const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
@@ -173,10 +174,27 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       log("Couldn't update the Tailscale list. Library sync will continue.")
     }
   }
+  const result = await applySyncRevision(where.data, config, res.revision,
+    () => applySyncResponse({ config, where, res, log, adopt }))
+  if (!result) return -1
+  const { revision, conflict, settings, modelReport, digest, quiet } = result
+  if (quiet) return revision
+  const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
+  const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
+  const doctorFiles = doctor ? { settings, skills: localSkills(where, config, "check") } : undefined
+  const after = changedAgentFiles(false)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  where.lastModelReport = digest
+  after.sent?.()
+  return revision
+}
+
+async function applySyncResponse({ config, where, res, log, adopt }) {
+  const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   const modelReport = res.modelRules && syncModels(where, res.modelRules)
   const digest = JSON.stringify(modelReport)
-  if (!res.items && !res.doctorId && digest === where.lastModelReport) return res.revision
+  if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
   if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
   if (modelReport?.unmatchedTargets?.length) log(`Not in this Codex catalog: ${modelReport.unmatchedTargets.join(", ")}`)
   if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
@@ -198,15 +216,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
   }
-  const revision = conflict ? -1 : res.revision
-  const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
-  const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
-  const doctorFiles = doctor ? { settings, skills: localSkills(where, config, "check") } : undefined
-  const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
-  where.lastModelReport = digest
-  after.sent?.()
-  return revision
+  return { revision: conflict ? -1 : res.revision, conflict, settings, modelReport, digest }
 }
 
 function activityClient(where, config) {

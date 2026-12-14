@@ -492,6 +492,14 @@ export async function requestDoctor(db: Db, userId: string, workspaceId: string)
  * workspace moved past `since`. A computer sends `since: -1` on start and after a lost connection.
  */
 export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inferSelect, report: DeviceReport) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await readDeviceSync(db, machine, report)
+    if (response) return response
+  }
+  throw new HTTPError({ status: 503, message: "The workspace changed during sync. Try again." })
+}
+
+async function readDeviceSync(db: Db, machine: typeof everyplaceMachines.$inferSelect, report: DeviceReport) {
   const [workspace] = await db.select({
     revision: everyplaceWorkspaces.revision, modelRules: everyplaceWorkspaces.modelRules,
     importProfile: everyplaceWorkspaces.importProfile, skillsOnly: everyplaceMachines.skillsOnly,
@@ -500,7 +508,10 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
     .where(eq(everyplaceMachines.id, machine.id))
   if (!workspace) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   const { revision, skillsOnly } = workspace
-  await db
+  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, workspace.importProfile, skillsOnly, report)
+  const sameRevision = exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
+    .where(and(eq(everyplaceWorkspaces.id, machine.workspaceId), eq(everyplaceWorkspaces.revision, revision))))
+  const [recorded] = await db
     .update(everyplaceMachines)
     .set({
       lastSeen: Date.now(),
@@ -517,8 +528,9 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       ...(report.agentFiles && { agentFiles: report.agentFiles }),
       setup: report.setup ? { ...report.setup, memoryPressure: report.memoryPressure } : null,
     })
-    .where(eq(everyplaceMachines.id, machine.id))
-  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, workspace.importProfile, skillsOnly, report)
+    .where(and(eq(everyplaceMachines.id, machine.id), sameRevision))
+    .returning({ id: everyplaceMachines.id })
+  if (!recorded) return
   const response = {
     revision, items, ...(skillsOnly && { skillsOnly }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),

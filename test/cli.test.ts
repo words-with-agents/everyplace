@@ -708,3 +708,39 @@ test("skills-only pairing stops before sync on a server that ignores the option"
   assert.equal(fetch.mock.callCount(), 1)
   assert.ok(!existsSync(paths(env).config))
 })
+
+test("a late full-scope poll cannot restore a connection after skills-only cleanup", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  const connection = item("connection", "work", "https://work.example/mcp")
+  const connections = join(where.store, "connections.json")
+  apply({ items: [connection], store: where.store, home })
+  assert.match(readFileSync(connections, "utf8"), /work\.example/)
+
+  const old = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    const { since } = JSON.parse(String(init.body))
+    if (since === 0) {
+      started.resolve()
+      return old.promise
+    }
+    return Response.json(since === -1 ? { revision: 2, items: [], skillsOnly: true } : { revision: 2, items: null, skillsOnly: true })
+  })
+  const poll = (since: number) => syncOnce({ config, where: paths(env), since, applied: since, env, log() {} })
+  const late = poll(0)
+  await started.promise
+  try {
+    assert.equal(await poll(-1), 2)
+    assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
+  } finally {
+    old.resolve(Response.json({ revision: 1, items: [connection] }))
+    await late
+  }
+  assert.equal(await late, -1)
+  assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
+})

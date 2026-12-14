@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { sql } from "drizzle-orm"
 import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
@@ -258,4 +259,27 @@ test("skills-only pairing filters the first response and every scope change refr
   const next = await deviceSync(db, machine, { ...poll, since: limited.revision })
   assert.deepEqual(next.items, [skill])
   assert.equal((await getWorkspace(db, "owner", id)).machines[0]?.skillsOnly, true)
+})
+
+test("a poll cannot combine an old scope with a newly published connection URL", async () => {
+  let beforeItems: (() => void) | undefined
+  const db = testDb({ logQuery(query) {
+    if (!query.includes('from "loadout_items"')) return
+    const change = beforeItems
+    beforeItems = undefined
+    change?.()
+  } })
+  const { id } = (await initializeWorkspaces(db, "owner"))[0]!
+  const original = await saveItem(db, "owner", id, { kind: "connection", name: "Work", body: "https://old.example/mcp" })
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Personal")
+  const machine = await machineFromToken(db, "Bearer " + token)
+
+  beforeItems = () => {
+    void db.run(sql`update loadout_machines set skills_only = 1 where id = ${machine.id}`)
+    void db.run(sql`update loadout_items set body = 'https://new.example/mcp' where id = ${original.id}`)
+  }
+  const result = await deviceSync(db, machine, { since: -1, applied: -1 })
+  assert.equal(beforeItems, undefined)
+  assert.equal(result.skillsOnly, true)
+  assert.deepEqual(result.items, [])
 })

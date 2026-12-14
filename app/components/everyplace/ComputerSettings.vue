@@ -61,8 +61,8 @@ async function remove() {
       <span>
         <strong class="text-base font-semibold">Skills only</strong>
         <span class="mt-1.5 block text-muted">
-          Keep workspace MCP connections, instructions, scripts and model settings off this computer.
-          The next sync removes unchanged files managed by Everyplace. Local edits stay in place.
+          Sync skills instead of workspace MCP connections, instructions, scripts and model settings.
+          The next sync removes unchanged files managed by Everyplace. Local edits and previously applied agent preferences stay in place.
         </span>
       </span>
       <UiCheckbox :model-value="machine.skillsOnly" :disabled="busy" @update:model-value="changeScope(!!$event)" />
