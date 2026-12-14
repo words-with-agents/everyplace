@@ -30,7 +30,7 @@ Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL
 
 ### Read a skill's files
 
-`--skills-from` alone grants `SKILL.md` text only. To let the client read the references and scripts the same sync installed, also add `--skill-files`. It grants every current and future synced file of those skills as text.
+`--skills-from` alone grants `SKILL.md` text only. Adding `--skill-files` lets the configured local MCP client read eligible current and future files from those skills as text. This includes workspace-published files and [machine-local sidecars](skill-sidecars.md), whether imported with `--sidecars-from` or transferred privately over SSH (`--private-from`). The grant does not upload those files to the hosted workspace or make them available through its MCP tools. Secret detection cannot identify all private content. Enable this only if you trust the client with those files.
 
 With it, `{"name":"example"}` also returns a `revision` and a `files` list. Pass both back with one listed path to read that file from the same revision:
 

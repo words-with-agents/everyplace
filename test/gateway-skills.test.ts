@@ -6,9 +6,13 @@ import { dirname, join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
+import { apply } from "../cli/src/apply.mjs"
+// @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { profileSkills } from "../cli/src/gateway-skills.mjs"
+// @ts-expect-error plain JavaScript package
+import { importSidecars } from "../cli/src/sidecars.mjs"
 
 const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex")
 type Reply = { result?: { isError?: boolean; content: { text: string }[] }; error?: { code: number } }
@@ -138,6 +142,33 @@ test("without the opt-in the tool keeps its SKILL.md-only contract", t => {
   for (const args of [{ name: "deploy", file: "SKILL.md" }, { name: "deploy", revision }, { file: "SKILL.md", revision },
     { name: "deploy", file: "SKILL.md", revision: "dpl_1" }])
     assert.equal(profileSkills(manifest, args, { attachments: true }).error.code, -32602)
+})
+
+test("the file grant covers installed local sidecars only when opted in", async t => {
+  const { root, manifest } = store(t, {})
+  const from = join(root, "source")
+  const home = join(root, "home")
+  const dir = join(home, "sidecars")
+  const body = "Read references/local.md."
+  const file = "references/local.md"
+  const content = "Internal meeting notes."
+  mkdirSync(join(from, "notes", "references"), { recursive: true })
+  writeFileSync(join(from, "notes", "SKILL.md"), body)
+  writeFileSync(join(from, "notes", file), content)
+  assert.deepEqual(importSidecars({ from, home, dir, store: root }).imported, ["notes"])
+  assert.deepEqual(apply({ items: [{ id: "notes", kind: "skill", name: "notes", body }], home, sidecars: dir, store: root }).conflicts, [])
+
+  const name = "notes"
+  assert.deepEqual(parsed(profileSkills(manifest, { name })), { name, body })
+  const { files, revision } = parsed(profileSkills(manifest, { name }, { attachments: true }))
+  assert.deepEqual(files, ["SKILL.md", file])
+  const args = { name, file, revision }
+  assert.ok(failed(profileSkills(manifest, args)))
+  assert.deepEqual(parsed(profileSkills(manifest, args, { attachments: true })), { ...args, content })
+
+  const help: string[] = []
+  await main(["gateway", "--help"], { env: { HOME: home }, log: (line: string) => help.push(line) })
+  assert.match(help.join("\n"), /--skill-files shares.*with this local MCP client[\s\S]*--sidecars-from[\s\S]*private SSH/)
 })
 
 test("the gateway serves files only with --skill-files and never runs them", async t => {

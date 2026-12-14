@@ -43,6 +43,9 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
 
+Gateway --skill-files shares eligible synced files with this local MCP client, including files installed
+via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.
+
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
