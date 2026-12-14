@@ -44,13 +44,15 @@ const machineId = ref<string | null>(selectedId.value ? null : computers.value.f
 const machine = computed(() => draft.value ? null : computers.value.find((m) => m.id === machineId.value) ?? null)
 const selected = computed(() => draft.value ?? (machine.value ? null : items.value.find((item) => item.id === selectedId.value)) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
+const editor = useTemplateRef("editor")
+const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
 
 function create() {
   showList.value = false
   machineId.value = null
   draft.value = { id: "", kind: props.kind, name: copy.value.name, body: copy.value.starter, source: "", version: 0, updatedAt: Date.now() }
 }
-defineExpose({ create })
+defineExpose({ create, finishEditing })
 function select(id: string) {
   showList.value = false
   draft.value = null
@@ -154,6 +156,7 @@ function deleted() {
         @click="draft = null; showList = true"
       />
       <ItemEditor
+        ref="editor"
         :key="selected.id || 'draft'"
         :item="selected"
         :workspace="workspace"

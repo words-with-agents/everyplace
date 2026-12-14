@@ -185,11 +185,20 @@ const sections = computed(() => ([
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
+const desktopSearch = ref<{ $el: HTMLElement }>()
 let searchTrigger: HTMLElement | null
 watch(searchOpen, open => {
   if (!open) return
   searchTrigger = desktop.value && document.activeElement instanceof HTMLElement ? document.activeElement : openMenu.value?.$el ?? null
 })
+function restoreSearchFocus() {
+  if (searchTrigger?.isConnected && searchTrigger !== document.body) {
+    searchTrigger.focus({ preventScroll: true })
+    if (document.activeElement === searchTrigger) return
+  }
+  const trigger = desktop.value ? desktopSearch.value : openMenu.value
+  trigger?.$el.focus({ preventScroll: true })
+}
 const mac = ref(true)
 onMounted(() => { mac.value = /Mac|iPhone|iPad/.test(navigator.userAgent) })
 useEventListener("keydown", (event: KeyboardEvent) => {
@@ -213,6 +222,10 @@ const searchPages = computed(() => [
 const computersView = useTemplateRef("computersView")
 const connectionsView = useTemplateRef("connectionsView")
 const itemsView = useTemplateRef("itemsView")
+async function createItem(next: "scripts" | "instructions") {
+  if (itemsView.value && !await itemsView.value.finishEditing()) return
+  return visit(next, () => itemsView.value?.create())
+}
 // This view loads asynchronously. Keep its requested tab until the component mounts.
 const teleproxyActivity = ref(false)
 watch([view, workspaceId], () => { teleproxyActivity.value = false })
@@ -303,8 +316,8 @@ const searchActions = computed(() => [
     shortcut("add-skill", "Add a skill", "i-lucide-plus"),
     shortcut("computers", "Add computer", "i-lucide-plus", () => computersView.value?.pair()),
     shortcut("connections", "Add custom connection", "i-lucide-plus", () => connectionsView.value?.edit()),
-    shortcut("scripts", "New script", "i-lucide-plus", () => itemsView.value?.create()),
-    shortcut("instructions", "New instructions", "i-lucide-plus", () => itemsView.value?.create()),
+    { view: "scripts" as const, label: "New script", icon: "i-lucide-plus", onSelect: () => createItem("scripts") },
+    { view: "instructions" as const, label: "New instructions", icon: "i-lucide-plus", onSelect: () => createItem("instructions") },
   ].filter(permitted),
   ...workspaces.value.filter(w => w.id !== workspaceId.value).map(w => ({
     label: `Switch to ${w.name}`, icon: "i-lucide-layers", onSelect: () => go("home", w.id),
@@ -354,7 +367,7 @@ const accountMenu = computed(() => [
           </PrimitiveRailItem>
         </UiDropdownMenu>
       </template>
-      <PrimitiveRailItem label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="searchOpen = true">
+      <PrimitiveRailItem ref="desktopSearch" label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="searchOpen = true">
         <UiIcon name="i-lucide-search" />
         <template #label><span class="flex items-center">Search<kbd class="everyplace-kbd">{{ mac ? "⌘K" : "Ctrl K" }}</kbd></span></template>
       </PrimitiveRailItem>
@@ -598,7 +611,7 @@ const accountMenu = computed(() => [
     <Changelog v-model:open="changelogOpen" />
     <CommandPalette
       v-model:open="searchOpen" :workspace="workspace" :pages="searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
-      @dismiss="searchTrigger?.focus()" @select="openTarget" @load-catalog="loadCatalog()"
+      @restore-focus="restoreSearchFocus" @select="openTarget" @load-catalog="loadCatalog()"
     />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>

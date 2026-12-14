@@ -38,15 +38,12 @@ const props = defineProps<{
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
 }>()
-const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; dismiss: [] }>()
+const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; restoreFocus: [] }>()
 
 const query = ref("")
-let chosen = false
+let pendingTarget: Entry["target"] | undefined
 watch(open, visible => {
-  if (visible) {
-    chosen = false
-    query.value = ""
-  }
+  if (visible) query.value = ""
 })
 const term = computed(() => query.value.trim())
 const allowed = (view: View) => props.pages.some(page => page.view === view)
@@ -123,10 +120,20 @@ const listbox = useTemplateRef("listbox")
 watch(groups, () => { if (term.value) listbox.value?.highlightFirstItem() }, { flush: "post" })
 
 function choose(entry: Entry) {
-  chosen = true
+  if (!open.value) return
+  pendingTarget = entry.target
   open.value = false
-  if ("onSelect" in entry.target) entry.target.onSelect()
-  else emit("select", entry.target)
+}
+
+async function restoreFocusAndSelect() {
+  const target = pendingTarget
+  pendingTarget = undefined
+  await nextTick()
+  if (open.value) return
+  emit("restoreFocus")
+  if (!target) return
+  if ("onSelect" in target) target.onSelect()
+  else emit("select", target)
 }
 </script>
 
@@ -135,7 +142,7 @@ function choose(entry: Entry) {
     <DialogPortal>
       <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
       <DialogContent
-        @close-auto-focus.prevent="!chosen && emit('dismiss')"
+        @close-auto-focus.prevent="restoreFocusAndSelect"
         class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
       >
         <DialogTitle class="sr-only">Search</DialogTitle>
