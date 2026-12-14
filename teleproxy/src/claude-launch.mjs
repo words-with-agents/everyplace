@@ -261,6 +261,8 @@ function parseFrame(line) {
 function sdkSession() {
   const setup = new Map()
   const pending = new Map()
+  const promptHooks = new Set()
+  const mcpErrors = response => Object.keys(response?.response?.errors ?? {})
   const input = createInterface({ input: process.stdin })
   let restorable = true, busy = false, unanswered = false, cancelled = false
   input.on("line", line => {
@@ -273,18 +275,25 @@ function sdkSession() {
       if (kind === "initialize" || kind === "mcp_set_servers") pending.set(frame.request_id, frame)
       else if (kind === "interrupt") unanswered = false
       else if (!kind?.startsWith("get_") && kind !== "mcp_status") restorable = false
-    } else if (frame?.type !== "control_response") unanswered = false
+    } else if (frame?.type === "control_response") {
+      const response = frame.response
+      if (promptHooks.delete(response?.request_id)) {
+        const output = response.response
+        if (response.subtype !== "success" || !output || typeof output !== "object"
+          || Array.isArray(output) || Object.keys(output).length) unanswered = false
+      }
+    } else unanswered = false
   })
   return {
     close() { input.close() },
     cancel() { cancelled = true },
     async pipe(child, observe, prepare) {
       // Only acknowledged SDK setup is sent again. Claude recovers the user turn from its own transcript.
-      const restoring = new Set()
-      for (const frame of setup.values()) {
+      const restoring = new Map()
+      for (const entry of setup.values()) {
         const request_id = randomUUID()
-        restoring.add(request_id)
-        child.stdin.write(JSON.stringify({ ...frame, request_id }) + "\n")
+        restoring.set(request_id, entry)
+        child.stdin.write(JSON.stringify({ ...entry.frame, request_id }) + "\n")
       }
       process.stdin.pipe(child.stdin)
       let held = "", next
@@ -294,16 +303,29 @@ function sdkSession() {
         const limited = observe(event)
         if (event?.type === "control_response") {
           const { request_id, subtype } = event.response
-          if (restoring.delete(request_id)) {
+          const entry = restoring.get(request_id)
+          if (entry) {
+            restoring.delete(request_id)
             if (subtype !== "success") {
               child.kill()
               throw new Error("Claude could not restore the SDK configuration")
             }
+            if (entry.failedServers) {
+              const failedServers = mcpErrors(event.response)
+              if (failedServers.some(name => !entry.failedServers.has(name))) {
+                child.kill()
+                throw new Error("Claude could not restore the SDK MCP configuration")
+              }
+              entry.failedServers = new Set(failedServers)
+            }
             continue
           }
           const frame = pending.get(request_id)
-          if (frame && subtype === "success") setup.set(frame.request.subtype, frame)
-          else if (frame) restorable = false
+          if (frame && subtype === "success") {
+            const kind = frame.request.subtype
+            const failedServers = kind === "mcp_set_servers" ? new Set(mcpErrors(event.response)) : undefined
+            setup.set(kind, { frame, failedServers })
+          } else if (frame) restorable = false
           pending.delete(request_id)
         }
         const blocked = (event?.type === "assistant" && event.error === "rate_limit")
@@ -312,7 +334,10 @@ function sdkSession() {
           held += line + "\n"
           continue
         }
-        if (!event || event.parent_tool_use_id || ["assistant", "stream_event", "tool_progress", "control_request"].includes(event.type))
+        if (unanswered && event?.type === "control_request" && !event.parent_tool_use_id && typeof event.request_id === "string"
+          && event.request?.subtype === "hook_callback" && event.request.input?.hook_event_name === "UserPromptSubmit")
+          promptHooks.add(event.request_id)
+        else if (!event || event.parent_tool_use_id || ["assistant", "stream_event", "tool_progress", "control_request"].includes(event.type))
           unanswered = false
         if (event?.type === "result" && !event.parent_tool_use_id) {
           if (limited && event.session_id) {
@@ -321,7 +346,8 @@ function sdkSession() {
               process.stdin.unpipe(child.stdin)
               process.stdin.pause()
               child.stdin.end()
-              if (restorable && unanswered && setup.has("initialize") && !pending.size && !restoring.size && event.num_turns <= 1) {
+              if (restorable && unanswered && setup.has("initialize") && !pending.size && !restoring.size
+                && !promptHooks.size && event.num_turns <= 1) {
                 next = hash("session", event.session_id)
                 unanswered = false
                 continue
@@ -330,6 +356,7 @@ function sdkSession() {
           }
           busy = false
           unanswered = false
+          promptHooks.clear()
         }
         if (!process.stdout.write(held + line + "\n")) await once(process.stdout, "drain")
         held = ""

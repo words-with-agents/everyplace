@@ -100,8 +100,17 @@ if (env.AUTO_TEST) {
       const frame = JSON.parse(line)
       if (frame.type === "control_request") {
         if (frame.request.subtype === "initialize") initialized = true
-        send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id } })
+        const errors = frame.request.subtype === "mcp_set_servers" && env.MCP_RESTORE_ERRORS
+          ? { offline: "Already unavailable", ...(resume !== -1 && env.MCP_RESTORE_ERRORS === "new" ? { ready: "Restore failed" } : {}) }
+          : undefined
+        send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { errors } } })
         if (resume !== -1 && initialized && frame.request.subtype === "mcp_set_servers") success("continued")
+      } else if (frame.type === "control_response") {
+        limit()
+      } else if (frame.message.content === "hook") {
+        send({ type: "control_request", request_id: "hook", request: {
+          subtype: "hook_callback", input: { hook_event_name: "UserPromptSubmit" },
+        } })
       } else if (frame.message.content === "blocked") {
         limit()
       } else if (frame.message.content === "tool") {
@@ -304,14 +313,16 @@ test("the interactive launcher continues a rejected prompt on a second profile w
   assert.match(output, /continued on two/)
 })
 
-test("one SDK query continues a rejected turn automatically and stops after tool use", { skip: process.platform !== "linux" }, async t => {
+async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}) {
   const { dir, launcher, env, auth } = await rotation(t)
   assert.equal(auth("login", "zeta").status, 0)
   const id = crypto.randomUUID()
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--session-id=" + id]
-  const child = spawn(launcher, args, { env: { ...env, AUTO_TEST: id }, cwd: dir, timeout: 10000 })
+  const child = spawn(launcher, args, { env: { ...env, ...overrides, AUTO_TEST: id }, cwd: dir, timeout: 10000 })
   const closed = once(child, "close")
   t.after(() => child.kill())
+  let stderr = ""
+  child.stderr.on("data", chunk => { stderr += chunk })
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const receive = async () => {
     const response = await lines.next()
@@ -326,9 +337,16 @@ test("one SDK query continues a rejected turn automatically and stops after tool
     assert.equal((await receive()).response.request_id, subtype)
   }
   const prompt = (content: string) => send({ type: "user", message: { role: "user", content } })
+  return { child, closed, receive, lines, prompt, send, stderr: () => stderr }
+}
+
+test("one SDK query continues after a no-op prompt hook and stops after tool use", { skip: process.platform !== "linux" }, async t => {
+  const { closed, receive, prompt, send } = await sdkFixture(t, { MCP_RESTORE_ERRORS: "existing" })
   prompt("first")
   assert.equal((await receive()).profile, "one")
-  prompt("blocked")
+  prompt("hook")
+  assert.equal((await receive()).request_id, "hook")
+  send({ type: "control_response", response: { request_id: "hook", subtype: "success", response: {} } })
   const resumed = await receive()
   assert.equal(resumed.result, "continued")
   assert.equal(resumed.profile, "two")
@@ -339,6 +357,28 @@ test("one SDK query continues a rejected turn automatically and stops after tool
   assert.equal((await receive()).error, "rate_limit")
   assert.equal((await receive()).api_error_status, 429)
   assert.deepEqual(await closed, [0, null])
+})
+
+test("SDK continuation stops when a prompt hook adds context", { skip: process.platform !== "linux" }, async t => {
+  const { closed, receive, prompt, send } = await sdkFixture(t)
+  prompt("hook")
+  assert.equal((await receive()).request_id, "hook")
+  send({ type: "control_response", response: { request_id: "hook", subtype: "success", response: {
+    hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Keep this context" },
+  } } })
+  assert.equal((await receive()).error, "rate_limit")
+  assert.equal((await receive()).api_error_status, 429)
+  assert.deepEqual(await closed, [0, null])
+})
+
+test("SDK continuation surfaces a newly failing MCP server during restore", { skip: process.platform !== "linux" }, async t => {
+  const { child, closed, lines, prompt, stderr } = await sdkFixture(t, { MCP_RESTORE_ERRORS: "new" })
+  prompt("blocked")
+  const result = await lines.next()
+  child.stdin.end()
+  assert.equal(result.done, true, result.value)
+  assert.deepEqual(await closed, [1, null])
+  assert.match(stderr(), /could not restore the SDK MCP configuration/)
 })
 
 test("an open SDK stream releases a limited profile only after the terminal result", { skip: process.platform !== "linux" }, async t => {
