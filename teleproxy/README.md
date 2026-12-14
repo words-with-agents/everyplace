@@ -161,7 +161,7 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
 5. Before making the switch permanent, save copies of both client files below and apply these settings provisionally with the same client token:
 
    - **Claude Code:** in `~/.claude/settings.json`, set `env.ANTHROPIC_BASE_URL` to `http://127.0.0.1:8318` and `env.ANTHROPIC_AUTH_TOKEN` to the client token. Remove any `ANTHROPIC_CUSTOM_HEADERS` meant for the old endpoint.
-   - **Codex:** in `~/.codex/config.toml`, select your custom provider via `model_provider` and set these keys in its `[model_providers.<id>]` table (`<id>` is your provider ID). Remove any `http_headers` meant for the old endpoint.
+   - **Codex:** in `~/.codex/config.toml`, select your custom provider via `model_provider` and set these keys in its `[model_providers.<id>]` table (`<id>` is your provider ID). Remove any `http_headers` meant for the old endpoint. If that table already has `env_key`, remove it when using `experimental_bearer_token`: Codex checks `env_key` first and either uses that variable's value or fails if it is unset.
 
      ```toml
      base_url = "http://127.0.0.1:8318/v1"
