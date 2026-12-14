@@ -470,7 +470,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
 
   // Match both the authenticated machine and its pending request, even if another run started during this poll.
   await db.update(everyplaceMachines)
-    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed, mcp: report.doctorMcp } } })
+    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed, mcp: report.doctorMcp, files: report.doctorFiles } } })
     .where(and(eq(everyplaceMachines.id, machine.id), eq(everyplaceMachines.doctor, check)))
   return response
 }

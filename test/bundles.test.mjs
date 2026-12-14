@@ -165,6 +165,7 @@ test("watch applies and acknowledges workspace updates without waiting for or du
     if (polls.length === 2) writeFileSync(acknowledged, "")
     if (polls.length < 4) return Response.json({ revision: 1 })
     writeFileSync(release, "")
+    await attemptFinished
     return Response.json({ message: "Pairing removed" }, { status: 401 })
   })
   let finished
@@ -176,6 +177,52 @@ test("watch applies and acknowledges workspace updates without waiting for or du
   assert.equal(readFileSync(join(paths(env).store, "scripts", "workspace.sh"), "utf8"), item.body)
   assert.deepEqual(polls.map(({ applied, since }) => [applied, since]), [[-1, -1], [1, 1], [1, 1], [1, 1]])
   assert.equal(readFileSync(attempts, "utf8"), "after ack\n")
+})
+
+test("watch cancels a stalled restore and leaves later requests pending when pairing is lost", { timeout: 15_000 }, async t => {
+  const { home, data, env } = setup(t)
+  const pending = join(data, "private/bundle-requests")
+  mkdirSync(pending, { recursive: true })
+  const machineId = "mc_" + "a".repeat(32)
+  writeFileSync(join(data, "config.json"), JSON.stringify({ machineId, server: "https://example.test", token: "token" }))
+  for (const name of ["extras", "tools"])
+    writeFileSync(join(pending, name), JSON.stringify({ name, host: "example", source: machineId, revision: "a".repeat(64), target: machineId }))
+  const ssh = join(home, "ssh.mjs")
+  const attempts = join(home, "attempts")
+  const pidFile = join(home, "pid")
+  let pid
+  t.after(() => {
+    if (!pid) return
+    try { process.kill(pid) } catch (error) {
+      if (error.code !== "ESRCH") throw error
+    }
+  })
+  writeFileSync(ssh, `import { appendFileSync, existsSync, writeFileSync } from "node:fs"
+    const first = !existsSync(${JSON.stringify(attempts)})
+    appendFileSync(${JSON.stringify(attempts)}, "attempt\\n")
+    if (first) {
+      writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+      setTimeout(() => {}, 18_000)
+    }
+    process.exitCode = 1
+  `)
+  const old = process.env.EVERYPLACE_SSH
+  process.env.EVERYPLACE_SSH = ssh
+  t.after(() => {
+    if (old === undefined) delete process.env.EVERYPLACE_SSH
+    else process.env.EVERYPLACE_SSH = old
+  })
+  let polls = 0
+  t.mock.method(globalThis, "fetch", async () => ++polls === 1
+    ? Response.json({ revision: 1 })
+    : Response.json({ message: "Pairing removed" }, { status: 401 }))
+  assert.equal(await main(["sync", "--watch", "--interval", "5"], { env, log() {} }), 1)
+  pid = Number(readFileSync(pidFile, "utf8"))
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
+  pid = undefined
+  assert.equal(readFileSync(attempts, "utf8"), "attempt\n")
+  assert.ok(existsSync(join(pending, "extras")))
+  assert.ok(existsSync(join(pending, "tools")))
 })
 
 test("only an approved, still-paired computer can restore a pinned private revision over SSH", async t => {
@@ -301,6 +348,24 @@ test("upgrades preflight the complete collection before adding or dropping skill
   await apply("rollback", "tools")
   assert.ok(existsSync(join(skill, "run")))
   assert.ok(!existsSync(link))
+})
+
+test("accepting a removed skill requires choosing what to do with local-only files", async t => {
+  const { folder, home, skill, run, review } = setup(t)
+  const apply = async (...args) => run(...args, "--approve", await review(...args))
+  await apply("adopt", "tools", folder)
+  writeFileSync(join(skill, "attachment"), "local-only")
+  const other = join(home, "other")
+  mkdirSync(other)
+  writeFileSync(join(other, "SKILL.md"), "---\nname: other\ndescription: Help\n---\nHi")
+  const update = ["update", "tools", other]
+  await assert.rejects(run(...update), /Missing SKILL\.md in notes/)
+  assert.match(await run(...update, "--keep", "notes/SKILL.md"), /keep local notes\/attachment/)
+  await apply(...update, "--take", "notes/attachment")
+  assert.ok(!existsSync(skill))
+  assert.ok(existsSync(join(home, ".agents/skills/other/SKILL.md")))
+  await apply("rollback", "tools")
+  assert.equal(readFileSync(join(skill, "attachment"), "utf8"), "local-only")
 })
 
 test("reapplying an unchanged update leaves the last rollback target intact", async t => {

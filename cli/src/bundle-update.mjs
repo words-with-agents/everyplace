@@ -14,11 +14,12 @@ export function update(current, source, values, log) {
     const vendor = next.manifest[path]
     if (same(local, vendor)) continue
     const edited = !same(local, base)
+    if (edited && take.delete(path)) continue
     if (keep.delete(path) || (edited && same(vendor, base))) {
       if (local) merged.set(path, current.files.get(path))
       else merged.delete(path)
       log("keep local " + path)
-    } else if (edited && !take.delete(path)) {
+    } else if (edited) {
       conflicts.push(path)
     }
   }

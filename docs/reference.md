@@ -146,6 +146,33 @@ everyplace ask "Which tests should I run?" --choice "Unit tests" --choice "All t
 
 Open **Computers → Needs input**, select the question and choose one answer. The waiting command prints the choice. If time runs out it fails without choosing. Use 2 to 6 distinct choices. The default timeout is 300 seconds. Set `--timeout` to any whole number from 1 to 1800 seconds. Keep secrets and local paths out of questions and choices.
 
+## Follow agent preferences
+
+In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a profile with the settings it should follow for Codex, Claude or both. Omit any agent the computer should not manage. Start with values that already match the computer. Leave credentials, hooks, permissions and trust settings out.
+
+```json
+{
+  "laptop": {
+    "codex": { "model_reasoning_effort": "high" },
+    "claude": { "theme": "dark" }
+  }
+}
+```
+
+Run `everyplace sync` and then `everyplace settings enable laptop` on that computer. Future syncs apply changes to those keys only. You can edit the script through ViteHub MCP with `everyplace.item` and `everyplace.save`. Settings stay off on other pairings. Provider, proxy and retention settings can be checked but cannot be changed through the script.
+
+Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the profile. A local edit stops the update. Adding or removing an agent or setting key requires enrolling again with matching local preferences. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
+
+## Protect local skill files
+
+After importing required local files with `sync --sidecars-from`, run `everyplace sidecars protect`. It keeps a verified recovery copy on this computer. Repeat after refreshing the source. Full syncs restore missing files, including executables, and leave edits and links alone. The watcher requests a full sync every 30 minutes on protected computers. Use `everyplace sidecars check` to see which folders need attention.
+
+To [fetch missing folders over SSH](skill-sidecars.md#set-up-another-computer-over-ssh), use `everyplace pair --private-from user@desk` on the new computer. The source must already have the skill in the same workspace.
+
+For a manual transfer, run `everyplace sidecars export <new-directory>`, transfer the directory privately and run `everyplace sync --sidecars-from <directory>` on the paired destination. Check that the files belong on that computer before importing. Run `everyplace sidecars protect` there too.
+
+Open **Doctor**, run checks and expand a computer to see settings status and backup counts. These also appear in `doctor.result.files` through MCP. The recovery copies and local configuration files stay on the computer.
+
 ## Work with an agent
 
 Choose **Copy prompt** beside a workspace action to prepare instructions for an agent. The prompt includes the workspace link and relevant IDs. It leaves out drafts, connection URLs and pairing codes. Pasting a prompt into an agent may allow it to read private workspace content. Review the proposed changes before approving them.

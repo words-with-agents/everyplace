@@ -50,6 +50,8 @@ everyplace bundles rollback writing --approve <digest>
 
 The preview lists additions, changes and removals, including changes to executable permissions. Check the original files before approving. The first import is the comparison point, even when it came from a customized installation. Use `--keep <path>` for customizations already in that copy. Edits made since import carry forward when the download leaves the same file alone. When both sides change a file, choose `--keep <path>` for your copy or `--take <path>` for the download. Repeat the flag for each conflict.
 
+If the download removes a skill that has local-only files, use `--take <path>` on each attachment you want to drop, or use `--keep <skill>/SKILL.md` to retain the skill's entry file with the attachments.
+
 Approval stages the complete result and switches the active revision. An unchanged update leaves the rollback target alone. An update of a snapshot stays unlinked. Installed dependencies stay in the old revision. Check the new dependencies before installing them locally. Previous revisions remain in the private directory and use disk space. Rollback previews the previous file set, including edits present when the update ran. It refuses to activate a previous copy that changed on disk. Rollback can recover a damaged installation without making the damaged files the next rollback target.
 
 Each new digest needs a new transfer approval. Review updates separately on computers that already have a copy.
