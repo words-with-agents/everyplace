@@ -241,6 +241,52 @@ test("watch access is separate from document reads and never runs in batches or 
   assert.deepEqual(calls(), Array(4).fill("prompt"))
 })
 
+test("allowed Drop watch prompts are listed and returned through native MCP prompts", async t => {
+  const { run, home, calls } = fixture(t)
+  const servers = ["reviews", "signed-out", "unknown", "insecure"]
+  const flags = ["--codex-home", home, ...servers.flatMap(server => ["--allow", `${server}.get_watch_prompt`])]
+  const [init, list, prompt] = await run([
+    { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "prompts/list" },
+    { method: "prompts/get", params: { name: watch.path, arguments: watch.input } },
+  ], flags, watchUrl)
+  assert.deepEqual(init.result.capabilities, { tools: {}, prompts: {} })
+  assert.deepEqual(list.result.prompts, [{ name: watch.path, description: "Get the Drop watch prompt",
+    arguments: ["drops", "folder", "events", "from", "harness"].map(name => ({ name, required: false })) }])
+  assert.deepEqual(prompt.result, { description: "Get the Drop watch prompt", messages: [
+    { role: "user", content: { type: "text", text: `Watch URL for what you named: ${watchUrl}\nKeep safe.` } },
+  ] })
+  assert.deepEqual(calls(), ["prompt"])
+})
+
+test("profiles without an allowed, signed-in Drop connection expose no watch prompts", async t => {
+  const { run, home, calls } = fixture(t)
+  const absent = await run([
+    { method: "initialize", params: {} }, { method: "prompts/list" }, { method: "prompts/get", params: { name: watch.path } },
+  ], ["--codex-home", home, "--allow", read.path])
+  assert.deepEqual(absent[0].result.capabilities, { tools: {} })
+  assert.ok(absent.slice(1).every(reply => reply.error?.code === -32601))
+  const denied = ["signed-out", "unknown", "insecure"]
+  const [list, ...gets] = await run([{ method: "prompts/list" }, ...denied.map(server =>
+    ({ method: "prompts/get", params: { name: `${server}.get_watch_prompt`, arguments: watch.input } }))],
+  ["--codex-home", home, ...denied.flatMap(server => ["--allow", `${server}.get_watch_prompt`])])
+  assert.deepEqual(list.result.prompts, [])
+  assert.ok(gets.every(reply => reply.error?.code === -32602))
+  assert.deepEqual(calls(), [])
+})
+
+test("watch prompt arguments are validated and unsafe replies become errors", async t => {
+  const { run, home, calls } = fixture(t)
+  const get = (params: object) => ({ method: "prompts/get", params })
+  const replies = await run([
+    get({}), get({ name: 1 }), get({ name: watch.path, arguments: [] }), get({ name: watch.path, arguments: { drops: 1 } }),
+    get({ name: watch.path, arguments: { other: "x" } }), get({ name: "my-docs.get-page" }), get({ name: "reviews.read_drop" }),
+    ...["foreign", "secret", "duplicate", "fail"].map(harness => get({ name: watch.path, arguments: { ...watch.input, harness } })),
+  ], ["--codex-home", home, "--allow", watch.path, "--allow", read.path])
+  assert.ok(replies.slice(0, 7).every(reply => reply.error?.code === -32602))
+  assert.ok(replies.slice(7).every(reply => reply.error?.code === -32603 && !reply.result))
+  assert.deepEqual(calls(), Array(4).fill("prompt"))
+})
+
 test("bad profile selection, hidden tools, code and invalid batches never dispatch", async t => {
   const { run, home, calls } = fixture(t)
   for (const flags of [[], ["--allow", read.path], ["--codex-home", home], ["--codex-home", "relative", "--allow", read.path],
