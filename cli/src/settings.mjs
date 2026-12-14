@@ -64,21 +64,47 @@ function readSettings(text) {
   return values
 }
 
-function plan(file, agent, previous, desired) {
+function editTomlScalar(text, doc, key, value) {
+  const expected = Object.assign(Object.create(null), doc, { [key]: value })
+  const assignments = /^[ \t]*([\w-]+|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*')[ \t]*=[ \t]*/gm
+  const scalar = /(?:"""(?:\\[\s\S]|[^"\\]|"{1,2}(?!"))*?"{3,5}|'''[\s\S]*?'{3,5}|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|[^\s#"']+)(?=[ \t]*(?:#|\r?$))/my
+  for (const match of text.matchAll(assignments)) {
+    try {
+      const spelling = match[1]
+      if (spelling !== key && (!(spelling.startsWith('"') || spelling.startsWith("'")) || !Object.hasOwn(readToml(spelling + " = 0"), key))) continue
+      const start = match.index + match[0].length
+      scalar.lastIndex = start
+      if (!scalar.test(text)) continue
+      const edited = text.slice(0, start) + JSON.stringify(value) + text.slice(scalar.lastIndex)
+      if (isDeepStrictEqual(readToml(edited), expected)) return edited
+    } catch {
+      continue
+    }
+  }
+  check(false)
+}
+
+function plan(file, agent, previous, desired, enrolling) {
   check(lstatSync(file).isFile())
   const before = readFileSync(file, "utf8")
   const parse = agent === "codex" ? readToml : readSettings
   const current = parse(before)
   const next = agent === "codex" ? readToml(before) : JSON.parse(before)
   update(agent, next, previous, desired)
+  if (agent === "codex" && enrolling) {
+    for (const [key, value] of Object.entries(desired)) {
+      if (Object.hasOwn(editable.codex, key)) editTomlScalar(before, current, key, typeof value === "string" ? "" : 0)
+    }
+  }
   if (isDeepStrictEqual(current, next)) return
   let after = before
   if (agent === "claude") after = editJsonText(before, current, next)
   else {
+    let updated = current
     for (const [key, value] of Object.entries(desired)) {
       if (current[key] === value) continue
-      const line = new RegExp('^(' + key + '[ \\t]*=[ \\t]*)("[\\w.-]+"|\\d+)([ \\t]*(?:#.*)?)$', "m")
-      after = after.replace(line, (_, left, _old, right) => left + JSON.stringify(value) + right)
+      after = editTomlScalar(after, updated, key, value)
+      updated = readToml(after)
     }
   }
   check(after && isDeepStrictEqual(parse(after), next))
@@ -119,7 +145,7 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
         check(release)
         releases.push(release)
       }
-      const edit = plan(file, agent, previous[agent], desired[agent])
+      const edit = plan(file, agent, previous[agent], desired[agent], Boolean(profile))
       if (edit) edits.push(edit)
     }
     if (mode === "check") return edits.length ? "pending" : "synced"

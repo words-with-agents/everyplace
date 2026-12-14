@@ -525,6 +525,30 @@ test("toggling a skill only changes managed links for the selected agent", (t) =
   assert.equal(readFileSync(join(codex, "SKILL.md"), "utf8"), "Notes")
 })
 
+test("enrolled Codex preferences update without reformatting the rest of the TOML", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify({ server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }))
+  for (const dir of [".claude", ".codex"]) mkdirSync(join(home, dir), { recursive: true })
+  const codex = join(home, ".codex/config.toml")
+  const toml = ["note = '''", 'model_reasoning_effort = "high"', "'''", "  'model_reasoning_effort' = 'high' # keep", "  model_context_window = 200_000 # keep", "[profiles.work]", 'model_reasoning_effort = "high"', ""].join("\r\n")
+  writeFileSync(codex, toml)
+  writeFileSync(join(home, ".claude/settings.json"), "{}")
+  const publish = (effort: string, contextWindow: number) => {
+    const body = JSON.stringify({ laptop: { codex: { model_reasoning_effort: effort, model_context_window: contextWindow }, claude: {} } })
+    apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
+  }
+  const run = (...args: string[]) => main(["settings", ...args], { env, log() {} })
+  publish("high", 200_000)
+  assert.equal(await run("enable", "laptop"), 0)
+  assert.equal(readFileSync(codex, "utf8"), toml)
+  publish("medium", 300_000)
+  assert.equal(await run("apply"), 0)
+  assert.equal(readFileSync(codex, "utf8"), toml.replace("'high' # keep", '"medium" # keep').replace("200_000", "300000"))
+})
+
 test("only enrolled preferences follow the paired workspace and local edits win", async t => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home }

@@ -194,36 +194,42 @@ export function localSkills({ store, data, sidecars }, config, mode, out, log) {
   } catch {
     return null
   }
-  const required = Object.entries(manifest.sidecarRequirements ?? {})
-  const report = { required: required.length, protected: 0, issues: 0 }
+  const applied = manifest.sidecarRequirements ?? {}
+  const pending = new Set(manifest.pendingSidecars ?? [])
+  const required = new Set([...Object.keys(applied), ...pending])
+  const report = { required: required.size, protected: 0, issues: 0 }
   if (out) mkdirSync(out, { mode: 0o700 })
-  for (const [name, digest] of required) {
+  for (const name of required) {
     try {
+      const recovering = mode === "repair"
+      if (!Object.hasOwn(applied, name)) {
+        if (recovering) continue
+        throw new Error()
+      }
+      const digest = applied[name]
       const prefix = "skills/" + name + "/"
       const skill = prefix + "SKILL.md"
       if (!SKILL_NAME.test(name) || !digest || linkOnPath(data, folder)) throw new Error()
       const protectedDir = join(snapshot, name)
-      const recovering = mode === "repair"
-      if (recovering && !lexists(protectedDir)) continue
-      const root = recovering ? snapshot : store
-      const path = recovering ? name + "/SKILL.md" : skill
-      if (!regularFile(root, path)) throw new Error()
-      const body = readFileSync(join(root, path))
-      if (hash(body) !== manifest.files[skill]) throw new Error()
-      function verified(dir) {
+      function verified(dir, root, path) {
+        if (!regularFile(root, path)) return null
+        const body = readFileSync(join(root, path))
+        if (hash(body) !== manifest.files[skill]) return null
         const { conflict, files } = sidecarFiles(dir, name, body, digest)
         if (conflict || files.some(([path, bytes, mode]) => manifest.files[path] !== hash(bytes) || manifest.modes[path] !== mode))
           return null
-        return files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode])
+        return { body, files: files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode]) }
       }
+      const backup = () => verified(snapshot, snapshot, name + "/SKILL.md")
+      const backedUp = lexists(protectedDir) && backup()
       if (recovering) {
-        const saved = verified(snapshot)
-        if (saved) restoreMissing(sidecars, name, body, saved)
+        if (backedUp) restoreMissing(sidecars, name, backedUp.body, backedUp.files)
         continue
       }
-      const files = verified(sidecars)
-      if (!files) throw new Error()
-      const backedUp = lexists(protectedDir) && verified(snapshot)
+      if (backedUp) report.protected++
+      const live = verified(sidecars, store, skill)
+      if (!live) throw new Error()
+      const { body, files } = live
       if (out || (mode === "protect" && !backedUp)) {
         stageSkill(out ?? snapshot, name, stage => {
           writeFile(join(stage, "SKILL.md"), body)
@@ -231,10 +237,11 @@ export function localSkills({ store, data, sidecars }, config, mode, out, log) {
           if (!out) writeFile(join(stage, INDEX), indexText(body, files))
         })
       }
-      if (lexists(protectedDir)) {
-        if (!backedUp && !verified(snapshot)) throw new Error()
+      if (!backedUp && lexists(protectedDir)) {
+        if (!backup()) throw new Error()
         report.protected++
       }
+      if (pending.has(name)) throw new Error()
     } catch {
       log?.("Could not verify local skill files for " + name)
       report.issues++

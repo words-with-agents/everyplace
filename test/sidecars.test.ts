@@ -551,6 +551,36 @@ test("refresh cannot remove the manifest beside installed dependencies", t => {
   assert.deepEqual(sync(paths).conflicts, [])
 })
 
+test("the first sync reports a required import to Doctor and sidecars check", async t => {
+  const { home, from, store, dir } = setup(t)
+  const data = join(store, "..")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  mkdirSync(data, { recursive: true })
+  writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }))
+  let doctorSkills: unknown
+  let items = [{ ...skill(), source: required() }]
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    const report = JSON.parse(String(init?.body))
+    if (!report.doctorFiles) return Response.json({ items, revision: 1, doctorId: "doctor" })
+    doctorSkills = report.doctorFiles.skills
+    return Response.json({})
+  })
+  const logs: string[] = []
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line) })
+  assert.equal(await run("sync"), 2)
+  assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 1 })
+  assert.equal(await run("sidecars", "check"), 2)
+  assert.deepEqual(JSON.parse(logs.at(-1)!), doctorSkills)
+  importSidecars({ from, home, store, dir })
+  assert.equal(await run("sync"), 0)
+  assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 0 })
+  assert.equal(await run("sidecars", "check"), 0)
+  assert.equal(await run("sidecars", "protect"), 0)
+  items = [{ ...skill(), source: required(["scripts/fill.sh"]) }]
+  assert.equal(await run("sync"), 2)
+  assert.deepEqual(doctorSkills, { required: 1, protected: 1, issues: 1 })
+})
+
 test("protected local skill files recover missing bytes and modes, never local edits or links", async t => {
   const { root, home, from, store, dir } = setup(t)
   const where = { store, home, sidecars: dir, data: join(store, "..") }
@@ -561,7 +591,8 @@ test("protected local skill files recover missing bytes and modes, never local e
   const logo = join(dir, "pdf/assets/logo.png")
   const run = join(dir, "pdf/scripts/fill.sh")
   const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: where.data }
-  const commands = (...args: string[]) => main(["sidecars", ...args], { env, log() {} })
+  const logs: string[] = []
+  const commands = (...args: string[]) => main(["sidecars", ...args], { env, log: (line: string) => logs.push(line) })
   writeFileSync(join(where.data, "config.json"), JSON.stringify(config))
   assert.equal(await commands("protect"), 0)
   assert.equal(await commands("check"), 0)
@@ -577,6 +608,7 @@ test("protected local skill files recover missing bytes and modes, never local e
   chmodSync(installed, 0o755)
   rmSync(join(dir, "pdf"), { recursive: true })
   assert.equal(await commands("check"), 2)
+  assert.deepEqual(JSON.parse(logs.at(-1)!), { required: 1, protected: 1, issues: 1 })
   t.mock.method(globalThis, "fetch", async () => Response.json({ items, revision: 1 }))
   const sync = () => main(["sync"], { env, log() {} })
   writeFileSync(join(where.data, "config.json"), JSON.stringify({ ...config, token: "other" }))
