@@ -42,7 +42,13 @@ const detail = useTemplateRef("detail")
 watch(file, () => {
   if (detail.value) detail.value.scrollTop = 0
 }, { flush: "post" })
-defineExpose({ finishEditing })
+async function showActivity() {
+  await select()
+  filter.value = "all"
+  sort.value = "calls"
+  descending.value = true
+}
+defineExpose({ finishEditing, showActivity })
 async function select(id?: string) {
   if (!await finishEditing()) return
   file.value = ""

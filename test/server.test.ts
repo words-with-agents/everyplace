@@ -34,7 +34,7 @@ test("listing workspaces before setup leaves a new account empty", async () => {
 test("each account starts with Personal and Work, once", async () => {
   const db = testDb()
   const first = await initializeWorkspaces(db, "u1")
-  assert.deepEqual(first.map((w) => w.name), ["Personal", "Work"])
+  assert.deepEqual(first.map((w) => [w.name, w.personal]), [["Personal", true], ["Work", false]])
   assert.deepEqual(await initializeWorkspaces(db, "u1"), first)
   await createWorkspace(db, "u1", "Side")
   assert.equal((await initializeWorkspaces(db, "u1")).length, 3)
@@ -53,13 +53,13 @@ test("workspace names and logos belong to the owner and stay out of agent listin
   await rejects(updateWorkspace(db, "u2", mine!.id, settings), 404)
   await rejects(updateWorkspace(db, "u1", mine!.id, { name: "Work", logo }), 409)
   await updateWorkspace(db, "u1", mine!.id, settings)
-  assert.deepEqual((await initializeWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio", logo })
+  assert.deepEqual((await initializeWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio", logo, personal: true })
   assert.deepEqual((await listWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio" })
   const detail = await getWorkspace(db, "u1", mine!.id)
   assert.equal(detail.name, "Studio")
   assert.equal(detail.revision, 0)
   await updateWorkspace(db, "u1", mine!.id, { name: "Studio", logo: null })
-  assert.deepEqual((await initializeWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio", logo: null })
+  assert.deepEqual((await initializeWorkspaces(db, "u1"))[0], { id: mine!.id, name: "Studio", logo: null, personal: true })
 })
 
 test("another user's workspace is a 404 for every operation", async () => {

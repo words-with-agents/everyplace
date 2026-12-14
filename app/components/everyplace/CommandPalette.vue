@@ -13,6 +13,12 @@ export type PaletteTarget =
   | { app: CatalogApp }
   | { apps: string }
 
+interface Action {
+  label: string
+  icon: string
+  onSelect: () => void
+}
+
 interface Entry {
   id: string
   label: string
@@ -20,23 +26,26 @@ interface Entry {
   detail?: string
   icon: string
   logo?: number
-  target: PaletteTarget
+  target: PaletteTarget | Action
 }
 
 const open = defineModel<boolean>("open", { required: true })
 const props = defineProps<{
   workspace: WorkspaceDetail | null
   pages: readonly { view: View; label: string; icon: string }[]
+  actions: Action[]
   rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
 }>()
-const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; closeAutoFocus: [event: Event] }>()
+const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; restoreFocus: [] }>()
 
 const query = ref("")
+let pendingTarget: Entry["target"] | undefined
 watch(open, visible => { if (visible) query.value = "" })
 const term = computed(() => query.value.trim())
-watch(term, value => { if (value && props.catalogStatus === "idle") emit("loadCatalog") })
+const allowed = (view: View) => props.pages.some(page => page.view === view)
+watch(term, value => { if (value && allowed("connections") && props.catalogStatus === "idle") emit("loadCatalog") })
 
 const kinds = [
   { kind: "skill", view: "skills", title: "Skills", icon: "i-mingcute-book-6-line" },
@@ -46,7 +55,7 @@ const kinds = [
 
 const sources = computed(() => {
   const items = props.workspace?.items ?? []
-  const library = kinds.map(({ kind, view, title, icon }) => ({
+  const library = kinds.filter(({ view }) => allowed(view)).map(({ kind, view, title, icon }) => ({
     title,
     entries: items.filter(item => item.kind === kind).map((item): Entry => ({
       id: item.id,
@@ -58,7 +67,7 @@ const sources = computed(() => {
     })),
   }))
   const saved = new Set<string>()
-  const connections = props.rows.map((row): Entry => {
+  const connections = (allowed("connections") ? props.rows : []).map((row): Entry => {
     const name = row.app?.name ?? row.items[0]!.name
     saved.add(name.toLowerCase())
     if (row.app) saved.add(row.app.slug)
@@ -74,28 +83,30 @@ const sources = computed(() => {
   })
   return {
     pages: props.pages.map((page): Entry => ({ id: page.view, label: page.label, icon: page.icon, target: { view: page.view } })),
-    computers: (props.workspace?.machines ?? []).map((machine): Entry => ({
+    actions: props.actions.map((action): Entry => ({ id: action.label, label: action.label, icon: action.icon, target: action })),
+    computers: (allowed("computers") ? props.workspace?.machines ?? [] : []).map((machine): Entry => ({
       id: machine.id, label: machine.name, icon: "i-mingcute-computer-line", target: { view: "computers", item: machine.id },
     })),
     connections,
     library,
-    apps: (props.catalog ?? []).filter(app => !saved.has(app.id) && !saved.has(app.name.toLowerCase())),
+    apps: (allowed("connections") ? props.catalog ?? [] : []).filter(app => !saved.has(app.id) && !saved.has(app.name.toLowerCase())),
   }
 })
 
 const appLimit = 5
 const groups = computed(() => {
   const q = term.value
-  const { pages, computers, connections, library, apps } = sources.value
-  if (!q) return [{ title: "Pages", entries: pages }]
+  const { pages, actions, computers, connections, library, apps } = sources.value
+  if (!q) return [{ title: "Pages", entries: pages }, { title: "Actions", entries: actions }]
   const matches = searchCatalog(apps, q, "All categories")
   const appEntries = rankMatches(matches.map((app): Entry => ({
     id: app.id, label: app.name, detail: app.url ? "Direct" : "Via Executor", icon: "i-mingcute-plugin-2-line", logo: app.icon, target: { app },
   })), q, appLimit)
   // Connections lists every matching app and adds a custom connection with this name or address.
-  appEntries.push({ id: "all-apps", label: `Find “${q}” in all apps`, detail: matches.length > appLimit ? `${matches.length.toLocaleString("en-US")} apps` : undefined, icon: "i-lucide-search", target: { apps: q } })
+  if (allowed("connections")) appEntries.push({ id: "all-apps", label: `Find “${q}” in all apps`, detail: matches.length > appLimit ? `${matches.length.toLocaleString("en-US")} apps` : undefined, icon: "i-lucide-search", target: { apps: q } })
   return [
     { title: "Pages", entries: rankEntries(pages, q, 4) },
+    { title: "Actions", entries: rankEntries(actions, q, 5) },
     { title: "Computers", entries: rankEntries(computers, q, 5) },
     { title: "Connections", entries: rankEntries(connections, q, 5) },
     ...library.map(group => ({ title: group.title, entries: rankEntries(group.entries, q, 5) })),
@@ -108,8 +119,20 @@ const listbox = useTemplateRef("listbox")
 watch(groups, () => { if (term.value) listbox.value?.highlightFirstItem() }, { flush: "post" })
 
 function choose(entry: Entry) {
+  if (!open.value) return
+  pendingTarget = entry.target
   open.value = false
-  emit("select", entry.target)
+}
+
+async function restoreFocusAndSelect() {
+  const target = pendingTarget
+  pendingTarget = undefined
+  await nextTick()
+  if (open.value) return
+  emit("restoreFocus")
+  if (!target) return
+  if ("onSelect" in target) target.onSelect()
+  else emit("select", target)
 }
 </script>
 
@@ -119,7 +142,7 @@ function choose(entry: Entry) {
       <DialogOverlay class="fixed inset-0 z-50 bg-black/40" />
       <DialogContent
         class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default shadow-xl ring-1 ring-black/10 dark:shadow-none dark:ring-white/10"
-        @close-auto-focus="emit('closeAutoFocus', $event)"
+        @close-auto-focus.prevent="restoreFocusAndSelect"
       >
         <DialogTitle class="sr-only">Search</DialogTitle>
         <DialogDescription class="sr-only">Find a page, computer, skill, connection, script or instruction in {{ workspace?.name ?? "this workspace" }}.</DialogDescription>
@@ -130,7 +153,7 @@ function choose(entry: Entry) {
               v-model="query"
               auto-focus
               class="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-dimmed pointer-coarse:text-base"
-              placeholder="Search pages, skills, connections and computers"
+              placeholder="Search pages, actions, skills and computers"
               aria-label="Search"
             />
             <kbd class="hidden rounded border border-default px-1.5 font-mono text-[11px] text-dimmed sm:block">Esc</kbd>
@@ -148,7 +171,8 @@ function choose(entry: Entry) {
                 <span v-if="entry.detail" class="ml-auto min-w-0 shrink truncate text-xs text-dimmed">{{ entry.detail }}</span>
               </ListboxItem>
             </ListboxGroup>
-            <p v-if="term && catalogStatus === 'pending'" role="status" class="px-2 py-2 text-xs text-muted">Loading apps…</p>
+            <p v-if="!groups.length" role="status" class="px-2 py-2 text-sm text-muted">No matches.</p>
+            <p v-if="term && allowed('connections') && catalogStatus === 'pending'" role="status" class="px-2 py-2 text-xs text-muted">Loading apps…</p>
           </ListboxContent>
         </ListboxRoot>
       </DialogContent>
