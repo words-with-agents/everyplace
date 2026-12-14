@@ -9,7 +9,7 @@ import { parseArgs } from "node:util"
 import { hostProblem } from "fleethosts"
 import { syncSettings } from "./settings.mjs"
 import { syncModels } from "./models.mjs"
-import { HOSTED_ORIGIN, isHostedOrigin } from "./origin.mjs"
+import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
 import { hash, pairingKey, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
@@ -80,11 +80,6 @@ export function paths(env = process.env) {
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
-
-function pairingOrigin(server) {
-  const { origin } = new URL(server)
-  return isHostedOrigin(origin) ? HOSTED_ORIGIN : origin
-}
 
 function writeConfig(file, config) {
   mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })

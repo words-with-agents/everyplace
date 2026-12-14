@@ -4,10 +4,11 @@ import { sshRun, standardPlaces } from "fleethosts"
 import { nameKey, skillBudget } from "skillrc/io"
 import { sidecarRequirement } from "./apply.mjs"
 import { hash, lexists, manifestFile, SKILL_NAME, writeFile } from "./files.mjs"
+import { pairingOrigin } from "./origin.mjs"
 import { PRIVATE_KEY, SENSITIVE_FILE } from "./redaction.mjs"
 import { attachmentDigest, importSidecars, isSidecarIndex, safeAttachment, verifiedSkill } from "./sidecars.mjs"
 
-const identity = config => hash(JSON.stringify([new URL(config.server).origin, config.workspaceId]))
+const identity = config => hash(JSON.stringify([pairingOrigin(config.server), config.workspaceId]))
 
 function transferable(path, bytes) {
   return safeAttachment(path) && path.isWellFormed() && path.split("/").every(part =>
@@ -82,22 +83,30 @@ export async function fetchPrivateFiles(where, config, items, log, adopt) {
     return
   }
   const from = mkdtempSync(join(where.data, ".incoming-"))
+  const unverified = () => log("Could not verify the private skill transfer. Check the source and retry sync.")
   try {
     const reply = JSON.parse(run.stdout)
     if (reply.workspace !== workspace) throw new Error("Different workspace.")
+    let rejected = false
     for (const folder of reply.folders) {
       const item = missing.get(folder.name)
       if (!item) throw new Error("Unexpected skill.")
       missing.delete(folder.name)
-      stage(folder, item, from)
+      try {
+        stage(folder, item, from)
+      } catch {
+        rmSync(join(from, item.name), { recursive: true, force: true })
+        rejected = true
+      }
     }
     const current = JSON.parse(readFileSync(where.config, "utf8"))
     if (current.token !== config.token) throw new Error("Pairing changed.")
     const report = importSidecars({ from, dir: where.sidecars, home: where.home, store: where.store, adopt })
     if (report.imported.length) log("Received private skill folders: " + report.imported.length)
+    if (rejected) unverified()
     if (missing.size) log("Some private folders are pending. Check the source with everyplace sidecars check or import them manually.")
   } catch {
-    log("Could not verify the private skill transfer. Check the source and retry sync.")
+    unverified()
   } finally {
     rmSync(from, { recursive: true, force: true })
   }

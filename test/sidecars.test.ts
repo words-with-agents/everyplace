@@ -648,7 +648,7 @@ function useSsh(t: TestContext, ssh: string) {
 test("pair fetches only missing private attachments from a trusted SSH source in the same workspace", async t => {
   const { root, home, from, store, dir } = setup(t)
   const data = join(store, "..")
-  const config = { server: "https://example.com", workspaceId: "ws_test", machineId: "mc_source", token: "source-token" }
+  const config = { server: "https://loadout.wordswithagents.com", workspaceId: "ws_test", machineId: "mc_source", token: "source-token" }
   const items = [{ ...skill(), source: required() }]
   importSidecars({ from, dir, home, store })
   apply({ items, home, store, sidecars: dir })
@@ -677,7 +677,7 @@ test("pair fetches only missing private attachments from a trusted SSH source in
   const logs: string[] = []
   const log = (line: string) => logs.push(line)
   const run = (...argv: string[]) => main(argv, { env, log })
-  assert.equal(await run("pair", "ABCD-EFGH", "--server", config.server, "--private-from", "desk"), 0)
+  assert.equal(await run("pair", "ABCD-EFGH", "--server", "https://everyplace.dev", "--private-from", "desk"), 0)
   const installed = join(target, ".agents/skills/pdf")
   assert.deepEqual(readFileSync(join(installed, "assets/logo.png")), PNG)
   assert.equal(statSync(join(installed, "scripts/fill.sh")).mode & 0o777, 0o755)
@@ -695,6 +695,9 @@ test("pair fetches only missing private attachments from a trusted SSH source in
   assert.equal(readFileSync(join(kept, "scripts/fill.sh"), "utf8"), "mine")
   rmSync(kept, { recursive: true })
   writeFileSync(join(data, "config.json"), JSON.stringify({ ...config, workspaceId: "ws_other" }))
+  assert.equal(await run("sync"), 2)
+  assert.equal(existsSync(kept), false)
+  writeFileSync(join(data, "config.json"), JSON.stringify({ ...config, server: "https://self-hosted.example" }))
   assert.equal(await run("sync"), 2)
   assert.equal(existsSync(kept), false)
   writeFileSync(join(data, "config.json"), JSON.stringify(config))
@@ -749,4 +752,29 @@ test("one-off private sync rejects unsafe transfers and still installs unrelated
   rmSync(file)
   assert.equal(await sync(), 2)
   assert.ok(!existsSync(file))
+})
+
+test("an incompatible private folder does not block other private folders", async t => {
+  const { root, home, store, dir } = setup(t)
+  const data = join(store, "..")
+  mkdirSync(data, { recursive: true })
+  writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.com", workspaceId: "ws_test", token: "pair" }))
+  const ssh = join(root, "ssh.mjs")
+  useSsh(t, ssh)
+  const paths = { pdf: ["Notes.txt", "notes.txt"], other: ["attachment.txt"] }
+  writeFileSync(ssh, `
+    import { readFileSync } from "node:fs"
+    const { workspace, skills } = JSON.parse(readFileSync(0, "utf8"))
+    const paths = ${JSON.stringify(paths)}
+    const folders = skills.map(({ name, body }) => ({ name, body, files: paths[name].map(path => [path, "YWJj", 384]) }))
+    console.log(JSON.stringify({ workspace, folders }))
+  `)
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    revision: 1,
+    items: Object.entries(paths).map(([name, files]) => ({ ...skill(), id: name, name, source: required(files) })),
+  }))
+  const env = { EVERYPLACE_HOME: data, EVERYPLACE_TEST_HOME: home }
+  assert.equal(await main(["sync", "--private-from", "desk"], { env, log() {} }), 2)
+  assert.ok(!existsSync(join(dir, "pdf")))
+  assert.equal(readFileSync(join(home, ".agents/skills/other/attachment.txt"), "utf8"), "abc")
 })

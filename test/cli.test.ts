@@ -549,6 +549,46 @@ test("enrolled Codex preferences update without reformatting the rest of the TOM
   assert.equal(readFileSync(codex, "utf8"), toml.replace("'high' # keep", '"medium" # keep').replace("200_000", "300000"))
 })
 
+for (const { agent, file, preference, before, after } of [
+  { agent: "codex", file: ".codex/config.toml", preference: "model_reasoning_effort", before: "high", after: "medium" },
+  { agent: "claude", file: ".claude/settings.json", preference: "theme", before: "dark", after: "light" },
+]) {
+  test(`a ${agent}-only profile enrolls and syncs without the other agent`, async t => {
+    const { home } = temp(t)
+    const env = { EVERYPLACE_TEST_HOME: home }
+    const where = paths(env)
+    mkdirSync(where.data, { recursive: true })
+    writeFileSync(where.config, JSON.stringify({ server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }))
+    const config = join(home, file)
+    const other = agent === "codex" ? "claude" : "codex"
+    const otherDir = join(home, "." + other)
+    const otherFile = join(otherDir, other === "codex" ? "config.toml" : "settings.json")
+    const local = (value: string) => agent === "codex" ? `${preference} = "${value}"\n` : JSON.stringify({ [preference]: value })
+    mkdirSync(dirname(config), { recursive: true })
+    writeFileSync(config, local(before))
+    const publish = (laptop: object) => apply({ items: [item("script", "agent-settings.json", JSON.stringify({ laptop }))], store: where.store, home })
+    const run = (...args: string[]) => main(["settings", ...args], { env, log() {} })
+    publish({ [agent]: { [preference]: before } })
+    assert.equal(await run("enable", "laptop"), 0)
+    publish({ [agent]: { [preference]: after } })
+    assert.equal(await run("apply"), 0)
+    assert.equal(await run("check"), 0)
+    assert.equal(readFileSync(config, "utf8"), local(after))
+    assert.ok(!existsSync(otherDir))
+
+    mkdirSync(otherDir)
+    writeFileSync(otherFile, other === "codex" ? "" : "{}")
+    publish({ [agent]: { [preference]: before }, [other]: {} })
+    assert.equal(await run("apply"), 2)
+    assert.equal(readFileSync(config, "utf8"), local(after))
+    publish({ [agent]: { [preference]: after }, [other]: {} })
+    assert.equal(await run("enable", "laptop"), 0)
+    publish({ [agent]: { [preference]: before } })
+    assert.equal(await run("apply"), 2)
+    assert.equal(readFileSync(config, "utf8"), local(after))
+  })
+}
+
 test("only enrolled preferences follow the paired workspace and local edits win", async t => {
   const { home } = temp(t)
   const env = { EVERYPLACE_TEST_HOME: home }
