@@ -20,7 +20,7 @@ function installedAttachments(paths, previousRequirement, requirement) {
   if (portable.length > 0 && attachmentDigest(portable) === expected) return portable
 }
 
-function sidecarRequirement(source) {
+export function sidecarRequirement(source) {
   if (source === SIDECAR_SOURCE) return ""
   if (source?.startsWith(`${SIDECAR_SOURCE}:`)) return source.slice(SIDECAR_SOURCE.length + 1)
 }
