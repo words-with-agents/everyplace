@@ -3,6 +3,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Edits one skill, instruction or script and publishes it to every computer in the workspace. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
+import { InlineEdit } from "vite-hub/ui"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
 import { importFailure, importSkills } from "../../utils/skill-import"
@@ -50,14 +51,15 @@ const content = computed({
   },
 })
 
-const nameError = computed(() => {
-  if (!name.value.trim()) return "Give it a name"
-  if (isSkill.value && !SKILL_NAME.test(name.value)) return "Use lowercase words joined by dashes, like meeting-notes"
+function checkName(value: string) {
+  if (!value.trim()) return "Give it a name"
+  if (isSkill.value && !SKILL_NAME.test(value)) return "Use lowercase words joined by dashes, like meeting-notes"
   const taken = props.workspace.items.some(
-    (other) => other.kind === props.item.kind && other.name === name.value && other.id !== props.item.id,
+    (other) => other.kind === props.item.kind && other.name === value && other.id !== props.item.id,
   )
   return taken ? "Another one already has this name" : ""
-})
+}
+const nameError = computed(() => checkName(name.value))
 
 const tab = ref<"edit" | "source" | "computers">("edit")
 const mode = ref<"visual" | "markdown">("visual")
@@ -70,6 +72,7 @@ const tabs = computed(() => [
 const reviewing = ref(false)
 const automatic = computed(() => isSkill.value && !isNew.value && !props.item.managed && !props.item.shared && !reviewing.value)
 const failed = ref(false)
+const failure = ref("")
 const publishing = shallowRef<Promise<boolean>>()
 let timer: ReturnType<typeof setTimeout>
 function publish() {
@@ -81,6 +84,7 @@ function publish() {
 }
 async function save() {
   failed.value = false
+  failure.value = ""
   const submitted = draft.value
   const rename = name.value !== base.value.name
   const body = isSkill.value && !props.item.managed && (rename || !automatic.value) ? withField(submitted, "name", name.value) : submitted
@@ -121,16 +125,23 @@ async function save() {
   } catch (error: unknown) {
     failed.value = true
     const { statusCode: status, data } = error as { statusCode?: number; data?: { message?: string } }
+    failure.value = status === 409 ? "Someone published a newer version" : "Couldn't publish"
     toast.add(
       status === 409
-        ? { title: "Someone published a newer version", description: "Copy your edits before loading the new version.", color: "warning" }
-        : { title: "Couldn't publish", description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
+        ? { title: failure.value, description: "Copy your edits before loading the new version.", color: "warning" }
+        : { title: failure.value, description: (props.item.managed && data?.message) || "Your edits are still here. Try again in a moment.", color: "error" },
     )
     if (status === 409) emit("refresh")
     return false
   }
 }
-watch([draft, name, publishing, automatic], () => {
+async function saveName(value: string) {
+  name.value = value
+  if (!automatic.value) return
+  if (publishing.value) await publishing.value
+  if (dirty.value && !await publish()) throw new Error(outdated.value ? "A newer version is available" : failure.value || "Couldn't publish")
+}
+watch([draft, publishing, automatic], () => {
   clearTimeout(timer)
   if (automatic.value && !publishing.value && dirty.value && !failed.value && !outdated.value && !nameError.value) {
     timer = setTimeout(publish, 500)
@@ -227,17 +238,18 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
         class="shrink-0 text-muted"
       />
       <div class="min-w-0 flex-1">
-        <input
-          v-model="name"
+        <InlineEdit
+          :model-value="name"
+          :save="saveName"
+          :validate="checkName"
           :readonly="item.managed || (isSkill && !fields.editable.name)"
-          class="w-full truncate rounded-sm bg-transparent text-[15px] font-semibold placeholder:text-dimmed"
+          required
+          class="text-[15px] font-semibold"
           :class="isSkill && 'font-mono text-sm'"
           :placeholder="isSkill ? 'skill-name' : 'Name'"
-          :aria-label="`Name of this ${kindLabel}`"
-          :aria-invalid="!!nameError"
-          spellcheck="false"
+          :label="`Name of this ${kindLabel}`"
         />
-        <p v-if="nameError && dirty" class="text-xs text-error">{{ nameError }}</p>
+        <p v-if="nameError && dirty && !name.trim()" class="text-xs text-error">{{ nameError }}</p>
       </div>
       <UiBadge v-if="!isNew" :label="`v${base.version}`" variant="subtle" size="sm" class="rounded-full font-mono" />
       <UiBadge v-if="isNew" label="Draft" variant="outline" size="sm" class="rounded-full" />
