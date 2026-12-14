@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
-import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNull, ne, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -260,24 +260,27 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
  * The Workspace instructions switch turns an agent off one instruction at a time, so a new
  * instruction stays off for each computer and agent that has every existing one off.
  */
-async function keepInstructionsOff(db: Db, workspaceId: string, itemId: string) {
+async function keepInstructionsOff(db: Db, workspaceId: string, itemId: string, machineId?: string) {
   const others = await db.select({ id: everyplaceItems.id }).from(everyplaceItems)
     .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "instruction")))
   const ids = others.map(item => item.id).filter(id => id !== itemId)
   if (!ids.length) return
   const off = await db.select({ machineId: skillExclusions.machineId, agent: skillExclusions.agent })
     .from(skillExclusions)
-    .where(inArray(skillExclusions.itemId, ids))
+    .where(and(inArray(skillExclusions.itemId, ids), machineId ? eq(skillExclusions.machineId, machineId) : undefined))
     .groupBy(skillExclusions.machineId, skillExclusions.agent)
     .having(sql`count(*) = ${ids.length}`)
   if (off.length) await db.insert(skillExclusions).values(off.map(target => ({ ...target, itemId }))).onConflictDoNothing()
 }
 
-/** The workspace's other computers, or 404 when `machineId` is not one of its computers. */
-async function otherMachines(db: Db, workspaceId: string, machineId: string) {
-  const machines = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId))
-  if (!machines.some(machine => machine.id === machineId)) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
-  return machines.map(machine => machine.id).filter(id => id !== machineId)
+async function excludeOtherMachines(db: Db, workspaceId: string, machineId: string, itemId: string) {
+  await db.insert(skillExclusions).select(db.select({
+    machineId: everyplaceMachines.id,
+    itemId: sql<string>`${itemId}`,
+    agent: sql<(typeof agentIds)[number]>`agent.value`,
+  }).from(everyplaceMachines)
+    .crossJoin(sql`json_each(${JSON.stringify(agentIds)}) as agent`)
+    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), ne(everyplaceMachines.id, machineId))))
 }
 
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
@@ -288,16 +291,18 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
   }
   const now = Date.now()
   const source = input.source ?? ""
-  const others = !input.id && input.machineId ? await otherMachines(db, workspaceId, input.machineId) : []
   let saved: Item | undefined
   try {
     if (!input.id) {
       const row = { id: newId("it_"), workspaceId, kind: input.kind, name: input.name, body: input.body, source, version: 1, updatedAt: now }
-      await db.insert(everyplaceItems).values(row)
-      if (others.length) {
-        await db.insert(skillExclusions).values(others.flatMap(machineId => agentIds.map(agent => ({ machineId, itemId: row.id, agent }))))
+      if (input.machineId) {
+        const [machine] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
+          .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, input.machineId)))
+        if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
       }
-      if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id)
+      await db.insert(everyplaceItems).values(row)
+      if (input.machineId) await excludeOtherMachines(db, workspaceId, input.machineId, row.id)
+      if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id, input.machineId)
       saved = { id: row.id, kind: row.kind, name: row.name, body: row.body, source, version: 1, updatedAt: now }
     } else {
       if (input.version === undefined) throw new HTTPError({ status: 400, message: "Pass the version you edited." })
