@@ -15,7 +15,7 @@ test("activity sharing targets the current workspace and server with the configu
   assert.match(activityShareCommand("https://example.test", "ws_two"), /example\.test\/everyplace\.tgz /)
 })
 
-function setup(t: TestContext) {
+function setup(t: TestContext, withoutFleetjobs = false) {
   const home = mkdtempSync(join(tmpdir(), "everyplace-activity-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const data = join(home, "data")
@@ -24,7 +24,7 @@ function setup(t: TestContext) {
     server: "https://example.test", token, machineId: "private-host", workspaceId: "w1",
   }))
   pair("private-token")
-  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, ...(withoutFleetjobs ? { PATH: home } : {}) }
   const lines: string[] = []
   const run = (...args: string[]) => main(args, { env, log: (line: string) => lines.push(line) })
   const activity: any[] = []
@@ -48,6 +48,10 @@ function setup(t: TestContext) {
     assert.equal(init.redirect, "error")
     assert.doesNotMatch(String(init.body), /private-|password|sessionId|prompt|output|arguments|ghp_|[/\\]/)
     const body = JSON.parse(String(init.body))
+    if (withoutFleetjobs && url.pathname === "/api/device/jobs") {
+      assert.deepEqual(body, { epoch: true })
+      return Response.json({ epoch: 0 })
+    }
     if (url.pathname === "/api/device/usage") {
       usage.push(body)
       return Response.json({ stored: true })
@@ -220,4 +224,19 @@ test("activity uses real session state, safe project labels and a 30-day window 
   assert.equal(activity.length, 5)
   await run("sync", "--share-activity")
   assert.notEqual(activity.at(-1).sessions[0].id, codex.id)
+})
+
+test("one-shot sync reports missing fleetjobs without skipping usage or activity uploads", async t => {
+  const { home, run, lines, activity, usage } = setup(t, true)
+  assert.equal(await run("sync", "--share-activity"), 0)
+  const folder = join(home, ".claude", "projects")
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, "session.jsonl"), JSON.stringify({
+    timestamp: Date.now(), sessionId: "private-session", type: "assistant",
+    message: { content: [{ type: "tool_use", id: "private-call", name: "Read", input: {} }] },
+  }) + "\n")
+  assert.equal(await run("sync", "--share-jobs", "--share-usage"), 1)
+  assert.ok(lines.some(line => line.includes("Couldn't share jobs")))
+  assert.equal(usage.length, 1)
+  assert.equal(activity.at(-1).sessions.length, 1)
 })

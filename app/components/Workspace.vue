@@ -134,7 +134,7 @@ const main = ref<HTMLElement>()
 watch([view, workspaceId, () => organization.value?.slug, section], () => main.value?.scrollTo(0, 0))
 
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
-const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 1024px)", { ssrWidth: 1280 })
+const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 64rem)", { ssrWidth: 1280 })
 const explorer = computed(() => ["skills", "connections", "scripts", "instructions"].includes(view.value))
 const sidebarOpen = ref(false)
 const sidebar = ref<HTMLElement>()
@@ -404,7 +404,7 @@ const accountMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
-    <PrimitiveRail v-if="desktop" label="Main">
+    <PrimitiveRail v-if="desktop" label="Main" :class="computers ? 'max-[661px]:hidden' : 'max-lg:hidden'">
       <template #header>
         <!-- Reka opens on click. Keep the label under the pointer until then. -->
         <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
@@ -468,7 +468,7 @@ const accountMenu = computed(() => [
     </PrimitiveRail>
     <div
       v-if="sidebarOpen"
-      class="fixed inset-0 z-30 bg-inverted/30 dark:bg-default/75 lg:hidden"
+      class="fixed inset-0 z-30 bg-inverted/30 dark:bg-default/75"
       aria-hidden="true"
       @click="sidebarOpen = false"
     />
@@ -498,7 +498,7 @@ const accountMenu = computed(() => [
           </button>
         </UiTooltip>
         <UiButton
-          class="-mr-3 ml-auto min-h-11 min-w-11 lg:hidden"
+          class="-mr-3 ml-auto min-h-11 min-w-11"
           icon="i-mingcute-close-line"
           variant="ghost"
           size="sm"
@@ -600,9 +600,9 @@ const accountMenu = computed(() => [
       </ComputersView>
       <div
         v-else
-        :class="(explorer && desktop) || view === 'teleproxy'
+        :class="view === 'teleproxy'
           ? 'flex h-full flex-col'
-          : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12', view === 'usage' ? 'max-w-6xl' : 'max-w-4xl']"
+          : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10', explorer ? 'max-w-4xl lg:h-full lg:max-w-none lg:p-0' : ['lg:px-10 lg:py-12', view === 'usage' ? 'max-w-6xl' : 'max-w-4xl']]"
       >
         <div class="mb-3 flex items-center gap-2" :class="{ 'lg:hidden': explorer || view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
@@ -673,6 +673,7 @@ const accountMenu = computed(() => [
             @handled="connectionRequest = undefined"
             @load-catalog="loadCatalog()"
             @refresh="refresh"
+            @search="openSearch"
           />
           <ItemsView
             v-else-if="view === 'scripts' || view === 'instructions'" ref="itemsView"

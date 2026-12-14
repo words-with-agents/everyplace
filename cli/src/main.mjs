@@ -710,6 +710,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           }
         }
         failures = 0
+        let reportFailed = false
         if ((!consentOnly || shareJobs) && jobs.enabled()) {
           const reporter = jobs.reporter()
           try {
@@ -718,7 +719,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error
             log("Couldn't share jobs. Check fj status and the connection to Everyplace.")
-            if (!values.watch) return 1
+            reportFailed = true
           }
         }
         try {
@@ -727,8 +728,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
           log("Couldn't share usage or activity. Run the same command again to retry.")
-          if (!values.watch) return 1
+          reportFailed = true
         }
+        if (!values.watch && reportFailed) return 1
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           restoreController.abort()

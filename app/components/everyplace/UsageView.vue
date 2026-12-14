@@ -111,24 +111,23 @@ const modelShare = (m: ModelTotals) => (showing.value === "tokens" ? m.tokenShar
 const cacheHitRate = (m: ModelTotals) => { const input = m.tokens.input + m.tokens.cacheRead + m.tokens.cacheWrite; return input ? m.tokens.cacheRead / input : null }
 const perMillion = (m: ModelTotals) => (m.priced && m.totalTokens ? formatUsd((m.costUsd / m.totalTokens) * 1_000_000) : "–")
 const setPrice = (model: string) => { selected.value = undefined; priceFocus.value = model; pricesOpen.value = true }
-const intro = { icon: "i-mingcute-chart-line-line", text: "See what your agents spend in tokens and cost, and which skills and MCP tools they use. Only daily totals leave your computer." }
 const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted aria-pressed:bg-elevated aria-pressed:text-highlighted aria-pressed:font-medium"
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-6">
-    <PageHeader v-if="showJobs" title="Usage" />
-    <PageHeader v-else-if="!hasJobs && !hasRows && !failed && rows" title="Usage" :intro="intro" />
-    <PageHeader v-else title="Usage">
-      <CopyPrompt action="usage" :workspace="workspace" />
-      <UiButton icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
+    <PageHeader title="Usage">
+      <template v-if="!showJobs" #default>
+        <CopyPrompt action="usage" :workspace="workspace" />
+        <UiButton icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
+      </template>
     </PageHeader>
     <div v-if="hasJobs" class="inline-flex self-start rounded-md border border-default p-0.5" role="group" aria-label="Usage type">
       <button type="button" :class="toggle" :aria-pressed="!showJobs" @click="showJobs = false">Agents</button>
       <button type="button" :class="toggle" :aria-pressed="showJobs" @click="showJobs = true">Jobs</button>
     </div>
     <FleetJobs v-if="showJobs" :workspace="workspace" analytics />
-    <div v-if="!showJobs && hasRows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
+    <div v-if="!showJobs && (hasRows || (!rows && !failed))" :inert="!rows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
       <div class="flex min-w-0 items-center gap-4 text-sm font-medium">
         <UiDropdownMenu :items="computerItems" :content="{ align: 'start' }">
           <button type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
@@ -154,12 +153,23 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
 
     <div v-if="!showJobs && !rows && !failed" class="flex flex-col gap-6" aria-busy="true" aria-label="Loading usage">
       <div class="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
-        <div class="flex flex-col gap-3"><UiSkeleton class="h-10 w-36" /><UiSkeleton class="h-4 w-32" /><UiSkeleton class="h-10 w-full" /><UiSkeleton class="h-10 w-full" /></div>
-        <div class="flex flex-col gap-3"><UiSkeleton class="h-5 w-24" /><UiSkeleton class="h-56 w-full" /></div>
+        <div class="flex flex-col gap-5">
+          <div class="flex flex-col gap-1"><UiSkeleton class="h-10 w-32" /><UiSkeleton class="h-5 w-40" /></div>
+          <div class="flex flex-col gap-1"><UiSkeleton class="h-5 w-full" /><UiSkeleton class="h-4 w-40" /></div>
+        </div>
+        <div class="flex flex-col gap-3"><UiSkeleton class="h-7 w-28" /><UiSkeleton class="h-50 w-full sm:h-62" /></div>
       </div>
-      <UiSkeleton class="h-16 w-full" />
-      <UiSkeleton class="h-44 w-full" />
+      <div class="flex flex-col gap-2">
+        <UiSkeleton class="h-7 w-20" />
+        <div class="grid grid-cols-2 gap-4 py-1 sm:grid-cols-3 lg:grid-cols-6">
+          <div v-for="item in totals" :key="item.label" class="flex flex-col gap-0.5"><UiSkeleton class="h-4 w-20" /><UiSkeleton class="h-6 w-12" /></div>
+        </div>
+      </div>
+      <UiSkeleton class="h-16 w-full max-w-2xl" />
+      <UiSkeleton class="h-32 w-full" />
     </div>
+
+    <p v-else-if="!showJobs && !hasRows && rows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
 
     <template v-else-if="!showJobs && hasRows">
       <UsageLimits v-if="metric === 'limits'" :workspace="workspace" :hidden="hidden" :refresh-key="limitsKey" />
@@ -279,7 +289,7 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
       </template>
     </template>
 
-    <UsageSharing v-if="!showJobs" :workspace="workspace" :open="!hasRows && !!rows" @refresh="emit('refresh')" />
+    <UsageSharing v-if="!showJobs && (rows || failed)" :workspace="workspace" :open="!hasRows && !!rows" @refresh="emit('refresh')" />
 
     <UsagePrices v-model:open="pricesOpen" v-model:prices="prices" :models="merged.models" :focus="priceFocus" />
     <UiModal :open="!!selectedModel" :title="selectedModel?.model ?? 'Model'" :description="selectedModel ? PROVIDERS[selectedModel.provider].label : ''" @update:open="selected = undefined">
