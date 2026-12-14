@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
-import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs"
+import { dirname, join, relative, resolve } from "node:path"
+import { inside } from "skillrc/io"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export { MAX_BODY } from "./skill-files.mjs"
@@ -13,6 +14,14 @@ export const skillDestinations = (home) => ({
   ...(existsSync(join(home, ".gemini")) && { antigravity: join(home, ".gemini", "config", "skills") }),
 })
 export const agentSkillDirs = (home) => Object.values(skillDestinations(home))
+
+export const readLink = (path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(path) : undefined
+
+export function adoptableTarget(link, old, target, recorded, roots) {
+  if (old === undefined || old === target || recorded || !roots.length) return
+  const resolved = resolve(dirname(link), old)
+  if (roots.some(root => relative(root, resolved) !== "" && inside(root, resolved))) return old
+}
 
 export function manifestFile(store) {
   const legacy = join(store, ".loadout-manifest.json")
