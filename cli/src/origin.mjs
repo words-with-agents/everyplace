@@ -4,3 +4,8 @@ export const LEGACY_HOSTED_ORIGIN = "https://loadout.wordswithagents.com"
 
 /** @param {string} origin */
 export const isHostedOrigin = (origin) => origin === HOSTED_ORIGIN || origin === LEGACY_HOSTED_ORIGIN
+
+export function pairingOrigin(server) {
+  const { origin } = new URL(server)
+  return isHostedOrigin(origin) ? HOSTED_ORIGIN : origin
+}

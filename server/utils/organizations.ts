@@ -23,31 +23,48 @@ async function revoke(db: Db, workspaceId: string, tokenId: string) {
   return { ok: true }
 }
 
+const pendingInvitations = () => and(eq(invitation.status, "pending"), gt(invitation.expiresAt, new Date()))
+
+export async function organizationDirectory(db: Db, userId: string, verifiedEmail: string | null) {
+  if (!verifiedEmail) return { organizations: [], invitations: [] }
+  const email = verifiedEmail.toLowerCase()
+  const organizations = await db.select({ slug: organization.slug, role: member.role }).from(member)
+    .innerJoin(organization, eq(organization.id, member.organizationId)).where(eq(member.userId, userId)).orderBy(organization.slug)
+  const invitations = await db.select({ id: invitation.id, slug: organization.slug, role: invitation.role, from: user.email })
+    .from(invitation).innerJoin(organization, eq(organization.id, invitation.organizationId))
+    .innerJoin(user, eq(user.id, invitation.inviterId)).where(and(pendingInvitations(), eq(invitation.email, email)))
+  return { organizations, invitations }
+}
+
+export async function createOrganization(db: Db, userId: string, slug: string) {
+  try {
+    await db.insert(organization).values({
+      id: newId("org_"), name: slug, slug, createdAt: new Date(), metadata: JSON.stringify({ createdBy: userId }),
+    })
+    return { slug, role: "owner" }
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "That organization name is taken." })
+    throw error
+  }
+}
+
 export async function organizationRequest(db: Db, userId: string, workspaceId: string, input: OrganizationAction) {
   await ownWorkspace(db, userId, workspaceId)
   const [person] = await db.select({ email: user.email }).from(user)
     .where(and(eq(user.id, userId), eq(user.emailVerified, true)))
   if (!person) throw new HTTPError({ status: 403, message: "Verify your email to use organizations." })
   const email = person.email.toLowerCase()
-  const pending = and(eq(invitation.status, "pending"), gt(invitation.expiresAt, new Date()))
+  const pending = pendingInvitations()
   const mine = eq(member.userId, userId)
   try {
     switch (input.action) {
       case "list": {
-        const organizations = await db.select({ slug: organization.slug, role: member.role }).from(member)
-          .innerJoin(organization, eq(organization.id, member.organizationId)).where(mine).orderBy(organization.slug)
-        const invitations = await db.select({ id: invitation.id, slug: organization.slug, role: invitation.role, from: user.email })
-          .from(invitation).innerJoin(organization, eq(organization.id, invitation.organizationId))
-          .innerJoin(user, eq(user.id, invitation.inviterId)).where(and(pending, eq(invitation.email, email)))
+        const directory = await organizationDirectory(db, userId, email)
         const cliTokens = await db.select({ id: tokens.id, createdAt: tokens.createdAt }).from(tokens)
           .where(and(eq(tokens.workspaceId, workspaceId), isNull(tokens.itemIds)))
-        return { organizations, invitations, cliTokens }
+        return { ...directory, cliTokens }
       }
-      case "create": {
-        const { slug } = input
-        await db.insert(organization).values({ id: newId("org_"), name: slug, slug, createdAt: new Date(), metadata: JSON.stringify({ createdBy: userId }) })
-        return { slug, role: "owner" }
-      }
+      case "create": return createOrganization(db, userId, input.slug)
       case "accept": {
         const [accepted] = await db.insert(member).select(db.select({
           id: sql<string>`${newId("mb_")}`.as("id"), userId: sql<string>`${userId}`.as("user_id"),

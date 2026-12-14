@@ -11,10 +11,8 @@ export const WorkspaceParams = v.object({ id: Id("ws_") })
 export const ItemParams = v.object({ id: Id("ws_"), itemId: Id("it_") })
 export const MachineParams = v.object({ id: Id("ws_"), machineId: Id("mc_") })
 
-export const WorkspaceBody = v.object({ name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)) })
-
 export const WorkspaceSettings = v.object({
-  ...WorkspaceBody.entries,
+  name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)),
   logo: v.nullable(v.pipe(v.string(), v.maxLength(65536), v.regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/))),
 })
 
@@ -137,6 +135,10 @@ export const SyncBody = v.object({
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
   doctorMcp: v.optional(DoctorMcp),
+  doctorFiles: v.optional(v.strictObject({
+    settings: v.picklist(["off", "synced", "pending", "conflict"]),
+    skills: v.nullable(v.strictObject({ required: SkillCount, protected: SkillCount, issues: SkillCount })),
+  })),
   doctor: v.optional(v.strictObject({
     id: Id("dc_"),
     changed: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))),
@@ -245,3 +247,10 @@ export const ActivityBody = v.union([
 ])
 export const AnswerQuery = v.strictObject({ id: SessionId })
 export const AnswerBody = v.strictObject({ id: SessionId, machineId: MachineParams.entries.machineId, answer: Choice })
+
+export const BundlePeer = v.strictObject({
+  machineId: Id("mc_"),
+  expires: v.pipe(v.number(), v.integer()),
+  revision: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+  proof: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+})

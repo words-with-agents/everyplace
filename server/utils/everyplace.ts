@@ -1,8 +1,9 @@
+import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
 import { skillAgents } from "../../shared/agents.ts"
 import { canUseTeleproxy } from "./access.ts"
@@ -64,7 +65,6 @@ export interface ItemInput {
 }
 export type DeviceReport = InferOutput<typeof SyncBody>
 
-export const DEFAULT_WORKSPACES = ["Personal", "Work"]
 export const PAIRING_TTL_MS = 10 * 60 * 1000
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
@@ -101,10 +101,8 @@ export function listWorkspaces(db: Db, userId: string, includeLogos = false) {
 export async function initializeWorkspaces(db: Db, userId: string) {
   const found = await listWorkspaces(db, userId, true)
   if (found.length) return found
-  const now = Date.now()
-  await db
-    .insert(everyplaceWorkspaces)
-    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, importProfile: name, createdAt: now + i })))
+  await db.insert(everyplaceWorkspaces)
+    .values({ id: newId("ws_"), userId, name: "Personal", importProfile: "Personal", createdAt: Date.now() })
     .onConflictDoNothing()
   return listWorkspaces(db, userId, true)
 }
@@ -472,7 +470,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
 
   // Match both the authenticated machine and its pending request, even if another run started during this poll.
   await db.update(everyplaceMachines)
-    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed, mcp: report.doctorMcp } } })
+    .set({ doctor: { ...check, result: { completedAt: Date.now(), changed: report.doctor.changed, mcp: report.doctorMcp, files: report.doctorFiles } } })
     .where(and(eq(everyplaceMachines.id, machine.id), eq(everyplaceMachines.doctor, check)))
   return response
 }
@@ -512,4 +510,19 @@ export async function reportTailscale(db: Db, machineId: string, report: InferOu
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.discoveryId, report.discoveryId)))
     .returning({ id: everyplaceMachines.id })
   return { shared: !!updated }
+}
+
+export async function verifyBundlePeer(db: Db, source: typeof everyplaceMachines.$inferSelect, request: InferOutput<typeof BundlePeer>) {
+  const { machineId, expires, revision, proof } = request
+  const [peer] = await db.select({ key: everyplaceMachines.tokenHash }).from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, source.workspaceId)))
+  const now = Date.now()
+  if (peer && expires > now && expires <= now + 120_000 && machineId !== source.id) {
+    const encode = (s: string) => new TextEncoder().encode(s)
+    const key = await crypto.subtle.importKey("raw", encode(peer.key), { name: "HMAC", hash: "SHA-256" }, false, ["verify"])
+    const message = encode(["bundle", source.id, machineId, revision, expires].join(":"))
+    if (await crypto.subtle.verify("HMAC", key, Buffer.from(proof, "hex"), message))
+      return { machineId, source: source.id }
+  }
+  throw new HTTPError({ status: 403, message: "The receiving computer could not be verified." })
 }

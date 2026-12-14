@@ -9,7 +9,6 @@ import AddSkillForm from "./AddSkillForm.vue"
 import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import ItemEditor from "./ItemEditor.vue"
-import SkillOrganizations from "./SkillOrganizations.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
 
@@ -110,7 +109,6 @@ function deleted() {
   <div v-else-if="!skills.length" class="my-auto py-8 lg:px-10">
     <PageHeader title="Skills" :intro="intro">
       <CopyPrompt action="skill" :workspace="workspace" />
-      <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
       <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </PageHeader>
@@ -164,7 +162,6 @@ function deleted() {
         </details>
       </nav>
       <div class="flex gap-1 max-lg:flex-wrap lg:flex-col lg:border-t lg:border-default lg:p-2">
-        <SkillOrganizations :workspace="workspace" @installed="accepted" @refresh="emit('refresh')" />
         <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       </div>
     </aside>

@@ -1,10 +1,20 @@
 import { createHash, randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join, relative, resolve } from "node:path"
+import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { inside } from "skillrc/io"
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 export { MAX_BODY } from "./skill-files.mjs"
+
+export const PRIVATE_BUNDLES = "private/bundles"
+
+export function isPrivateBundleSkill(realDir) {
+  const files = dirname(realDir)
+  const revision = dirname(files)
+  const bundle = dirname(revision)
+  return basename(files) === "files" && basename(revision).startsWith("revision-") &&
+    SKILL_NAME.test(basename(bundle)) && dirname(bundle).endsWith(sep + join(PRIVATE_BUNDLES))
+}
 
 /** Where agents look for user skills. Everyplace links its copy into each one that has no skill by that name. Antigravity follows the codex setting. */
 export const skillDestinations = (home) => ({
@@ -35,6 +45,7 @@ export function manifestFile(store) {
 }
 
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
+export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
 export const lexists = (path) => {
   try {
     lstatSync(path)

@@ -147,7 +147,7 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
   assert.equal((await call("list_connections", { id })).content[0].text, "[]")
   const disabled = (await rpc("tools/list")).tools
-  assert.match(disabled[0].description, /OAuth consent page.*Edit workspace/)
+  assert.match(disabled[0].description, /OAuth consent page.*Library settings/)
   await setAgentAccess(db, "owner", id, "read")
   const other = await client(db, "other")("tools/call", { name: "list_connections", arguments: { id } })
   assert.equal(other.content[0].text, "[]")
@@ -225,6 +225,7 @@ test("Doctor checks access on each call and never returns local file content", a
       { agent: "claude", instructions: { path: "private-path", exists: false, held: "removed" } },
     ],
     doctorMcp: { codex: { configured: 1, executor: 1 }, claude: null, antigravity: null },
+    doctorFiles: { settings: "conflict", skills: { required: 2, protected: 1, issues: 1 } },
   })
   const response = (await call("get_doctor")).content[0].text
   assert.equal((await client(db)("tools/call", { name: "get_doctor", arguments: {} })).content[0].text, response)
@@ -236,6 +237,9 @@ test("Doctor checks access on each call and never returns local file content", a
   assert.equal(computers[0].agents[1].instructions, "removed")
   assert.match(findings[0].title, /changes on disk/)
   assert.match(findings[1].title, /MCP settings/)
+  assert.equal(computers[0].doctor.result.files?.skills.protected, 1)
+  assert.equal(findings[2].view, "scripts")
+  assert.equal(findings[3].view, "skills")
   await setAgentAccess(db, "owner", id, "off")
   assert.equal((await call("get_doctor")).isError, true)
 })

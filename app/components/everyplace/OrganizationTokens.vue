@@ -4,21 +4,22 @@ import type { SkillSummary } from "../../../shared/skill-releases"
 import { cliPrefix } from "../../utils/action-prompt"
 
 const props = defineProps<{
-  workspaceId: string
+  workspaceName?: string
   slug: string
   skills: SkillSummary[]
-  cliTokens: OrganizationList["cliTokens"]
+  cliTokens?: OrganizationList["cliTokens"]
   agents?: OrganizationMembers["tokens"]
   issued?: string
 }>()
 const emit = defineEmits<{ change: [action: OrganizationAction]; done: [] }>()
 const origin = useRequestURL().origin
+const archive = useRuntimeConfig().public.everyplaceCliArchive
 const name = ref("")
 const itemIds = ref<string[]>([])
 const revoking = ref("")
 const tokens = computed(() => props.agents
   ? props.agents.map(t => ({ id: t.id, name: t.name, scope: t.itemIds.map(id => props.skills.find(s => s.itemId === id)?.name ?? id).join(", ") }))
-  : props.cliTokens.map(t => ({ id: t.id, name: "CLI · " + t.id.slice(-8), scope: new Date(t.createdAt).toLocaleDateString() })),
+  : (props.cliTokens ?? []).map(t => ({ id: t.id, name: "CLI · " + t.id.slice(-8), scope: new Date(t.createdAt).toLocaleDateString() })),
 )
 </script>
 
@@ -31,8 +32,9 @@ const tokens = computed(() => props.agents
       <code v-for="s in skills.filter(s => itemIds.includes(s.itemId))" :key="s.itemId" class="block rounded-md bg-muted p-3 text-xs select-all">{{ origin }}/api/skills/{{ s.itemId }}/releases/{{ s.version }}</code>
     </template>
     <template v-else>
-      <p>Set <code>EVERYPLACE_ORG_TOKEN</code> to this token and <code>EVERYPLACE_WORKSPACE</code> to <code>{{ workspaceId }}</code> in your shell.</p>
-      <code class="block rounded-md bg-muted p-3 text-xs select-all">{{ cliPrefix(origin) }} org list --workspace {{ workspaceId }} --server {{ origin }}</code>
+      <p>Set <code>EVERYPLACE_ORG_TOKEN</code> to this token in your shell.</p>
+      <code v-if="archive" class="block rounded-md bg-muted p-3 text-xs select-all">{{ cliPrefix(origin, archive) }} org list --server {{ origin }}</code>
+      <p v-else class="text-xs text-muted">The CLI archive is not available on this deployment.</p>
     </template>
     <UiButton label="Done" @click="emit('done')" />
   </div>
@@ -50,9 +52,8 @@ const tokens = computed(() => props.agents
   </form>
   <section v-else class="space-y-2">
     <h3 class="font-medium">Organization CLI token</h3>
-    <p class="text-muted">This token has your permissions in all your organizations. It can install skills in this workspace. Keep it private.</p>
+    <p class="text-muted">This token has your permissions in all your organizations. It can install skills in {{ workspaceName }}. Keep it private.</p>
     <UiButton label="Create CLI token" @click="emit('change', { action: 'cli-token' })" />
-    <p v-if="slug" class="text-xs text-muted">With the CLI configured, run <code>everyplace skills list --org {{ slug }}</code>.</p>
   </section>
   <section v-if="tokens.length && !issued" class="space-y-2 border-t border-default pt-4">
     <h3 class="font-medium">Active tokens</h3>

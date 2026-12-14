@@ -11,7 +11,11 @@ This reference covers the repository version. The hosted app and CLI can differ.
 
 ## Workspaces
 
-Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or a passkey. Your account starts with Personal and Work. Use the workspace logo at the top of the sidebar to switch workspaces or create another one. Personal uses your account photo until you upload a logo. Each workspace belongs to one account and has its own library and computers. Open your account menu at the bottom for Settings, Documentation, Doctor, Feedback, What's new and the theme switch. Above it, open **Usage**, **Sessions** across all computers, or **Skill activity** to sort skills by calls. Press ⌘K (Ctrl+K on Windows and Linux) or choose **Search** in the sidebar to find a page, computer, skill, connection, script or instruction in the current workspace. Search also lets you switch workspaces, add a computer or start a new library item. In **Settings → Appearance**, choose **System** to follow your device.
+Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or a passkey. You start in **Personal**, your private workspace. Other private workspaces you already have, including Work, stay under **Private**.
+
+Open the switcher at the top of the sidebar to [create an organization](organization-skills.md), accept an invitation or switch libraries. Organizations share skills. Each member chooses which releases to install and keeps their own computers, connections and usage private.
+
+Open your account menu at the bottom for Settings, Documentation, Doctor, Feedback, What's new and the theme switch. Above it, open **Usage**, **Sessions** across all computers, or **Skill activity** to sort skills by calls. Press ⌘K (Ctrl+K on Windows and Linux) or choose **Search** in the sidebar to find a page, computer, skill, connection, script or instruction in the current workspace. Search also lets you switch workspaces, add a computer or start a new library item. In **Settings → Appearance**, choose **System** to follow your device.
 
 ## Share a skill with your team
 
@@ -29,7 +33,7 @@ In the conversation where you found the bug, ask for a reusable checklist.
 
 ### 2. Save it in Everyplace
 
-Sign in to [Everyplace](https://everyplace.dev) and choose **Work**. Each workspace has its own library and paired computers.
+Sign in to [Everyplace](https://everyplace.dev) and choose **Personal**. Each workspace has its own library and paired computers.
 
 1. **Save a skill.** Open [Skills → Add skill](https://everyplace.dev/?view=add-skill). Enter **Checkout review** as the task and **When I review a checkout change** as the trigger. Review the checklist from ChatGPT and paste the steps you want to keep. You can also use this example and choose **Create skill**.
 
@@ -78,7 +82,7 @@ For each new server, copy its configuration from **Connections** into your agent
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
-For current data, authorize the OAuth connector at `/mcp` and choose each workspace's **Agent access** (Off, Read only, Read and publish) on the consent page. If you have no workspaces yet, choose **Set up workspaces** to create Personal and Work before setting access. **Allow access** saves the access choices; **Deny** saves none. You can change them later under **Edit workspace → Agent access**, or under **Connect for live access** in a workspace's chat setup. Changes in Edit workspace save immediately, separate from name and logo edits.
+For current data, authorize the OAuth connector at `/mcp` and choose each workspace's **Agent access** (Off, Read only, Read and publish) on the consent page. On your first visit, choose **Set up Personal** if prompted. **Allow access** saves the access choices; **Deny** saves none. You can change them later under **Library settings → Agent access**, or under **Connect for live access** in a workspace's chat setup. Changes in Library settings save immediately, separate from name and logo edits.
 
 Read access includes published skills, instructions, app names, paired computer details and shared daily usage totals when separately enabled. When exactly one workspace is enabled, one-off reads can omit `id`. Otherwise, call `list_workspaces` to choose one. Writes always require an explicit workspace `id`. Publishing lets authorized agents create skills and edit owned skills. For a shared skill, read `get_skill_proposal_base` and submit the complete edited folder with `propose_skill`. `create_skill` and `update_skill` take an optional `files` map of relative path to text, checked like `everyplace skills publish` (64 files, 512 KiB, no `..`, absolute paths or private content), and `get_skill` returns the files, so an agent can publish and round-trip a whole skill folder without a skills token. Each authorized connector can read every workspace you enable, including workspaces enabled later. Access is off by default. Disconnect clients in Settings → Account. ViteHub Console operations have their own sign-in and authorization. The [plugin skill](../plugins/everyplace/skills/everyplace/SKILL.md) describes the approval and version checks agents should use.
 
@@ -141,6 +145,33 @@ everyplace ask "Which tests should I run?" --choice "Unit tests" --choice "All t
 ```
 
 Open **Computers → Needs input**, select the question and choose one answer. The waiting command prints the choice. If time runs out it fails without choosing. Use 2 to 6 distinct choices. The default timeout is 300 seconds. Set `--timeout` to any whole number from 1 to 1800 seconds. Keep secrets and local paths out of questions and choices.
+
+## Follow agent preferences
+
+In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a profile with the settings it should follow for Codex, Claude or both. Omit any agent the computer should not manage. Start with values that already match the computer. Leave credentials, hooks, permissions and trust settings out.
+
+```json
+{
+  "laptop": {
+    "codex": { "model_reasoning_effort": "high" },
+    "claude": { "theme": "dark" }
+  }
+}
+```
+
+Run `everyplace sync` and then `everyplace settings enable laptop` on that computer. Future syncs apply changes to those keys only. You can edit the script through ViteHub MCP with `everyplace.item` and `everyplace.save`. Settings stay off on other pairings. Provider, proxy and retention settings can be checked but cannot be changed through the script.
+
+Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the profile. A local edit stops the update. Adding or removing an agent or setting key requires enrolling again with matching local preferences. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
+
+## Protect local skill files
+
+After importing required local files with `sync --sidecars-from`, run `everyplace sidecars protect`. It keeps a verified recovery copy on this computer. Repeat after refreshing the source. Full syncs restore missing files, including executables, and leave edits and links alone. The watcher requests a full sync every 30 minutes on protected computers. Use `everyplace sidecars check` to see which folders need attention.
+
+To [fetch missing folders over SSH](skill-sidecars.md#set-up-another-computer-over-ssh), use `everyplace pair --private-from user@desk` on the new computer. The source must already have the skill in the same workspace.
+
+For a manual transfer, run `everyplace sidecars export <new-directory>`, transfer the directory privately and run `everyplace sync --sidecars-from <directory>` on the paired destination. Check that the files belong on that computer before importing. Run `everyplace sidecars protect` there too.
+
+Open **Doctor**, run checks and expand a computer to see settings status and backup counts. These also appear in `doctor.result.files` through MCP. The recovery copies and local configuration files stay on the computer.
 
 ## Work with an agent
 

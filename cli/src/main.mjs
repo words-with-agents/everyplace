@@ -6,12 +6,14 @@ import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { hostProblem } from "fleethosts"
+import { syncSettings } from "./settings.mjs"
 import { syncModels } from "./models.mjs"
-import { HOSTED_ORIGIN, isHostedOrigin } from "./origin.mjs"
-import { hash, writeFile } from "./files.mjs"
+import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
+import { hash, pairingKey, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
 import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
-import { describeImport, importSidecars } from "./sidecars.mjs"
+import { describeImport, importSidecars, localSkills } from "./sidecars.mjs"
 import { machineSetup } from "./setup.mjs"
 
 const UNPAIRED = ".unpaired"
@@ -20,9 +22,12 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
+  everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
   everyplace sync --adopt-links-from <dir>...                  replace another manager's skill links into <dir> with Everyplace's
+  everyplace sidecars protect|check|export <directory>         keep a local recovery copy or transfer required files
+  everyplace settings enable <profile>|check|apply|disable       follow matching preferences from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
@@ -32,6 +37,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace gateway --codex-home <dir> --allow <server.tool>... [--skills-from <manifest>] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace and where files go
+  everyplace bundles --help                                    manage private skill folders on this computer
   everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
@@ -52,6 +58,7 @@ inside a marked block, and shares which instruction and memory files each agent 
 Models in the workspace configure a local Codex catalog. Sync reports the selected model IDs and limits.
 Add --share-agent-files to also share their text and each memory index; files that look like they hold
 a secret are withheld. Omit the flag to stop sharing the text.
+Add --private-from <user@host> to sync to fetch missing private files over SSH for this run.
 Add --sidecars-from <trusted directory> to sync once to keep the full skill folders there on this computer,
 beside each published SKILL.md that matches. They are never uploaded.
 Scripts are saved as plain files and never run. Existing files and skills are never overwritten.`
@@ -74,11 +81,6 @@ export function paths(env = process.env) {
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
-
-function pairingOrigin(server) {
-  const { origin } = new URL(server)
-  return isHostedOrigin(origin) ? HOSTED_ORIGIN : origin
-}
 
 function writeConfig(file, config) {
   mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
@@ -173,15 +175,27 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
   if (res.items) {
+    localSkills(where, config, "repair")
+    if (config.privateFrom) {
+      const { fetchPrivateFiles } = await import("./private-files.mjs")
+      await fetchPrivateFiles(where, config, res.items, log, adopt)
+      if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+    }
     const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
+  const settings = syncSettings(where, config, res.items ? "sync" : "check")
+  if (settings === "conflict") {
+    log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
+    if (res.items) conflict = true
+  }
   const revision = conflict ? -1 : res.revision
   const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
   const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
+  const doctorFiles = doctor ? { settings, skills: localSkills(where, config, "check") } : undefined
   const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
   where.lastModelReport = digest
   after.sent?.()
   return revision
@@ -189,7 +203,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
 
 function activityClient(where, config) {
   const file = join(where.data, "activity.json")
-  const pairing = hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
+  const pairing = pairingKey(config)
   const epochFile = attempt => join(where.data, `activity-epoch-${hash(attempt)}.json`)
   const setAttempt = attempt => {
     const previous = readConfig(file)?.attempt
@@ -260,6 +274,10 @@ async function uploadReports(where, config, usage, activity) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+  if (argv[0] === "bundles") {
+    const { bundles } = await import("./bundles.mjs")
+    return bundles(argv.slice(1), paths(env), { log, input, output, post })
+  }
   if (argv[0] === "skills" || argv[0] === "org") {
     const { skills } = await import("./skills.mjs")
     return skills(argv.slice(1), { command: argv[0], env, log, post })
@@ -325,6 +343,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       json: { type: "boolean" },
       "with-sidecars": { type: "boolean" },
       "refresh-sidecars": { type: "boolean" },
+      "private-from": { type: "string" },
       "sidecars-from": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -405,6 +424,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (values.peer !== undefined && (command !== "pair" || !values.tailscale || !/^[a-f0-9]{32}$/.test(values.peer))) {
     throw new Error("Copy the pair command from Computers in Everyplace.")
   }
+  if (command === "private-files") {
+    const { sendPrivateFiles } = await import("./private-files.mjs")
+    return sendPrivateFiles(where, readConfig(where.config), values.workspace, input, output)
+  }
+  const privateFrom = values["private-from"]
+  if (privateFrom !== undefined && (!(command === "sync" || command === "pair" && !values.tailscale) || hostProblem(privateFrom)))
+    throw new Error("Use pair or sync --private-from <trusted SSH host>.")
+
   if (command === "pair") {
     if (values.tailscale) {
       if (arg || values.name || values.server) throw new Error("Run everyplace pair --tailscale and enter the code when asked.")
@@ -423,7 +450,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     const name = values.name || hostname()
     const paired = await post(server, "/api/device/pair", { code: code.trim(), name })
-    const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName }
+    const config = { server, token: paired.token, machineId: paired.machineId, workspaceId: paired.workspaceId, workspaceName: paired.workspaceName, privateFrom }
     writeConfig(where.config, config)
     log(`Paired ${name} with ${paired.workspaceName}.`)
     const revision = await syncOnce({ config, where, since: -1, applied: -1, log, env })
@@ -489,6 +516,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     restoreAdopted(where.adopted, log)
     if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
+    syncSettings(where, config, "disable")
     unlinkSync(where.config)
     if (where.staleMarker && existsSync(where.staleMarker)) {
       try {
@@ -509,6 +537,29 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return checkConnections(where.store, env, log, values.json)
   }
 
+  if (command === "sidecars") {
+    const exporting = arg === "export" && positionals.length === 3 && positionals[2]
+    if (Object.keys(values).length || !(exporting || ["protect", "check"].includes(arg) && positionals.length === 2))
+      throw new Error("Use sidecars protect, check or export <new directory>.")
+    const config = readConfig(where.config)
+    if (!config) throw new Error("Pair this computer first.")
+    const report = localSkills(where, config, arg, exporting ? resolve(positionals[2]) : undefined, log)
+    if (!report) throw new Error("Run sync before checking local skill files.")
+    log(JSON.stringify(report))
+    return report.issues ? 2 : 0
+  }
+
+  if (command === "settings") {
+    if (Object.keys(values).length || !(arg === "enable" && positionals.length === 3 && positionals[2]
+      || ["check", "apply", "disable"].includes(arg) && positionals.length === 2))
+      throw new Error("Use settings enable <profile>, check, apply or disable.")
+    const config = readConfig(where.config)
+    if (!config) throw new Error("Pair this computer first.")
+    const status = syncSettings(where, config, arg, positionals[2])
+    log("Agent settings: " + status)
+    return status === "synced" || arg === "disable" && status === "off" ? 0 : 2
+  }
+
   if (command === "status") {
     const config = readConfig(where.config)
     if (!config) {
@@ -517,6 +568,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     log(`Workspace ${config.workspaceName} on ${config.server}`)
     log(`Files in ${where.store}`)
+    if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
     log(`Activity sharing: ${activityClient(where, config).enabled() ? "on" : "off"}`)
@@ -538,7 +590,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       const out = resolve(values.out)
       const next = report.profile
         ? "Choose the destination workspace in Everyplace, then open the file in Import from Executor."
-        : "Open it in Everyplace → Import from Executor in Personal or Work."
+        : "Open it in your private library under Import from Executor."
       log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. ${next}`)
       return 0
     }
@@ -571,6 +623,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     if (bound && (config.workspaceId !== expectedWorkspace || pairingOrigin(config.server) !== pairingOrigin(expectedServer)))
       throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
+    if (privateFrom) config.privateFrom = privateFrom
     if (values.project) where.project = resolve(values.project)
     const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
@@ -588,10 +641,25 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let since = -1
     let applied = -1
     let failures = 0
+    let restoringBundles
+    const restoreController = new AbortController()
+    let nextRecovery = Date.now() + 30 * 60_000
     while (true) {
+      if (Date.now() >= nextRecovery) {
+        if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", pairingKey(config)))) since = -1
+        nextRecovery = Date.now() + 30 * 60_000
+      }
       try {
-        if (!consentOnly)
+        if (!consentOnly) {
           applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
+          if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
+            restoringBundles = import("./bundle-transfer.mjs")
+              .then(({ retryBundles }) => retryBundles(where, config, log, restoreController.signal))
+              .catch(() => log("Could not retry private bundle restores."))
+              .finally(() => { restoringBundles = undefined })
+            if (!values.watch) await restoringBundles
+          }
+        }
         failures = 0
         try {
           const sharing = activity.enabled()
@@ -603,6 +671,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
         }
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
+          restoreController.abort()
+          await restoringBundles
           log(`${error.message}`)
           return 1
         }

@@ -5,7 +5,7 @@ import { isRecord, isStringList, readConfigFile, readTargetManifest, readText, w
 import { parse as parseToml } from "smol-toml"
 import { parseDocument } from "yaml"
 import { loadState } from "skillrc/sync"
-import { agentSkillDirs, hash, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
+import { agentSkillDirs, hash, isPrivateBundleSkill, manifestFile, readLink, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { attachmentDigest, inspectSidecars, isAttachment, isSidecarIndex } from "./sidecars.mjs"
 import { isExecutorUrl } from "./connections.mjs"
 import { antigravityFile } from "./antigravity.mjs"
@@ -123,6 +123,10 @@ function readSkill(path, name, at, state) {
     dir = realpathSync(path)
   } catch {
     at.problems.push("is a broken link")
+    return
+  }
+  if (isPrivateBundleSkill(dir)) {
+    at.problems.push("installed from a private bundle")
     return
   }
   if (at.manager?.program === "everyplace") at.problems.push("already synced by Everyplace")

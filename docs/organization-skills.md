@@ -1,24 +1,31 @@
-# Manage team skills with the Everyplace CLI
+# Share skills in an organization
 
 An organization owns its skills and release history. Each member chooses which releases to install in a personal workspace. An agent can propose a change for review or read a fixed release.
 
-## Connect a workspace
+## Create or join an organization
 
-Open **Skills → Organizations → CLI** in the workspace that should receive installations. Create a CLI token and save it in a password manager. Inject it as `EVERYPLACE_ORG_TOKEN` in your shell. This token acts as you in your organizations. Keep it out of command arguments, configuration files and chat.
+Organizations and the Organization CLI require a verified email. If you signed up with a passkey, open **Verify email for organizations** in the sidebar switcher. If GitHub or Google is available, connect it in **Settings** using the same verified email, then sign out and sign back in with that provider. If neither provider is configured, organization access is unavailable to accounts with unverified emails.
 
-Use the CLI and workspace ID shown by Everyplace. These examples use the installed `everyplace` command.
+Open **Personal → New organization** at the top of the sidebar. Enter a name such as `quiver`. Under **Members**, invite teammates by email and choose their roles. Invitations appear in Everyplace for seven days. Ask each teammate to sign in with that verified email and choose **Join quiver** in the sidebar switcher.
+
+Select **quiver → Skills** to review releases. Choose **Install in Personal** to pin one in your private library, then select **Computers** to choose where to use it. If you have other private libraries, switch to the one you want before opening the organization.
+
+## Connect the CLI
+
+Select **CLI** in the organization or **Organization CLI** in your account menu. Create a CLI token and save it in a password manager. Inject it as `EVERYPLACE_ORG_TOKEN` in your shell. This token acts as you in your organizations. Keep it out of command arguments, configuration files and chat.
+
+The token selects the private library shown when you created it. You can use skills from several organizations on the same paired computer.
 
 ```sh
 export EVERYPLACE_SERVER=https://everyplace.dev
-export EVERYPLACE_WORKSPACE=ws_example
 everyplace org list
 everyplace org --help
 everyplace skills --help
 ```
 
-You can specify `--workspace` and `--server` on each command. Add `--json` for machine-readable output. Omit `--yes` for a local preview of a write. The preview includes the files you would upload, so keep it out of shared logs.
+An explicit `--workspace` or `EVERYPLACE_WORKSPACE` must match the token’s private library. Add `--json` for machine-readable output. Omit `--yes` for a local preview of a write. The preview includes the files you would upload, so keep it out of shared logs.
 
-## Invite the team
+## Create and invite from the CLI
 
 ```sh
 everyplace org create quiver --yes
@@ -45,7 +52,7 @@ everyplace skills import ./skills --org quiver --yes --json
 
 The CLI checks every local folder before sending a request. With `--yes`, it compares existing releases before publishing new ones. An identical skill keeps its version. If an existing skill differs, import stops before publishing. Use `publish` to make an intentional change. Each new skill is published separately. If a network failure interrupts the import, rerun it to finish.
 
-The JSON result contains a `skills` array with `name`, `itemId`, `version` and `digest` for every folder. Use these values to pin each consumer to a release. Verify each release with `everyplace skills show <item-id> --org quiver --version <version> --json` before switching a consumer. Give a read-only agent access to the selected skills under **Organizations → Agents**. Keep the organization CLI token with the person managing the team.
+The JSON result contains a `skills` array with `name`, `itemId`, `version` and `digest` for every folder. Use these values to pin each consumer to a release. Verify each release with `everyplace skills show <item-id> --org quiver --version <version> --json` before switching a consumer. Give a read-only agent access to the selected skills under **Agents** in the organization. Keep the organization CLI token with the person managing the team.
 
 ## Install and update
 

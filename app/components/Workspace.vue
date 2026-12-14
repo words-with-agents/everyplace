@@ -17,22 +17,22 @@ export type { View } from "../../shared/workspace-routes"
 </script>
 
 <script setup lang="ts">
-// The signed-in app: Drop's neutral sidebar, one workspace's library on the right. Switching workspace swaps every
-// view, since each workspace owns its own skills, connections, scripts, instructions and computers.
+import type { OrganizationList } from "../../shared/organizations"
 import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "@vite-hub/ui/primitive-rail"
 import "@vite-hub/ui/styles/primitive-rail.css"
 import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery } from "@vueuse/core"
 import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
-import { linkedTargetId, navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
+import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
 import Changelog from "./everyplace/Changelog.vue"
 import CommandPalette, { type PaletteTarget } from "./everyplace/CommandPalette.vue"
-import CopyPrompt from "./everyplace/CopyPrompt.vue"
+import OrganizationDialog from "./everyplace/OrganizationDialog.vue"
+import OrganizationView from "./everyplace/OrganizationView.vue"
 import UpdateReady from "./everyplace/UpdateReady.vue"
 import HomeView from "./everyplace/HomeView.vue"
 import SkillsView from "./everyplace/SkillsView.vue"
@@ -45,7 +45,7 @@ import DoctorView from "./everyplace/DoctorView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
-const props = defineProps<{ user: SessionUser }>()
+const props = defineProps<{ user: SessionUser; providers: AuthProviders | null }>()
 const emit = defineEmits<{ account: []; logout: [] }>()
 const skillsView = ref<InstanceType<typeof SkillsView>>()
 const itemsView = useTemplateRef("itemsView")
@@ -53,7 +53,6 @@ const finishEditing = () => skillsView.value?.finishEditing() ?? itemsView.value
 defineExpose({ finishEditing })
 
 const requestFetch = useRequestFetch()
-const toast = useToast()
 const colorMode = useColorMode()
 const route = useRoute()
 const router = useRouter()
@@ -74,7 +73,7 @@ watch(changelogOpen, markRead)
 const versionButton = ref<HTMLButtonElement>()
 
 const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
-  requestFetch<{ workspaces: { id: string; name: string; logo: string | null; personal: boolean }[] }>("/api/workspaces"),
+  requestFetch<Omit<OrganizationList, "cliTokens"> & { workspaces: { id: string; name: string; logo: string | null; personal: boolean }[] }>("/api/workspaces"),
 )
 const workspaces = computed(() => (list.value?.workspaces ?? []).map(w => ({
   ...w,
@@ -88,6 +87,21 @@ const workspaceId = computed(
 )
 const current = computed(() => workspaces.value.find((w) => w.id === workspaceId.value))
 
+const organizations = computed(() => list.value?.organizations ?? [])
+const invitations = computed(() => list.value?.invitations ?? [])
+const organization = computed(() => organizations.value.find(org => org.slug === route.query.org))
+const title = computed(() => organization.value?.slug ?? current.value?.name ?? "")
+const organizationLinks = computed(() => {
+  const org = organization.value
+  if (!org) return []
+  return [
+    { label: "Skills", icon: "i-mingcute-book-6-line" },
+    { label: "Members", icon: "i-lucide-users" },
+    ...(org.role === "member" ? [] : [{ label: "Agents", icon: "i-lucide-bot" }]),
+  ].map(link => ({ ...link, onSelect: () => openOrganization(org.slug, link.label) }))
+})
+const section = computed(() => organizationLinks.value.find(link => link.label === route.query.tab)?.label ?? "Skills")
+
 const detailKey = `everyplace-workspace-${props.user.id}`
 const { data: cached } = useNuxtData<WorkspaceDetail>(detailKey)
 const {
@@ -98,26 +112,26 @@ const {
   detailKey,
   async (_, { signal }) => {
     const id = workspaceId.value
-    if (!id) return null
+    if (!id || organization.value) return null
     const path = `/api/workspaces/${id}`
     const previous = cached.value
     if (previous?.id !== id) return requestFetch<WorkspaceDetail>(path, { signal })
     const update = await requestFetch<WorkspaceUpdate & { inventory: Inventory }>(path, { signal, query: { since: previous.revision } })
     return { ...update, items: update.items ?? previous.items }
   },
-  { watch: [workspaceId] },
+  { watch: [workspaceId, () => organization.value?.slug] },
 )
 
-const workspace = computed(() => detail.value?.id === workspaceId.value ? detail.value : null)
+const workspace = computed(() => !organization.value && detail.value?.id === workspaceId.value ? detail.value : null)
 
-const view = computed(() => workspaceView(route.path, props.user.views))
+const view = computed(() => organization.value ? "home" : workspaceView(route.path, props.user.views))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const linkedMachineId = computed(() => linkedTargetId(workspace.value?.id, route.query.workspace, route.query.machineId))
 const linkedAppId = computed(() => linkedTargetId(workspace.value?.id, route.query.workspace, route.query.appId))
 const itemReplay = ref(0)
 const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item, itemReplay.value]))
 const main = ref<HTMLElement>()
-watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
+watch([view, workspaceId, () => organization.value?.slug, section], () => main.value?.scrollTo(0, 0))
 
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
 const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 1024px)", { ssrWidth: 1280 })
@@ -189,6 +203,7 @@ const sections = computed(() => ([
   { view: "home", label: "Home", icon: "i-mingcute-home-3-line", count: 0 },
   { view: "computers", label: "Computers", icon: "i-mingcute-computer-line", count: workspace.value?.machines.length ?? 0 },
 ] as const).filter(permitted))
+const privateGroups = computed(() => organization.value ? [] : [sections.value, library.value])
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
@@ -242,7 +257,7 @@ watch([view, workspaceId], () => { teleproxyActivity.value = false })
 function shortcut(view: View, label: string, icon: string, action?: () => void) {
   return { view, label, icon, onSelect: () => action ? visit(view, action) : go(view) }
 }
-const activity = computed(() => [
+const activity = computed(() => organization.value ? [] : [
   shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
   ...(workspace.value?.machines.length ? [shortcut("computers", "Sessions", "i-lucide-history", () => computersView.value?.showSessions())] : []),
   ...(count("skill") ? [shortcut("skills", "Skill activity", "i-lucide-chart-no-axes-column", () => skillsView.value?.showActivity())] : []),
@@ -266,26 +281,35 @@ const visible = useDocumentVisibility()
 const checking = computed(() => view.value === "doctor" && workspace.value?.machines.some(m =>
   m.doctor && !m.doctor.result && Date.now() - m.doctor.requestedAt < 90_000,
 ))
-useIntervalFn(() => visible.value === "visible" && workspaceId.value && refresh(), () => checking.value ? 4000 : 20_000)
+useIntervalFn(() => visible.value === "visible" && workspaceId.value && !organization.value && refresh(), () => checking.value ? 4000 : 20_000)
 
-const newOpen = ref(false)
-const newName = ref("")
-const creating = ref(false)
-async function createWorkspace() {
-  const name = newName.value.trim()
-  if (!name) return
-  creating.value = true
-  try {
-    const created = await $fetch<{ id: string; name: string }>("/api/workspaces", { method: "POST", body: { name } })
-    await refreshList()
-    newOpen.value = false
-    newName.value = ""
-    go("home", created.id)
-  } catch {
-    toast.add({ title: "Couldn't create the workspace", description: "Try again in a moment.", color: "error" })
-  } finally {
-    creating.value = false
-  }
+const dialog = shallowRef<"create" | "cli" | OrganizationList["invitations"][number]>()
+const organizationAccessOpen = ref(false)
+const verificationProviders = computed(() => [
+  ...(props.providers?.github ? ["GitHub"] : []),
+  ...(props.providers?.google ? ["Google"] : []),
+].join(" or "))
+function showOrganizationAccess() {
+  sidebarOpen.value = false
+  organizationAccessOpen.value = true
+}
+function showDialog(value: NonNullable<typeof dialog.value>) {
+  if (!props.user.emailVerified) return showOrganizationAccess()
+  sidebarOpen.value = false
+  dialog.value = value
+}
+function openOrganization(slug: string, tab = "Skills") {
+  sidebarOpen.value = false
+  return openOrganizationRoute(router, slug, tab, workspaceId.value)
+}
+async function joined(slug: string, created: boolean) {
+  dialog.value = undefined
+  await refreshList()
+  await openOrganization(slug, created ? "Members" : "Skills")
+}
+async function membershipChanged() {
+  await refreshList()
+  if (!organization.value) await go("home")
 }
 
 const editingWorkspace = ref(false)
@@ -294,22 +318,34 @@ async function workspaceSaved() {
   await Promise.all([refreshList(), refresh()])
 }
 
-const editWorkspace = { label: "Edit workspace", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }
-const newWorkspace = { label: "New workspace", icon: "i-mingcute-add-line", onSelect: () => { newOpen.value = true } }
+const editWorkspace = { label: "Library settings", icon: "i-lucide-pencil", onSelect: () => { editingWorkspace.value = true } }
+const newOrganization = { label: "New organization", icon: "i-mingcute-add-line", onSelect: () => showDialog("create") }
+const cli = { label: "Organization CLI", icon: "i-lucide-terminal", onSelect: () => showDialog("cli") }
+const organizationAccess = { label: "Verify email for organizations", icon: "i-lucide-mail", onSelect: showOrganizationAccess }
 const settings = { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") }
 const workspaceItems = computed(() => [
   [
-    { label: "Workspaces", type: "label" as const },
+    { label: "Private", type: "label" as const },
     ...workspaces.value.map((w) => ({
       label: w.name,
       image: w.image,
       icon: w.personal ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
-      checked: w.id === workspaceId.value,
+      checked: !organization.value && w.id === workspaceId.value,
       type: "checkbox" as const,
       onSelect: () => go("home", w.id),
     })),
-    ...(desktop.value && current.value ? [editWorkspace] : []),
-    newWorkspace,
+    ...(desktop.value && current.value && !organization.value ? [editWorkspace] : []),
+  ],
+  [
+    { label: "Organizations", type: "label" as const },
+    ...organizations.value.map(org => ({
+      label: org.slug, icon: "i-lucide-building-2", type: "checkbox" as const,
+      checked: org.slug === organization.value?.slug, onSelect: () => openOrganization(org.slug),
+    })),
+    ...invitations.value.map(invite => ({
+      label: "Join " + invite.slug, icon: "i-lucide-mail", onSelect: () => showDialog(invite),
+    })),
+    props.user.emailVerified ? newOrganization : organizationAccess,
   ],
 ])
 const docs = { label: "Documentation", icon: "i-lucide-book-open-text", onSelect: () => navigateTo("/docs", { external: true }) }
@@ -319,7 +355,7 @@ const theme = computed(() => ({
   icon: colorMode.value === "dark" ? "i-mingcute-sun-line" : "i-mingcute-moon-line",
   onSelect: () => { colorMode.preference = colorMode.value === "dark" ? "light" : "dark" },
 }))
-const searchActions = computed(() => [
+const personalActions = computed(() => [
   ...activity.value.filter(link => link.view !== "usage"),
   ...[
     shortcut("add-skill", "Add a skill", "i-lucide-plus"),
@@ -328,11 +364,17 @@ const searchActions = computed(() => [
     shortcut("scripts", "New script", "i-lucide-plus", () => itemsView.value?.create()),
     shortcut("instructions", "New instructions", "i-lucide-plus", () => itemsView.value?.create()),
   ].filter(permitted),
-  ...workspaces.value.filter(w => w.id !== workspaceId.value).map(w => ({
-    label: `Switch to ${w.name}`, icon: "i-lucide-layers", onSelect: () => go("home", w.id),
-  })),
   ...(current.value ? [editWorkspace] : []),
-  newWorkspace,
+])
+const searchActions = computed(() => [
+  ...(organization.value ? organizationLinks.value : personalActions.value),
+  ...workspaces.value.filter(w => organization.value || w.id !== workspaceId.value).map(w => ({
+    label: `Switch to ${w.name} · Private`, icon: "i-lucide-layers", onSelect: () => go("home", w.id),
+  })),
+  ...organizations.value.filter(org => org.slug !== organization.value?.slug).map(org => ({
+    label: "Switch to " + org.slug + " · Organization", icon: "i-lucide-building-2", onSelect: () => openOrganization(org.slug),
+  })),
+  ...(props.user.emailVerified ? [newOrganization, cli] : [organizationAccess]),
   settings,
   theme.value,
   changelog.value,
@@ -342,6 +384,7 @@ const accountMenu = computed(() => [
   [
     { label: "Account", type: "label" as const },
     settings,
+    props.user.emailVerified ? cli : organizationAccess,
   ],
   [
     { label: "Help", type: "label" as const },
@@ -364,12 +407,14 @@ const accountMenu = computed(() => [
     <PrimitiveRail v-if="desktop" label="Main">
       <template #header>
         <!-- Reka opens on click. Keep the label under the pointer until then. -->
-        <UiDropdownMenu v-if="current" :items="workspaceItems" :content="{ align: 'start', side: 'bottom' }">
-          <PrimitiveRailItem @pointerdown.stop :label="current.name" :aria-label="`Switch workspace, ${current.name}`">
-            <UiAvatar :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+        <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+          <PrimitiveRailItem @pointerdown.stop :label="title" :aria-label="`Switch account or organization, ${title}`">
+            <UiIcon v-if="organization" name="i-lucide-building-2" />
+            <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+            <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-blue-500" aria-label="Pending invitations" />
             <template #label>
               <span class="flex items-center gap-2">
-                <span class="truncate font-semibold">{{ current.name }}</span>
+                <span class="truncate font-semibold">{{ title }}</span>
                 <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
               </span>
             </template>
@@ -380,7 +425,12 @@ const accountMenu = computed(() => [
         <UiIcon name="i-lucide-search" />
         <template #label><span class="flex items-center">Search<kbd class="everyplace-kbd">{{ mac ? "⌘K" : "Ctrl K" }}</kbd></span></template>
       </PrimitiveRailItem>
-      <PrimitiveRailGroup v-for="(group, index) in [sections, library]" :key="index">
+      <PrimitiveRailGroup v-if="organization">
+        <PrimitiveRailItem v-for="link in organizationLinks" :key="link.label" :current="link.label === section" :label="link.label" @click="link.onSelect()">
+          <UiIcon :name="link.icon" />
+        </PrimitiveRailItem>
+      </PrimitiveRailGroup>
+      <PrimitiveRailGroup v-for="(group, index) in privateGroups" :key="index">
         <PrimitiveRailItem v-for="link in group" :key="link.view" :current="activeSection === link.view" :label="link.label">
           <UiIcon :name="link.icon" />
           <template #render="{ props: attrs, children }">
@@ -459,20 +509,28 @@ const accountMenu = computed(() => [
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
         <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
-          <UiDropdownMenu :items="workspaceItems" :content="{ align: 'start', side: 'bottom' }">
-            <button type="button" class="everyplace-nav min-h-11 min-w-0 flex-1" :aria-label="`Switch workspace, ${current.name}`">
-              <UiAvatar :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
-              <span class="font-medium text-default">{{ current.name }}</span>
+          <UiDropdownMenu :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+            <button type="button" class="everyplace-nav min-h-11 min-w-0 flex-1" :aria-label="`Switch account or organization, ${title}`">
+              <UiIcon v-if="organization" name="i-lucide-building-2" />
+              <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+              <span class="truncate font-medium text-default">{{ title }}</span>
+              <span v-if="invitations.length" class="size-2 shrink-0 rounded-full bg-blue-500" aria-label="Pending invitations" />
               <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
             </button>
           </UiDropdownMenu>
-          <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit workspace" @click="editingWorkspace = true" />
+          <UiButton v-if="!organization" variant="ghost" icon="i-lucide-pencil" aria-label="Library settings" @click="editingWorkspace = true" />
         </div>
         <button type="button" class="everyplace-nav mb-1 min-h-11" aria-label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
           <UiIcon name="i-lucide-search" /> <span>Search</span>
           <kbd class="everyplace-kbd pointer-coarse:hidden">{{ mac ? "⌘K" : "Ctrl K" }}</kbd>
         </button>
-        <template v-for="(group, index) in [sections, library]" :key="index">
+        <template v-if="organization">
+          <button v-for="link in organizationLinks" :key="link.label" type="button" class="everyplace-nav min-h-11"
+            :aria-current="link.label === section ? 'page' : undefined" @click="link.onSelect()">
+            <UiIcon :name="link.icon" /> {{ link.label }}
+          </button>
+        </template>
+        <template v-for="(group, index) in privateGroups" :key="index">
           <p v-if="index" class="everyplace-section">Library</p>
           <a
             v-for="link in group" :key="link.view" :href="href(link.view)" :title="link.label"
@@ -561,18 +619,27 @@ const accountMenu = computed(() => [
           </nav>
         </div>
 
-        <div v-if="error" class="everyplace-empty">
+        <OrganizationView
+          v-if="organization && current" :key="[organization.slug, organization.role, section, current.id].join('/')"
+          :organization="organization" :workspace="current" :section="section"
+          @installed="openWorkspaceItem(router, 'skills', current.id, $event)" @changed="membershipChanged"
+          @members="openOrganization(organization.slug, 'Members')" @cli="showDialog('cli')"
+        />
+        <div v-else-if="route.query.org && current" class="everyplace-empty">
+          <p class="font-medium">Organization unavailable</p>
+          <UiButton :label="'Back to ' + current.name" @click="go('home')" />
+        </div>
+        <div v-else-if="error" class="everyplace-empty">
           <UiIcon name="i-mingcute-wifi-off-line" class="text-xl text-muted" />
-          <p class="font-medium">This workspace didn't load</p>
+          <p class="font-medium">This library didn't load</p>
           <p class="text-sm text-muted">Check your connection, then try again.</p>
           <UiButton class="rounded-full" variant="outline" label="Try again" @click="refresh()" />
         </div>
-        <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading workspace…</p>
+        <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <div v-else-if="!workspace" class="everyplace-empty">
           <UiIcon name="i-mingcute-layers-line" class="text-xl text-muted" />
-          <p class="font-medium">Create a workspace to start</p>
-          <p class="text-sm text-muted">A workspace keeps its own skills, connections and computers.</p>
-          <UiButton class="rounded-full" label="New workspace" icon="i-mingcute-add-line" @click="newOpen = true" />
+          <p class="font-medium">Couldn’t load your account</p>
+          <UiButton label="Try again" @click="refreshList()" />
         </div>
         <template v-else>
           <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" @refresh="refresh" />
@@ -622,31 +689,17 @@ const accountMenu = computed(() => [
     <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
     <Changelog v-model:open="changelogOpen" />
     <CommandPalette
-      v-model:open="searchOpen" :workspace="workspace" :pages="searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
+      v-model:open="searchOpen" :workspace="workspace" :pages="organization ? [] : searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @select="openTarget" @load-catalog="loadCatalog()" @restore-focus="restoreSearchFocus"
     />
-    <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
+    <OrganizationDialog v-if="dialog && current && user.emailVerified" :key="current.id" :dialog="dialog" :workspace="current" @close="dialog = undefined" @joined="joined" />
+    <UiModal v-model:open="organizationAccessOpen" title="Verify your email" description="Creating an organization, accepting invitations and using the Organization CLI require a verified email.">
       <template #body>
-        <form id="everyplace-new-workspace" class="flex flex-col gap-2" @submit.prevent="createWorkspace">
-          <label for="everyplace-workspace-name" class="text-sm font-medium">Name</label>
-          <UiInput id="everyplace-workspace-name" v-model="newName" placeholder="Client project" autofocus maxlength="60" />
-        </form>
-      </template>
-      <template #footer>
-        <div class="flex w-full flex-wrap items-center gap-2">
-          <CopyPrompt action="create-workspace" />
-          <div class="ml-auto flex gap-2">
-            <UiButton class="rounded-full" variant="ghost" label="Cancel" @click="newOpen = false" />
-            <UiButton
-              class="rounded-full"
-              type="submit"
-              form="everyplace-new-workspace"
-              label="Create workspace"
-              :loading="creating"
-              :disabled="!newName.trim()"
-            />
-          </div>
+        <div v-if="verificationProviders" class="space-y-4 text-sm">
+          <p>In Settings, connect {{ verificationProviders }} using the same verified email as your Everyplace account. Then sign out and sign back in with that provider.</p>
+          <UiButton label="Open Settings" @click="organizationAccessOpen = false; emit('account')" />
         </div>
+        <p v-else class="text-sm">Email verification is not configured on this deployment. Organizations are unavailable to accounts with unverified emails.</p>
       </template>
     </UiModal>
   </div>

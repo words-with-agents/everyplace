@@ -83,7 +83,7 @@ export const everyplaceMachines = sqliteTable(
     doctor: text("doctor", { mode: "json" }).$type<{
       id: string
       requestedAt: number
-      result?: { completedAt: number; changed: number | null; mcp?: InferOutput<typeof DoctorMcp> }
+      result?: { completedAt: number; changed: number | null; mcp?: InferOutput<typeof DoctorMcp>; files?: InferOutput<typeof SyncBody>["doctorFiles"] }
     }>(),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
