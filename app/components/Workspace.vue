@@ -507,7 +507,7 @@ const railMenu = computed(() => [
       </div>
     </main>
 
-    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" @close="editingWorkspace = false" @saved="workspaceSaved" />
+    <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess ?? 'off'" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
     <Changelog v-model:open="changelogOpen" />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>

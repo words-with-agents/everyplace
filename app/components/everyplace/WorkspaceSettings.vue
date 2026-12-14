@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 
-const props = defineProps<{ workspace: { id: string; name: string; logo: string | null } }>()
-const emit = defineEmits<{ saved: []; close: [] }>()
+import AgentAccessSelect from "./AgentAccessSelect.vue"
+import type { WorkspaceDetail } from "../Workspace.vue"
+
+const props = defineProps<{ workspace: { id: string; name: string; logo: string | null }; agentAccess: WorkspaceDetail["agentAccess"] }>()
+const emit = defineEmits<{ saved: []; close: []; access: [] }>()
 const name = ref(props.workspace.name)
 const logo = ref(props.workspace.logo)
 const busy = ref(false)
@@ -63,6 +66,10 @@ async function save() {
         <UiInput id="workspace-name" v-model="name" autofocus maxlength="60" required />
         <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
       </form>
+      <section class="mt-5 border-t border-default pt-4 text-sm">
+        <AgentAccessSelect :workspace-id="workspace.id" :access="agentAccess" @saved="emit('access')" />
+        <p class="mt-2 text-muted">Controls what agents you authorize, such as Claude or ChatGPT, can read or publish in this workspace. Off by default.</p>
+      </section>
     </template>
     <template #footer>
       <div class="flex justify-end gap-2">
