@@ -129,16 +129,17 @@ export function syncSettings({ data, store, home, agentEnv }, config, mode = "sy
     const profiles = readSettings(text)
     check(Object.hasOwn(profiles, key))
     const desired = profiles[key]
-    check(isRecord(desired) && Object.keys(desired).every(k => k === "codex" || k === "claude"))
-    const paths = {
-      codex: locations("codex", home, agentEnv).mcp.files[0],
-      claude: join(locations("claude", home, agentEnv).home, "settings.json"),
-    }
+    check(isRecord(desired))
+    const agents = ["codex", "claude"].filter(agent => Object.hasOwn(desired, agent))
+    check(agents.length > 0 && agents.length === Object.keys(desired).length)
+    const paths = Object.fromEntries(agents.map(agent => {
+      const at = locations(agent, home, agentEnv)
+      return [agent, agent === "codex" ? at.mcp.files[0] : join(at.home, "settings.json")]
+    }))
     const previous = profile ? desired : saved.values
     check(profile || isDeepStrictEqual(paths, saved.paths))
     const edits = []
-    for (const agent of ["codex", "claude"]) {
-      const file = paths[agent]
+    for (const [agent, file] of Object.entries(paths)) {
       check(lstatSync(dirname(file)).isDirectory())
       if (mode !== "check") {
         const release = lockFile(file)

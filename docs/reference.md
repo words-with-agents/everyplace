@@ -148,7 +148,7 @@ Open **Computers → Needs input**, select the question and choose one answer. T
 
 ## Follow agent preferences
 
-In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a profile with the Codex and Claude settings it should follow. Start with values that already match the computer. Leave credentials, hooks, permissions and trust settings out.
+In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each computer a profile with the settings it should follow for Codex, Claude or both. Omit any agent the computer should not manage. Start with values that already match the computer. Leave credentials, hooks, permissions and trust settings out.
 
 ```json
 {
@@ -161,7 +161,7 @@ In **Scripts**, save a plain JSON file named `agent-settings.json`. Give each co
 
 Run `everyplace sync` and then `everyplace settings enable laptop` on that computer. Future syncs apply changes to those keys only. You can edit the script through ViteHub MCP with `everyplace.item` and `everyplace.save`. Settings stay off on other pairings. Provider, proxy and retention settings can be checked but cannot be changed through the script.
 
-Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the profile. A local edit or an unexpected key stops the update. Review both copies and enroll again when they agree. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
+Use `everyplace settings check` to compare, `everyplace settings apply` to retry and `everyplace settings disable` to stop following the profile. A local edit stops the update. Adding or removing an agent or setting key requires enrolling again with matching local preferences. Everyplace saves a private copy of each file it changes under `private/settings-backups` in its data directory.
 
 ## Protect local skill files
 
