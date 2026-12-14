@@ -286,10 +286,12 @@ console.log(JSON.stringify({ name, enabled: true, transport: { type: "streamable
   mkdirSync(join(checkout, ".codex"), { recursive: true })
   writeFileSync(join(checkout, ".codex", "servers.json"), JSON.stringify({ [selfHostedAlias]: `${selfHostedOrigin}/mcp/account` }))
   const invocations = join(root, "invocations.jsonl")
+  const [origin] = blocks("sh origin")
   const [verify] = blocks("sh verify")
+  assert.match(blocks("sh")[0]!, /check_console_origin &&\n  mkdir/)
   const check = (profile: string, server: string, console: string) => {
     writeFileSync(invocations, "")
-    const { error, status } = spawnSync("/bin/sh", ["-c", verify!], {
+    const { error, status } = spawnSync("/bin/sh", ["-c", origin + "\n" + verify], {
       cwd: checkout, env: { PATH: `${root}:${dirname(process.execPath)}`, profile, server, console, invocations }, stdio: "ignore",
     })
     assert.ifError(error)
@@ -299,6 +301,12 @@ console.log(JSON.stringify({ name, enabled: true, transport: { type: "streamable
   assert.deepEqual(JSON.parse(readFileSync(invocations, "utf8")), { cwd: otherPath, home: otherPath })
   assert.notEqual(check(join(root, "missing"), selfHostedAlias, selfHostedOrigin), 0, "missing profile directory")
   assert.equal(readFileSync(invocations, "utf8"), "", "do not invoke Codex without entering the profile")
+  const invalidOrigins = ["http://console.example", "https://user@console.example", selfHostedOrigin + "/other", selfHostedOrigin + "?q", selfHostedOrigin + "#fragment"]
+  for (const [index, invalid] of invalidOrigins.entries()) {
+    const profile = register("invalid-" + index, { [selfHostedAlias]: invalid + "/mcp/account" })
+    assert.notEqual(check(profile, selfHostedAlias, invalid), 0)
+    assert.equal(readFileSync(invocations, "utf8"), "", "reject invalid origins before calling Codex")
+  }
   assert.equal(check(work, exampleAlias, "https://console.vitehub.dev"), 0)
   assert.equal(check(selfHosted, selfHostedAlias, selfHostedOrigin), 0)
   assert.notEqual(check(work, exampleAlias, selfHostedOrigin), 0, "wrong origin")
