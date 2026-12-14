@@ -388,6 +388,29 @@ test("project sync preserves original MCP keys across upgrades and names new con
   }
 })
 
+test("project sync retries detecting legacy MCP keys after a managed config is restored", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  const docs = { ...item("connection", "docs", "https://example.org/mcp"), disabledAgents: ["codex"] }
+  const rel = "project/.mcp.json"
+  const path = join(store, rel)
+  const original = JSON.stringify({ mcpServers: { loadout_docs: { type: "http", url: docs.body } } }, null, 2) + "\n"
+  const edited = original + "\n"
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, edited)
+  writeFileSync(join(store, ".everyplace-manifest.json"), JSON.stringify({
+    files: { [rel]: createHash("sha256").update(original).digest("hex") }, links: {},
+  }))
+
+  apply({ items: [docs], store, home, project })
+  assert.equal(readFileSync(path, "utf8"), edited)
+
+  writeFileSync(path, original)
+  const wiki = { ...item("connection", "wiki", "https://example.net/mcp"), disabledAgents: ["codex"] }
+  apply({ items: [docs, wiki], store, home, project })
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, "utf8")).mcpServers), ["loadout_docs", "everyplace_wiki"])
+})
+
 test("project sync writes each connection only for the agents it is enabled for", t => {
   const { home, store } = temp(t)
   const project = join(home, "repo")

@@ -102,7 +102,7 @@ This setup lets a second Linux computer use a CLIProxyAPI server that runs on an
 
 On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UPSTREAM_URL=http://127.0.0.1:8317`, copy only the teleproxy unit, and delete its `Requires=` and `After=` lines.
 
-1. Build the archive with `pnpm archive` and transfer it to the second computer. Use Node.js 24 for the service examples, which enable SQLite usage recording. Install the archive into a directory named after the commit and point `current` at it (replace `YOUR_COMMIT` and the archive path):
+1. Build the archive with `pnpm archive` and transfer it to the second computer. Use Node.js 24 for the service examples, which enable SQLite usage recording. Install the archive into a directory named after the commit (replace `YOUR_COMMIT` and the archive path). Leave `current` unchanged until step 3:
 
    ```sh
    dir="$HOME/.local/share/everyplace/teleproxy/YOUR_COMMIT"
@@ -110,7 +110,6 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
    echo '{"private":true,"type":"module"}' > package.json
    npm install --offline --ignore-scripts --no-audit --no-fund \
      ./teleproxy-pilot/ai-protocols-0.0.0.tgz ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
-   ln -sfn "$dir" ~/.local/share/everyplace/teleproxy/current
    ```
 
    Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository.
@@ -137,20 +136,22 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
 
    ```sh
    mkdir -p "$HOME/.config/systemd/user"
-   units="$HOME/.local/share/everyplace/teleproxy/current/teleproxy-pilot/systemd"
+   units="$dir/teleproxy-pilot/systemd"
    cp "$units/everyplace-teleproxy.service" "$HOME/.config/systemd/user/"
    ```
 
-   If using the tunnel, also copy `"$units/everyplace-cliproxy-tunnel.service"` into `~/.config/systemd/user/` and replace `USER@HOST` in the installed copy with the SSH login of the CLIProxyAPI computer. Make sure `node` on the user manager's `PATH` is Node.js 24, or replace `exec node` in the installed teleproxy unit with `exec` followed by the absolute path to your Node.js 24 executable. A Node installed through shell startup files alone is not necessarily visible to systemd. Then start the units (omit the tunnel unit for a direct connection):
+   If using the tunnel, also copy `"$units/everyplace-cliproxy-tunnel.service"` into `~/.config/systemd/user/` and replace `USER@HOST` in the installed copy with the SSH login of the CLIProxyAPI computer. Make sure `node` on the user manager's `PATH` is Node.js 24, or replace `exec node` in the installed teleproxy unit with `exec` followed by the absolute path to your Node.js 24 executable. A Node installed through shell startup files alone is not necessarily visible to systemd. Then reload the units, switch `current` to the staged release, and restart Teleproxy (omit the tunnel unit for a direct connection):
 
    ```sh
-   systemctl --user daemon-reload
-   systemctl --user enable --now everyplace-cliproxy-tunnel.service everyplace-teleproxy.service
+   systemctl --user daemon-reload &&
+     systemctl --user enable everyplace-cliproxy-tunnel.service everyplace-teleproxy.service &&
+     ln -sfn "$dir" "$HOME/.local/share/everyplace/teleproxy/current" &&
+     systemctl --user restart everyplace-teleproxy.service
    ```
 
    The SSH login must work with a key and no prompt. Run `loginctl enable-linger` once so the units keep running after you log out.
 
-4. Verify the pilot with the **client token**, not the upstream key:
+4. After the new service has started, verify the pilot with the **client token**, not the upstream key:
 
    ```sh
    TOKEN=$(sed -n 's/^TELEPROXY_CLIENT_TOKEN=//p' "$HOME/.config/everyplace/teleproxy.env")
@@ -196,9 +197,18 @@ For catalogs larger than 1 MiB, use Codex 0.177.4 with the explicit URL above. C
 Follow steps 1 and 2, using `/Users/<user>` in the env file. Replace step 3 with the commands below, then follow steps 4 and 5. The launchd agent comes in the offline archive. It reads the same env file and upstream key file, finds `node` in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`, and logs to `~/Library/Logs/everyplace-teleproxy.log`. It does not open a tunnel, so keep the SSH tunnel to CLIProxyAPI running on the port in `TELEPROXY_UPSTREAM_URL`. If CLIProxyAPI runs on this Mac, point the pilot at `http://127.0.0.1:8317` instead.
 
 ```sh
-mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-cp "$HOME/.local/share/everyplace/teleproxy/current/teleproxy-pilot/launchd/dev.everyplace.teleproxy.plist" "$HOME/Library/LaunchAgents/"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.everyplace.teleproxy.plist"
+(
+  set -e
+  domain="gui/$(id -u)"
+  agent="$domain/dev.everyplace.teleproxy"
+  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  if launchctl print "$agent" >/dev/null 2>&1; then
+    launchctl bootout "$agent"
+  fi
+  ln -sfn "$dir" "$HOME/.local/share/everyplace/teleproxy/current"
+  cp "$dir/teleproxy-pilot/launchd/dev.everyplace.teleproxy.plist" "$HOME/Library/LaunchAgents/"
+  launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/dev.everyplace.teleproxy.plist"
+)
 ```
 
 To roll back, restore the client files, then unload the agent and remove its installed plist so it does not load at the next login:

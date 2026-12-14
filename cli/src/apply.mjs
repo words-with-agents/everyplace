@@ -117,16 +117,14 @@ export function plan(items, enabled = () => true) {
 export function apply({ items, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
-  // Clients associate credentials with server keys. Read the old keys once, before rewriting either config.
+  // Clients associate credentials with server keys. Retry detection if a locally edited config is restored.
   const legacyServerIds = new Set(manifest.legacyServerIds)
-  if (!manifest.legacyServerIds) {
-    for (const rel of ["project/.mcp.json", "project/.codex/config.toml"]) {
-      if (!manifest.files[rel] || !regularFile(store, rel)) continue
-      const config = readFileSync(join(store, rel), "utf8")
-      if (hash(config) !== manifest.files[rel]) continue
-      for (const { kind, id } of items) {
-        if (kind === "connection" && config.includes(JSON.stringify(`loadout_${id}`))) legacyServerIds.add(id)
-      }
+  for (const rel of ["project/.mcp.json", "project/.codex/config.toml"]) {
+    if (!manifest.files[rel] || !regularFile(store, rel)) continue
+    const config = readFileSync(join(store, rel), "utf8")
+    if (hash(config) !== manifest.files[rel]) continue
+    for (const { kind, id } of items) {
+      if (kind === "connection" && config.includes(JSON.stringify(`loadout_${id}`))) legacyServerIds.add(id)
     }
   }
   const disabled = new Map(items.filter(item => item.kind === "skill").map(item => [item.name, item.disabledAgents]))
