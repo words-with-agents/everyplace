@@ -3,6 +3,7 @@ import { createServer, request } from "node:http"
 import { join } from "node:path"
 import { logout, readAccounts } from "./accounts.ts"
 import { claudeProfiles } from "./claude.ts"
+import { selectClaude, type ClaudeSelection } from "./claude-rotation.ts"
 import type { Pool } from "./pool.ts"
 
 const socket = (dir: string) => join(dir, "control.sock")
@@ -44,7 +45,8 @@ export function control(pool: Pool) {
   return service
 }
 
-export async function manage(pool: Pool, path: string, input: { auth_index?: string, operation?: string, requestId?: string }) {
+export async function manage(pool: Pool, path: string, input: ClaudeSelection & { auth_index?: string, operation?: string, requestId?: string }) {
+  if (path === "/claude" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") return selectClaude(pool.dir, pool.router, input)
   const accounts = pool.accounts
   const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week }) => ({
     id: "claude-" + name, provider: "claude", name, checked, session, week,
