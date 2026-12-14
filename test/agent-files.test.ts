@@ -36,7 +36,7 @@ test("apply writes the workspace instructions into each installed agent's global
 
   const first = sync("Run tests with fj.")
   assert.deepEqual(first.conflicts, [])
-  assert.equal(readFileSync(claude, "utf8"), "# Mine\n\nAlways answer in Spanish.\n\n<!-- everyplace:begin (edit in Everyplace; text outside this block is yours) -->\nRun tests with fj.\n<!-- everyplace:end -->\n")
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n\nAlways answer in Spanish.\n\n<!-- everyplace:begin (edit in Everyplace; text outside this block is yours) separator=1 -->\nRun tests with fj.\n<!-- everyplace:end -->\n")
   assert.match(readFileSync(codex, "utf8"), /^<!-- everyplace:begin[^\n]*-->\nRun tests with fj\.\n<!-- everyplace:end -->\n$/)
   assert.equal(existsSync(join(home, ".gemini")), false, "an agent that isn't installed gets no folder")
 
@@ -45,7 +45,7 @@ test("apply writes the workspace instructions into each installed agent's global
   assert.match(readFileSync(claude, "utf8"), /Spanish\.\n\n<!-- everyplace:begin[^\n]*-->\nRun tests with fj --light\.\n<!-- everyplace:end -->\n\nA line I added/)
 
   sync("")
-  assert.equal(readFileSync(claude, "utf8"), "# Mine\n\nAlways answer in Spanish.\n\n\nA line I added after the block.\n")
+  assert.equal(readFileSync(claude, "utf8"), "# Mine\n\nAlways answer in Spanish.\n\nA line I added after the block.\n")
   assert.equal(existsSync(codex), false, "a file that held only the block goes with it")
 })
 
@@ -192,4 +192,16 @@ test("instructions with $ patterns replace the block as written and leave the us
   assert.equal(text.split("everyplace:begin").length, 2, "one block")
   assert.ok(text.includes(`-->\n${body}\n<!-- everyplace:end -->\n\nMINE BELOW\n`))
   assert.deepEqual(sync(body).conflicts, [])
+})
+
+test("an edited instruction separator marker stays user-owned", (t) => {
+  const { claude, home, store, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n\n")
+  sync("One.")
+  const edited = readFileSync(claude, "utf8").replace("separator=0", "separator=2")
+  writeFileSync(claude, edited)
+  const report = sync("One.")
+  assert.equal(report.held[0]?.path, claude)
+  detach(store, home)
+  assert.equal(readFileSync(claude, "utf8"), edited)
 })
