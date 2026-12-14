@@ -28,8 +28,6 @@ To share synced skills with the same client, add `--skills-from /absolute/path/t
 
 Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script or returns attachments. The host agent may still load its own skills separately.
 
-For Drop’s `read_drop`, the gateway omits the `watch` field and rebuilds the text from the remaining structured document. The same sensitive-data checks apply to that document and to other tool results.
-
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `search` | `{"query":"page"}` or `{}` | Available paths and descriptions |
@@ -42,3 +40,13 @@ The gateway checks all selected paths before starting a batch of 1–10 reads. I
 Each request starts a fresh, ephemeral Codex app-server thread with a 45-second deadline. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected profile, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. These checks cannot identify all private content. A successful read can return private information to the client.
 
 This gateway requires a Codex CLI with `mcpServerStatus/list` and `mcpServer/tool/call` support. It was tested with version 0.177.1. Existing clients keep their current servers until you change their configuration.
+
+## Get Drop’s watch prompt
+
+Codex 0.177.4 can call tools but has no `prompts/get` method in its app server. Drop exposes the same prompt as `get_watch_prompt`. The gateway still removes watch data from both the text and the structured result of `read_drop`.
+
+1. Use a direct HTTPS Drop connection signed in through the selected Codex profile. Grant the client `--allow drop.get_watch_prompt`, replacing `drop` with that connection’s name. This grants access to private subscription URLs. Use a client that keeps calls and results out of logs.
+2. Search for `watch prompt` and pass the returned path to `describe`. If search is empty, check the profile’s connection and grant, then check whether the server lists `get_watch_prompt` in its tools.
+3. Use `call` with that path and an `input` object. The optional strings are `drops`, `folder`, `events`, `from` and `harness`. To include guest comments on one drop, set `drops` to its ID and `from` to `anyone`. Drop checks ownership and returns the instructions with a private URL. Keep it out of chat and shared artifacts.
+
+The gateway accepts one subscription URL from the connected Drop origin. It checks the rest of the response for secrets and rejects an `execute` batch containing this tool before any read starts.
