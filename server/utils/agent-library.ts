@@ -17,6 +17,12 @@ export async function setAgentAccess(db: Db, userId: string, id: string, access:
   return updated
 }
 
+/** The signed-in user's workspaces with their agent access, for the consent page. */
+export function listAgentAccess(db: Db, userId: string) {
+  return db.select({ id: spaces.id, name: spaces.name, access: spaces.agentAccess })
+    .from(spaces).where(eq(spaces.userId, userId)).orderBy(asc(spaces.createdAt), asc(spaces.name))
+}
+
 export function agentLibrary(db: Db, userId: string) {
   const visible = and(eq(spaces.userId, userId), ne(spaces.agentAccess, "off"))
   const summary = { id: items.id, kind: items.kind, name: items.name, version: items.version }

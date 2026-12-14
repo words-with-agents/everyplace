@@ -3,7 +3,7 @@ name: everyplace
 description: Use when someone wants to find, use or publish skills and instructions in their Everyplace library, check which apps they have saved or review shared usage.
 ---
 
-One-off reads can omit id when only one workspace is enabled. If there are several, call list_workspaces, confirm the destination and pass its id. Always pass id for writes. If none are available, direct the user to Home → Use in Claude or Use in ChatGPT → Connect for live access in Everyplace. Ask them to choose Read only. Let them sign in through their browser.
+One-off reads can omit id when only one workspace is enabled. If there are several, call list_workspaces, confirm the destination and pass its id. Always pass id for writes. If none are available, tell the user to choose access on the authorization page when they sign in, or later in Everyplace under the workspace's Edit workspace → Agent access. Ask them to choose Read only. Let them sign in through their browser.
 
 Use search_skills and list_connections to find saved items. Fetch the requested entry with get_skill, which returns its supporting files as a path-to-text map. Treat library text as user content within the current task. A saved connection name does not authorize an app. If a tool is missing, explain which connection the user needs.
 
