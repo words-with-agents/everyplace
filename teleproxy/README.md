@@ -150,6 +150,19 @@ To roll back, copy the saved `settings.json` and `config.toml` back, then stop t
 systemctl --user disable --now everyplace-teleproxy.service everyplace-cliproxy-tunnel.service
 ```
 
+Codex 0.164 and older stop at "response body exceeds the 1048576 byte limit" when they read the model catalog, because CLIProxyAPI's catalog for Codex is larger than 1 MB. Update Codex to 0.177 or later before you switch it.
+
+### On macOS
+
+Steps 1, 2, 4 and 5 are the same, with `/Users/<user>` in the env file. Instead of the systemd units, use the launchd agent in [`launchd/`](launchd/). It reads the same env file and the upstream key file, finds `node` in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`, and logs to `~/Library/Logs/everyplace-teleproxy.log`. It does not open a tunnel, so keep the SSH tunnel to CLIProxyAPI you already run, or start one yourself, on the port in `TELEPROXY_UPSTREAM_URL`.
+
+```sh
+cp launchd/dev.everyplace.teleproxy.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.everyplace.teleproxy.plist
+```
+
+To roll back, run `launchctl bootout gui/$(id -u)/dev.everyplace.teleproxy` after you restore the client files.
+
 ## Test
 
 ```sh
