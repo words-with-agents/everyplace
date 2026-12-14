@@ -99,6 +99,11 @@ test("dashboard sync commands check the selected workspace and server", () => {
   assert.match(syncCommand("files", origin, workspace.id), /--watch --share-agent-files --workspace 'ws_demo'/)
 })
 
+test("the Tailscale prompt hands off the existing watcher before starting another", () => {
+  const prompt = actionPrompt({ action: "tailscale", workspace: { id: "ws_demo" } }, "https://everyplace.dev")
+  assert.match(prompt, /stop the existing foreground watcher or uninstall the background service for this pairing\. Keep the same HOME, EVERYPLACE_HOME and --adopt-links-from options\.\n[^\n]* sync --tailscale --watch/)
+})
+
 test("pairing prompts use the current server and only use the hosted Tailscale shortcut", () => {
   const context = { action: "pair", tailscale: true, peerId: "abcdef0123456789abcdef0123456789" } as const
   const workspace = { id: "ws_demo" }
