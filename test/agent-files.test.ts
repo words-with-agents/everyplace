@@ -180,3 +180,16 @@ test("a shared report stops adding text at 100 KB", (t) => {
   assert.equal(report[1].memory.indexes.at(-1).text, undefined)
   parse(AgentFilesBody, JSON.parse(JSON.stringify(report)))
 })
+
+test("instructions with $ patterns replace the block as written and leave the user's text alone", (t) => {
+  const { claude, sync } = setup(t)
+  writeFileSync(claude, "# Mine\n")
+  sync("Old.")
+  writeFileSync(claude, readFileSync(claude, "utf8") + "\nMINE BELOW\n")
+  const body = "echo $$ and $'\\n' and $& and $` and $'"
+  sync(body)
+  const text = readFileSync(claude, "utf8")
+  assert.equal(text.split("everyplace:begin").length, 2, "one block")
+  assert.ok(text.includes(`-->\n${body}\n<!-- everyplace:end -->\n\nMINE BELOW\n`))
+  assert.deepEqual(sync(body).conflicts, [])
+})

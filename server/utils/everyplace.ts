@@ -227,6 +227,23 @@ export async function requestSync(db: Db, userId: string, workspaceId: string) {
   return updated
 }
 
+/**
+ * The Workspace instructions switch turns an agent off one instruction at a time, so a new
+ * instruction stays off for each computer and agent that has every existing one off.
+ */
+async function keepInstructionsOff(db: Db, workspaceId: string, itemId: string) {
+  const others = await db.select({ id: everyplaceItems.id }).from(everyplaceItems)
+    .where(and(eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.kind, "instruction")))
+  const ids = others.map(item => item.id).filter(id => id !== itemId)
+  if (!ids.length) return
+  const off = await db.select({ machineId: skillExclusions.machineId, agent: skillExclusions.agent })
+    .from(skillExclusions)
+    .where(inArray(skillExclusions.itemId, ids))
+    .groupBy(skillExclusions.machineId, skillExclusions.agent)
+    .having(sql`count(*) = ${ids.length}`)
+  if (off.length) await db.insert(skillExclusions).values(off.map(target => ({ ...target, itemId }))).onConflictDoNothing()
+}
+
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
   const workspace = await ownWorkspace(db, userId, workspaceId)
@@ -240,6 +257,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
     if (!input.id) {
       const row = { id: newId("it_"), workspaceId, kind: input.kind, name: input.name, body: input.body, source, version: 1, updatedAt: now }
       await db.insert(everyplaceItems).values(row)
+      if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id)
       saved = { id: row.id, kind: row.kind, name: row.name, body: row.body, source, version: 1, updatedAt: now }
     } else {
       if (input.version === undefined) throw new HTTPError({ status: 400, message: "Pass the version you edited." })

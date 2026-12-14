@@ -87,7 +87,7 @@ function writeBlock({ file, block, ours, home }) {
   const held = hold(stat, found, ours)
   if (held) return { held, next: held === "removed" ? null : ours }
   const updated = found
-    ? current.replace(found, block)
+    ? current.replace(found, () => block)
     : `${current ? current.replace(/\n*$/, "\n\n") : ""}${block}`
   if (!updated.trim()) {
     rmSync(file)
