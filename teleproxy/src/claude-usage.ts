@@ -54,10 +54,15 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
       }
       const current = claudeProfiles(pool.dir).find(p => p.registration === registration)
       if (!current || (current.checked ?? 0) >= checked || (!session && !week && !models.size)) continue
-      next.set(registration, Math.min(checked + interval, week?.renews ?? Infinity))
-      replaceFile(snapshot(home), JSON.stringify({ session, week, checked, models: Object.fromEntries(models) }), 0o600)
+      const limits = {
+        session: session ?? current.session,
+        week: week ?? current.week,
+        models: new Map([...(current.models ?? []), ...models]),
+      }
+      next.set(registration, Math.min(checked + interval, limits.week?.renews ?? Infinity))
+      replaceFile(snapshot(home), JSON.stringify({ ...limits, checked, models: Object.fromEntries(limits.models) }), 0o600)
       if (!week || !model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
-        || (session && session.left !== 100) || !remaining(parsed, now, model).left
+        || (limits.session && limits.session.left !== 100) || !remaining(limits, now, model).left
         || !claudeIdle(pool.dir, registration, checked - interval) || !pool.reserve("claude-" + name, week, now)) continue
       await claude(profile, ["--model", model, "--max-turns", "1", "--system-prompt", "Reply with one word."], "hey")
       console.error(JSON.stringify({ event: "claude_warm_complete" }))

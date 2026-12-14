@@ -115,3 +115,39 @@ test("Claude keeps active short and model limits without an active weekly readin
     assert.equal(existsSync(attempts), false)
   }
 })
+
+test("partial Claude polls retain unexpired quota and replace windows with fresh readings", async t => {
+  const { dir, home, report, renews } = fixture(t)
+  const checked = Date.now() - 60_000
+  writeFileSync(join(home, "everyplace-quota.json"), JSON.stringify({ checked,
+    session: { left: 0, renews }, week: { left: 0, renews },
+    models: { opus: { left: 0, renews }, haiku: { left: 0, renews: checked } },
+  }))
+  report({ seven_day: null, five_hour: { utilization: 25, resets_at: new Date(renews) },
+    seven_day_sonnet: { utilization: 50, resets_at: new Date(renews) } })
+  const pool = new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" })
+  await pool.tick()
+  const [profile] = claudeProfiles(dir)
+  assert.deepEqual(profile.session, { left: 75, renews })
+  assert.equal(selectClaude(dir, pool.router, { model: "haiku" }).error, "no_capacity")
+  assert.deepEqual(profile.week, { left: 0, renews })
+  assert.deepEqual(profile.models, new Map([["opus", { left: 0, renews }], ["sonnet", { left: 50, renews }]]))
+  assert.doesNotMatch(readFileSync(join(home, "everyplace-quota.json"), "utf8"), /haiku/)
+})
+
+test("Claude requires fresh weekly quota and respects retained limits before warming", async t => {
+  const { dir, home, report, env, attempts, reads, renews } = fixture(t)
+  const file = join(home, "everyplace-quota.json")
+  const cachedWeek = { checked: Date.now() - 60_000, week: { left: 100, renews } }
+  writeFileSync(file, JSON.stringify(cachedWeek))
+  report({ seven_day: null, five_hour: { utilization: 0, resets_at: new Date(renews) } })
+  await new Pool(dir, env).tick()
+  assert.deepEqual(claudeProfiles(dir)[0].week, cachedWeek.week)
+  assert.equal(existsSync(attempts), false)
+
+  writeFileSync(file, JSON.stringify({ ...cachedWeek, models: { haiku: { left: 0, renews } } }))
+  report()
+  await new Pool(dir, env).tick()
+  assert.equal(readFileSync(reads, "utf8"), "11")
+  assert.equal(existsSync(attempts), false)
+})
