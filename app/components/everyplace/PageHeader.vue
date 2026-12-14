@@ -3,14 +3,13 @@ defineProps<{ title: string; intro?: { icon: string; text: string } }>()
 </script>
 
 <template>
-  <header
-    class="flex items-center"
-    :class="intro ? 'flex-col gap-3 text-center' : 'flex-wrap justify-between gap-x-4 gap-y-2'"
-  >
-    <UiIcon v-if="intro" :name="intro.icon" class="mb-1 text-[32px] text-muted" />
-    <h1 tabindex="-1" class="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere text-highlighted">{{ title }}</h1>
-    <p v-if="intro" class="max-w-[38ch] text-sm leading-relaxed text-balance text-muted">{{ intro.text }}</p>
-    <div v-if="$slots.default" class="flex flex-wrap items-center gap-2" :class="intro && 'mt-3 justify-center'">
+  <header class="flex gap-3" :class="intro ? 'flex-col items-start' : 'flex-wrap items-center justify-between'">
+    <div class="flex min-w-0 items-center gap-3">
+      <UiIcon v-if="intro" :name="intro.icon" class="shrink-0 text-2xl text-action" />
+      <h1 tabindex="-1" class="text-2xl font-semibold tracking-tight wrap-anywhere text-highlighted sm:text-3xl">{{ title }}</h1>
+    </div>
+    <p v-if="intro" class="max-w-[60ch] text-base text-muted">{{ intro.text }}</p>
+    <div v-if="$slots.default" class="flex flex-wrap items-center gap-2" :class="intro && 'mt-2'">
       <slot />
     </div>
   </header>

@@ -80,8 +80,8 @@ async function revoke() {
           <div v-for="invite in library.invitations" :key="invite.id" class="space-y-2 py-2">
             <div class="flex flex-wrap items-center gap-2">
               <div class="min-w-36 flex-1">
-                <p v-if="preview?.id === invite.id" class="font-mono text-[13px]">{{ preview.release.name }} · v{{ preview.release.version }}</p>
-                <p v-else class="font-mono text-[13px]">{{ invite.name }} · v{{ invite.version }}</p>
+                <p v-if="preview?.id === invite.id" class="font-mono text-sm">{{ preview.release.name }} · v{{ preview.release.version }}</p>
+                <p v-else class="font-mono text-sm">{{ invite.name }} · v{{ invite.version }}</p>
                 <p class="text-xs text-muted">{{ invite.from }} · Can {{ invite.role }}</p>
               </div>
               <UiButton label="Decline" size="sm" variant="ghost" @click="decline(invite.id)" />

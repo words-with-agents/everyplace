@@ -8,7 +8,7 @@ const total = computed(() => days.value.reduce((sum, n) => sum + n, 0))
 
 <template>
   <figure aria-label="Example activity" class="rounded-xl bg-muted p-3 sm:p-5">
-    <div class="rounded-lg border border-default bg-default p-3 shadow-sm sm:p-4">
+    <div class="rounded-lg border border-default bg-default p-3 sm:p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs text-muted">Daily activity · Example</span>
         <div role="group" aria-label="Example period" class="flex rounded-md border border-default p-0.5">
@@ -31,7 +31,7 @@ const total = computed(() => days.value.reduce((sum, n) => sum + n, 0))
         <span
           v-for="(n, i) in days"
           :key="i"
-          class="bar flex-1 origin-bottom rounded-t-sm bg-inverted/70"
+          class="bar flex-1 origin-bottom rounded-t-sm bg-quiet"
           :style="{ height: `${100 * n / peak}%`, animationDelay: `${i * 6}ms` }"
         />
       </div>

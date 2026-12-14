@@ -33,7 +33,7 @@ const peak = computed(() => Math.max(1, ...buckets.value.map(b => b.value)))
       <div class="flex h-36 items-end gap-1 border-b border-default sm:gap-2">
         <UiTooltip v-for="bucket in buckets" :key="bucket.time" :text="`${bucket.time} · ${bucket.value} ${metric.toLowerCase()}`">
           <div class="flex h-full flex-1 items-end" tabindex="0" :aria-label="`${bucket.time} · ${bucket.value} ${metric.toLowerCase()}`">
-            <div class="w-full rounded-t-sm bg-inverted/75" :style="{ height: bucket.value / peak * 100 + '%' }" />
+            <div class="w-full rounded-t-sm bg-quiet" :style="{ height: bucket.value / peak * 100 + '%' }" />
           </div>
         </UiTooltip>
       </div>
@@ -47,7 +47,7 @@ const peak = computed(() => Math.max(1, ...buckets.value.map(b => b.value)))
         <div class="divide-y divide-default">
           <button v-for="row in rows" :key="row.account.id" class="grid w-full grid-cols-[minmax(0,1fr)_1fr_4rem] items-center gap-3 py-3 text-left hover:bg-muted" @click="$emit('select', row.account.id)">
             <span class="truncate">{{ row.account.name }}</span>
-            <span class="h-1 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-inverted/70" :style="{ width: row.total / (total || 1) * 100 + '%' }" /></span>
+            <span class="h-1 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-quiet" :style="{ width: row.total / (total || 1) * 100 + '%' }" /></span>
             <span class="text-right">{{ row.values.length ? row.total.toLocaleString() : '—' }}</span>
           </button>
         </div>

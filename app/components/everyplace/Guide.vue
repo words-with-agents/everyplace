@@ -17,20 +17,20 @@ const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => 
 
 <template>
   <div class="mx-auto max-w-5xl px-5 pb-24">
-    <header class="mb-9 flex items-center justify-between border-b border-default py-5">
+    <header class="mb-6 flex items-center justify-between border-b border-default py-5">
       <a href="/" class="flex items-center gap-2 font-semibold"><span aria-hidden="true" class="everyplace-mark size-5" /> Everyplace</a>
       <a href="/dashboard" class="text-sm">Open Everyplace ↗</a>
     </header>
-    <div class="grid gap-8 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">
+    <div class="grid gap-6 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">
       <nav class="self-start md:sticky md:top-8" aria-label="Documentation">
         <h1 class="mb-3 text-sm font-semibold">Documentation</h1>
         <div class="flex flex-wrap gap-x-4 gap-y-2 md:flex-col">
           <a v-for="section in sections" :key="section.id" :href="'#' + section.id" class="text-sm text-muted hover:text-highlighted">{{ section.title }}</a>
         </div>
       </nav>
-      <main class="guide min-w-0 max-w-2xl">
+      <main class="guide min-w-0 max-w-[65ch]">
         <section v-for="section in sections" :id="section.id" :key="section.id" class="scroll-mt-8 border-default not-first:mt-12 not-first:border-t not-first:pt-10">
-          <h2 class="text-3xl font-semibold tracking-tight text-highlighted">{{ section.title }}</h2>
+          <h2 class="text-2xl font-semibold sm:text-3xl tracking-tight text-highlighted">{{ section.title }}</h2>
           <Markdown :value="section.body" />
         </section>
       </main>
@@ -39,14 +39,14 @@ const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => 
 </template>
 
 <style scoped>
-.guide { line-height: 1.75; overflow-wrap: anywhere; }
-.guide :deep(h3) { margin-top: 1.75rem; font-size: 1.2rem; font-weight: 600; }
+.guide { line-height: 1.6; overflow-wrap: anywhere; }
+.guide :deep(h3) { margin-top: 2rem; font-size: var(--text-xl); font-weight: 600; }
 .guide :deep(:is(p, ol, ul, pre)) { margin-top: 1rem; }
-.guide :deep(ol) { list-style: decimal; padding-left: 1.4rem; }
-.guide :deep(ul) { list-style: disc; padding-left: 1.4rem; }
-.guide :deep(li + li) { margin-top: .6rem; }
-.guide :deep(a) { text-decoration: underline; text-underline-offset: .2em; }
-.guide :deep(code) { font-size: .88em; }
+.guide :deep(ol) { list-style: decimal; padding-left: 1.5rem; }
+.guide :deep(ul) { list-style: disc; padding-left: 1.5rem; }
+.guide :deep(li + li) { margin-top: .5rem; }
+.guide :deep(a) { color: var(--accent-ink); text-decoration: underline; text-underline-offset: .2em; }
+.guide :deep(code) { font-size: var(--text-sm); }
 .guide :deep(pre) { white-space: pre-wrap; background: var(--ui-bg-muted); border-radius: .75rem; padding: 1rem; }
 .guide :deep(img) { margin: 2rem auto; border: 1px solid var(--ui-border); border-radius: .75rem; }
 </style>

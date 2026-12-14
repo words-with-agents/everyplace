@@ -80,10 +80,10 @@ function deleted() {
 </script>
 
 <template>
-  <div v-if="intro" class="my-auto py-8 lg:px-10">
+  <div v-if="intro" class="mx-auto w-full max-w-4xl lg:px-10 lg:py-12">
     <PageHeader :title="copy.title" :intro="intro">
-      <CopyPrompt :action="kind" :workspace="workspace" />
       <UiButton icon="i-lucide-plus" :label="copy.add" @click="create" />
+      <CopyPrompt :action="kind" :workspace="workspace" />
     </PageHeader>
   </div>
   <div v-else class="explorer">
@@ -99,7 +99,7 @@ function deleted() {
           <button type="button" class="flex w-full items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm" @click="showList = false">
             <UiIcon :name="copy.icon" class="text-muted" />
             <span class="truncate font-medium">{{ draft.name }}</span>
-            <span class="ml-auto text-[11px] text-dimmed">Draft</span>
+            <span class="ml-auto text-xs text-dimmed">Draft</span>
           </button>
         </li>
         <li v-for="item in items" :key="item.id">
@@ -111,13 +111,13 @@ function deleted() {
           >
             <UiIcon :name="copy.icon" class="shrink-0 text-muted" />
             <span class="min-w-0 flex-1">
-              <span class="block truncate font-medium" :class="kind === 'script' && 'font-mono text-[13px]'">{{ item.name }}</span>
-              <span class="block text-[11px] text-dimmed">v{{ item.version }} · {{ updated(item) }}</span>
+              <span class="block truncate font-medium" :class="kind === 'script' && 'font-mono text-sm'">{{ item.name }}</span>
+              <span class="block text-xs text-dimmed">v{{ item.version }} · {{ updated(item) }}</span>
             </span>
           </button>
         </li>
         <template v-if="computers.length">
-          <li class="px-3 pt-4 pb-1 text-[11px] font-medium text-dimmed">On your computers</li>
+          <li class="px-3 pt-4 pb-1 text-xs font-medium text-dimmed">On your computers</li>
           <li v-for="computer in computers" :key="computer.id">
             <button
               type="button"
@@ -128,7 +128,7 @@ function deleted() {
               <UiIcon name="i-mingcute-computer-line" class="shrink-0 text-muted" />
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-medium">{{ computer.name }}</span>
-                <span class="block text-[11px] text-dimmed">{{ computer.agentFiles ? `${computer.agentFiles.length} agent${computer.agentFiles.length === 1 ? "" : "s"}` : "Not reported yet" }}</span>
+                <span class="block text-xs text-dimmed">{{ computer.agentFiles ? `${computer.agentFiles.length} agent${computer.agentFiles.length === 1 ? "" : "s"}` : "Not reported yet" }}</span>
               </span>
             </button>
           </li>

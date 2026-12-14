@@ -13,7 +13,7 @@ const { messages, dismiss } = useToast()
       v-for="message in messages"
       :key="message.id"
       :duration="message.description ? 8000 : 5000"
-      class="pointer-events-auto flex items-start gap-3 rounded-xl border border-default bg-default p-4 text-sm shadow-lg"
+      class="pointer-events-auto flex items-start gap-3 rounded-xl border border-default bg-default p-4 text-sm"
       @update:open="visible => !visible && dismiss(message.id)"
     >
       <UiIcon
