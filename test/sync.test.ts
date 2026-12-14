@@ -60,3 +60,59 @@ test("skill destinations are scoped to one workspace, computer and agent", async
   await deleteItem(db, "owner", ws!.id, skill.id)
   assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === first.id)?.exclusions, [])
 })
+
+test("connections get per-agent targets only on computers that report the capability", async () => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+  const machine = await machineFromToken(db, "Bearer " + token)
+  const docs = await saveItem(db, "owner", ws!.id, { kind: "connection", name: "Docs", body: "https://example.org/mcp" })
+  const target = { itemId: docs.id, agent: "claude" as const, enabled: false }
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, target), { status: 409 })
+  const old = { since: -1, applied: -1, skillTargets: true }
+  assert.deepEqual((await deviceSync(db, machine, old)).items, [docs])
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, target), { status: 409 })
+  const poll = { ...old, connectionTargets: true }
+  await deviceSync(db, machine, poll)
+  await setSkillTarget(db, "owner", ws!.id, machine.id, target)
+  assert.deepEqual((await deviceSync(db, machine, poll)).items, [{ ...docs, disabledAgents: ["claude"] }])
+  assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines[0]?.exclusions, [{ itemId: docs.id, agent: "claude" }])
+  assert.deepEqual((await deviceSync(db, machine, old)).items, [])
+})
+
+test("instructions can be turned off per agent on a computer that reports its agents' files", async () => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+  const machine = await machineFromToken(db, "Bearer " + token)
+  const style = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
+  const pdf = await saveItem(db, "owner", ws!.id, { kind: "skill", name: "pdf", body: "pdf" })
+  const off = { itemId: style.id, agent: "gemini" as const, enabled: false }
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, off), { status: 409 })
+  const poll = { since: -1, applied: -1, skillTargets: true, agentFiles: [] }
+  await deviceSync(db, machine, poll)
+  await setSkillTarget(db, "owner", ws!.id, machine.id, off)
+  await assert.rejects(setSkillTarget(db, "owner", ws!.id, machine.id, { ...off, itemId: pdf.id }), { status: 404 })
+  const items = (await deviceSync(db, machine, poll)).items!
+  assert.deepEqual(items.find(item => item.id === style.id), { ...style, disabledAgents: ["gemini"] })
+})
+
+test("a new instruction stays off for the agents that have every instruction off on a computer", async () => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "owner")
+  const pair = async () => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, "Laptop")
+    return machineFromToken(db, "Bearer " + token)
+  }
+  const laptop = await pair()
+  const office = await pair()
+  for (const machine of [laptop, office]) await deviceSync(db, machine, { since: -1, applied: -1, agentFiles: [] })
+  const tone = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "tone.md", body: "Be concise." })
+  const tests = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "tests.md", body: "Run fj." })
+  for (const item of [tone, tests]) await setSkillTarget(db, "owner", ws!.id, laptop.id, { itemId: item.id, agent: "claude", enabled: false })
+  await setSkillTarget(db, "owner", ws!.id, office.id, { itemId: tone.id, agent: "claude", enabled: false })
+  const style = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "style.md", body: "Short lines." })
+  const exclusions = async (id: string) => (await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === id)?.exclusions.filter(e => e.itemId === style.id)
+  assert.deepEqual(await exclusions(laptop.id), [{ itemId: style.id, agent: "claude" }])
+  assert.deepEqual(await exclusions(office.id), [], "an agent with only some instructions off gets the new one")
+})

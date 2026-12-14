@@ -10,7 +10,7 @@ export default defineNuxtPlugin((app) => {
 
   function report(action: BrowserEvent["action"], error?: unknown) {
     const user = session.value?.user
-    const view = user ? workspaceView(router.currentRoute.value.path, user.teleproxy) : "signin"
+    const view = user ? workspaceView(router.currentRoute.value.path, user.views) : "signin"
     if (action !== "view" && ++errors > 10) return
     const errorType = error instanceof Error ? error.name : ""
     const payload = {

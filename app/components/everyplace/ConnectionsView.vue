@@ -4,11 +4,13 @@ import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import { matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
+import type { PaletteTarget } from "./CommandPalette.vue"
 
 const props = defineProps<{
   workspace: WorkspaceDetail
@@ -17,8 +19,10 @@ const props = defineProps<{
   rows: ConnectionRow<Item>[]
   catalog?: CatalogApp[]
   catalogStatus: "idle" | "pending" | "success" | "error"
+  /** An app to add, or a term to find in all apps, chosen in the search. */
+  request?: Exclude<PaletteTarget, { view: unknown }>
 }>()
-const emit = defineEmits<{ refresh: []; loadCatalog: [] }>()
+const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: [] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
@@ -30,12 +34,9 @@ const host = (url: string) => {
   }
 }
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
-const searchInput = useTemplateRef("searchInput")
-defineExpose({ search: () => searchInput.value?.focus() })
 const query = ref("")
 const term = computed(() => query.value.trim())
 const hasInventory = computed(() => !!props.inventory?.length)
-const accountCount = computed(() => props.inventory?.reduce((count, app) => count + app.accounts.length, 0) ?? 0)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
 const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
@@ -43,10 +44,12 @@ const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
 const selectedId = ref(props.itemId)
 const selected = computed(() => filtered.value.find(row => rowId(row) === selectedId.value || row.items.some(item => item.id === selectedId.value)))
+const pendingSetup = (row: ConnectionRow<Item>) => row.app?.status === "pending" || !row.items.length
 const groups = computed(() => [
-  { title: "Saved", rows: filtered.value.filter(row => row.items.length) },
-  { title: "No address saved", rows: filtered.value.filter(row => !row.items.length) },
+  { title: "Saved", rows: filtered.value.filter(row => !pendingSetup(row)) },
+  { title: "Pending setup", rows: filtered.value.filter(pendingSetup) },
 ])
+const warning = (row: ConnectionRow<Item>) => row.app?.status === "attention" ? "Action needed" : pendingSetup(row) ? "Pending setup" : undefined
 const panel = useTemplateRef("panel")
 async function select(row?: ConnectionRow<Item>) {
   selectedId.value = row && rowId(row)
@@ -169,10 +172,17 @@ function edit({ item, app, removing = false }: { item?: Item; app?: CatalogApp; 
   form.removing = removing
   form.open = true
 }
+defineExpose({ edit })
 onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
+watch(() => props.request, request => {
+  if (!request) return
+  if ("app" in request) edit({ app: request.app })
+  else query.value = request.apps
+  emit("handled")
+}, { immediate: true })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
   if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
@@ -197,14 +207,18 @@ const actions = (item: Item) => [
 <template>
   <div class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
-      <div class="explorer-bar justify-between">
-        <h1 tabindex="-1" class="flex min-w-0 items-center gap-2 font-semibold">
-          <span class="truncate font-normal max-lg:hidden">{{ workspace.name }}</span>
-          <span class="font-normal text-dimmed max-lg:hidden">/</span> Connections
-        </h1>
-        <UiButton v-if="selected" icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add custom connection" @click="edit()" />
+      <div class="explorer-bar">
+        <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
+        <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
+        <h1 tabindex="-1" class="font-semibold">Connections</h1>
+        <UiTooltip text="Add custom connection">
+          <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
+        </UiTooltip>
       </div>
-      <UiInput ref="searchInput" size="sm" class="my-2 lg:mx-2" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search apps and servers" icon="i-lucide-search" />
+      <div v-if="term" class="my-2 flex items-center gap-1 text-sm text-muted lg:mx-2">
+        <span class="min-w-0 truncate">Matching “{{ term }}”</span>
+        <UiButton size="xs" variant="ghost" icon="i-lucide-x" aria-label="Clear search" @click="query = ''" />
+      </div>
       <nav v-if="rows.length" class="explorer-tree" aria-label="Connections">
         <button type="button" class="everyplace-nav" :aria-current="!selected ? 'page' : undefined" @click="select()">
           <UiIcon name="i-lucide-list" />All connections<span class="everyplace-count">{{ filtered.length }}</span>
@@ -217,9 +231,11 @@ const actions = (item: Item) => [
                 v-for="row in group.rows" :key="rowId(row)" type="button" class="everyplace-nav"
                 :aria-current="row === selected ? 'page' : undefined" @click="select(row)"
               >
-                <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
+                <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
                 <UiIcon v-else name="i-mingcute-plugin-2-line" />
-                <span>{{ rowName(row) }}</span>
+                <span class="truncate">{{ rowName(row) }}</span>
+                <UiIcon v-if="warning(row)" name="i-lucide-triangle-alert" class="ml-auto shrink-0 text-warning" />
+                <span v-if="warning(row)" class="sr-only">{{ warning(row) }}</span>
               </button>
             </div>
           </details>
@@ -232,37 +248,33 @@ const actions = (item: Item) => [
       <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
         <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />
         <h2 class="font-medium">No connections yet</h2>
-        <p class="max-w-sm text-sm text-muted">Find an app by name or paste a connection address.</p>
+        <p class="max-w-sm text-sm text-muted">Search for an app, or add a connection by its address.</p>
         <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
       </div>
 
       <section v-else-if="filtered.length" class="flex flex-col gap-3">
-        <header class="explorer-bar flex-wrap justify-between">
+        <header v-if="selected" class="explorer-bar flex-wrap justify-between">
           <h2 class="flex min-w-0 items-center gap-2 font-semibold wrap-anywhere">
-            <span v-if="selected && connectedLogo(selected)" class="brand" :style="connectedLogo(selected)" aria-hidden="true" />
-            {{ selected ? rowName(selected) : 'All connections' }}
-            <span v-if="!selected" class="text-sm font-normal text-muted">{{ filtered.length }}</span>
+            <span v-if="connectedLogo(selected)" class="app-logo" :style="connectedLogo(selected)" aria-hidden="true" />
+            {{ rowName(selected) }}
           </h2>
-          <UiButton v-if="!selected && !term" icon="i-lucide-plus" variant="outline" label="Add custom connection" @click="edit()" />
         </header>
-        <p v-if="hasInventory && !selected && !term" class="text-sm text-muted">
-          {{ inventory.length }} {{ inventory.length === 1 ? 'app' : 'apps' }} in Executor ·
-          {{ accountCount }} {{ accountCount === 1 ? 'account' : 'accounts' }} at last import
-        </p>
-        <ul v-if="!selected" class="divide-y divide-default border-y border-default">
-          <li v-for="row in filtered" :key="rowId(row)">
+        <AgentMatrix
+          v-if="!selected" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
+          @refresh="emit('refresh')"
+        >
+          <template #row-head="{ row }">
             <button type="button" class="everyplace-row gap-3 py-3" @click="select(row)">
-              <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
+              <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-sm font-medium">{{ rowName(row) }}</span>
                 <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
               </span>
               <ConnectionAccountStatus v-if="row.app" :app="row.app" :saved="!!row.items.length" compact />
-              <UiIcon name="i-lucide-chevron-right" class="text-dimmed" />
             </button>
-          </li>
-        </ul>
+          </template>
+        </AgentMatrix>
         <div v-else class="divide-y divide-default border-y border-default">
           <div v-if="selected.app" class="flex items-center justify-between gap-2 py-4">
             <div>
@@ -336,7 +348,7 @@ const actions = (item: Item) => [
             :aria-label="`Add ${app.name} ${app.url ? 'directly' : 'via Executor'}`"
             @click="edit({ app })"
           >
-            <span v-if="app.icon !== undefined" class="brand" :style="logoStyle(app.icon)" aria-hidden="true" />
+            <span v-if="app.icon !== undefined" class="app-logo" :style="logoStyle(app.icon)" aria-hidden="true" />
             <UiIcon v-else name="i-mingcute-plugin-2-line" />
             <span class="min-w-0 flex-1 wrap-anywhere">{{ app.name }}</span>
             <span class="text-xs font-medium text-dimmed group-hover:text-highlighted">Add</span>
@@ -360,7 +372,7 @@ const actions = (item: Item) => [
 
     <UiModal
       v-model:open="form.open"
-      :fallback-focus="() => searchInput?.focus()"
+      :fallback-focus="() => panel?.focus()"
       :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom connection'"
       :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Everyplace syncs the connection address.'"
     >
@@ -438,18 +450,3 @@ const actions = (item: Item) => [
     </UiModal>
   </div>
 </template>
-
-<style scoped>
-.brand {
-  width: 1em;
-  height: 1em;
-  flex: none;
-  font-size: 1.15em;
-  background-repeat: no-repeat;
-}
-.dark .brand {
-  background-color: white;
-  border-radius: 0.125rem;
-  box-shadow: 0 0 0 2px white;
-}
-</style>

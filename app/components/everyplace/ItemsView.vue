@@ -5,6 +5,7 @@ import CopyPrompt from "./CopyPrompt.vue"
 import { formatTimeAgo } from "@vueuse/core"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ItemEditor from "./ItemEditor.vue"
+import AgentFiles from "./AgentFiles.vue"
 
 const props = defineProps<{ kind: "script" | "instruction"; workspace: WorkspaceDetail; itemId?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -21,7 +22,7 @@ const copy = computed(() =>
       }
     : {
         title: "Instructions",
-        lead: "Share project conventions and working agreements with your agents in AGENTS.md.",
+        lead: "Share conventions and working agreements with your agents. Everyplace adds them to each agent's global instructions on your computers, and to AGENTS.md in a project you choose.",
         add: "New instructions",
         icon: "i-mingcute-document-line",
         starter: "# How we work\n\n- \n",
@@ -33,20 +34,39 @@ const items = computed(() =>
   props.workspace.items.filter((item) => item.kind === props.kind).sort((a, b) => a.name.localeCompare(b.name)),
 )
 const draft = ref<Item | null>(null)
-const intro = computed(() => !items.value.length && !draft.value ? { icon: copy.value.icon, text: copy.value.lead } : undefined)
+// Instructions also list each computer, to read the agent files it reported.
+const computers = computed(() => props.kind === "instruction" ? props.workspace.machines : [])
+const reported = computed(() => computers.value.some((machine) => machine.agentFiles))
+const intro = computed(() => !items.value.length && !draft.value && !reported.value ? { icon: copy.value.icon, text: copy.value.lead } : undefined)
 const showList = ref(false)
 const selectedId = ref<string | null>(props.itemId ?? items.value[0]?.id ?? null)
-const selected = computed(() => draft.value ?? items.value.find((item) => item.id === selectedId.value) ?? null)
+const machineId = ref<string | null>(selectedId.value ? null : computers.value.find((machine) => machine.agentFiles)?.id ?? null)
+const machine = computed(() => draft.value ? null : computers.value.find((m) => m.id === machineId.value) ?? null)
+const selected = computed(() => draft.value ?? (machine.value ? null : items.value.find((item) => item.id === selectedId.value)) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
 
-function create() {
+const editor = useTemplateRef("editor")
+const finishEditing = () => editor.value?.finishEditing() ?? Promise.resolve(true)
+defineExpose({ create, finishEditing })
+
+async function create() {
   showList.value = false
+  if (!await finishEditing()) return
+  machineId.value = null
   draft.value = { id: "", kind: props.kind, name: copy.value.name, body: copy.value.starter, source: "", version: 0, updatedAt: Date.now() }
 }
-function select(id: string) {
+async function select(id: string) {
   showList.value = false
+  if (!await finishEditing()) return
   draft.value = null
+  machineId.value = null
   selectedId.value = id
+}
+async function selectMachine(id: string) {
+  showList.value = false
+  if (!await finishEditing()) return
+  draft.value = null
+  machineId.value = id
 }
 function saved(item: Item) {
   draft.value = null
@@ -67,7 +87,7 @@ function deleted() {
     </PageHeader>
   </div>
   <div v-else class="explorer">
-    <aside class="explorer-list" :class="selected && !showList && 'max-lg:hidden'" :aria-label="copy.title">
+    <aside class="explorer-list" :class="(selected || machine) && !showList && 'max-lg:hidden'" :aria-label="copy.title">
       <div class="explorer-bar">
         <span class="truncate max-lg:hidden">{{ workspace.name }}</span>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
@@ -76,17 +96,17 @@ function deleted() {
       </div>
       <ul class="min-h-0 flex-1 overflow-y-auto lg:px-2 lg:py-2.5">
         <li v-if="draft">
-          <span class="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm">
+          <button type="button" class="flex w-full items-center gap-2 rounded-lg bg-elevated px-3 py-2.5 text-sm" @click="showList = false">
             <UiIcon :name="copy.icon" class="text-muted" />
             <span class="truncate font-medium">{{ draft.name }}</span>
             <span class="ml-auto text-[11px] text-dimmed">Draft</span>
-          </span>
+          </button>
         </li>
         <li v-for="item in items" :key="item.id">
           <button
             type="button"
             class="everyplace-nav min-h-12"
-            :aria-current="!draft && item.id === selectedId ? 'page' : undefined"
+            :aria-current="!draft && !machine && item.id === selectedId ? 'page' : undefined"
             @click="select(item.id)"
           >
             <UiIcon :name="copy.icon" class="shrink-0 text-muted" />
@@ -96,22 +116,51 @@ function deleted() {
             </span>
           </button>
         </li>
+        <template v-if="computers.length">
+          <li class="px-3 pt-4 pb-1 text-[11px] font-medium text-dimmed">On your computers</li>
+          <li v-for="computer in computers" :key="computer.id">
+            <button
+              type="button"
+              class="everyplace-nav min-h-12"
+              :aria-current="computer.id === machine?.id ? 'page' : undefined"
+              @click="selectMachine(computer.id)"
+            >
+              <UiIcon name="i-mingcute-computer-line" class="shrink-0 text-muted" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-medium">{{ computer.name }}</span>
+                <span class="block text-[11px] text-dimmed">{{ computer.agentFiles ? `${computer.agentFiles.length} agent${computer.agentFiles.length === 1 ? "" : "s"}` : "Not reported yet" }}</span>
+              </span>
+            </button>
+          </li>
+        </template>
       </ul>
       <div v-if="!draft" class="p-2">
         <CopyPrompt :action="kind" :workspace="workspace" />
       </div>
     </aside>
 
-    <div v-if="selected" class="explorer-panel flex min-w-0 flex-col gap-3" :class="showList && 'max-lg:hidden'">
+    <div v-if="machine" class="explorer-panel flex min-w-0 flex-col gap-3" :class="showList && 'max-lg:hidden'">
       <UiButton
         class="self-start rounded-full lg:hidden"
         variant="ghost"
         size="sm"
         icon="i-lucide-arrow-left"
         :label="`All ${copy.title.toLowerCase()}`"
-        @click="draft = null; showList = true"
+        @click="showList = true"
+      />
+      <AgentFiles :machine="machine" :workspace="workspace" @refresh="emit('refresh')" />
+    </div>
+    <div v-else-if="selected" class="explorer-panel flex min-w-0 flex-col gap-3" :class="showList && 'max-lg:hidden'">
+      <UiButton
+        class="self-start rounded-full lg:hidden"
+        variant="ghost"
+        size="sm"
+        icon="i-lucide-arrow-left"
+        :label="`All ${copy.title.toLowerCase()}`"
+        @click="showList = true"
       />
       <ItemEditor
+        ref="editor"
         :key="selected.id || 'draft'"
         :item="selected"
         :workspace="workspace"

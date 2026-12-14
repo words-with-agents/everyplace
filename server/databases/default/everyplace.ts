@@ -1,8 +1,9 @@
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
-import type { ProxyAccount } from "../../../shared/teleproxy.ts"
+import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
-import type { UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { AgentFiles, MachineSetup, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
+import { agentIds } from "../../../shared/agents.ts"
 import { member, user } from "./auth.ts"
 import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
@@ -73,6 +74,7 @@ export const everyplaceMachines = sqliteTable(
     revision: integer("revision").notNull().default(-1),
     skillFiles: integer("skill_files", { mode: "boolean" }).notNull().default(false),
     skillTargets: integer("skill_targets", { mode: "boolean" }).notNull().default(false),
+    connectionTargets: integer("connection_targets", { mode: "boolean" }).notNull().default(false),
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
@@ -81,12 +83,16 @@ export const everyplaceMachines = sqliteTable(
       requestedAt: number
       result?: { completedAt: number; changed: number | null }
     }>(),
+    proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{
       checkedAt: number
       peers: { id: string; name: string; online: boolean }[] | null
     }>(),
     jobs: text("jobs").notNull().default("[]"),
+    /** Each agent's global instruction file and memory, as the computer last reported them. */
+    agentFiles: text("agent_files", { mode: "json" }).$type<AgentFiles>(),
+    setup: text("setup", { mode: "json" }).$type<InferOutput<typeof MachineSetup>>(),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],
@@ -141,13 +147,13 @@ export const consoleLinks = sqliteTable("console_links", {
   expiresAt: integer("expires_at").notNull(),
 })
 
-/** Skills go to both agent folders unless the owner turns a destination off. */
+/** Skills, connections and instructions reach every agent unless the owner turns a destination off. */
 export const skillExclusions = sqliteTable(
   "skill_exclusions",
   {
     machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
     itemId: text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" }),
-    agent: text("agent", { enum: ["codex", "claude"] }).notNull(),
+    agent: text("agent", { enum: agentIds }).notNull(),
   },
   table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
 )

@@ -6,6 +6,7 @@ import { skillFields } from "../../../shared/skill-fields"
 import { summarize, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
+import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import ItemEditor from "./ItemEditor.vue"
 import SkillOrganizations from "./SkillOrganizations.vue"
@@ -41,13 +42,13 @@ const detail = useTemplateRef("detail")
 watch(file, () => {
   if (detail.value) detail.value.scrollTop = 0
 }, { flush: "post" })
-const searchInput = useTemplateRef("searchInput")
-async function search() {
+async function showActivity() {
   await select()
-  await nextTick()
-  searchInput.value?.focus()
+  filter.value = "all"
+  sort.value = "calls"
+  descending.value = true
 }
-defineExpose({ finishEditing, search })
+defineExpose({ finishEditing, showActivity })
 async function select(id?: string) {
   if (!await finishEditing()) return
   file.value = ""
@@ -56,7 +57,6 @@ async function select(id?: string) {
 
 const updates = shallowRef(new Map<string, number>())
 async function accepted(itemId: string) {
-  query.value = ""
   await select(itemId)
   emit("refresh")
 }
@@ -64,11 +64,6 @@ async function accepted(itemId: string) {
 const groups = computed(() => Array.from(Map.groupBy(skills.value, skill => skill.group.key).values(), items => ({
   ...items[0]!.group, items,
 })))
-const query = ref("")
-const visible = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return skills.value.filter(skill => !q || [skill.name, skill.source, skill.description, skill.group.label].some(value => value.toLowerCase().includes(q)))
-})
 const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
 const now = useClock(60_000)
 const summary = computed(() => summarize(data.value?.rows ?? [], {
@@ -88,8 +83,8 @@ function sortBy(key: SortKey) {
   descending.value = key === sort.value ? !descending.value : key !== "name"
   sort.value = key
 }
-const rows = computed(() => visible.value.map(skill => ({
-  skill, calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
+const rows = computed(() => skills.value.map(skill => ({
+  skill, items: [skill], calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
   tokens: estimateTokens(skill.body.length),
 })).filter(row => {
   if (summary.value.empty || filter.value === "all") return true
@@ -194,7 +189,6 @@ function deleted() {
         <CopyPrompt action="skill" :workspace="workspace" />
       </div>
       <div class="my-4 flex flex-wrap items-center gap-2">
-        <UiInput ref="searchInput" v-model="query" type="search" size="sm" icon="i-lucide-search" placeholder="Filter skills or sources" aria-label="Search skills" />
         <span class="ml-auto text-xs text-muted">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</span>
         <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" aria-describedby="skill-usage-scope" class="rounded-md border border-default bg-default px-2 py-1 text-sm">
           <option value="all">All activity</option>
@@ -202,38 +196,38 @@ function deleted() {
           <option value="errors">With reported skill errors</option>
         </select>
       </div>
-      <table class="w-full table-fixed text-left text-[13px]">
-        <thead>
-          <tr>
-            <th
-              v-for="col in columns" :key="col.key" scope="col" class="pb-2 text-xs font-medium text-muted"
-              :class="col.key !== 'name' && 'w-20 text-right sm:w-28'"
-              :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
-            >
-              <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">
-                {{ col.label }}<UiIcon v-if="sort === col.key" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
-              </button>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.skill.id" class="border-t border-default hover:bg-muted">
-            <th scope="row" class="pr-3 text-left font-normal">
-              <button type="button" :title="row.skill.description" class="block w-full cursor-pointer py-2 text-left" @click="select(row.skill.id)">
-                <span class="block truncate font-medium">{{ row.skill.name }}</span>
-                <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
-                <span class="block truncate text-xs text-muted" :title="row.skill.group.title">{{ row.skill.group.label }}</span>
-              </button>
-            </th>
-            <td class="text-right tabular-nums">
-              {{ row.calls ?? "—" }}
-              <span v-if="row.errors" class="block text-xs text-error">{{ row.errors }} reported {{ row.errors === 1 ? "error" : "errors" }}</span>
-            </td>
-            <td class="text-right tabular-nums">{{ row.tokens }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="query = ''; filter = 'all'">Clear filters</button></p>
+      <AgentMatrix :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
+        <template #corner>
+          <button type="button" class="cursor-pointer hover:text-default" @click="sortBy('name')">
+            Skill<UiIcon v-if="sort === 'name'" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
+          </button>
+        </template>
+        <template #lead-head>
+          <th
+            v-for="col in columns.slice(1)" :key="col.key" scope="col" rowspan="2" class="w-28 px-2 pb-2 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
+            :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
+          >
+            <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">
+              {{ col.label }}<UiIcon v-if="sort === col.key" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
+            </button>
+          </th>
+        </template>
+        <template #row-head="{ row }">
+          <button type="button" :title="row.skill.description" class="block w-full cursor-pointer py-2 text-left" @click="select(row.skill.id)">
+            <span class="block truncate font-medium">{{ row.skill.name }}</span>
+            <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
+            <span class="block truncate text-xs text-muted" :title="row.skill.group.title">{{ row.skill.group.label }}</span>
+          </button>
+        </template>
+        <template #lead="{ row }">
+          <td class="px-2 text-right tabular-nums">
+            {{ row.calls ?? "—" }}
+            <span v-if="row.errors" class="block text-xs text-error">{{ row.errors }} reported {{ row.errors === 1 ? "error" : "errors" }}</span>
+          </td>
+          <td class="px-2 text-right tabular-nums">{{ row.tokens }}</td>
+        </template>
+      </AgentMatrix>
+      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all activity</button></p>
       <p id="skill-usage-scope" class="mt-4 text-xs text-muted" role="status">
         <template v-if="error">Usage unavailable.</template>
         <template v-else-if="!data">Loading usage…</template>

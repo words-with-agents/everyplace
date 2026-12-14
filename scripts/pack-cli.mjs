@@ -32,15 +32,22 @@ function bundle(name, modules, parent) {
 try {
   cpSync("LICENSE", join(stage, "LICENSE"))
   for (const path of ["bin", "src", "README.md"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
-  const { metafile } = await build({
-    metafile: true,
-    entryPoints: ["cli/src/skill-folder.mjs"], outfile: join(stage, "src/skill-folder.mjs"),
-    bundle: true, platform: "node", format: "esm", target: "node22", external: ["./skill-files.mjs"],
-  })
-  // Keep the license notices for the validator that ships inside the CLI.
+  // Modules that import packages the CLI doesn't install get those packages bundled in.
+  const entries = [
+    { entry: "skill-folder.mjs", external: ["./skill-files.mjs"] },
+    { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
+  ]
   const packages = new Set()
-  for (const file of Object.keys(Object.values(metafile.outputs)[0].inputs)) {
-    if (file.startsWith("node_modules/")) packages.add(file.split("/dist/")[0])
+  for (const { entry, external } of entries) {
+    const { metafile } = await build({
+      metafile: true,
+      entryPoints: [`cli/src/${entry}`], outfile: join(stage, "src", entry),
+      bundle: true, platform: "node", format: "esm", target: "node22", external,
+    })
+    // Keep the license notices for the code that ships inside the CLI.
+    for (const file of Object.keys(Object.values(metafile.outputs)[0].inputs)) {
+      if (file.startsWith("node_modules/")) packages.add(file.split("/dist/")[0])
+    }
   }
   const notices = [...packages].map(dir => {
     const { name, version } = manifest(dir)

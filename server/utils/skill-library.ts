@@ -256,7 +256,13 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     return { ok: true, itemId: item.id }
   }
 
-  async function request(input: SkillAction) {
+  function request(input: Extract<SkillAction, { action: "publish" }>): ReturnType<typeof run>
+  function request(input: SkillAction): ReturnType<typeof requestAction>
+  function request(input: SkillAction) {
+    return requestAction(input)
+  }
+
+  async function requestAction(input: SkillAction) {
     try {
       if (input.action === "list") return list()
       if (input.action === "show") return show(input.itemId, input.version)

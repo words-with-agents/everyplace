@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
@@ -150,6 +150,40 @@ test("scripts are plain files, unsafe names are skipped, connections are listed"
   assert.deepEqual(JSON.parse(readFileSync(join(store, "connections.json"), "utf8")), [{ name: "Linear", url: "https://mcp.linear.app/sse", source: "" }])
 })
 
+test("sync leaves a symlinked global file alone without a conflict, and unpair removes the blocks it wrote", async (t) => {
+  const db = testDb()
+  const [ws] = await initializeWorkspaces(db, "u1")
+  await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
+  const { home } = temp(t)
+  mkdirSync(join(home, ".claude"))
+  mkdirSync(join(home, ".codex"))
+  const dotfiles = join(home, "dotfiles", "CLAUDE.md")
+  mkdirSync(dirname(dotfiles))
+  writeFileSync(dotfiles, "Mine.\n")
+  symlinkSync(dotfiles, join(home, ".claude", "CLAUDE.md"))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data"), PATH: "" }
+  const log: string[] = []
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
+  const server = await deviceServer(db)
+  try {
+    const { code } = await createPairing(db, "u1", ws!.id)
+    assert.equal(await run("pair", code, "--server", server.url), 0)
+    assert.equal(await run("sync"), 0)
+    assert.equal(readFileSync(dotfiles, "utf8"), "Mine.\n")
+    assert.match(readFileSync(join(home, ".codex", "AGENTS.md"), "utf8"), /Be brief\./)
+    assert.ok(log.some(line => /left ~\/\.claude\/CLAUDE\.md alone: it is a symlink/.test(line)))
+    const [machine] = (await getWorkspace(db, "u1", ws!.id)).machines
+    assert.equal(machine!.conflict, false)
+    assert.deepEqual(machine!.agentFiles?.map(entry => [entry.agent, entry.instructions?.held]), [["codex", undefined], ["claude", "symlink"]])
+
+    assert.equal(await run("unpair"), 0)
+    assert.equal(existsSync(join(home, ".codex", "AGENTS.md")), false)
+    assert.equal(readFileSync(dotfiles, "utf8"), "Mine.\n")
+  } finally {
+    await server.close()
+  }
+})
+
 test("pair fetches everything, sync picks up changes, removal stops the computer", async (t) => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "u1")
@@ -171,7 +205,11 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     const project = join(home, "repo")
     mkdirSync(project)
     writeFileSync(join(project, "AGENTS.md"), "project rules")
-    assert.equal(await run("sync", "--project", project), 0)
+    const sync = (id: string, origin: string) => run("sync", "--project", project, "--workspace", id, "--server", origin)
+    await assert.rejects(sync("ws_other", server.url), /does not match/)
+    await assert.rejects(sync(ws!.id, "https://other.example"), /does not match/)
+    assert.equal(existsSync(join(project, "CLAUDE.md")), false)
+    assert.equal(await sync(ws!.id, server.url), 0)
     assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "project rules")
     assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "Be brief.")
     assert.equal((await getWorkspace(db, "u1", ws!.id)).machines[0]!.conflict, false)
@@ -200,6 +238,27 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
   } finally {
     await server.close()
   }
+})
+
+test("sync accepts either hosted alias without changing the saved destination", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const requests: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    requests.push(url.origin)
+    return Response.json({ revision: 1 })
+  })
+  const sync = (server: string, id = "ws_demo") => main(["sync", "--workspace", id, "--server", server], { env, log() {} })
+  const current = "https://everyplace.dev"
+  const legacy = "https://loadout.wordswithagents.com"
+  for (const [server, alias] of [[current, legacy], [legacy, current]] as const) {
+    writeFileSync(paths(env).config, JSON.stringify({ server, workspaceId: "ws_demo", token: "test" }))
+    await assert.rejects(sync(alias, "ws_other"), /does not match/)
+    await assert.rejects(sync(alias + ".example"), /does not match/)
+    await assert.rejects(sync(alias + ":8443"), /does not match/)
+    assert.equal(await sync(alias), 0)
+  }
+  assert.deepEqual(requests, [current, legacy])
 })
 
 test("sync acknowledges a disabled skill without its required local files", async (t) => {
@@ -305,6 +364,23 @@ test("project sync links only requested settings, preserves local files and deta
   apply({ items, store, home })
   assert.ok(!existsSync(join(project, "AGENTS.md")))
   assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "local")
+})
+
+test("project sync writes each connection only for the agents it is enabled for", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  mkdirSync(project)
+  const docs = item("connection", "docs", "https://example.org/mcp")
+  const wiki = item("connection", "wiki", "https://example.net/mcp")
+  const servers = () => Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers)
+  apply({ items: [{ ...docs, disabledAgents: ["codex"] }, { ...wiki, disabledAgents: ["claude"] }], store, home, project })
+  assert.deepEqual(servers(), ["loadout_docs"])
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."loadout_wiki"]\nurl = "https://example.net/mcp"\n')
+  apply({ items: [{ ...docs, disabledAgents: ["codex", "claude"] }, { ...wiki, disabledAgents: ["claude"] }], store, home, project })
+  assert.ok(!existsSync(join(project, ".mcp.json")))
+  assert.ok(existsSync(join(project, ".codex/config.toml")))
+  apply({ items: [{ ...docs, disabledAgents: ["codex", "claude"] }], store, home, project })
+  assert.ok(!existsSync(join(project, ".codex/config.toml")))
 })
 
 test("project sync leaves a redirected Codex configuration directory alone", t => {

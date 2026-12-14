@@ -2,6 +2,7 @@ import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
+import { agentIds } from "../../shared/agents.ts"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
 
@@ -57,12 +58,67 @@ export const PairBody = v.object({
 const Bytes = v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0)))
 export const SkillTargetBody = v.strictObject({
   itemId: Id("it_"),
-  agent: v.picklist(["codex", "claude"]),
+  agent: v.picklist(agentIds),
   enabled: v.boolean(),
 })
+const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
+const Size = v.pipe(v.number(), v.integer(), v.minValue(0))
+const SharedPath = v.pipe(v.string(), v.maxLength(500))
+/** A file's text a computer shares with --share-agent-files, or why it held it back. */
+const SharedText = {
+  text: v.optional(v.pipe(v.string(), v.maxLength(25 * 1024))),
+  truncated: v.optional(v.boolean()),
+  withheld: v.optional(v.boolean()),
+}
+/** One agent's global instruction file and memory on a computer (cli/src/agent-files.mjs). */
+const AgentFilesEntry = v.strictObject({
+  agent: v.picklist(agentIds),
+  /** Why the computer couldn't read this agent's files, as an error code. */
+  error: v.optional(v.pipe(v.string(), v.maxLength(40))),
+  instructions: v.optional(v.strictObject({
+    path: SharedPath,
+    exists: v.boolean(),
+    /** Why the computer leaves the file alone. */
+    held: v.optional(v.picklist(["symlink", "not-a-file", "removed", "edited"])),
+    bytes: v.optional(Size),
+    lines: v.optional(Count),
+    everyplace: v.optional(v.boolean()),
+    ...SharedText,
+  })),
+  memory: v.optional(v.strictObject({
+    path: SharedPath,
+    inInstructions: v.optional(v.boolean()),
+    folders: Count,
+    files: Count,
+    bytes: Size,
+    indexes: v.optional(v.pipe(v.array(v.strictObject({
+      project: v.optional(SharedPath),
+      file: v.pipe(v.string(), v.maxLength(100)),
+      ...SharedText,
+    })), v.maxLength(20))),
+  })),
+})
+/** The CLI shares at most 100 KB of text in one report; this leaves room for its JSON escapes. */
+const MAX_AGENT_FILES = 256 * 1024
+export const AgentFilesBody = v.pipe(
+  v.array(AgentFilesEntry),
+  v.maxLength(agentIds.length),
+  v.check(entries => JSON.stringify(entries).length <= MAX_AGENT_FILES, "Agent files report is too large."),
+)
+export type AgentFiles = v.InferOutput<typeof AgentFilesBody>
+const SkillCount = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100_000))
+const SkillFolder = v.optional(v.strictObject({ everyplace: SkillCount, elsewhere: SkillCount }))
+const Route = v.picklist(["teleproxy", "local-proxy", "remote-proxy", "default"])
+/** What `everyplace sync` reports about this computer's setup: counts and categories only, never paths or URLs. */
+export const MachineSetup = v.strictObject({
+  skills: v.strictObject({ claude: SkillFolder, codex: SkillFolder, antigravity: SkillFolder }),
+  routing: v.strictObject({ claude: Route, codex: Route }),
+})
+
 export const SyncBody = v.object({
   skillFiles: v.optional(v.boolean()),
   skillTargets: v.optional(v.boolean()),
+  connectionTargets: v.optional(v.boolean()),
   applied: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
@@ -73,6 +129,8 @@ export const SyncBody = v.object({
   diskFree: v.optional(Bytes),
   memoryFree: v.optional(Bytes),
   jobs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(120))), v.maxLength(50))),
+  agentFiles: v.optional(AgentFilesBody),
+  setup: v.optional(MachineSetup),
 })
 
 const PrimaryId = v.nullable(Id("mc_"))
@@ -94,11 +152,15 @@ export const FeedbackBody = v.object({ message: v.pipe(v.string(), v.trim(), v.m
 
 // Usage summaries carry names only: no arguments, prompts, paths or results.
 const USAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
-const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
 const MAX_USAGE_ROWS = 256
+const TokenCount = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(10 ** 13))
+// Model rows carry token counts per agent and model, never text.
+const UsageTokens = v.strictObject({ input: TokenCount, cacheRead: TokenCount, cacheWrite: TokenCount, output: TokenCount })
 const UsageRow = v.pipe(
   v.strictObject({
-    kind: v.picklist(["session", "tool", "skill", "mcp"]),
+    kind: v.picklist(["session", "tool", "skill", "mcp", "model"]),
+    source: v.optional(v.picklist(["claude", "codex"])),
+    tokens: v.optional(UsageTokens),
     name: v.pipe(v.string(), v.regex(USAGE_NAME)),
     server: v.union([v.literal(""), v.pipe(v.string(), v.regex(USAGE_NAME))]),
     calls: v.pipe(Count, v.minValue(1)),
@@ -107,6 +169,7 @@ const UsageRow = v.pipe(
     durationMs: v.pipe(v.number(), v.integer(), v.minValue(0)),
   }),
   v.check((row) => (row.kind === "mcp") === (row.server !== ""), "Only MCP rows name a server."),
+  v.check((row) => (row.kind === "model") === (row.source !== undefined && row.tokens !== undefined), "Only model rows carry a source and token counts."),
   v.check((row) => row.kind !== "session" || ["claude", "codex", "proxy"].includes(row.name), "Unknown session source."),
   v.check((row) => row.errors <= row.calls && row.timed <= row.calls, "Errors and timed calls are part of calls."),
   v.check((row) => row.durationMs <= row.timed * 30 * 86_400_000, "Duration exceeds the reporting window."),
@@ -129,7 +192,7 @@ export const UsageBody = v.strictObject({
   rows: v.pipe(
     v.array(UsageRow),
     v.maxLength(MAX_USAGE_ROWS),
-    v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
+    v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.source ?? ""}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
   ),
 })
 

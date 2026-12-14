@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite"
 
 export const DAY = 86_400_000
 
+const TOKENS = ["input", "cache_read", "cache_write", "output"]
+
 const dbPath = (data) => join(data, "usage", "usage.db")
 
 export function open(data, { create = true } = {}) {
@@ -28,13 +30,14 @@ export function open(data, { create = true } = {}) {
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
   `)
   const version = db.prepare("PRAGMA user_version")
-  if (version.get().user_version < 3) {
+  if (version.get().user_version < 4) {
     try {
       db.exec("BEGIN IMMEDIATE")
-      if (version.get().user_version < 3) {
-        if (!db.prepare("PRAGMA table_info(events)").all().some(column => column.name === "invocation_id"))
-          db.exec("ALTER TABLE events ADD COLUMN invocation_id TEXT")
-        db.exec("DELETE FROM files; PRAGMA user_version = 3")
+      if (version.get().user_version < 4) {
+        const columns = db.prepare("PRAGMA table_info(events)").all().map(column => column.name)
+        for (const column of ["invocation_id TEXT", ...TOKENS.map(name => `${name} INTEGER`)])
+          if (!columns.includes(column.split(" ")[0])) db.exec(`ALTER TABLE events ADD COLUMN ${column}`)
+        db.exec("DELETE FROM files; PRAGMA user_version = 4")
       }
       db.exec("COMMIT")
     } catch (error) {
@@ -55,9 +58,11 @@ export function hasher(db) {
 }
 
 const UPSERT = `
-  INSERT INTO events (id, source, session, kind, name, server, ts, end_ts, duration_ms, error, invocation_id)
-  VALUES (:id, :source, :session, :kind, :name, :server, :ts, :endTs, :durationMs, :error, :invocationId)
+  INSERT INTO events (id, source, session, kind, name, server, ts, end_ts, duration_ms, error, invocation_id, input, cache_read, cache_write, output)
+  VALUES (:id, :source, :session, :kind, :name, :server, :ts, :endTs, :durationMs, :error, :invocationId, :input, :cacheRead, :cacheWrite, :output)
   ON CONFLICT (id) DO UPDATE SET
+    input = max(events.input, excluded.input), cache_read = max(events.cache_read, excluded.cache_read),
+    cache_write = max(events.cache_write, excluded.cache_write), output = max(events.output, excluded.output),
     session = coalesce(events.session, excluded.session),
     invocation_id = coalesce(events.invocation_id, excluded.invocation_id),
     kind = coalesce(CASE WHEN :measured THEN excluded.kind END, events.kind, excluded.kind),
@@ -81,6 +86,7 @@ export const writer = (db) => {
       measured: r.measured ? 1 : 0, id: r.id, source: r.source, session: r.session ?? null, kind: r.kind ?? null, name: r.name ?? null, server: r.server ?? null,
       ts: r.ts ?? null, endTs: r.endTs ?? null, durationMs: r.durationMs ?? null, error: r.error ? 1 : 0,
       invocationId: r.invocationId ?? null,
+      input: r.tokens?.input ?? null, cacheRead: r.tokens?.cacheRead ?? null, cacheWrite: r.tokens?.cacheWrite ?? null, output: r.tokens?.output ?? null,
     })
     if (r.project || r.status) state.run(r.id, r.project ?? null, r.status ?? null, r.stateAt ?? null)
   }
@@ -90,7 +96,7 @@ export const writer = (db) => {
 const rows = (includeInvocation = false) => `
   SELECT rowid, ${includeInvocation ? "id, invocation_id, end_ts, " : ""}coalesce(ts, end_ts) AS at, source, session, kind, name, server, error,
     CASE WHEN duration_ms IS NOT NULL THEN duration_ms WHEN end_ts > ts THEN end_ts - ts END AS dur
-  FROM events WHERE kind IS NOT NULL AND name IS NOT NULL`
+  FROM events WHERE kind IS NOT NULL AND kind != 'model' AND name IS NOT NULL`
 
 export const summaryQuery = `
   SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, kind, name, coalesce(server, '') AS server,
@@ -118,3 +124,10 @@ export const skillSamplesQuery = `
   SELECT skills.*, call.error AS read_error
   FROM skills LEFT JOIN events AS call ON call.id = skills.invocation_id
   WHERE occurrence % 3 = 1 ORDER BY at DESC, skills.rowid DESC LIMIT ? OFFSET ?`
+
+// Streaming repeats a message, so each id keeps its largest count per field.
+export const tokensQuery = `
+  SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') AS day, source, name, count(*) AS calls,
+    sum(input) AS input, sum(cache_read) AS cacheRead, sum(cache_write) AS cacheWrite, sum(output) AS output
+  FROM events WHERE kind = 'model' AND name IS NOT NULL AND ts >= ? AND ts < ?
+  GROUP BY day, source, name ORDER BY day, source, name`
