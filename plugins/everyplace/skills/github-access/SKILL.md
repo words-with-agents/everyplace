@@ -40,7 +40,8 @@ The gateway hides GitHub's own error messages, so the outcomes only go as far as
 | `auth_missing` | Codex reports no sign-in or token for the registration. | Sign in to that registration in that profile. |
 | `connection_unavailable` | Neither tool showed up: the server is not connected, the sign-in was refused when it started, or it offers neither read. | Check `codex mcp list` in that profile and sign in again. |
 | `tool_absent` | The server is connected but one of the reads is missing. | GitHub no longer offers it read-only at this URL. Do not switch URLs or tools. |
-| `identity_failed`, `repo_failed` | GitHub returned an error. A rejected or expired credential, a rate limit and an outage look the same. | Wait and ask before running the check again. Don't guess which it was. |
+| `identity_failed` | The login check failed. The cause could be an expired credential, a rate limit or an outage. | Report the uncertainty and stop. |
+| `repo_failed` | GitHub can reject a `repo:` search for a missing or inaccessible repository with HTTP 422. The gateway hides the status, so credential errors, rate limits and outages are also possible. | Check the repository name and whether the credential covers it. Stop without retrying or changing access. |
 | `wrong_identity` | Another account is signed in, or the account changed during the check. | Sign in as the expected account. Never continue as the other one. |
 | `repo_not_visible` | Signed in as the expected account, but the search found no such repository. It does not exist, the credential cannot read it, or GitHub has not indexed it yet. | Check the name, then the token's repository list or the app's organization access. |
 | `withheld` | The gateway found something that looks like a secret in the result. | Report it. Don't read it another way. |

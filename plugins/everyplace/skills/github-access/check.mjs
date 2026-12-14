@@ -56,6 +56,9 @@ function gatewayFailure(result, step) {
   const text = result?.content?.[0]?.text ?? ""
   if (text.startsWith("Stopped before returning potentially sensitive")) return fail("withheld", `The gateway withheld the ${step} result.`)
   if (text.startsWith("Tool unavailable")) return fail("connection_unavailable", `The ${step} tool disappeared between calls.`)
+  if (step === "repo") {
+    return fail("repo_failed", "The gateway hid the failure. Check the repository name and whether the credential can see it. A rejected credential, a rate limit or an outage can also cause this error.")
+  }
   if (/^Read \d+ failed/.test(text)) {
     return fail(`${step}_failed`, `GitHub returned an error for ${step}. The gateway hides the cause: a rejected or expired credential, a rate limit or an outage.`)
   }
