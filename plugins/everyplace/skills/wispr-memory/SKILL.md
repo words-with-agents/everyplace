@@ -16,7 +16,9 @@ Neither capability comes with another grant. A gateway that allows Wispr meeting
 
 ## Register a capability
 
-Ask the user which Codex profile holds their Wispr Flow connection. Register only the capability they asked for. For Memory in Codex:
+Ask the user which Codex profile holds their direct Wispr Flow connection and which client will use the gateway. Keep the direct connection in the source profile only. Add the gateway registration only to the consuming client's MCP configuration, never to the source profile. If the consuming client is Codex, use a separate Codex home. Check the client's effective MCP configuration: if it also loads the direct Wispr Flow connection (including through shared settings), the gateway's grant does not restrict that connection.
+
+Register only the capability the user asked for. For Memory in the consuming Codex client's `config.toml`:
 
 ```toml wispr-memory
 [mcp_servers.wispr-memory]
@@ -32,7 +34,7 @@ command = "everyplace"
 args = ["gateway", "--codex-home", "<profile>", "--allow", "wispr.search_scratchpad_notes"]
 ```
 
-`<profile>` is the absolute path to the profile's Codex home, such as `~/.local/share/everyplace/profiles/Personal/home/.codex` written out in full. Ask the user before you change their agent's configuration. Never copy the Wispr Flow connection or its credentials into another profile to make a capability work.
+`<profile>` is the absolute path to the **source** profile's Codex home, such as `~/.local/share/everyplace/profiles/Personal/home/.codex` written out in full. Ask the user before you change their agent's configuration. Never copy the Wispr Flow connection or its credentials into another profile to make a capability work.
 
 ## Check before the first search
 
@@ -50,14 +52,14 @@ Run this check once per session for each registration you'll use. Stop at the fi
 
 | Result | Status | What to do |
 | --- | --- | --- |
-| Exactly the allowed read, schema as above | `ready` | Search. |
-| No paths | `grant-unavailable` | The profile has no Wispr Flow connection with this read, the connection is signed out, or the account lacks access. Enterprise accounts need Scratchpad access for notes. Tell the user which capability is unavailable and stop. |
-| Any other path | `mis-scoped` | The registration allows more than this capability. Stop and ask the user to fix its `--allow` list. |
+| Exactly the allowed read, schema as above | `ready` | The gateway exposes the expected tool and schema. Search narrowly; Wispr Flow can still reject the call. |
+| No paths | `grant-unavailable` | The gateway exposes no tool for this grant. A missing read-only annotation, missing tool or unavailable connection can all lead to this result. Tell the user which capability is unavailable and stop. |
+| Any other path | `mis-scoped` | This registration exposes a path outside the capability. Stop and ask the user to check its `--allow` list. |
 | Schema differs | `contract-changed` | Search nothing until this skill is updated. |
 
 Report each capability on its own. Memory can be `ready` while notes are `grant-unavailable`, and the other way around. Don't use a ready capability to answer a question meant for the unavailable one.
 
-To confirm that another profile, such as Work, can't search Wispr Flow, register it the same way with that profile's Codex home. Its check must return no paths. A visible Wispr path means the profile is not isolated. A path from another server means the registration is mis-scoped. Tell the user and stop.
+To check what the same grant exposes from another source profile, such as Work, use that profile's Codex home in a separate client registration. An empty catalog only shows that this registration exposes no matching read. Neither `ready` nor `grant-unavailable` proves account access or profile isolation. Check the effective MCP configuration separately to confirm where the direct Wispr Flow connection is available.
 
 ## Search narrowly
 
