@@ -9,26 +9,29 @@ A GitHub CLI read on this computer says nothing about the remote GitHub MCP serv
 
 The user does this once per profile. Never sign in, create tokens or edit the profile for them.
 
+Choose a unique, stable alias per profile, such as `github-work` or `github-personal`. Replace `<profile-label>` below with a label made of letters, digits, hyphens or underscores. Do not reuse the same alias across profiles: Codex can store OAuth credentials in a shared OS keyring keyed by alias and URL, not by `CODEX_HOME`. If profiles already share the `github` alias, have the user register and sign in under a distinct alias for each profile instead.
+
 Register GitHub's [read-only remote server](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md), not the default URL. The check refuses any other URL.
 
 ```sh
-CODEX_HOME="$profile" codex mcp add github --url https://api.githubcopilot.com/mcp/readonly
+server="github-<profile-label>"
+CODEX_HOME="$profile" codex mcp add "$server" --url https://api.githubcopilot.com/mcp/readonly
 ```
 
-Then the user signs in with `CODEX_HOME="$profile" codex mcp login github`, or adds `--bearer-token-env-var` with a fine-grained token limited to the repositories they need, with Metadata read and nothing else. Keep the token in the client's environment, never in commands or files.
+Then the user signs in with `CODEX_HOME="$profile" codex mcp login "$server"`, or adds `--bearer-token-env-var` with a fine-grained token limited to the repositories they need, with Metadata read and nothing else. Keep the token in the client's environment, never in commands or files.
 
 ## Run the check
 
 1. Ask the user for the profile, the registration name, the GitHub login it should be signed in as, and one repository as `owner/name`. Don't guess any of them, and don't take the login from `gh` or git config.
-2. Run it with the profile's absolute path. Use `node` 22.20 or newer and an `everyplace` CLI on `PATH`.
+2. Set `$profile` to the profile's absolute path, `$server` to its registered alias, `$login` to the expected login, `$repo` to `owner/name`, and `$skill_dir` to this skill's folder. Use `node` 22.20 or newer and an `everyplace` CLI on `PATH`.
 
    ```sh
-   CODEX_HOME="$profile" node <this skill's folder>/check.mjs github <login> <owner/repo>
+   CODEX_HOME="$profile" node "$skill_dir/check.mjs" "$server" "$login" "$repo"
    ```
 
 3. Exit 0 prints `ok: true` with the login, the repository's exact name, `visibility`, `archived` and `fork`. If GitHub omits `visibility`, it is reported as `null` (unknown); repository access is still confirmed. Exit 1 prints `outcome` and `reason`. Report them and stop at the first failure.
 
-The grant is in the script, `--allow github.get_me --allow github.search_repositories` for a registration named `github`. Do not add tools to it, register a wider gateway, or call GitHub tools directly to get more detail.
+The grants are in the script: `--allow github-work.get_me --allow github-work.search_repositories` for a registration named `github-work`. Do not add tools to it, register a wider gateway, or call GitHub tools directly to get more detail.
 
 ## What a failure means
 

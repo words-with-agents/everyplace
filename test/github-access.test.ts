@@ -59,7 +59,7 @@ test("the two grants are read-only GitHub tools and every planned input matches 
     total_count: 1, incomplete_results: false, items: [{ full_name: "acme/widgets", private: true, visibility: "private", fork: false, archived: false }],
   }).filter(problem => !/(id|name|html_url|_count) is missing/.test(problem)), [])
   assert.match(skill, new RegExp(`--url ${READONLY_URL.replaceAll(".", "\\.")}\\n`))
-  assert.match(skill, /--allow github\.get_me --allow github\.search_repositories/)
+  assert.match(skill, /--allow github-work\.get_me --allow github-work\.search_repositories/)
 })
 
 type Call = { name: string; args: Record<string, unknown> }
@@ -220,11 +220,16 @@ function fakeComputer(t: TestContext) {
   const bin = join(root, "bin")
   mkdirSync(bin)
   const log = join(root, "codex.log")
+  const keyring = join(root, "keyring.json")
+  const credentials = new Map<string, { login: string; repos: string[] }>()
   writeFileSync(join(bin, "everyplace"), `#!${process.execPath}\nimport(${JSON.stringify(resolve("cli/bin/everyplace.mjs"))})\n`, { mode: 0o700 })
   writeFileSync(join(bin, "codex"), `#!${process.execPath}
 const { appendFileSync, createReadStream, readFileSync, realpathSync, writeSync } = require("node:fs")
 const home = process.env.CODEX_HOME
-const profile = JSON.parse(readFileSync(home + "/fake.json", "utf8"))
+const { alias } = JSON.parse(readFileSync(home + "/fake.json", "utf8"))
+const url = ${JSON.stringify(READONLY_URL)}
+const keyring = JSON.parse(readFileSync(${JSON.stringify(keyring)}, "utf8"))
+const aliases = [alias, "github-other"]
 const record = entry => appendFileSync(${JSON.stringify(log)}, JSON.stringify({ home, ...entry }) + "\\n")
 const reply = value => writeSync(1, JSON.stringify(value) + "\\n")
 const text = value => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
@@ -232,10 +237,9 @@ const tool = name => ({ name, inputSchema: { type: "object" }, annotations: { re
 if (process.argv.slice(2).join(" ") === "mcp list --json") {
   if (process.cwd() !== realpathSync(home) || process.env.EVERYPLACE_GATEWAY !== "1") process.exit(2)
   record({ command: "list" })
-  reply([{ name: "github", enabled: true, auth_status: "o_auth", transport: { type: "streamable_http", url: ${JSON.stringify(READONLY_URL)} } },
-    { name: "github-other", enabled: true, auth_status: "o_auth", transport: { type: "streamable_http", url: ${JSON.stringify(READONLY_URL)} } }])
+  reply(aliases.map(name => ({ name, enabled: true, auth_status: "o_auth", transport: { type: "streamable_http", url } })))
 } else {
-  const servers = ["github", "github-other"].map(name => ({ name, runtimeStatus: "connected", authStatus: "oAuth",
+  const servers = aliases.map(name => ({ name, runtimeStatus: "connected", authStatus: "oAuth",
     httpOrigin: "https://api.githubcopilot.com", tools: Object.fromEntries(["get_me", "search_repositories", "create_or_update_file", "list_commits"].map(n => [n, tool(n)])) }))
   require("node:readline").createInterface({ input: createReadStream(null, { fd: 0 }) }).on("line", line => {
     const { id, method, params } = JSON.parse(line)
@@ -245,41 +249,62 @@ if (process.argv.slice(2).join(" ") === "mcp list --json") {
     if (method === "mcpServerStatus/list") result = { data: servers, nextCursor: null }
     if (method === "mcpServer/tool/call") {
       record({ command: "tool", server: params.server, tool: params.tool, arguments: params.arguments })
-      result = params.tool === "get_me" ? text({ login: profile.login, id: 1 })
-        : params.tool === "search_repositories" ? text(profile.repos.includes(params.arguments.query.split(" ")[0].slice(5)) ? ${JSON.stringify(found("acme/widgets"))} : ${JSON.stringify(none)})
+      const credential = keyring[JSON.stringify([params.server, url])]
+      result = params.tool === "get_me" && credential ? text({ login: credential.login, id: 1 })
+        : params.tool === "search_repositories" && credential ? text(credential.repos.includes(params.arguments.query.split(" ")[0].slice(5)) ? ${JSON.stringify(found("acme/widgets"))} : ${JSON.stringify(none)})
         : { isError: true, content: [{ type: "text", text: "not granted" }] }
     }
     reply({ id, result })
   })
 }
 `, { mode: 0o700 })
-  const profile = (name: string, login: string, repos: string[]) => {
+  const profile = (name: string, alias: string, login: string, repos: string[]) => {
     const home = join(root, name)
     mkdirSync(home)
-    writeFileSync(join(home, "fake.json"), JSON.stringify({ login, repos }))
+    writeFileSync(join(home, "fake.json"), JSON.stringify({ alias }))
+    credentials.set(JSON.stringify([alias, READONLY_URL]), { login, repos })
+    writeFileSync(keyring, JSON.stringify(Object.fromEntries(credentials)))
     return home
   }
   const calls = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
   return { bin, profile, calls }
 }
 
+function documentedAlias(label: string) {
+  const aliasTemplate = skill.match(/^server="([^"]+)"$/m)?.[1] ?? skill.match(/codex mcp add (github) /)?.[1]
+  assert.ok(aliasTemplate)
+  return aliasTemplate.replace("<profile-label>", label)
+}
+
+test("the documented setup keeps two sign-ins separate in an alias-and-URL keyring", () => {
+  const key = (label: string) => JSON.stringify([documentedAlias(label), READONLY_URL])
+  const keyring = new Map([[key("work"), "octo-a"], [key("personal"), "octo-b"]])
+  assert.equal(keyring.get(key("work")), "octo-a")
+  assert.equal(keyring.get(key("personal")), "octo-b")
+  assert.match(skill, /codex mcp add "\$server" --url/)
+  assert.match(skill, /codex mcp login "\$server"/)
+  assert.match(skill, /check\.mjs" "\$server" "\$login" "\$repo"/)
+})
+
 test("separate profiles are checked through the real gateway with only the two grants on the chosen registration", async t => {
   const computer = fakeComputer(t)
-  const work = computer.profile("work", "octo-a", ["acme/widgets"])
-  const personal = computer.profile("personal", "octo-b", ["acme/widgets"])
-  const run = (home: string) => checkGithubAccess(["github", "octo-a", "acme/widgets"], { env: { PATH: computer.bin, CODEX_HOME: home } })
+  const workAlias = documentedAlias("work")
+  const personalAlias = documentedAlias("personal")
+  const work = computer.profile("work", workAlias, "octo-a", ["acme/widgets"])
+  const personal = computer.profile("personal", personalAlias, "octo-b", ["acme/widgets"])
+  const run = (home: string, alias: string) => checkGithubAccess([alias, "octo-a", "acme/widgets"], { env: { PATH: computer.bin, CODEX_HOME: home } })
 
-  const passed = await run(work)
+  const passed = await run(work, workAlias)
   assert.equal(passed.ok, true, JSON.stringify(passed))
-  const refused = await run(personal)
+  const refused = await run(personal, personalAlias)
   assert.equal(refused.outcome, "wrong_identity")
 
   const tools = computer.calls().filter(entry => entry.command === "tool")
   assert.deepEqual(tools, [
-    { home: work, command: "tool", server: "github", tool: "get_me", arguments: {} },
-    { home: work, command: "tool", server: "github", tool: "search_repositories", arguments: repoQuery("acme/widgets") },
-    { home: work, command: "tool", server: "github", tool: "get_me", arguments: {} },
-    { home: personal, command: "tool", server: "github", tool: "get_me", arguments: {} },
+    { home: work, command: "tool", server: workAlias, tool: "get_me", arguments: {} },
+    { home: work, command: "tool", server: workAlias, tool: "search_repositories", arguments: repoQuery("acme/widgets") },
+    { home: work, command: "tool", server: workAlias, tool: "get_me", arguments: {} },
+    { home: personal, command: "tool", server: personalAlias, tool: "get_me", arguments: {} },
   ])
   assert.deepEqual(computer.calls().filter(entry => entry.command === "list").map(entry => entry.home), [work, personal])
 })
