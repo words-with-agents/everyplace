@@ -25,7 +25,10 @@ export const ItemBody = v.pipe(
     source: v.optional(v.pipe(v.string(), v.maxLength(500))),
     profile: v.optional(ImportProfile),
     version: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
+    /** A new instruction for this computer only: every other paired computer starts with it off. */
+    machineId: v.optional(Id("mc_")),
   }),
+  v.check((item) => !item.machineId || (item.kind === "instruction" && !item.id), "Choose a computer only for a new instruction."),
   v.check(
     (item) => item.kind !== "skill" || SKILL_NAME.test(item.name),
     "A skill name is lowercase words joined by dashes, like pdf-tools.",
