@@ -4,8 +4,10 @@ import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
-import { createPairing, createWorkspace, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/everyplace.ts"
-import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, UsageQuery, WorkspaceBody, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { createPairing, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/everyplace.ts"
+import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { OrganizationBody } from "../utils/organization-actions.ts"
+import { createOrganization } from "../utils/organizations.ts"
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
@@ -54,12 +56,12 @@ export default [
     },
   }),
   defineOperation({
-    name: "everyplace.create-workspace", section, kind: "write",
-    description: "Create a separate workspace for your computers and library.",
-    input: WorkspaceBody, cli: { positional: ["name"] },
-    async run({ name }, context) {
+    name: "everyplace.create-organization", section, kind: "write",
+    description: "Create an organization for sharing skills with teammates.",
+    input: OrganizationBody, cli: { positional: ["slug"] },
+    async run({ slug }, context) {
       const { db, user } = await session(context)
-      return createWorkspace(db, user.id, name)
+      return createOrganization(db, user.id, slug)
     },
   }),
   defineOperation({

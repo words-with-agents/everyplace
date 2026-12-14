@@ -44,7 +44,7 @@ async function logout() {
     <EveryplaceGuide v-else-if="path === '/docs'" />
     <AccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
-      <Workspace ref="workspace" :user="user" @account="accountOpen = true" @logout="logout" />
+      <Workspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = true" @logout="logout" />
       <AccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
     </template>
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" />

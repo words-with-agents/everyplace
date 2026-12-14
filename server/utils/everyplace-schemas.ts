@@ -11,10 +11,8 @@ export const WorkspaceParams = v.object({ id: Id("ws_") })
 export const ItemParams = v.object({ id: Id("ws_"), itemId: Id("it_") })
 export const MachineParams = v.object({ id: Id("ws_"), machineId: Id("mc_") })
 
-export const WorkspaceBody = v.object({ name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)) })
-
 export const WorkspaceSettings = v.object({
-  ...WorkspaceBody.entries,
+  name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)),
   logo: v.nullable(v.pipe(v.string(), v.maxLength(65536), v.regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/))),
 })
 

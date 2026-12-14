@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as v from "valibot"
-import { claimPairing, createPairing, deviceSync, getWorkspace, initializeWorkspaces, machineFromToken, reportTailscale, setDiscovery } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deviceSync, getWorkspace, machineFromToken, reportTailscale, setDiscovery } from "../server/utils/everyplace.ts"
 import { TailscaleBody } from "../server/utils/everyplace-schemas.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const peer = { id: "a".repeat(32), name: "desktop", online: true }
 
 test("only the chosen computer can publish peers, and a disconnect invalidates in-flight reports", async () => {
   const db = testDb()
-  const [personal, work] = await initializeWorkspaces(db, "owner")
+  const [personal, work] = await privateWorkspaces(db, "owner")
   const workspaceId = personal!.id
   const pair = async (id: string) => claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
   const { token, machineId } = await pair(workspaceId)

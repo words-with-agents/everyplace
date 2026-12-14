@@ -10,7 +10,7 @@ npx everyplace skills --help
 
 Use 0.1.1 or later for organization imports. Before the npm release, install the archive produced by `pnpm cli:pack` instead: `npm install /path/to/everyplace/.data/everyplace-0.1.1.tgz`.
 
-Set `EVERYPLACE_WORKSPACE` to your workspace ID. Preview a directory of skill folders locally, then repeat with `--yes` and an organization management token in `EVERYPLACE_ORG_TOKEN` to publish.
+In the organization, choose **CLI** to create a token. Preview a directory of skill folders locally, then repeat with `--yes` and an organization management token in `EVERYPLACE_ORG_TOKEN` to publish.
 
 ```sh
 npx everyplace skills import ./skills --org design

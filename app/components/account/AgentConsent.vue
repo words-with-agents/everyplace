@@ -66,7 +66,7 @@ async function answer(accept: boolean) {
     <h1 class="text-2xl font-semibold">Connect an agent to Everyplace</h1>
     <template v-if="!valid || failed">
       <p role="alert">This request is invalid or has expired. Start again from your agent.</p>
-      <p v-if="accessMayHaveChanged">Workspace access changes may already be in effect for agents you previously authorized. Review Agent access under Edit workspace.</p>
+      <p v-if="accessMayHaveChanged">Workspace access changes may already be in effect for agents you previously authorized. Review Agent access under Library settings.</p>
     </template>
     <template v-else>
       <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Only continue if you started this request and trust the destination.</p>
@@ -87,9 +87,9 @@ async function answer(accept: boolean) {
         <p v-if="nothingEnabled(workspaces, choices)" class="text-muted">Every workspace is off, so the agent will see nothing until you enable one.</p>
       </fieldset>
       <div v-else-if="workspaces" class="space-y-2">
-        <p class="text-muted">Set up Personal and Work to choose their agent access. Both start with access off.</p>
-        <p v-if="setupFailed" role="alert">Couldn’t set up workspaces. Try again before allowing access.</p>
-        <UiButton label="Set up workspaces" variant="outline" :disabled="!mounted || pending || settingUp" :loading="settingUp" @click="setUpWorkspaces" />
+        <p class="text-muted">Set up Personal to choose agent access. Access starts off.</p>
+        <p v-if="setupFailed" role="alert">Couldn’t set up Personal. Try again before allowing access.</p>
+        <UiButton label="Set up Personal" variant="outline" :disabled="!mounted || pending || settingUp" :loading="settingUp" @click="setUpWorkspaces" />
       </div>
       <p v-else-if="status === 'pending'">Loading workspace access…</p>
       <div v-else>

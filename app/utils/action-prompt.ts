@@ -3,7 +3,7 @@ import { viewPath } from "../../shared/workspace-routes.ts"
 
 const tasks = {
   home: ["home", "Summarize which computers are up to date and what still needs setup"],
-  "create-workspace": ["home", "Ask me for a name and check for duplicates before creating an Everyplace workspace"],
+  "create-organization": ["home", "Ask me for a name before creating an Everyplace organization to share skills"],
   pair: ["computers", "Pair this computer"],
   primary: ["computers", "Make this computer primary"],
   "clear-primary": ["computers", "Unset this computer only if it is still primary"],

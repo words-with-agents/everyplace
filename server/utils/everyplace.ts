@@ -64,7 +64,6 @@ export interface ItemInput {
 }
 export type DeviceReport = InferOutput<typeof SyncBody>
 
-export const DEFAULT_WORKSPACES = ["Personal", "Work"]
 export const PAIRING_TTL_MS = 10 * 60 * 1000
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
@@ -101,10 +100,8 @@ export function listWorkspaces(db: Db, userId: string, includeLogos = false) {
 export async function initializeWorkspaces(db: Db, userId: string) {
   const found = await listWorkspaces(db, userId, true)
   if (found.length) return found
-  const now = Date.now()
-  await db
-    .insert(everyplaceWorkspaces)
-    .values(DEFAULT_WORKSPACES.map((name, i) => ({ id: newId("ws_"), userId, name, importProfile: name, createdAt: now + i })))
+  await db.insert(everyplaceWorkspaces)
+    .values({ id: newId("ws_"), userId, name: "Personal", importProfile: "Personal", createdAt: Date.now() })
     .onConflictDoNothing()
   return listWorkspaces(db, userId, true)
 }

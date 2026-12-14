@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
 import { initializeWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
-import { testDb } from "./helpers.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
 
 const folder = (step: string) => ({
   name: "checkout",
@@ -169,7 +169,7 @@ test("publishers can edit the original, but cannot rename it or change access", 
   await guest.library.run(edit)
   assert.equal((await owner.library.show(itemId)).history[0]?.publisher, "luis@example.org")
   assert.equal((await guest.library.show(local)).history[0]?.publisher, undefined)
-  const otherSpace = (await initializeWorkspaces(db, "luis")).find(space => space.id !== guest.id)!
+  const otherSpace = (await privateWorkspaces(db, "luis")).find(space => space.id !== guest.id)!
   const other = await skillLibrary(db, "luis", otherSpace.id)
   await assert.rejects(other.request({ action: "decline", invitationId }), { status: 404 })
   await guest.library.request({ action: "decline", invitationId })

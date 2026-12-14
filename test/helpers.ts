@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite"
 import { eq } from "drizzle-orm"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
-import { claimPairing, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
 export function testDb(): Db {
@@ -16,6 +16,13 @@ export function testDb(): Db {
     sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
   }
   return drizzle({ client: sqlite })
+}
+
+/** Existing accounts may have several private libraries. */
+export async function privateWorkspaces(db: Db, userId: string) {
+  await initializeWorkspaces(db, userId)
+  await createWorkspace(db, userId, "Work")
+  return initializeWorkspaces(db, userId)
 }
 
 /** Serves the device routes over HTTP, so the CLI talks to the real logic. */
