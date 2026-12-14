@@ -26,7 +26,19 @@ Replace `$profile` with its absolute path in clients that do not expand shell va
 
 To share synced skills with the same client, add `--skills-from /absolute/path/to/workspace/.everyplace-manifest.json` to the gateway command. Choose `.loadout-manifest.json` instead if that is the manifest your existing workspace uses. Select the trusted sync manifest belonging to this profile. This grants access to all current and future skill instructions in that workspace. Omit the option to keep them private.
 
-Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script or returns attachments. The host agent may still load its own skills separately.
+Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script, and it returns attachments only with `--skill-files`. The host agent may still load its own skills separately.
+
+### Read a skill's files
+
+`--skills-from` alone grants `SKILL.md` text only. Adding `--skill-files` lets the configured local MCP client read eligible current and future files from those skills as text. This includes workspace-published files and [machine-local sidecars](skill-sidecars.md), whether imported with `--sidecars-from` or transferred privately over SSH (`--private-from`). The grant does not upload those files to the hosted workspace or make them available through its MCP tools. Secret detection cannot identify all private content. Enable this only if you trust the client with those files.
+
+With it, `{"name":"example"}` also returns a `revision` and a `files` list. Pass both back with one listed path to read that file from the same revision:
+
+```json
+{"name":"example","revision":"<revision from SKILL.md>","file":"references/steps.md"}
+```
+
+The result is `{"name","revision","file","content"}`. The revision changes when a sync adds, removes or changes any file of the skill. A read with an older revision fails, so read `SKILL.md` again and follow its current references. The gateway checks each file against the digest the sync recorded. It leaves out files changed or added on this computer since the sync, symbolic links, paths with a dot folder or a name that suggests a secret, installed dependencies, files over 256 KiB, files that are not UTF-8 text and text that looks like a secret. Scripts come back as text and are never run.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -35,7 +47,24 @@ Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL
 | `call` | `{"path":"docs.get-page","input":{"path":"/docs/console/mcp"}}` | The tool’s MCP content and any structured result |
 | `execute` | `{"calls":[{"path":"docs.list-pages","input":{"query":"Queue"}},{"path":"docs.get-page","input":{"path":"/docs/queue"}}]}` | A JSON array of MCP results in request order |
 
-The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It does not evaluate code or pass one result into another call.
+The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It does not evaluate code.
+
+### Use a value from an earlier read
+
+To page through results or open an item you found, add `use` to a later read in `execute`. Each entry names an input field, the position of an earlier read in `from`, counting from 0, and a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into that result in `select`.
+
+This example uses a test fixture, not the ViteHub connection above. The fixture's `my-docs.get-page` read accepts a `page` string and returns it in `structuredContent.page`:
+
+```json
+{"calls":[
+  {"path":"my-docs.get-page","input":{"page":"two"}},
+  {"path":"my-docs.get-page","use":{"page":{"from":0,"select":"/structuredContent/page"}}}
+]}
+```
+
+Use `describe` to check the destination tool's input fields, and inspect an earlier result to choose a pointer. A pointer can select a text field as a whole, but it does not parse JSON encoded inside that field.
+
+The pointer must reach one non-empty string, a number or a boolean, such as a cursor or an ID. It applies to the result the client would receive, after watch data and sensitive results have been withheld. The gateway rejects the whole batch before any read when `from` does not point to an earlier read, the pointer is malformed or a field is also set in `input`. If the selected value is missing when the read is due, it stops there and makes no further calls. `call` accepts no `use`.
 
 Each request starts a fresh, ephemeral Codex app-server thread with a 45-second deadline. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected profile, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. These checks cannot identify all private content. A successful read can return private information to the client.
 
@@ -50,3 +79,13 @@ Codex 0.177.4 can call tools but has no `prompts/get` method in its app server. 
 3. Use `call` with that path and an `input` object. The optional strings are `drops`, `folder`, `events`, `from` and `harness`. To include guest comments on one drop, set `drops` to its ID and `from` to `anyone`. Drop checks ownership and returns the instructions with a private URL. Keep it out of chat and shared artifacts.
 
 The gateway accepts one subscription URL from the connected Drop origin. It checks the rest of the response for secrets and rejects an `execute` batch containing this tool before any read starts.
+
+### Native MCP prompts
+
+When at least one `--allow` grant names `get_watch_prompt`, the gateway also advertises the MCP `prompts` capability. Clients that support prompts can use `prompts/list` and `prompts/get` instead of the tools above. The gateway still answers these through the Codex app server's tool call, so it works with app servers that have no `prompts/get`.
+
+- `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's optional string fields.
+- `prompts/get` takes that name and string arguments only. It returns one user message with the same screened text as `call`.
+- An unknown name, an unlisted argument or a non-string value is refused before any read. A failed read, a URL from another origin or any other secret becomes an error without content.
+
+Without a `get_watch_prompt` grant, the gateway advertises tools only and answers prompt requests with `Method not found`.

@@ -66,7 +66,7 @@ export function upgradeResponses(
     peer.once("close", () => client.end())
     client.once("close", () => peer.destroy())
     const turnState = response.headers[turnStateHeader]
-    const forwarded = options.onOpen && typeof turnState === "string" ? turnState : undefined
+    const forwarded = typeof turnState === "string" ? turnState : undefined
     options.onOpen?.(forwarded)
     client.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded ? `${turnStateHeader}: ${forwarded}\r\n` : ""}\r\n`)
     const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState)

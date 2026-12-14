@@ -116,7 +116,7 @@ async function changeReader(action: "create" | "revoke") {
       <details v-if="primary" class="text-sm">
         <summary class="cursor-pointer font-medium">Sign-in options</summary>
         <ul class="mt-3 list-disc space-y-2 pl-4 text-muted">
-          <li>With <code>TELEPROXY_POOL_DIR</code> set, sign in through the installed Claude Code or Codex CLI. Claude Code prints a launcher path for each profile.</li>
+          <li>With <code>TELEPROXY_POOL_DIR</code> set, sign in through the installed Claude Code or Codex CLI. For automatic rotation, use the same <code>claude/auto.mjs</code> launcher for all Claude profiles on this computer.</li>
           <li>With CLIProxyAPI, use stable 8.x from 8.1.23 and <code class="wrap-anywhere">EVERYPLACE_TELEPROXY_KEY_FILE</code> for terminal sign-in.</li>
           <li>For the CLIProxyAPI panel, open <code class="wrap-anywhere">http://127.0.0.1:8317/management.html#/oauth</code> on {{ primary.name }}. For remote access, forward port 8317 over SSH. Enter the management key and any failed callback URL only in this panel.</li>
         </ul>

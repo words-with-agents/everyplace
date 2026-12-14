@@ -78,6 +78,14 @@ Invalid rows are skipped by position. Duplicate names or addresses block the bat
 
 For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
 
+### Prefer verified reads
+
+Your agents keep using Executor until you opt in. After importing the account inventory, set up the app's direct connection and try a read-only task through it. Check the account and permissions. In **Connections**, open the app and choose **Record verified read** beside the direct connection to confirm the successful test. A saved address or a tool list alone isn't a verification.
+
+Once at least one app shows **Direct read verified**, open **Connections → More ways to add and set up → Prefer verified reads**. Choose the one computer it applies to and review the instruction before adding it. Everyplace saves it as `prefer-everyplace-reads.md` in Instructions and syncs it only to that computer's enabled agents. It doesn't add the preference to project instruction files.
+
+The instruction names the computer ID that `everyplace status` prints and the workspace's import profile. Agents read only the verified apps through Everyplace. Writes and every other app stay on Executor. Agents stop and report, without retrying elsewhere, when Everyplace denies the read, the connection uses another account or profile, or the account is unclear. They never ask for wider access. When they fall back to Executor for a covered read, they state why: the connection is not configured, cannot be reached, or does not offer the read. If a connection is edited or its verification is removed, it drops out on the next sync. Open **Manage read preference** to remove the preference or choose **Update preference** after recording a new verification.
+
 ## Use a web chat
 
 On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
@@ -212,7 +220,9 @@ Set `EVERYPLACE_TELEPROXY_USERS` on the Everyplace server to a comma-separated l
 
 Copy the sign-in command from **Library → Teleproxy** and run it in a private terminal on the primary. Everyplace checks the paired device and current primary before signing in. Keep management keys, callback URLs and account files out of the synced library.
 
-With the [native pool](../teleproxy/README.md), set `TELEPROXY_POOL_DIR` to the private account directory in that terminal. Enter an alias you can share with the workspace. The installed provider CLI opens sign-in. Use `everyplace teleproxy status` to list accounts on the primary. For a Claude subscription, run `everyplace teleproxy claude <alias>` locally or use its launcher as a Claude Code executable in T3 Code. Run `everyplace teleproxy status claude` to find the launchers. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
+With the [native pool](../teleproxy/README.md), set `TELEPROXY_POOL_DIR` to the private account directory in that terminal. Enter an alias you can share with the workspace. The installed provider CLI opens sign-in. Use `everyplace teleproxy status` to list accounts on the primary.
+
+Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available profiles closest to reset and rotate on ties. A conversation stays on its current profile while it has quota. If that profile runs out, Claude Code 2.1.302 or newer can resume using another available account and the same local transcript. Only pool accounts that may see the same conversation history. To pin an account, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
 
 With CLIProxyAPI, the local OAuth panel is at `http://127.0.0.1:8317/management.html#/oauth`. The proxy must have a management key configured, but Everyplace does not need a key file for the panel handoff. Repeat for each account. For a remote machine, forward the proxy's loopback port 8317 over SSH to reach the panel. This does not forward the provider callback port. If the browser's loopback redirect fails to load, submit the full callback URL only in the same proxy panel.
 
@@ -330,10 +340,13 @@ Set each provider's ID and secret together. Configure its callback at `/api/auth
 ```sh
 pnpm lint
 pnpm test
+node --test test/agent-mcp.test.ts
 EVERYPLACE_LIVE=1 node --test test/import.test.ts
 pnpm typecheck
 EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build
 ```
+
+`test/agent-mcp.test.ts` drives the hosted `/mcp` tools on a local database, without Executor or the live site. It covers choosing a workspace, updating an owned skill folder with its current version, stale versions, read-only and other users' workspaces, and a Doctor round trip with a paired computer.
 
 Nuxt 5 and Nitro 3 use ViteHub Auth, Database, Comments, rate limits, Console and the Comark-based Markdown editor. Feedback goes to the project's Console comments. Development applies SQLite migrations at startup. Run `pnpm db:generate --name <change>` after a schema change. The initial migration also advances the workspace revision with SQLite triggers in the same statement as each edit.
 
