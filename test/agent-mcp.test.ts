@@ -42,9 +42,16 @@ test("MCP supports discovery for July 2026 clients", async () => {
 })
 
 test("MCP lists every tool and still validates rules JSON Schema cannot express", async () => {
-  const rpc = client()
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  await setAgentAccess(db, "owner", id, "publish")
+  const rpc = client(db)
   const { tools } = await rpc("tools/list")
   const byName = Object.fromEntries(tools.map((tool: { name: string }) => [tool.name, tool]))
+  for (const tool of tools) {
+    assert.ok(tool.title, tool.name)
+    assert.equal(typeof tool.annotations.readOnlyHint, "boolean", tool.name)
+  }
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_skill", "get_skill_proposal_base", "get_usage", "list_connections",
@@ -74,7 +81,15 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   assert.doesNotMatch(JSON.stringify(visible), /private.example/)
   assert.equal((await call("list_connections", { id: 12 })).isError, true)
   const skill = { id, name: "test-skill", body: "Hello" }
-  assert.equal((await call("create_skill", skill)).isError, true)
+  const { tools } = await rpc("tools/list")
+  assert.ok(tools.every((tool: { annotations: { readOnlyHint: boolean } }) => tool.annotations.readOnlyHint))
+  assert.match(tools[0].description, /Read and publish/)
+  const second = await createWorkspace(db, "owner", "Second")
+  await setAgentAccess(db, "owner", second.id, "publish")
+  const denied = await call("create_skill", skill)
+  assert.equal(denied.isError, true)
+  assert.match(denied.content[0].text, /Nothing changed.*Read and publish/)
+  assert.equal((await call("search_skills", { id })).content[0].text, "[]")
   await setAgentAccess(db, "owner", id, "publish")
   const item = JSON.parse((await call("create_skill", skill)).content[0].text)
   assert.equal(item.version, 1)

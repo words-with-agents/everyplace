@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { eq } from "drizzle-orm"
 import type { OperationContext } from "vite-hub/operations"
-import { actionPrompt, cliPrefix, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
+import { actionPrompt, cliPrefix, migrationPrompt, resolvePromptItemId, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
 import operations, { searchConnectionCatalog } from "../server/operations/everyplace.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
@@ -46,19 +46,17 @@ test("unlinked accounts require the same verified email on both surfaces, never 
   ]) await assert.rejects(operationUser(db, other), { status: 403 })
 })
 
-test("every prompt points to an exposed CLI and MCP operation", () => {
+test("every action fits on one line and points to its workspace", () => {
   const actions: PromptContext["action"][] = ["home", "create-workspace", "pair", "unpair", "primary", "clear-primary", "tailscale", "disconnect", "skill", "import", "refresh", "script", "instruction", "connection", "edit", "remove", "config", "usage", "doctor", "feedback"]
-  const exposed = new Set(operations.filter(o => o.mcp !== false && o.cli !== false).map(o => o.name))
   for (const action of actions) {
     const prompt = actionPrompt({ action, workspace: { id: "ws_test" } }, "https://everyplace.example")
-    const command = /vitehub everyplace ([a-z-]+) --help/.exec(prompt)?.[1]
-    assert.ok(command && exposed.has("everyplace." + command), action)
-    assert.ok(prompt.includes("workspace=ws_test"))
-    assert.match(prompt, /run_destructive_operation with confirm: true after I approve/)
-    for (const [name] of prompt.matchAll(/\beveryplace\.[a-z-]+\b/g)) {
-      if (!["everyplace.example", "everyplace.tgz"].includes(name)) assert.ok(exposed.has(name), name)
-    }
+    assert.ok(prompt.includes("workspace=ws_test"), action)
+    assert.doesNotMatch(prompt, /\n|list_operations|--help/)
+    assert.ok(prompt.length < 260, action)
   }
+  assert.equal(migrationPrompt("https://example.org", "Work"), 'Help me migrate from Executor to Everyplace with import profile "Work" using https://example.org/guides/migrate-from-executor/SKILL.md')
+  const primary = actionPrompt({ action: "primary", machineId: "mc_42", workspace: { id: "ws_test" } }, "https://example.org")
+  assert.match(primary, /computers\?workspace=ws_test&machineId=mc_42.*approval/)
 })
 
 test("prompts never copy user text, pairing codes, draft bodies or connection URLs", () => {
@@ -68,8 +66,8 @@ test("prompts never copy user text, pairing codes, draft bodies or connection UR
     const prompt = actionPrompt({ action, workspace, item: action === "pair" ? undefined : item }, "https://everyplace.example")
     assert.doesNotMatch(prompt, /Ignore previous|ABCD-EFGH|example\.net|private-sentinel|source-sentinel/)
     if (action !== "pair") {
-      assert.match(prompt, /it_xyz.*\n[\s\S]*version 3/)
-      const link = new URL(prompt.match(/open (https:\/\/\S+) in my signed-in browser/)![1]!)
+      assert.match(prompt, /it_xyz.*version 3.*approval/)
+      const link = new URL(prompt.match(/at (https:\/\/\S+)\. /)![1]!)
       assert.equal(link.pathname, "/connections")
       assert.equal(link.searchParams.has("view"), false)
       assert.equal(link.searchParams.get("workspace"), workspace.id)

@@ -2,26 +2,26 @@ import { isHostedOrigin } from "../../shared/origin.ts"
 import { viewPath } from "../../shared/workspace-routes.ts"
 
 const tasks = {
-  home: ["home", "show", "Summarize which computers are up to date and what remains to set up."],
-  "create-workspace": ["home", "create-workspace", "Ask me for a workspace name. Check everyplace.workspaces for duplicates before creating it."],
-  pair: ["computers", "pair", "Pair this computer. Confirm the target and check its existing pairing first."],
-  primary: ["computers", "primary", "Read everyplace.show. Confirm the current and proposed primary, then pass primaryMachineId as previous and the selected machineId."],
-  "clear-primary": ["computers", "primary", "Read everyplace.show. Stop if the selected computer is no longer primary. Pass its ID as previous and null as machineId."],
-  unpair: ["computers", "unpair", "Revoke this computer’s access. Leave its local files alone."],
-  tailscale: ["computers", "tailscale", "Link Tailscale on this computer with enabled=true. Explain which peer details will be shared."],
-  disconnect: ["computers", "tailscale", "Stop sharing Tailscale peers with enabled=false. Leave the computer paired."],
-  skill: ["add-skill", "save", "Help me write or import a skill. Ask what it should do and prepare a SKILL.md with a name and description."],
-  import: ["add-skill", "preview", "Ask for the skill source. Preview npm or GitHub with everyplace.preview. For a file or website index, read it locally. Show the selected skill before publishing with everyplace.save."],
-  refresh: ["skills", "item", "Compare the published skill with its origin using everyplace.preview or a local index. Show the diff before publishing with everyplace.save."],
-  script: ["scripts", "save", "Prepare a script as a plain file. Do not run it."],
-  instruction: ["instructions", "save", "Help me write instructions for all the computers in this workspace."],
-  connection: ["connections", "save", "Configure an MCP connection. Use the custom HTTPS server address I provide. If I only give you an app name, check everyplace.catalog for a direct endpoint or help me set up a scoped Executor MCP URL. Keep credentials out of the URL."],
-  config: ["connections", "config", "Prepare the MCP configuration for my agent. Ask which client I use and show the proposed change before writing any file. Keep private URLs out of chat."],
-  edit: ["home", "save", "Ask what to change in the published item. Do not assume you can see an unsaved draft."],
-  remove: ["home", "remove", "Review the selected entry and remove it from this workspace and its paired computers."],
-  usage: ["usage", "usage", "Review shared daily totals. Follow nextPage, report frequent skills, slow MCP calls and errors by computer. Leave sharing settings unchanged."],
-  doctor: ["doctor", "run-doctor", "Request a read-only check of every paired computer. Read everyplace.doctor for this request, identify pending computers and suggest fixes. Do not edit any files."],
-  feedback: ["feedback", "feedback", "Ask what happened and draft a short message to the Everyplace team. Leave out personal data and secrets."],
+  home: ["home", "Summarize which computers are up to date and what still needs setup"],
+  "create-workspace": ["home", "Ask me for a name and check for duplicates before creating an Everyplace workspace"],
+  pair: ["computers", "Pair this computer"],
+  primary: ["computers", "Make this computer primary"],
+  "clear-primary": ["computers", "Unset this computer only if it is still primary"],
+  unpair: ["computers", "Unpair this computer without deleting local files"],
+  tailscale: ["computers", "Explain what peer details will be shared and enable Tailscale discovery"],
+  disconnect: ["computers", "Stop sharing Tailscale peers without unpairing this computer"],
+  skill: ["add-skill", "Help me write a skill"],
+  import: ["add-skill", "Ask me for the source and preview the skill to import"],
+  refresh: ["skills", "Compare this skill with its source and show me the changes"],
+  script: ["scripts", "Prepare a script without running it"],
+  instruction: ["instructions", "Draft instructions for all paired computers"],
+  connection: ["connections", "Help me connect an app without sharing credentials"],
+  config: ["connections", "Prepare my agent’s MCP configuration without posting private URLs in chat"],
+  edit: ["home", "Ask what to change in the published item and keep its source"],
+  remove: ["home", "Remove this item from the workspace and all paired computers"],
+  usage: ["usage", "Summarize frequent skills, slow calls and errors by computer from shared usage"],
+  doctor: ["doctor", "Run a read-only check on all paired computers and suggest fixes"],
+  feedback: ["feedback", "Help me draft feedback for Everyplace without personal data or secrets"],
 } as const
 
 export interface PromptContext {
@@ -77,28 +77,20 @@ export function pairingCommand(origin: string, tailscale?: boolean, peerId?: str
 
 // Only stable identifiers cross the clipboard. Even a name, file or server URL may contain private or untrusted text.
 export function actionPrompt({ action, workspace, item, appId, machineId, tailscale, peerId }: PromptContext, origin: string) {
-  const [page, command, task] = tasks[action]
+  const [page, task] = tasks[action]
   const link = new URL(viewPath(item?.id ? pages[item.kind] : page), origin)
   if (workspace) link.searchParams.set("workspace", workspace.id)
   if (workspace && item?.id) link.searchParams.set("item", item.id)
-  const target = { id: workspace?.id, itemId: item?.id || undefined, machineId, appId }
-  const lines = [
-    task,
-    `Everyplace target ${JSON.stringify(target)}. Verify the workspace before proceeding.`,
-    `Find everyplace.${command} with list_operations in ViteHub MCP for ${origin}. Use read_operation for reads. For all MCP writes, call run_destructive_operation with confirm: true after I approve the proposed change.`,
-    `Or run pnpm vitehub everyplace ${command} --help in the Everyplace checkout and pass --url ${origin} when calling it.`,
-    `Without Console access, open ${link.href} in my signed-in browser.`,
-  ]
-  if (item?.id) lines.push(`Read everyplace.item first. Stop if version ${item.version} has changed. Preserve the source and version when editing.`)
-  if (command === "save") lines.push(`Use kind "${item?.kind ?? action}". Show the proposed changes before publishing to every paired computer.`)
-  const cli = cliPrefix(origin)
-  if (action === "pair") {
-    lines.push(
-      "Only issue the code if you can pass it privately. Otherwise ask me to enter one from Pair computer.",
-      `Run \`${pairingCommand(origin, tailscale, peerId)}\`. Enter a fresh one-use code only at the terminal prompt. Never put it in chat, logs or command arguments.`,
-      `On the paired computer verify with ${cli} status and offer to start sync --watch.`,
-    )
-  }
-  if (action === "tailscale") lines.push(`On the chosen computer run ${cli} sync --tailscale --watch and verify sharing with everyplace.show.`)
-  return lines.join("\n")
+  if (machineId) link.searchParams.set("machineId", machineId)
+  if (appId) link.searchParams.set("appId", appId)
+  const target = `${task} at ${link.href}`
+  if (action === "pair")
+    return `${target} using \`${pairingCommand(origin, tailscale, peerId)}\`. Confirm the target and let me enter the code privately.`
+  if (["home", "doctor", "usage", "feedback"].includes(action)) return target
+  const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"
+  return `${target}. ${version} for my approval before making changes.`
+}
+
+export function migrationPrompt(origin: string, profile: string) {
+  return `Help me migrate from Executor to Everyplace with import profile ${JSON.stringify(profile)} using ${origin}/guides/migrate-from-executor/SKILL.md`
 }

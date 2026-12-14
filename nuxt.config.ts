@@ -73,6 +73,7 @@ export default defineNuxtConfig({
     },
   },
   nitro: {
+    publicAssets: [{ dir: `${import.meta.dirname}/skills/migrate-from-executor`, baseURL: "/guides/migrate-from-executor" }],
     modules: [evlog({
       env: { service: "everyplace" },
       include: [...workspacePaths, "/api/**"],
