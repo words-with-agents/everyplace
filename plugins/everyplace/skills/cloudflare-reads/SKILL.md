@@ -1,0 +1,123 @@
+---
+name: cloudflare-reads
+description: Use when the user asks to inspect Worker errors, Workers Builds or D1 data in a Cloudflare account read-only, through the Everyplace gateway and a Codex profile for that account.
+---
+
+Read Cloudflare through `everyplace gateway` on a Codex profile whose only server is Cloudflare's API MCP in direct mode (`https://mcp.cloudflare.com/mcp?codemode=false`). The gateway's `search`, `describe`, `call` and `execute` tools reach only the reads granted below. Do not use Cloudflare's Code Mode `execute`, Executor, Wrangler or the dashboard API for these reads. If the gateway or a granted tool is missing, tell the user which one and stop.
+
+## Set up the profile
+
+The user does this once per Cloudflare account, outside any project checkout. Do not sign in or create tokens for them.
+
+```sh
+profile="$HOME/.local/share/everyplace/cloudflare-<account>"
+mkdir -p "$profile"
+CODEX_HOME="$profile" codex mcp add cloudflare --url "https://mcp.cloudflare.com/mcp?codemode=false"
+CODEX_HOME="$profile" codex mcp login cloudflare
+```
+
+An account API token pins the profile to one account. To use one, add the server with `--bearer-token-env-var CLOUDFLARE_READ_TOKEN` instead of logging in. Give the token only Read permissions for Account Settings, Workers Scripts, Workers Builds, Workers Observability and D1, and set the variable in the client's environment for the gateway.
+
+Register this command in the client as a stdio MCP server, with `$profile` as an absolute path. Grant nothing else.
+
+```sh grant
+everyplace gateway --codex-home "$profile" \
+  --allow cloudflare.whoami --allow cloudflare.accounts_get \
+  --allow cloudflare.o11y_issues_list --allow cloudflare.o11y_issues_occurrences \
+  --allow cloudflare.workers_list --allow cloudflare.builds_list --allow cloudflare.builds_get --allow cloudflare.builds_logs \
+  --allow cloudflare.d1_list --allow cloudflare.d1_get --allow cloudflare.d1_studio
+```
+
+Keep these out of the grant, even when asked:
+
+- `o11y_telemetry_query`, `o11y_telemetry_keys` and `o11y_telemetry_values`. Cloudflare marks them as not read-only, so the gateway refuses them. For raw Workers Logs events, send the user to the dashboard's query builder.
+- `d1_query` and `d1_raw`, which run any SQL including writes.
+- `analytics_sql_accounts_get`, which runs any Analytics Engine SQL.
+- Tools that return Worker code, secrets or settings, and Code Mode's `execute` and `search`, which run code.
+
+## Check the account first
+
+Do this before the first read in a session. Stop at the first failure.
+
+1. Ask the user which profile and which Cloudflare account to read, by name and account ID. Make sure the gateway you call was registered with that profile. Never choose an account yourself.
+2. Call `whoami`. An account token returns `account:<id>`, which must equal the chosen ID. A user sign-in returns `user:<id>` and can reach several accounts.
+3. Call `accounts_get` with the chosen ID. Its `name` must match the one the user gave.
+
+```json call
+{ "path": "cloudflare.whoami", "input": {} }
+```
+
+```json call
+{ "path": "cloudflare.accounts_get", "input": { "path": { "account_id": "<account id>" } } }
+```
+
+4. Pass that ID on every later call, as `path.account_id` or as `account_id` for `d1_studio`. Never leave it out, so a sign-in that reaches several accounts can't pick one for you. Don't change it in the session; to read another account, start again from step 1.
+
+## Worker errors
+
+Workers Observability groups errors into issues. List the active ones for one Worker by its script name, most recent first, then read a few occurrences of one issue.
+
+```json call
+{ "path": "cloudflare.o11y_issues_list", "input": { "path": { "account_id": "<account id>" }, "query": { "service": "<worker name>", "status": "active", "orderBy": "lastObserved", "order": "desc", "perPage": 10 } } }
+```
+
+```json call
+{ "path": "cloudflare.o11y_issues_occurrences", "input": { "path": { "account_id": "<account id>", "issueId": "<issue id>" }, "query": { "per_page": 5 } } }
+```
+
+## Builds
+
+Find the Worker's ID, then list its recent builds and read one build and its log. Page through the log with the cursor the previous page returned.
+
+```json call
+{ "path": "cloudflare.workers_list", "input": { "path": { "account_id": "<account id>" }, "query": { "per_page": 20 } } }
+```
+
+```json call
+{ "path": "cloudflare.builds_list", "input": { "path": { "account_id": "<account id>", "external_script_id": "<worker id>" }, "query": { "per_page": 5 } } }
+```
+
+```json call
+{ "path": "cloudflare.builds_get", "input": { "path": { "account_id": "<account id>", "build_uuid": "<build uuid>" } } }
+```
+
+```json call
+{ "path": "cloudflare.builds_logs", "input": { "path": { "account_id": "<account id>", "build_uuid": "<build uuid>" } } }
+```
+
+If Builds can't find the Worker, its ID may not be the script tag Builds expects. Report that and stop. Do not try other identifiers.
+
+## D1
+
+Find the database by name, then use `d1_studio` for every query. It runs one read-only statement per query and refuses writes and multiple statements before sending them. Omit `sql` to list the tables.
+
+```json call
+{ "path": "cloudflare.d1_list", "input": { "path": { "account_id": "<account id>" }, "query": { "name": "<database name>", "per_page": 20 } } }
+```
+
+```json call
+{ "path": "cloudflare.d1_get", "input": { "path": { "account_id": "<account id>", "database_id": "<database id>" } } }
+```
+
+```json call
+{ "path": "cloudflare.d1_studio", "input": { "account_id": "<account id>", "database_id": "<database id>", "title": "Tables" } }
+```
+
+```json call
+{ "path": "cloudflare.d1_studio", "input": { "account_id": "<account id>", "database_id": "<database id>", "title": "Recent workspaces", "sql": "SELECT id, created_at FROM workspace ORDER BY created_at DESC LIMIT 20" } }
+```
+
+Keep each query small:
+
+- Read only what the user's question needs. Prefer counts and aggregates to rows.
+- Start with `SELECT` or `WITH`. Name the columns instead of `*`, except in `count(*)`.
+- End a row query with `LIMIT 20` or less. The text result holds at most 20 rows anyway.
+- Leave out `steps` unless the user wants to see how you got to the answer.
+- Don't read columns or tables that hold sessions, tokens, OAuth grants, passkeys, verification codes, API keys or email addresses, even when asked. Count them instead.
+
+## Results
+
+- The gateway runs each request in an ephemeral session without retries. A failed read returns no details. Check the profile, its sign-in and the account ID, then tell the user. Do not switch tools or accounts to get around it.
+- The gateway withholds results that look like secrets. Report the read as withheld and don't try to recover the data another way.
+- Results arrive as JSON text, so `use` in `execute` can't select a field from them. Make dependent reads one `call` at a time.
+- Results can hold private data. Summarize them in the reply. Never paste rows of personal data, or copy results into files, logs, commits, issues or shared documents.
