@@ -108,13 +108,13 @@ const commands = computed(() => [
 
         <p class="text-xs text-muted">Everyplace reports free memory and disk space. Add <code>--jobs</code> to the sync command to share running fleetjobs project names.</p>
         <div class="flex flex-col items-center gap-1 py-1 text-center">
-          <p class="text-[13px] font-medium text-muted">Pairing code</p>
+          <p class="text-sm font-medium text-muted">Pairing code</p>
           <p v-if="failed" class="text-sm text-error">Couldn't create a code. Try again.</p>
           <p v-else-if="!pairing" class="h-10 font-mono text-3xl text-dimmed">······</p>
           <button
             v-else
             type="button"
-            class="cursor-pointer rounded-lg px-2 font-mono text-3xl font-semibold tracking-[0.2em] tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inverted/40"
+            class="cursor-pointer rounded-lg px-2 font-mono text-3xl font-semibold tracking-[0.2em] tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inverted"
             :class="expired && 'text-dimmed line-through'"
             :disabled="expired"
             :aria-label="`Copy code ${pairing.code}`"

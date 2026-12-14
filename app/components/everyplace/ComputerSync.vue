@@ -37,7 +37,7 @@ function assignment(skill: Item, machine: Machine) {
       <UiIcon v-if="summary.color === 'success'" name="i-lucide-cloud-check" class="text-success" />
       <UiIcon v-else name="i-lucide-cloud-sync" class="text-warning" />
       <b class="font-medium">{{ summary.label }}</b>
-      <span class="ml-auto text-[13px] text-muted">r{{ workspace.revision }}</span>
+      <span class="ml-auto text-sm text-muted">r{{ workspace.revision }}</span>
     </div>
     <template v-if="!machine">
       <button
@@ -47,13 +47,13 @@ function assignment(skill: Item, machine: Machine) {
       >
         <ComputerDevice :icon="m.icon" class="w-9 shrink-0" />
         <span class="min-w-0 truncate font-medium">{{ m.name }}</span>
-        <span class="ml-auto max-w-1/2 text-right text-[13px] text-muted">{{ state(m).color === 'success' ? `r${m.revision}` : state(m).label }}</span>
+        <span class="ml-auto max-w-1/2 text-right text-sm text-muted">{{ state(m).color === 'success' ? `r${m.revision}` : state(m).label }}</span>
         <UiIcon name="i-lucide-chevron-right" />
       </button>
     </template>
     <template v-else>
-      <h2 class="text-[15px] font-semibold">Skill assignments</h2>
-      <p class="mt-1.5 wrap-anywhere text-[13px] text-muted">
+      <h2 class="text-base font-semibold">Skill assignments</h2>
+      <p class="mt-1.5 wrap-anywhere text-sm text-muted">
         {{ skills.length ? `To change assignments on ${machine.name}, open a skill and choose Computers.` : "There are no skills in this workspace." }}
       </p>
       <dl>

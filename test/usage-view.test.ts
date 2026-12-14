@@ -23,6 +23,14 @@ test("7 days leaves out older rows and the computer filter narrows", () => {
   assert.deepEqual(machineIds(rows), ["a", "b"])
 })
 
+test("90 days includes the first UTC day and excludes the day before", () => {
+  const rows = [row({ day: "2026-09-13", calls: 10 }), row({ day: "2026-09-14" }), row({ calls: 2 })]
+  const summary = summarize(rows, { range: 90, now })
+  assert.equal(summary.days.length, 90)
+  assert.equal(summary.totals.activity.calls, 3)
+  assert.equal(summarize(rows, { range: 30, now }).totals.activity.calls, 2)
+})
+
 test("sessions are counted apart from tool calls", () => {
   const s = summarize([row({ kind: "session", name: "claude", calls: 3 }), row({ kind: "session", name: "codex" }), row({})], { range: 7, now })
   assert.equal(s.totals.sessions, 4)

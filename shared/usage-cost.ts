@@ -6,8 +6,8 @@ import { windowDays } from "./usage-view.ts"
 
 export type UsageProvider = "claude" | "codex"
 export const PROVIDERS: Record<UsageProvider, { label: string; color: string; icon: string }> = {
-  claude: { label: "Claude Code", color: "#d97757", icon: "i-simple-icons-claude" },
-  codex: { label: "Codex", color: "#8b8b8b", icon: "i-simple-icons-openai" },
+  claude: { label: "Claude Code", color: "var(--accent-ink)", icon: "i-simple-icons-claude" },
+  codex: { label: "Codex", color: "var(--ink)", icon: "i-simple-icons-openai" },
 }
 export const PROVIDER_ORDER = Object.keys(PROVIDERS) as UsageProvider[]
 

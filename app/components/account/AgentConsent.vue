@@ -62,7 +62,7 @@ async function answer(accept: boolean) {
 </script>
 
 <template>
-  <main class="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-5 px-6 text-sm leading-relaxed">
+  <main class="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 px-5 py-8 text-sm leading-relaxed">
     <h1 class="text-2xl font-semibold">Connect an agent to Everyplace</h1>
     <template v-if="!valid || failed">
       <p role="alert">This request is invalid or has expired. Start again from your agent.</p>
@@ -74,9 +74,14 @@ async function answer(accept: boolean) {
         <p>Return to <strong>{{ target?.host || target?.protocol }}</strong></p>
         <p class="text-xs text-muted">Client ID {{ clientId }}</p>
       </div>
-      <p>This agent can read skills, instructions, connection names and paired computer details in every workspace where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports. Reports include resource readings, instruction file status, memory file counts and MCP registration counts. It can read shared daily totals only where you also allow connector usage access. Where you allow publishing, it can create and edit skills on all paired computers and request new checks.</p>
+      <div class="space-y-2">
+        <h2 class="text-base font-semibold">What this agent can access</h2>
+        <p>This agent can read skills, instructions, connection names and paired computer details in every workspace where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports.</p>
+        <p>Reports include resource readings, instruction file status, memory file counts and MCP registration counts. It can read shared daily totals only where you also allow connector usage access.</p>
+        <p>Where you allow publishing, it can create and edit skills on all paired computers and request new checks.</p>
+      </div>
       <fieldset v-if="workspaces?.length" class="space-y-2" :disabled="pending">
-        <legend class="font-medium">Agent access by workspace</legend>
+        <legend class="text-base font-semibold">Agent access by workspace</legend>
         <p class="text-muted">Access is set per workspace and applies to every agent you authorize, including ones you connect later. Your choices save when you click Allow access.</p>
         <label v-for="workspace in workspaces" :key="workspace.id" class="flex flex-wrap items-center justify-between gap-2">
           <span class="min-w-0 break-words">{{ workspace.name }}</span>

@@ -41,8 +41,10 @@ const detail = useTemplateRef("detail")
 watch(file, () => {
   if (detail.value) detail.value.scrollTop = 0
 }, { flush: "post" })
+const activityMachine = ref("")
 async function showActivity() {
   await select()
+  activityMachine.value = ""
   filter.value = "all"
   sort.value = "calls"
   descending.value = true
@@ -106,11 +108,11 @@ function deleted() {
 
 <template>
   <AddSkillForm v-if="adding" :workspace="workspace" @cancel="emit('go', 'skills')" @created="created" @refresh="emit('refresh')" />
-  <div v-else-if="!skills.length" class="my-auto py-8 lg:px-10">
+  <div v-else-if="!skills.length" class="mx-auto w-full max-w-4xl lg:px-10 lg:py-12">
     <PageHeader title="Skills" :intro="intro">
+      <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
       <CopyPrompt action="skill" :workspace="workspace" />
       <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
-      <UiButton icon="i-lucide-plus" label="Add skill" @click="emit('go', 'add-skill')" />
     </PageHeader>
   </div>
   <div v-else class="explorer">
@@ -161,7 +163,8 @@ function deleted() {
           </div>
         </details>
       </nav>
-      <div class="flex gap-1 max-lg:flex-wrap lg:flex-col lg:border-t lg:border-default lg:p-2">
+      <div class="flex gap-1 max-lg:flex-wrap max-lg:justify-between lg:flex-col lg:items-start lg:border-t lg:border-default lg:p-2">
+        <CopyPrompt action="skill" :workspace="workspace" />
         <SkillLibraryControls :workspace="workspace" @refresh="emit('refresh')" @accepted="accepted" @loaded="updates = availableUpdates($event)" />
       </div>
     </aside>
@@ -176,24 +179,20 @@ function deleted() {
       </label>
       <template v-if="attachment !== undefined">
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
-        <pre class="mt-4 text-[13px] whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
+        <pre class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
       </template>
       <ItemEditor v-show="attachment === undefined" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="explorer-panel">
-      <div class="explorer-bar">
-        <h2 class="mr-auto font-semibold">All skills</h2>
-        <CopyPrompt action="skill" :workspace="workspace" />
-      </div>
-      <div class="my-4 flex flex-wrap items-center gap-2">
-        <span class="ml-auto text-xs text-muted">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</span>
-        <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" aria-describedby="skill-usage-scope" class="rounded-md border border-default bg-default px-2 py-1 text-sm">
+      <div class="my-4 flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-semibold">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</h2>
+        <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
           <option value="all">All activity</option>
           <option value="missing">No reported calls</option>
           <option value="errors">With reported skill errors</option>
         </select>
       </div>
-      <AgentMatrix :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
+      <AgentMatrix v-model:machine-id="activityMachine" :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
         <template #corner>
           <button type="button" class="cursor-pointer hover:text-default" @click="sortBy('name')">
             Skill<UiIcon v-if="sort === 'name'" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
@@ -201,7 +200,7 @@ function deleted() {
         </template>
         <template #lead-head>
           <th
-            v-for="col in columns.slice(1)" :key="col.key" scope="col" rowspan="2" class="w-28 px-2 pb-2 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
+            v-for="col in columns.slice(1)" :key="col.key" scope="col" rowspan="2" class="w-20 px-1 pb-2 md:w-28 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
             :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
           >
             <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">
@@ -217,20 +216,18 @@ function deleted() {
           </button>
         </template>
         <template #lead="{ row }">
-          <td class="px-2 text-right tabular-nums">
+          <td class="px-1 text-right tabular-nums">
             {{ row.calls ?? "—" }}
             <span v-if="row.errors" class="block text-xs text-error">{{ row.errors }} reported {{ row.errors === 1 ? "error" : "errors" }}</span>
           </td>
-          <td class="px-2 text-right tabular-nums">{{ row.tokens }}</td>
+          <td class="px-1 text-right tabular-nums">{{ row.tokens }}</td>
         </template>
       </AgentMatrix>
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all activity</button></p>
-      <p id="skill-usage-scope" class="mt-4 text-xs text-muted" role="status">
+      <p v-if="error || !data || summary.empty" class="mt-4 text-xs text-muted" role="status">
         <template v-if="error">Usage unavailable.</template>
         <template v-else-if="!data">Loading usage…</template>
-        <template v-else-if="summary.empty">No shared activity in the last 30 days. Open Usage to set up sharing.</template>
-        <template v-else>Counts include only computers sharing activity in the last 30 days. A reference to a skill file can count as a call.</template>
-        <template v-if="!error && data && !summary.empty"> For Codex file references, failures are reported under the tool that made the reference, not the skill.</template>
+        <template v-else>No shared activity in the last 30 days. Open Usage to set up sharing.</template>
       </p>
     </section>
   </div>

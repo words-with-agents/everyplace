@@ -59,21 +59,21 @@ watch(() => props.night, (night, _, onCleanup) => {
   inherits: true;
   initial-value: 0;
 }
-.sky,.valley,.valley img,.orbit,.stars { position: absolute; inset: 0; width: 100%; height: 100%; }
-.sky { z-index: -1; overflow: hidden; mask-image: linear-gradient(black 88%,transparent); }
+.valley,.valley img,.orbit,.stars { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sky { position: relative; overflow: hidden; aspect-ratio: 3 / 2; border-radius: 16px; }
 .dusk,.after-dark,.stars,.moon { opacity: 0; }
 .night .dusk,.night .after-dark,.night .stars,.night .moon { opacity: 1; }
 .night .sun,.night .flock { opacity: 0; }
-.stars { height: 37%; mask-image: linear-gradient(black 55%,transparent); }
+.stars { height: 37%; }
 .stars i,.stars span,.flock svg { position: absolute; }
-.stars i { width: 1.5px; height: 1.5px; border-radius: 50%; background: white; }
-.stars span { opacity: 0; height: 1px; width: 50px; background: linear-gradient(90deg,transparent,white); }
+.stars i { width: 2px; height: 2px; border-radius: 50%; background: var(--ink); }
+.stars span { opacity: 0; height: 1px; width: 50px; background: var(--ink); }
 .orbit { clip-path: polygon(0 0,100% 0,100% 42%,84% 42%,81% 41.5%,78% 50%,72% 54%,0 54%); }
 .disc { width: clamp(30px,3.8vw,60px); aspect-ratio: 1; border-radius: 50%; position: absolute; left: 75%; top: 18%; translate: -50% -50%; }
-.sun { background: #fffcd9; box-shadow: 0 0 14px #ffefad,0 0 70px 20px #ffda7f91; }
-.moon { filter: drop-shadow(0 0 18px #b1d5ff66); background: url('/horizon/phases.webp') 0 0 / 700% 400%; }
+.sun { background: var(--canvas); }
+.moon { background: url('/horizon/phases.webp') 0 0 / 700% 400%; }
 .flock { position: absolute; left: 15%; top: 23%; width: 12%; height: 60px; }
-.flock svg { width: clamp(10px,1.3vw,20px); fill: #203350; }
+.flock svg { width: clamp(10px,1.3vw,20px); fill: var(--ink); }
 @media (prefers-reduced-motion: no-preference) {
   .sky { transition: --ep-turn 3.6s cubic-bezier(.36,0,.54,1); }
   .dusk,.night .after-dark { transition: opacity 1.9s 1.45s ease-in-out; }
@@ -95,12 +95,13 @@ watch(() => props.night, (night, _, onCleanup) => {
   .flock svg { animation: beat 1.2s ease-in-out 4; }
   @supports (animation-timeline: view()) { .valley { transform-origin: 50% 0; animation: drift linear both; animation-timeline: view(); animation-range: exit 0% exit 100%; } }
 }
-@keyframes glide { to { translate: 5vw 25px; } }
+@keyframes glide { to { translate: 5vw 24px; } }
 @keyframes beat { 0%,35%,100% { transform: scaleY(1); } 16%,50% { transform: scaleY(-.6); } }
 @keyframes drift { to { transform: scale(1.08); } }
-@media(max-width: 700px) {
-  .valley { width: 150%; left: -25%; }
+@media (max-width: 46rem) {
+  .sky { aspect-ratio: 16 / 9; }
+  .valley img { object-fit: cover; }
   .flock { top: 9%; left: 5%; width: 22%; }
-  .disc { margin-top: -4%; width: 25px; }
+  .disc { margin-top: -4%; width: 24px; }
 }
 </style>

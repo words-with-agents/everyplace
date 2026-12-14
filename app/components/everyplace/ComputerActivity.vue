@@ -26,11 +26,11 @@ const tracks = computed(() => props.workspace.machines.map(machine => ({
   machine, ...sessionTrack(rows.value.filter(s => s.machineId === machine.id), now.value.getTime()),
 })))
 const states = {
-  done: { label: "Finished", color: "bg-neutral-300 dark:bg-neutral-600" },
-  running: { label: "Running", color: "bg-emerald-500" },
-  waiting: { label: "Needs input", color: "bg-amber-500" },
-  failed: { label: "Failed", color: "bg-red-500" },
-  idle: { label: "Idle", color: "bg-slate-400" },
+  done: { label: "Finished", color: "bg-quiet" },
+  running: { label: "Running", color: "bg-inverted" },
+  waiting: { label: "Needs input", color: "bg-action" },
+  failed: { label: "Failed", color: "bg-action ring-1 ring-inverted" },
+  idle: { label: "Idle", color: "bg-surface ring-1 ring-quiet" },
 }
 const title = (s: ComputerSession) => s.title || s.question?.text || s.project || agentName(s.agent) + " session"
 const key = (s: ComputerSession) => s.machineId + ":" + s.id
@@ -149,7 +149,7 @@ async function reply(row: ComputerSession, answer: string) {
           </div>
           <div class="tracks grid items-center">
             <template v-for="track in tracks" :key="track.machine.id">
-              <button type="button" class="flex min-h-12 min-w-0 items-center gap-2 pr-2 text-[13px] font-medium hover:underline" @click="emit('machine', track.machine.id)">
+              <button type="button" class="flex min-h-12 min-w-0 items-center gap-2 pr-2 text-sm font-medium hover:underline" @click="emit('machine', track.machine.id)">
                 <ComputerDevice :icon="track.machine.icon" class="w-9 shrink-0" />
                 <span class="truncate">{{ track.machine.name }}</span>
               </button>
@@ -164,8 +164,8 @@ async function reply(row: ComputerSession, answer: string) {
                 />
               </div>
             </template>
-            <span class="text-[11px] text-dimmed">UTC</span>
-            <div class="flex justify-between text-[11px] text-muted">
+            <span class="text-xs text-dimmed">UTC</span>
+            <div class="flex justify-between text-xs text-muted">
               <span v-for="hours in [24, 18, 12, 6]" :key="hours">{{ time(now.getTime() - hours * 3_600_000) }}</span>
               <span>Now</span>
             </div>
@@ -189,7 +189,7 @@ async function reply(row: ComputerSession, answer: string) {
         <button type="button" class="session w-full text-left hover:bg-muted" @click="selected = key(row)">
           <UiIcon
             :name="row.agent === 'claude' ? 'i-simple-icons-claude' : row.agent === 'codex' ? 'i-simple-icons-openai' : 'i-lucide-bot'"
-            class="justify-self-center text-[22px]" :class="{ 'text-[#db744d]': row.agent === 'claude' }"
+            class="justify-self-center text-xl" :class="{ 'text-action': row.agent === 'claude' }"
           />
           <span class="min-w-0">
             <span class="block truncate text-sm font-medium tracking-tight text-highlighted">{{ title(row) }}</span>
@@ -253,22 +253,22 @@ async function reply(row: ComputerSession, answer: string) {
 
 <style scoped>
 .activity { container-type: inline-size; }
-h2 { font-size: 17px; font-weight: 600; letter-spacing: -.025em; }
-select { min-width: 0; max-width: 100%; padding: 7px 9px; border: 1px solid var(--ui-border); background: var(--ui-bg); border-radius: 8px; font-size: 13px; }
+h2 { font-size: var(--text-lg); font-weight: 600; letter-spacing: -.025em; }
+select { min-width: 0; max-width: 100%; padding: 8px 12px; border: 1px solid var(--ui-border); background: var(--ui-bg); border-radius: 8px; font-size: var(--text-sm); }
 dd { color: var(--ui-text-highlighted); overflow-wrap: anywhere; text-align: right; }
 .tracks { grid-template-columns: min(32%, 174px) minmax(0, 1fr); }
 .tracks .interval { min-width: 0; min-height: 0; height: 10px; }
-.session { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto 16px; align-items: center; gap: 14px; min-height: 65px; padding: 11px 0; }
+.session { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto 16px; align-items: center; gap: 12px; min-height: 64px; padding: 12px 0; }
 .session + .session { border-top: 1px solid var(--ui-border); }
 .session > :nth-child(4) { min-width: 58px; }
 @container (width < 550px) {
   .filters > span { flex-basis: 100%; }
   .filters select { flex: 1; }
-  .session { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 0 9px; }
+  .session { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 0 8px; }
   .session > :nth-child(-n+2) { grid-row: span 2; }
   .session > :last-child { display: none; }
-  .tracks > button { gap: 4px; font-size: 11px; }
+  .tracks > button { gap: 4px; font-size: var(--text-xs); }
   .tracks svg { width: 24px; }
-  .tracks > div { font-size: 10px; }
+  .tracks > div { font-size: var(--text-xs); }
 }
 </style>

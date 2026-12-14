@@ -64,18 +64,20 @@ test("a retry or stale snapshot changes nothing and a newer one replaces the who
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows, [{ ...mcp, day: "2026-12-12", machineId: machine.id }])
 })
 
-test("only the last 30 UTC days are accepted, returned and kept", async () => {
+test("only the last 90 UTC days are accepted, shown in Usage and kept", async () => {
   const db = testDb()
   const [ws] = await initializeWorkspaces(db, "owner")
   const machine = await pair(db, "owner", ws!.id, "Laptop")
-  const first = Date.parse("2026-11-13")
-  await saveUsage(db, machine.id, day([tool], first, "2026-11-13"), now)
-  for (const body of [day([tool], first - 1, "2026-11-12"), day([tool], now, "2026-12-13"), day([tool], now + 10 * 60_000), day([tool], first)]) {
+  const first = Date.parse("2026-09-14")
+  await saveUsage(db, machine.id, day([tool], first, "2026-09-14"), now)
+  for (const body of [day([tool], first - 1, "2026-09-13"), day([tool], now, "2026-12-13"), day([tool], now + 10 * 60_000), day([tool], first)]) {
     await assert.rejects(saveUsage(db, machine.id, body, now), { status: 422 })
   }
-  assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows.map(r => r.day), ["2026-11-13"])
+  assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows.map(r => r.day), ["2026-09-14"])
 
-  // A day later 2026-11-13 is out of the window, and the next upload from any computer deletes it.
+  assert.equal((await usagePage(db, "owner", { id: ws!.id }, "console", now)).snapshot, null)
+
+  // A day later 2026-09-14 is out of the window, and the next upload from any computer deletes it.
   const later = now + 86_400_000
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, later)).rows, [])
   const other = await pair(db, "owner", ws!.id, "Office")

@@ -11,7 +11,7 @@ const { copy, copied } = useClipboard({ legacy: true })
 </script>
 
 <template>
-  <details class="space-y-2 text-[13px] wrap-anywhere text-muted">
+  <details class="space-y-2 text-sm wrap-anywhere text-muted">
     <summary class="w-fit cursor-pointer font-medium text-default">Share activity</summary>
     <p>
       Run this on the paired computer to share 30 days of session times, status and Git project names with {{ workspace.name }}.

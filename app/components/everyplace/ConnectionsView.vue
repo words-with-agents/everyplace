@@ -37,6 +37,7 @@ const current = computed(() => props.workspace.machines.filter((m) => m.revision
 const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
+const assignmentMachine = ref<string>()
 const selectedId = ref(props.itemId)
 const selected = computed(() => filtered.value.find(row => rowId(row) === selectedId.value || row.items.some(item => item.id === selectedId.value)))
 const pendingSetup = (row: ConnectionRow<Item>) => row.app?.status === "pending" || !row.items.length
@@ -273,14 +274,14 @@ const actions = (item: Item) => [
       </nav>
     </aside>
 
-    <div ref="panel" tabindex="-1" class="explorer-panel flex scroll-mt-20 flex-col gap-6 outline-none">
+    <div ref="panel" tabindex="-1" class="explorer-panel flex min-w-0 scroll-mt-20 flex-col gap-6 outline-none" :class="!selected && 'lg:pt-6'">
       <p v-if="itemId === undefined && linkedAppReady && linkedApp?.saved" role="status" class="text-sm text-muted">The linked app already has a saved connection.</p>
       <p v-else-if="itemId === undefined && (linkedAppId === null || (linkedAppId && !linkedAppReady && ['error', 'success'].includes(catalogStatus)))" role="status" class="text-sm text-muted">The linked app is unavailable.</p>
       <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
-      <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
-        <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />
-        <h2 class="font-medium">No connections yet</h2>
-        <p class="max-w-sm text-sm text-muted">Search for an app, or add a connection by its address.</p>
+      <div v-if="!rows.length && !term" class="flex flex-col items-start gap-3 pt-4">
+        <UiIcon name="i-mingcute-plugin-2-line" class="text-2xl text-action" />
+        <h2 class="text-xl font-semibold">No connections yet</h2>
+        <p class="max-w-sm text-sm text-muted">Find an app in Search or add a connection by its address.</p>
         <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
       </div>
 
@@ -292,18 +293,20 @@ const actions = (item: Item) => [
           </h2>
         </header>
         <AgentMatrix
-          v-if="!selected" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
+          v-if="!selected" v-model:machine-id="assignmentMachine" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
           @refresh="emit('refresh')"
         >
           <template #row-head="{ row }">
-            <button type="button" class="everyplace-row gap-3 py-3" @click="select(row)">
+            <button type="button" class="everyplace-row gap-x-3 gap-y-1 py-3 max-md:mx-0 max-md:w-full max-md:flex-wrap max-md:gap-x-1.5 max-md:px-0" @click="select(row)">
               <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm font-medium">{{ rowName(row) }}</span>
+                <span class="block text-sm font-medium wrap-anywhere md:truncate">{{ rowName(row) }}</span>
                 <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
               </span>
-              <ConnectionAccountStatus v-if="row.app" :app="row.app" :saved="!!row.items.length" compact />
+              <span v-if="row.app" class="min-w-0 max-md:basis-full md:shrink-0">
+                <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" compact />
+              </span>
             </button>
           </template>
         </AgentMatrix>
@@ -328,7 +331,7 @@ const actions = (item: Item) => [
           </div>
         </div>
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-[13px] text-dimmed">
+          <p class="text-sm text-dimmed">
             <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
             {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
             Copy the configuration into your agent to use it.
