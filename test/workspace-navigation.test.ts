@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import type { RouteLocationRaw, Router } from "vue-router"
-import { navigateWorkspace, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
+import { createMemoryHistory, createRouter, type RouteLocationRaw, type Router } from "vue-router"
+import { navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, trackSkillFormHistory, workspaceDestination } from "../app/utils/workspace-navigation.ts"
 import type { View } from "../shared/workspace-routes.ts"
 
 function harness(start: string) {
@@ -124,4 +124,30 @@ test("cancelling Add skill restores the original item deep link", async () => {
   await app.go("add-skill", "personal")
   assert.equal(await app.go("skills", "personal"), "back")
   assert.equal(app.current(), "/skills?workspace=personal&item=original")
+})
+
+test("reselecting a linked workspace item requests a replay without adding history", async () => {
+  const history = createMemoryHistory()
+  const router = createRouter({ history, routes: ["/", "/connections", "/skills", "/scripts", "/instructions"]
+    .map(path => ({ path, component: {} })) })
+  await router.push("/?workspace=personal")
+  for (const view of ["connections", "skills", "scripts", "instructions"] as const) {
+    assert.equal(await openWorkspaceItem(router, view, "personal", "saved"), false)
+    const link = `/${view}?workspace=personal&item=saved`
+    assert.equal(history.location, link)
+    assert.equal(await openWorkspaceItem(router, view, "personal", "saved"), true)
+    assert.equal(history.location, link)
+    history.go(-1, false)
+    assert.equal(history.location, "/?workspace=personal")
+    await router.replace(history.location)
+  }
+})
+
+test("replaying a linked item respects navigation guards", async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/skills", component: {} }] })
+  await router.push("/skills?workspace=personal&item=saved")
+  let guarded = false
+  router.beforeEach(() => { guarded = true; return false })
+  assert.equal(await openWorkspaceItem(router, "skills", "personal", "saved"), false)
+  assert.equal(guarded, true)
 })

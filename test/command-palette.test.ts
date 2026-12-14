@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { rankEntries } from "../app/utils/command-palette.ts"
+import { rankEntries, rankMatches } from "../app/utils/command-palette.ts"
+import { searchCatalog } from "../app/utils/connection-catalog.ts"
+import { connectionSearchText } from "../app/utils/connection-migration.ts"
 
 const labels = (entries: { label: string }[]) => entries.map(entry => entry.label)
 
@@ -33,4 +35,25 @@ test("every word of the query must match the label or the keywords", () => {
 test("the limit applies after ranking", () => {
   const entries = [{ label: "Linear issues" }, { label: "Linear" }, { label: "Linear docs" }]
   assert.deepEqual(labels(rankEntries(entries, "linear", 2)), ["Linear", "Linear issues"])
+})
+
+test("connection search includes saved names, hostnames and catalog aliases", () => {
+  const keywords = connectionSearchText({
+    app: { slug: "calendar-provider", name: "Calendar", accounts: [], status: "direct" },
+    catalogName: "Google Calendar",
+    items: [{ name: "Work account", body: "https://mcp.example.test/calendar" }],
+  })
+  const entry = { label: "Calendar", keywords }
+  for (const query of ["work mcp.example.test", "calendar-provider", "Google Calendar"])
+    assert.deepEqual(rankEntries([entry], query), [entry])
+})
+
+test("catalog ranking keeps matches by ID and category after label matches", () => {
+  const calendar = { id: "scheduling-calendar", name: "Google Calendar", category: "Scheduling" }
+  const app = { id: "scheduler", name: "Scheduling", category: "Scheduling" }
+  const apps = [calendar, app]
+  const preview = (query: string) => rankMatches(searchCatalog(apps, query, "All categories")
+    .map(match => ({ label: match.name })), query, 5)
+  assert.deepEqual(labels(preview("scheduling")), [app.name, calendar.name])
+  assert.deepEqual(labels(preview(calendar.id)), [calendar.name])
 })

@@ -25,7 +25,7 @@ import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery }
 import { viewPath, workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
-import { navigateWorkspace, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
+import { navigateWorkspace, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
 import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
@@ -107,7 +107,8 @@ const workspace = computed(() => detail.value?.id === workspaceId.value ? detail
 
 const view = computed(() => workspaceView(route.path, props.user.teleproxy))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
-const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item]))
+const itemReplay = ref(0)
+const itemTargetKey = computed(() => route.query.item === undefined ? "" : JSON.stringify([route.query.workspace, route.query.item, itemReplay.value]))
 const main = ref<HTMLElement>()
 watch([view, workspaceId], () => main.value?.scrollTo(0, 0))
 
@@ -176,17 +177,32 @@ const sections = computed(() => [
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
+let searchOpener: HTMLElement | null = null
+let searchFromSidebar = false
 const mac = ref(true)
 onMounted(() => { mac.value = /Mac|iPhone|iPad/.test(navigator.userAgent) })
 useEventListener("keydown", (event: KeyboardEvent) => {
   if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
   event.preventDefault()
-  sidebarOpen.value = false
-  searchOpen.value = !searchOpen.value
+  if (searchOpen.value) searchOpen.value = false
+  else openSearch()
 })
-function openSearch() {
+function openSearch(event?: MouseEvent) {
+  searchFromSidebar = sidebarOpen.value
+  const trigger = event?.currentTarget ?? document.activeElement
+  searchOpener = trigger instanceof HTMLElement ? trigger : null
   sidebarOpen.value = false
   searchOpen.value = true
+}
+function restoreSearchFocus(event: Event) {
+  event.preventDefault()
+  const fromSidebar = searchFromSidebar
+  const opener = searchOpener
+  void nextTick(() => {
+    if (searchOpen.value || (document.activeElement && document.activeElement !== document.body)) return
+    const target = fromSidebar ? openMenu.value?.$el : opener
+    if (target?.isConnected && !target.closest("[inert]")) target.focus({ preventScroll: true })
+  })
 }
 const searchPages = computed(() => [
   ...sections.value,
@@ -204,8 +220,7 @@ async function openTarget(target: PaletteTarget) {
     return
   }
   if (!target.item) return go(target.view)
-  const destination = workspaceDestination(route, target.view, workspaceId.value)
-  await router.push({ ...destination, query: { ...destination.query, item: target.item } })
+  if (await openWorkspaceItem(router, target.view, workspaceId.value, target.item)) itemReplay.value++
 }
 
 // Machines report in on their own, so the page asks again while it is visible.
@@ -286,7 +301,7 @@ const accountMenu = computed(() => [
           <span aria-hidden="true" class="everyplace-mark size-5" />
         </PrimitiveRailItem>
       </template>
-      <PrimitiveRailItem label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="searchOpen = true">
+      <PrimitiveRailItem label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
         <UiIcon name="i-lucide-search" />
         <template #label><span class="flex items-center">Search<kbd class="everyplace-kbd">{{ mac ? "⌘K" : "Ctrl K" }}</kbd></span></template>
       </PrimitiveRailItem>
@@ -521,7 +536,7 @@ const accountMenu = computed(() => [
     <Changelog v-model:open="changelogOpen" />
     <CommandPalette
       v-model:open="searchOpen" :workspace="workspace" :pages="searchPages" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
-      @select="openTarget" @load-catalog="loadCatalog()"
+      @select="openTarget" @load-catalog="loadCatalog()" @close-auto-focus="restoreSearchFocus"
     />
     <UiModal v-model:open="newOpen" title="New workspace" description="It starts empty, with its own library and computers.">
       <template #body>
