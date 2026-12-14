@@ -100,6 +100,8 @@ if (env.AUTO_TEST) {
       const frame = JSON.parse(line)
       if (frame.type === "control_request") {
         if (frame.request.subtype === "initialize") initialized = true
+        if (resume !== -1 && initialized && frame.request.subtype === "mcp_set_servers" && args.includes("--enable-auth-status"))
+          send({ type: "auth_status", isAuthenticating: false, output: [] })
         const errors = frame.request.subtype === "mcp_set_servers" && env.MCP_RESTORE_ERRORS
           ? { offline: "Already unavailable", ...(resume !== -1 && env.MCP_RESTORE_ERRORS !== "existing" ? { ready: "Restore failed" } : {}) }
           : undefined
@@ -318,11 +320,11 @@ test("the interactive launcher continues a rejected prompt on a second profile w
   assert.match(output, /continued on two/)
 })
 
-async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}) {
+async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}, flags: string[] = []) {
   const { dir, launcher, env, auth } = await rotation(t)
   assert.equal(auth("login", "zeta").status, 0)
   const id = crypto.randomUUID()
-  const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--session-id=" + id]
+  const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--session-id=" + id, ...flags]
   const child = spawn(launcher, args, { env: { ...env, ...overrides, AUTO_TEST: id }, cwd: dir, timeout: 10000 })
   const closed = once(child, "close")
   t.after(() => child.kill())
@@ -373,6 +375,17 @@ test("SDK continuation stops when a prompt hook adds context", { skip: process.p
   } } })
   assert.equal((await receive()).error, "rate_limit")
   assert.equal((await receive()).api_error_status, 429)
+  assert.deepEqual(await closed, [0, null])
+})
+
+test("SDK continuation forwards auth status during MCP restore", { skip: process.platform !== "linux" }, async t => {
+  const { child, closed, receive, prompt } = await sdkFixture(t, {}, ["--enable-auth-status"])
+  prompt("blocked")
+  assert.equal((await receive()).type, "auth_status")
+  const resumed = await receive()
+  assert.equal(resumed.result, "continued")
+  assert.equal(resumed.profile, "two")
+  child.stdin.end()
   assert.deepEqual(await closed, [0, null])
 })
 

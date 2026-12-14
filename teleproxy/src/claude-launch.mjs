@@ -264,7 +264,7 @@ function sdkSession() {
   const promptHooks = new Set()
   const mcpErrors = response => Object.keys(response?.response?.errors ?? {})
   const isRestoreTraffic = event => {
-    if (["system", "control_response"].includes(event?.type)) return true
+    if (["system", "control_response", "auth_status"].includes(event?.type)) return true
     if (event?.type !== "control_request") return false
     const request = event.request
     return (request?.subtype === "mcp_message" && request.message?.method !== "tools/call")
