@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs"
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { linkOnPath, skillBudget } from "skillrc/io"
-import { adoptableTarget, agentSkillDirs, hash, lexists, manifestFile, readLink, SKILL_NAME, writeFile } from "./files.mjs"
+import { adoptableTarget, agentSkillDirs, hash, lexists, manifestFile, pairingKey, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 
 const INDEX = ".everyplace-sidecars.json"
 const LEGACY_INDEX = ".loadout-sidecars.json"
@@ -93,10 +93,8 @@ export function importSidecars({ from, dir, home, store, refresh = false, adopt 
 
 /** Copies one folder into `dir/name` through a staging folder, so a failure leaves nothing behind. */
 function copySkill(source, dir, name, links) {
-  const files = Object.create(null)
-  const stage = join(dir, `.import-${randomUUID()}`)
-  try {
-    mkdirSync(stage, { recursive: true, mode: 0o700 })
+  stageSkill(dir, name, stage => {
+    const files = Object.create(null)
     inspectSidecars(source, (file, stat) => {
       if (isSidecarIndex(file)) throw new Error("contains a reserved file name")
       if (stat.isSymbolicLink()) links.push(`${name}/${file}`)
@@ -111,6 +109,14 @@ function copySkill(source, dir, name, links) {
     })
     const skill = hash(readFileSync(join(stage, "SKILL.md")))
     writeFile(join(stage, INDEX), JSON.stringify({ skill, files }))
+  })
+}
+
+function stageSkill(dir, name, fill) {
+  const stage = join(dir, `.import-${randomUUID()}`)
+  try {
+    mkdirSync(stage, { recursive: true, mode: 0o700 })
+    fill(stage)
     const target = join(dir, name)
     const backup = join(dir, `.backup-${name}-${randomUUID()}`)
     if (lexists(target)) renameSync(target, backup)
@@ -174,4 +180,90 @@ export function describeImport(report, dir) {
   for (const { name, reason } of report.refused) lines.push(`did not import ${name}: ${reason}`)
   for (const link of report.links) lines.push(`left out ${link}: links inside a skill are not followed`)
   return lines
+}
+
+// A recovery copy is local to this pairing. Its index is never taken from workspace items.
+export function localSkills({ store, data, sidecars }, config, mode, out, log) {
+  const folder = join("private", "skill-recovery", pairingKey(config))
+  const snapshot = join(data, folder)
+  if (mode === "repair" && !lexists(snapshot)) return
+  let manifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestFile(store), "utf8"))
+    if (!manifest.files) return null
+  } catch {
+    return null
+  }
+  const required = Object.entries(manifest.sidecarRequirements ?? {})
+  const report = { required: required.length, protected: 0, issues: 0 }
+  if (out) mkdirSync(out, { mode: 0o700 })
+  for (const [name, digest] of required) {
+    try {
+      const prefix = "skills/" + name + "/"
+      const skill = prefix + "SKILL.md"
+      if (!SKILL_NAME.test(name) || !digest || linkOnPath(data, folder)) throw new Error()
+      const protectedDir = join(snapshot, name)
+      const recovering = mode === "repair"
+      if (recovering && !lexists(protectedDir)) continue
+      const root = recovering ? snapshot : store
+      const path = recovering ? name + "/SKILL.md" : skill
+      if (!regularFile(root, path)) throw new Error()
+      const body = readFileSync(join(root, path))
+      if (hash(body) !== manifest.files[skill]) throw new Error()
+      function verified(dir) {
+        const { conflict, files } = sidecarFiles(dir, name, body, digest)
+        if (conflict || files.some(([path, bytes, mode]) => manifest.files[path] !== hash(bytes) || manifest.modes[path] !== mode))
+          return null
+        return files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode])
+      }
+      if (recovering) {
+        const saved = verified(snapshot)
+        if (saved) restoreMissing(sidecars, name, body, saved)
+        continue
+      }
+      const files = verified(sidecars)
+      if (!files) throw new Error()
+      const backedUp = lexists(protectedDir) && verified(snapshot)
+      if (out || (mode === "protect" && !backedUp)) {
+        stageSkill(out ?? snapshot, name, stage => {
+          writeFile(join(stage, "SKILL.md"), body)
+          for (const [rel, bytes, mode] of files) writeFile(join(stage, rel), bytes, mode)
+          if (!out) writeFile(join(stage, INDEX), indexText(body, files))
+        })
+      }
+      if (lexists(protectedDir)) {
+        if (!backedUp && !verified(snapshot)) throw new Error()
+        report.protected++
+      }
+    } catch {
+      log?.("Could not verify local skill files for " + name)
+      report.issues++
+    }
+  }
+  return report
+}
+
+function indexText(body, entries) {
+  const files = Object.fromEntries(entries.map(([rel, bytes, mode]) => [rel, { hash: hash(bytes), mode }]))
+  return JSON.stringify({ skill: hash(body), files })
+}
+
+function restoreMissing(dir, name, body, files) {
+  if (lexists(dir) && !lstatSync(dir).isDirectory()) throw new Error()
+  const missing = []
+  const add = (rel, bytes, mode) => {
+    const path = join(dir, name, rel)
+    if (linkOnPath(dir, name + "/" + rel)) throw new Error()
+    if (!lexists(path)) missing.push({ path, bytes, mode })
+    else if (!lstatSync(path).isFile() || !readFileSync(path).equals(bytes)) throw new Error()
+  }
+  add("SKILL.md", body, 0o600)
+  for (const [rel, bytes, mode] of files) add(rel, bytes, mode)
+  if (!lexists(join(dir, name, LEGACY_INDEX)) && !lexists(join(dir, name, INDEX)))
+    add(INDEX, Buffer.from(indexText(body, files)), 0o600)
+  for (const { path, bytes, mode } of missing) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    writeFileSync(path, bytes, { flag: "wx", mode })
+    chmodSync(path, mode)
+  }
 }

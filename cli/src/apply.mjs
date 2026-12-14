@@ -321,7 +321,8 @@ export function checkInstallation(store) {
       const file = join(store, rel)
       const stat = lstatSync(file, { throwIfNoEntry: false })
       if (stat?.isFile() && stat.size > 16 * 1024 * 1024) return null
-      if (!stat?.isFile() || hash(readFileSync(file)) !== expected) changed++
+      const mode = manifest.modes?.[rel]
+      if (!stat?.isFile() || (mode !== undefined && (stat.mode & 0o7777) !== mode) || hash(readFileSync(file)) !== expected) changed++
     }
     for (const [link, target] of Object.entries(manifest.links)) {
       if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() || readlinkSync(link) !== target) changed++
