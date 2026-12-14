@@ -96,6 +96,58 @@ Pass `{ "promptSignals": true }` to `get_teleproxy_usage` to read daily counts f
 
 Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediately, gives open streams two seconds, then closes them and frees the port. Point clients back at their previous base URL, or restart with `TELEPROXY_ROUTE=native`. The pilot changes no client or Loadout settings, so stopping it reverts everything.
 
+## Run as a service on a second computer
+
+This setup lets a second Linux computer use a CLIProxyAPI server that runs on another computer and listens on loopback only. An SSH tunnel brings that server to `127.0.0.1:18317`, and the pilot runs in front of it on `127.0.0.1:8318`. Both run as systemd user units from [`systemd/`](systemd/).
+
+1. Build the archive with `pnpm archive`. On the second computer, install it into a directory named after the commit and point `current` at it:
+
+   ```sh
+   dir=~/.local/share/everyplace/teleproxy/<commit>
+   mkdir -p "$dir" && cd "$dir" && tar xzf /path/to/teleproxy-pilot-offline.tgz
+   echo '{"private":true,"type":"module"}' > package.json
+   npm install --offline --ignore-scripts --no-audit --no-fund \
+     ./teleproxy-pilot/ai-protocols-0.0.0.tgz ./teleproxy-pilot/loadout-teleproxy-0.0.0.tgz
+   ln -sfn "$dir" ~/.local/share/everyplace/teleproxy/current
+   ```
+
+   Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository.
+
+2. Create `~/.config/everyplace/teleproxy.env` with mode 600:
+
+   ```sh
+   TELEPROXY_CLIENT_TOKEN=<output of openssl rand -hex 32>
+   TELEPROXY_UPSTREAM_URL=http://127.0.0.1:18317
+   TELEPROXY_UPSTREAM_KEY_FILE=/home/<user>/.config/cliproxy/api-key
+   TELEPROXY_USAGE_DIR=/home/<user>/.local/share/everyplace/usage
+   ```
+
+   The unit reads the upstream key from `TELEPROXY_UPSTREAM_KEY_FILE` when it starts, so the env file holds no copy of it. With Everyplace profiles, use the profile's `data/usage` directory for `TELEPROXY_USAGE_DIR`.
+
+3. Copy both units to `~/.config/systemd/user/`, replace `USER@HOST` in the tunnel unit with the SSH login of the CLIProxyAPI computer, then start them:
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user enable --now everyplace-cliproxy-tunnel.service everyplace-teleproxy.service
+   ```
+
+   The SSH login must work with a key and no prompt. Run `loginctl enable-linger` once so the units keep running after you log out.
+
+4. Check `curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8318/v1/models` and one turn from each client before you change any client settings.
+
+5. Save copies of both client files below, then point the clients at the pilot with the client token:
+
+   - **Claude Code:** in `~/.claude/settings.json`, set `env.ANTHROPIC_BASE_URL` to `http://127.0.0.1:8318` and `env.ANTHROPIC_AUTH_TOKEN` to the client token. Remove any `ANTHROPIC_CUSTOM_HEADERS` meant for the old endpoint.
+   - **Codex:** in `~/.codex/config.toml`, set the provider's `base_url` to `http://127.0.0.1:8318/v1` and `experimental_bearer_token` to the client token, and remove its `http_headers` meant for the old endpoint. Keep `wire_api = "responses"` and `supports_websockets = true`. Codex 0.177 ignores `model_catalog_url`, so leave it out.
+
+`journalctl --user -u everyplace-teleproxy` shows one line per request.
+
+To roll back, copy the saved `settings.json` and `config.toml` back, then stop the units:
+
+```sh
+systemctl --user disable --now everyplace-teleproxy.service everyplace-cliproxy-tunnel.service
+```
+
 ## Test
 
 ```sh

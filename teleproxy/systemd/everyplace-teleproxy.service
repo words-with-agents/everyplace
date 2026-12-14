@@ -1,0 +1,16 @@
+# Runs the teleproxy pilot on 127.0.0.1:8318 in front of the tunnel.
+# Settings live in ~/.config/everyplace/teleproxy.env (mode 600). The upstream key is read at start
+# from the file that TELEPROXY_UPSTREAM_KEY_FILE names, so the env file holds no copy of it.
+[Unit]
+Description=Everyplace teleproxy
+Requires=everyplace-cliproxy-tunnel.service
+After=everyplace-cliproxy-tunnel.service
+
+[Service]
+EnvironmentFile=%h/.config/everyplace/teleproxy.env
+ExecStart=/bin/sh -c 'TELEPROXY_UPSTREAM_KEY="$$(cat "$$TELEPROXY_UPSTREAM_KEY_FILE")" exec /usr/bin/node %h/.local/share/everyplace/teleproxy/current/node_modules/@loadout/teleproxy/dist/src/cli.js'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

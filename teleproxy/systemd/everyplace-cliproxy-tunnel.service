@@ -1,0 +1,13 @@
+# Forwards 127.0.0.1:18317 on this computer to the CLIProxy on the computer that runs it.
+# Replace USER@HOST with the SSH login of that computer. The login must work with a key and no prompt.
+[Unit]
+Description=Everyplace tunnel to the CLIProxy computer
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:18317:127.0.0.1:8317 USER@HOST
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
