@@ -9,9 +9,13 @@ import { validateSkillFolder } from "./skill-folder.mjs"
 
 const HELP = `everyplace bundles list
 everyplace bundles adopt <name> <folder> [--snapshot] [--approve <digest>]
+everyplace bundles identity
+everyplace bundles allow|revoke <name> <receiving computer id>
+everyplace bundles restore <name> <trusted SSH host> <source:revision>
+everyplace bundles cancel <name>
 Preview one skill or a directory of skills before saving a private copy on this computer.`
 
-function folderFiles(source) {
+export function folderFiles(source) {
   const root = resolve(source)
   if (!lstatSync(root).isDirectory()) throw new Error("Choose a real directory.")
   const prefix = lexists(join(root, "SKILL.md")) ? basename(root) + "/" : ""
@@ -24,7 +28,7 @@ function folderFiles(source) {
   return files
 }
 
-function inspect(files) {
+export function inspect(files) {
   const budget = skillBudget()
   const paths = [...files.keys()].sort()
   const keys = new Map()
@@ -59,7 +63,7 @@ function inspect(files) {
   return { files, manifest, skills, digest: hash(JSON.stringify(manifest)) }
 }
 
-function install(dir, bundle, links) {
+export function install(dir, bundle, links) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const unlock = lockFile(join(dir, "current"))
   if (!unlock) throw new Error("Another bundle operation is running.")
@@ -87,7 +91,23 @@ function install(dir, bundle, links) {
   }
 }
 
-export function bundles(argv, where, log) {
+export function destinations(where, dir, bundle, log, applying, snapshot) {
+  const links = new Map()
+  for (const path of Object.keys(bundle.manifest)) log(path)
+  for (const home of snapshot ? [] : agentSkillDirs(where.home)) {
+    for (const skill of bundle.skills) {
+      const link = join(home, skill)
+      const occupied = lexists(link) || linkOnPath(where.home, relative(where.home, link))
+      log((occupied ? "occupied " : "link ") + link)
+      if (occupied && applying) throw new Error("Skill destination occupied: " + link)
+      links.set(link, join(dir, "current/files", skill))
+    }
+  }
+  return links
+}
+
+export function bundles(argv, where, io) {
+  const { log } = io
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
     approve: { type: "string" }, snapshot: { type: "boolean" }, help: { type: "boolean" },
   } })
@@ -104,21 +124,14 @@ export function bundles(argv, where, log) {
     }
     return 0
   }
+  if (["allow", "revoke", "restore", "identity", "serve", "cancel"].includes(action)) {
+    return import("./bundle-transfer.mjs").then(({ transfer }) => transfer(positionals, where, root, io))
+  }
   if (action !== "adopt" || positionals.length !== 3 || !SKILL_NAME.test(name)) throw new Error(HELP)
   const dir = join(root, name)
   if (linkOnPath(root, name)) throw new Error("Unsafe bundle directory.")
   const bundle = inspect(folderFiles(source))
-  const links = new Map()
-  for (const path of Object.keys(bundle.manifest)) log(path)
-  for (const home of values.snapshot ? [] : agentSkillDirs(where.home)) {
-    for (const skill of bundle.skills) {
-      const link = join(home, skill)
-      const occupied = lexists(link) || linkOnPath(where.home, relative(where.home, link))
-      log((occupied ? "occupied " : "link ") + link)
-      if (occupied && values.approve) throw new Error("Skill destination occupied: " + link)
-      links.set(link, join(dir, "current/files", skill))
-    }
-  }
+  const links = destinations(where, dir, bundle, log, Boolean(values.approve), values.snapshot)
   const approval = hash(JSON.stringify([dir, bundle.digest, [...links.keys()]]))
   if (!values.approve) {
     log("Review the files and destinations, then repeat with --approve " + approval)

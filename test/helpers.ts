@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite"
 import { eq } from "drizzle-orm"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
-import { claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
 export function testDb(): Db {
@@ -36,6 +36,12 @@ export async function deviceServer(db: Db) {
         const machine = await machineFromToken(db, req.headers.authorization)
         await db.delete(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }))
+        return
+      }
+      if (req.url === "/api/device/bundle-peer") {
+        const source = await machineFromToken(db, req.headers.authorization)
+        const verified = await verifyBundlePeer(db, source, input)
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(verified))
         return
       }
       const result =

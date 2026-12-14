@@ -1,0 +1,13 @@
+import { defineValidatedHandler } from "h3"
+import { db } from "vite-hub/database"
+import { machineFromToken, verifyBundlePeer } from "../../utils/everyplace"
+import { BundlePeer } from "../../utils/everyplace-schemas"
+
+export default defineValidatedHandler({
+  validate: { body: BundlePeer },
+  async handler(event) {
+    event.res.headers.set("cache-control", "no-store")
+    const source = await machineFromToken(db, event.req.headers.get("authorization"))
+    return verifyBundlePeer(db, source, await event.req.json())
+  },
+})

@@ -243,3 +243,10 @@ export const ActivityBody = v.union([
 ])
 export const AnswerQuery = v.strictObject({ id: SessionId })
 export const AnswerBody = v.strictObject({ id: SessionId, machineId: MachineParams.entries.machineId, answer: Choice })
+
+export const BundlePeer = v.strictObject({
+  machineId: Id("mc_"),
+  expires: v.pipe(v.number(), v.integer()),
+  revision: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+  proof: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+})

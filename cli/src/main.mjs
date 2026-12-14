@@ -166,6 +166,11 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
     }
   }
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  if (existsSync(join(where.data, "private/bundle-requests"))) {
+    const { retryBundles } = await import("./bundle-transfer.mjs")
+    await retryBundles(where, config, log)
+    if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  }
   const modelReport = res.modelRules && syncModels(where, res.modelRules)
   const digest = JSON.stringify(modelReport)
   if (!res.items && !res.doctorId && digest === where.lastModelReport) return res.revision
@@ -263,7 +268,7 @@ async function uploadReports(where, config, usage, activity) {
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
   if (argv[0] === "bundles") {
     const { bundles } = await import("./bundles.mjs")
-    return bundles(argv.slice(1), paths(env), log)
+    return bundles(argv.slice(1), paths(env), { log, input, output, post })
   }
   if (argv[0] === "skills" || argv[0] === "org") {
     const { skills } = await import("./skills.mjs")

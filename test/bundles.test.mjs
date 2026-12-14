@@ -74,3 +74,58 @@ test("snapshot preserves an existing installation without linking or copying dep
   assert.equal(readFileSync(join(copy, "package.json"), "utf8"), "{}")
   assert.ok(!existsSync(join(copy, "node_modules")))
 })
+
+test("only an approved, still-paired computer can restore a pinned private revision over SSH", async t => {
+  const { deviceServer, testDb } = await import("./helpers.ts")
+  const { claimPairing, createPairing, createWorkspace, removeMachine } = await import("../server/utils/everyplace.ts")
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  async function paired(workspace = id) {
+    const computer = setup(t)
+    const pairing = await claimPairing(db, (await createPairing(db, "owner", workspace)).code, "Laptop")
+    mkdirSync(computer.data, { recursive: true })
+    writeFileSync(join(computer.data, "config.json"), JSON.stringify({ ...pairing, server: server.url }))
+    return { ...computer, ...pairing }
+  }
+  const source = await paired()
+  const dest = await paired()
+  const ssh = join(source.home, "ssh.mjs")
+  const cli = new URL("../cli/src/main.mjs", import.meta.url)
+  writeFileSync(ssh, `import {main} from "${cli.href}"
+    process.exitCode = await main(["bundles","serve"], {env:{EVERYPLACE_TEST_HOME:${JSON.stringify(source.home)}}})
+  `)
+  const old = process.env.EVERYPLACE_SSH
+  process.env.EVERYPLACE_SSH = ssh
+  t.after(() => {
+    if (old === undefined) delete process.env.EVERYPLACE_SSH
+    else process.env.EVERYPLACE_SSH = old
+  })
+  const args = ["adopt", "tools", source.folder]
+  await source.run(...args, "--approve", await source.review(...args))
+  const authorize = async peer => (await source.run("allow", "tools", peer.machineId)).split(" ").at(-1)
+  const pin = await authorize(dest)
+  assert.equal(await dest.run("identity"), dest.machineId)
+  const request = ["restore", "tools", "example", pin]
+  const pending = peer => main(["bundles", ...request], { env: { EVERYPLACE_TEST_HOME: peer.home }, log() {} })
+  await source.run("revoke", "tools", dest.machineId)
+  assert.equal(await pending(dest), 2)
+  assert.ok(!existsSync(dest.skill))
+  await authorize(dest)
+  assert.equal(await main(["sync"], { env: { EVERYPLACE_TEST_HOME: dest.home }, log() {} }), 0)
+  assert.deepEqual(readFileSync(join(dest.skill, "run")), Buffer.from([0, 255]))
+  assert.equal(statSync(join(dest.skill, "run")).mode & 0o777, 0o700)
+  const other = await paired((await createWorkspace(db, "owner", "Other")).id)
+  await authorize(other)
+  assert.equal(await pending(other), 2)
+  await other.run("cancel", "tools")
+  assert.ok(!existsSync(join(other.data, "private/bundle-requests/tools")))
+  const removed = await paired()
+  await authorize(removed)
+  await removeMachine(db, "owner", id, removed.machineId)
+  assert.equal(await pending(removed), 2)
+  assert.ok(!existsSync(removed.skill))
+  writeFileSync(join(source.skill, "run"), "changed")
+  await assert.rejects(authorize(dest), /changed/)
+})
