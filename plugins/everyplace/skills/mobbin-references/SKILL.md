@@ -8,7 +8,22 @@ Mobbin's MCP server is `https://api.mobbin.com/mcp`. It needs a Pro, Team or Ent
 ## Check the profile first
 
 1. Confirm which Everyplace workspace or client profile the user means. Read from that one only, and say which one you used. A result from one profile says nothing about another.
-2. Check that the Mobbin tools you found come from `https://api.mobbin.com/mcp`. A server named `mobbin` at another URL is not Mobbin; stop and report it.
+2. Check the trusted Everyplace launch configuration for the selected client. Use the gateway's `--codex-home` as `profile` and the part before the dot in the returned tool path as `alias`. Confirm that the gateway allows that path. Neither `search` nor `describe` proves the upstream URL. A server named `mobbin` at another URL is not Mobbin. Run the following check in Bash before sending any query. It requires exactly one enabled registration for this alias at Mobbin's endpoint. Stop if the profile or alias cannot be verified or the check fails. Never print the unfiltered registration list.
+
+   ```bash
+   (
+     set -o pipefail
+     cd -- "${profile:?}" || exit 1
+     CODEX_HOME="$PWD" codex mcp list --json |
+       jq -e --arg alias "${alias:?}" '
+         map(select(.name == $alias)) |
+         length == 1 and .[0].enabled == true and
+         .[0].transport.type == "streamable_http" and
+         .[0].transport.url == "https://api.mobbin.com/mcp"
+       ' >/dev/null
+   )
+   ```
+
 3. Take each tool's `inputSchema` from Everyplace's `describe` before the first call. Pass only fields that schema lists, with values it allows. If a required search or collection selector is unavailable, stop and say which field is missing. Never guess a field.
 
 `planCall` in `mobbin-references.mjs` models these rules for tests. It cannot grant access or run a tool.
@@ -21,14 +36,14 @@ Never call `create_collection`, `save_content` or `add_comment`, or any other to
 
 ## Find references
 
-The examples below illustrate intent. Check field names and allowed values against the live tool before use. Pick one tool per question. Use screens for one state or pattern (a paywall, an empty state), flows when the order of steps matters (onboarding, checkout, cancellation), and sections for website composition (a hero, pricing, a footer). Describe one thing per query in plain words. Put the platform in its own field, not in the query.
+The examples below illustrate intent. Check field names and allowed values against the live tool before use. Pick one tool per question. Use screens for one state or pattern (a paywall, an empty state), flows when the order of steps matters (onboarding, checkout, cancellation), and sections for website composition (a hero, pricing, a footer). Describe one thing per query in plain words. Pass `platform` (`ios` or `web`) for screens and flows. Omit it for sections.
 
 ```json search_screens
 { "query": "login screen with biometric authentication", "platform": "ios", "mode": "standard", "limit": 10 }
 ```
 
 ```json search_flows
-{ "query": "subscription cancellation with a retention offer" }
+{ "query": "subscription cancellation with a retention offer", "platform": "ios" }
 ```
 
 ```json search_sections
@@ -39,7 +54,7 @@ For a collection the user named, call `list_collections`, match the name exactly
 
 ## Account limits
 
-For `search_screens`, explicitly select `mode: "standard"` by default. If the schema cannot select standard mode, stop. Never rely on the server default. `deep` costs 5 AI credits per successful search (Pro includes 300 a month) and is capped at 500 calls a day, so use it only when the user asks for Deep Search in this conversation. For flows and sections, use standard mode when a mode selector is available. Stop if the credit cost is unclear.
+For `search_screens`, explicitly select `mode: "standard"` by default. If the schema cannot select standard mode, stop. Never rely on the server default. `deep` costs 5 AI credits per successful search (Pro includes 300 a month) and is capped at 500 calls a day, so use it only when the user asks for Deep Search in this conversation. Mobbin documents `mode` only for screens. Stop if the credit cost is unclear.
 
 Mobbin allows 60 requests per 60 seconds per user. Make the fewest calls the question needs. On a 429, wait for `Retry-After` once, then stop and report it if it fails again. When Deep Search returns its daily-limit error, report when it resets and offer a standard search; do not retry in deep mode.
 
@@ -47,7 +62,7 @@ On a 401 or 403, or a notice that the plan has no MCP access, stop and report it
 
 ## Return the references
 
-For each result, give the product name, what it shows (screen, flow or section), its `mobbin_url` and its image link, as Mobbin returned them. Keep the id so the user can ask for it again. Only cite a result whose `mobbin_url` is an HTTPS page on `mobbin.com` and whose image is an HTTPS URL that has not passed its `url_expires_at`. Drop any other result and say so. Image links expire after 30 days; the `mobbin_url` stays.
+Give the product name (`app_name` for screens and flows, `site_name` for sections), the type of reference, its `mobbin_url` and the returned image link. For a flow, keep the flow's own ID and page and choose a valid `image_url` from its `screens` list. Keep the id so the user can ask for it again. Only cite a result whose `mobbin_url` is an HTTPS page on `mobbin.com` and whose image is an HTTPS URL that has not passed its `url_expires_at` when supplied. Drop any other result and say so. Image links expire after 30 days; the `mobbin_url` stays.
 
 End with provenance: the profile, the tool, the exact input you sent, and that the references came from Mobbin. For a collection, name it and say the results are the user's own saves.
 

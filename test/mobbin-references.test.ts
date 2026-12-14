@@ -20,7 +20,7 @@ const syntheticSchemas = {
       exclude_screen_ids: { type: "array", maxItems: 100 },
     },
   },
-  search_flows: { type: "object", required: ["query"], properties: { query: Query } },
+  search_flows: { type: "object", required: ["query", "platform"], properties: { query: Query, platform: { type: "string", enum: ["ios", "web"] } } },
   search_sections: { type: "object", required: ["query"], properties: { query: Query } },
   list_collections: { type: "object", properties: {} },
   get_collection_contents: { type: "object", required: ["collection_id"], properties: { collection_id: { type: "string" } } },
@@ -52,7 +52,7 @@ test("the skill covers screens, flows and sections and its examples pass the sch
 })
 
 test("only fields in the live schema are sent", () => {
-  assert.match(planCall("search_flows", { query: "checkout", platform: "ios" }, syntheticSchemas.search_flows).reason, /no platform field/)
+  assert.match(planCall("search_sections", { query: "checkout", platform: "ios" }, syntheticSchemas.search_sections).reason, /no platform field/)
   assert.match(planCall("search_sections", { query: "" }, syntheticSchemas.search_sections).reason, /query is too small/)
   assert.match(planCall("search_screens", { query: "paywall", platform: "android" }, syntheticSchemas.search_screens).reason, /platform must be one of ios, web/)
   assert.match(planCall("search_screens", { query: "paywall", platform: "ios", limit: 101 }, syntheticSchemas.search_screens).reason, /limit is too large/)
@@ -147,4 +147,29 @@ test("only the collection selector can establish which collection will be read",
 test("the skill stops if Everyplace does not expose Mobbin", () => {
   assert.match(skill, /If Everyplace has no Mobbin tools, report the missing connection and stop/)
   assert.doesNotMatch(skill, /use a direct connection registered in this client/)
+})
+
+test("the selected gateway alias must match a single enabled Mobbin registration", () => {
+  assert.match(skill, /codex mcp list --json/)
+  assert.match(skill, /gateway's --codex-home|gateway's `--codex-home`/)
+  assert.match(skill, /transport\.url/)
+  assert.match(skill, /exactly one/)
+})
+
+test("flow and section searches use Mobbin's platform and citation fields", () => {
+  assert.equal(examples.find(item => item.tool === "search_flows")?.input.platform, "ios")
+  assert.equal(examples.find(item => item.tool === "search_sections")?.input.platform, undefined)
+  const flow = { id: "flow", app_name: "Flow App", mobbin_url: "https://mobbin.com/flows/flow", screens: [
+    { image_url: "http://images.example.com/insecure" },
+    { image_url: "https://images.example.com/stale", url_expires_at: "2020-01-01T00:00:00Z" },
+    { image_url: "https://images.example.com/valid", url_expires_at: later },
+  ] }
+  const section = { id: "section", site_name: "Example Website", mobbin_url: "https://mobbin.com/sections/section", image_url: "https://images.example.com/site" }
+  assert.deepEqual(cite([flow, section, { ...flow, screens: flow.screens.slice(0, 2) }], now), {
+    cited: [
+      { id: flow.id, product: flow.app_name, source: flow.mobbin_url, image: flow.screens[2]!.image_url },
+      { id: section.id, product: section.site_name, source: section.mobbin_url, image: section.image_url },
+    ],
+    dropped: 1,
+  })
 })

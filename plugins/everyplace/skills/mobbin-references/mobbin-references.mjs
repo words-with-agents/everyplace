@@ -55,11 +55,14 @@ export function cite(results, now = Date.now()) {
   const cited = []
   let dropped = 0
   for (const item of results ?? []) {
-    const image = item.image?.url ?? item.image_url
-    const expires = item.image?.url_expires_at
-    const ok = typeof item.id === "string" && typeof item.app_name === "string" && mobbinPage(item.mobbin_url)
-      && httpsUrl(image) && (expires === undefined || Date.parse(expires) > now)
-    if (ok) cited.push({ id: item.id, product: item.app_name, source: item.mobbin_url, image })
+    const product = item?.app_name ?? item?.site_name
+    const screens = Array.isArray(item?.screens) ? item.screens : [item]
+    const image = screens.find(screen => {
+      const expires = screen?.image?.url_expires_at ?? screen?.url_expires_at
+      return httpsUrl(screen?.image?.url ?? screen?.image_url) && (expires === undefined || Date.parse(expires) > now)
+    })
+    if (typeof item?.id === "string" && typeof product === "string" && mobbinPage(item.mobbin_url) && image)
+      cited.push({ id: item.id, product, source: item.mobbin_url, image: image.image?.url ?? image.image_url })
     else dropped++
   }
   return { cited, dropped }
