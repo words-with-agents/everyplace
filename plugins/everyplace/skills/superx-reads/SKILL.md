@@ -24,7 +24,7 @@ The script prints one JSON line and fails closed. It requires:
 - exactly one enabled registration with that name and the exact URL, sending the key from an environment variable
 - no SuperX registration in the profile that keeps the key in a keyed URL or an inline header
 - a `sxk_` key in that variable in this environment
-- a server that lists `get_me` and a `lookup_x_post` taking only `post_id` and `include_quotes`
+- a server that lists `get_me` and a `lookup_x_post` taking a required `post_id` and an optional `include_quotes`
 - a `get_me` reply with the key's scopes
 
 On success, report the plan and scopes. If `readOnly` is false, suggest a read-only key; the script still calls only reads. On failure, report `reason` and stop. After a `401`, the user creates or rotates a key in SuperX's API / MCP / CLI tab and sets it locally. Don't retry with another key, a keyed URL, another profile or the synced workspace entry.
@@ -37,6 +37,6 @@ CODEX_HOME="<absolute-profile-path>" node <this skill's folder>/superx-reads.mjs
 
 Pass one numeric post id or one `https://x.com` or `https://twitter.com` status URL the user gave you. The script repeats the registration and tool checks, then calls `lookup_x_post` with only `post_id`. It keeps the post only if SuperX returns that same id and its status URL, and prints a fixed set of fields: text, author handle and name, created time, reply target, counts, media types and URLs, link card, and the quoted post's id, URL, text and author.
 
-Each lookup spends one SuperX enrichment unit and one of 300 live lookups per day, shared with Ask SuperX in the app. Look up only the posts the user asked about, one per run, and never sweep replies, quotes, timelines or profiles. On `post_not_found` the script retries once, as SuperX recommends, then reports the post as deleted, protected or wrong. On `lookup_quota_exceeded` or `rate_limited`, report it and stop.
+Each lookup spends a SuperX enrichment unit. A repeat lookup within 15 minutes may return a cached result; cache hits do not count toward the daily allowance of 300 live lookups, shared with Ask SuperX in the app. Look up only the posts the user asked about, one per run, and never sweep replies, quotes, timelines or profiles. On `post_not_found` the script retries once, as SuperX recommends, then reports the post as deleted, protected or wrong. On `lookup_quota_exceeded` or `rate_limited`, report it and stop.
 
-Report the post's URL, author, text and counts, and say they were read live from X through SuperX at that time. A check in one profile proves nothing about another.
+Report the post's URL, author, text and counts, and say when you retrieved the result through SuperX. Don't claim that SuperX fetched it from X at that time. A check in one profile proves nothing about another.

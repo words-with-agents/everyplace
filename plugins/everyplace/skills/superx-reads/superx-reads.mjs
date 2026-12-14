@@ -70,16 +70,36 @@ async function errorCode(response) {
   return typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : ""
 }
 
+function parseReply(text, id) {
+  let parsed
+  try { parsed = JSON.parse(text) } catch { return undefined }
+  return [parsed].flat().find(item => item?.id === id && (Object.hasOwn(item, "result") || Object.hasOwn(item, "error")))
+}
+
 async function readMessage(response, id) {
-  const text = await response.text()
-  const bodies = (response.headers.get("content-type") ?? "").includes("text/event-stream")
-    ? text.split(/\r?\n\r?\n/).map(event => event.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n")).filter(Boolean)
-    : [text]
-  for (const body of bodies) {
-    let parsed
-    try { parsed = JSON.parse(body) } catch { continue }
-    const message = [parsed].flat().find(item => item?.id === id)
-    if (message) return message
+  const isSse = (response.headers.get("content-type") ?? "").includes("text/event-stream")
+  if (!isSse) {
+    const reply = parseReply(await response.text(), id)
+    if (reply) return reply
+  } else if (response.body) {
+    let partial = ""
+    let afterCR = false
+    let data = []
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+      const text = afterCR && chunk.startsWith("\n") ? chunk.slice(1) : chunk
+      if (!text) continue
+      afterCR = text.endsWith("\r")
+      const lines = (partial + text).split(/\r\n?|\n/)
+      partial = lines.pop()
+      for (const line of lines) {
+        if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
+        else if (line === "" && data.length) {
+          const reply = parseReply(data.join("\n"), id)
+          if (reply) return reply
+          data = []
+        }
+      }
+    }
   }
   throw new Denied("SuperX MCP sent no recognizable JSON-RPC reply.")
 }
@@ -116,7 +136,8 @@ export function checkContract(tools) {
   const schema = lookup?.inputSchema
   const properties = Object.keys(schema?.properties ?? {}).sort()
   if (!byName.has("get_me") || !lookup) throw new Denied("The server does not list get_me and lookup_x_post. It may not be SuperX's MCP server.")
-  if (properties.join() !== LOOKUP_INPUT.join() || schema.properties.post_id?.type !== "string" || !schema.required?.includes("post_id") || lookup.annotations?.destructiveHint === true) {
+  const required = schema?.required
+  if (properties.join() !== LOOKUP_INPUT.join() || schema.properties.post_id?.type !== "string" || !Array.isArray(required) || required.length !== 1 || required[0] !== "post_id" || lookup.annotations?.destructiveHint === true) {
     throw new Denied("lookup_x_post no longer matches the documented input (post_id, include_quotes). Stop and update this skill.")
   }
 }

@@ -101,6 +101,35 @@ test("check proves the profile's key reaches SuperX directly and prints only sco
   assert.equal(write.out.key.readOnly, false)
 })
 
+test("an SSE reply is used without waiting for the server to close the stream", async () => {
+  let cancelled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const initialize: Reply = body => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const encoder = new TextEncoder()
+        for (const chunk of [
+          ': keepalive\r\n\r\ndata: {"jsonrpc":"2.0","id":99,"result":{}}\r\n\r\n',
+          `data: {"jsonrpc":"2.0","id":${body.id},"method":"ping"}\r\n\r\n`,
+          `event: message\r\ndata: {"jsonrpc":"2.0","id":${body.id},\r`,
+          '\ndata: "result":{"protocolVersion":"2025-06-18"}}\r\n\r',
+          '\n',
+        ]) controller.enqueue(encoder.encode(chunk))
+        timer = setTimeout(() => controller.error(new Error("server kept the stream open")), 250)
+      },
+      cancel() {
+        cancelled = true
+        clearTimeout(timer)
+      },
+    })
+    return new Response(stream, { headers: { "content-type": "text/event-stream; charset=utf-8", "mcp-session-id": "open-stream" } })
+  }
+  const result = await superx(["check"], { replies: [initialize, ...handshake.slice(1), rpc(text({ data: me }))] })
+  assert.equal(result.status, 0, result.out.reason)
+  assert.equal(cancelled, true)
+  assert.equal((result.requests[1]!.init.headers as Record<string, string>)["mcp-session-id"], "open-stream")
+})
+
 test("lookup reads one post with post_id only and keeps a fixed set of public fields", async () => {
   const result = await superx(["lookup", `https://x.com/buildersam/status/${id}?s=20`], {
     replies: [sse({ protocolVersion: "2025-06-18" }), new Response(null, { status: 202 }), sse({ tools }), sse(text({ data: { post: { ...post, text: `leak ${KEY}` } } }))],
@@ -173,6 +202,8 @@ test("contract drift stops before any tool call", async () => {
     [tools[0], { ...lookup, inputSchema: { ...lookup.inputSchema, properties: { ...lookup.inputSchema.properties, account: { type: "string" } } } }],
     [tools[0], { ...lookup, inputSchema: { ...lookup.inputSchema, properties: { post_id: { type: "number" }, include_quotes: { type: "boolean" } } } }],
     [tools[0], { ...lookup, inputSchema: { ...lookup.inputSchema, required: [] } }],
+    [tools[0], { ...lookup, inputSchema: { ...lookup.inputSchema, required: ["post_id", "include_quotes"] } }],
+    [tools[0], { ...lookup, inputSchema: { ...lookup.inputSchema, required: "post_id" } }],
     [tools[0], { ...lookup, annotations: { destructiveHint: true } }],
   ]) {
     const result = await superx(["lookup", id], { replies: [handshake[0]!, handshake[1]!, rpc({ tools: drift })] })
@@ -222,7 +253,7 @@ test("the script reads registrations from the selected profile through the Codex
   const inline = { ...registration, name: "superx_header", transport: { ...transport, http_headers: { Authorization: `Bearer ${KEY}` } } }
   writeFileSync(join(root, "codex"), `#!${process.execPath}
 if (process.argv.slice(2).join(" ") !== "mcp list --json" || process.env.CODEX_HOME !== ${JSON.stringify(root)}) process.exit(3)
-console.log(JSON.stringify(${JSON.stringify([registration, inline])}))
+require("node:fs").writeFileSync(1, ${JSON.stringify(JSON.stringify([registration, inline]))})
 `, { mode: 0o700 })
   const output: string[] = []
   const status = await run(["check"], {
