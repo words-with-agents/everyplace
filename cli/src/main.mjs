@@ -46,7 +46,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
-from all projects on this computer with the paired workspace. Run sync --share-activity to enable session status,
+from all projects on this computer with the paired workspace. Add --usage-days 90 for 90 days.
+Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
 Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
@@ -258,13 +259,13 @@ function activityClient(where, config) {
   }
 }
 
-async function uploadReports(where, config, usage, activity) {
+async function uploadReports(where, config, usageDays, activity) {
   const { collect, sharedSummary, activitySessions } = await import("./usage/index.mjs")
   await collect(where)
   if (readConfig(where.config)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   const results = await Promise.allSettled([
-    usage && import("./share-usage.mjs").then(({ shareUsage }) =>
-      shareUsage(where.data, config.machineId, sharedSummary(where.data), body =>
+    usageDays && import("./share-usage.mjs").then(({ shareUsage }) =>
+      shareUsage(where.data, config.machineId, sharedSummary(where.data, Date.now(), usageDays), body =>
         post(config.server, "/api/device/usage", body, config.token, "error"))),
     activity && import("./share-activity.mjs").then(({ shareActivity }) =>
       shareActivity(where.data, activitySessions(where.data), activity)),
@@ -330,6 +331,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "no-share-activity": { type: "boolean" },
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
+      "usage-days": { type: "string" },
       "share-agent-files": { type: "boolean" },
       "allow-resets": { type: "boolean" },
       "teleproxy-usage": { type: "boolean" },
@@ -349,6 +351,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     },
   })
   const [command, arg] = positionals
+  if (values["usage-days"] !== undefined && (command !== "sync" || !values["share-usage"] || !["30", "90"].includes(values["usage-days"])))
+    throw new Error("Use --usage-days 30 or 90 with sync --share-usage.")
   const where = paths(env)
 
   const poolKey = env.EVERYPLACE_POOL_KEY_FILE || env.LOADOUT_POOL_KEY_FILE
@@ -463,7 +467,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const { serveUsage } = await import("./usage/mcp.mjs")
     const config = values["share-usage"] ? readConfig(where.config) : null
     if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    await serveUsage(input, output, where, config ? () => uploadReports(where, config, true) : undefined, values["teleproxy-usage"])
+    await serveUsage(input, output, where, config ? () => uploadReports(where, config, 30) : undefined, values["teleproxy-usage"])
     return 0
   }
 
@@ -608,6 +612,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "sync") {
+    const usageDays = values["share-usage"] ? Number(values["usage-days"] ?? 30) : 0
     const enable = values["share-activity"]
     const disable = values["no-share-activity"]
     if (enable && disable) throw new Error("Choose whether to enable or disable activity sharing.")
@@ -663,7 +668,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         failures = 0
         try {
           const sharing = activity.enabled()
-          if (values["share-usage"] || sharing) await uploadReports(where, config, values["share-usage"], sharing && activity.reporter())
+          if (usageDays || sharing) await uploadReports(where, config, usageDays, sharing && activity.reporter())
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
           log("Couldn't share usage or activity. Run the same command again to retry.")

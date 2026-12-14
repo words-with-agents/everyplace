@@ -5,7 +5,7 @@
 import { useLocalStorage } from "@vueuse/core"
 import { formatShare, formatTokens, formatUsd, mergeUsage, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, UsageProvider } from "../../../shared/usage-cost"
-import { machineIds, shortDay, summarize } from "../../../shared/usage-view"
+import { machineIds, shortDay, summarize, usageRanges } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -66,7 +66,6 @@ const periods = computed(() => merged.value.days.toReversed())
 const selectedModel = computed(() => merged.value.models.find(m => `${m.provider}:${m.model}` === selected.value))
 const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "session" : "sessions"}`
 
-const periodOptions = [{ days: 7, label: "7 days" }, { days: 30, label: "30 days" }] as const
 const metricOptions = computed<{ value: Metric; label: string }[]>(() => [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }, ...(canSeeLimits.value ? [{ value: "limits" as const, label: "Limits" }] : [])])
 const computerLabel = computed(() => (!machineId.value ? "All computers" : machines.value.find(m => m.id === machineId.value)?.name ?? "All computers"))
 const providerLabel = computed(() => {
@@ -109,7 +108,7 @@ const cacheHitRate = (m: ModelTotals) => { const input = m.tokens.input + m.toke
 const perMillion = (m: ModelTotals) => (m.priced && m.totalTokens ? formatUsd((m.costUsd / m.totalTokens) * 1_000_000) : "–")
 const setPrice = (model: string) => { selected.value = undefined; priceFocus.value = model; pricesOpen.value = true }
 const intro = { icon: "i-mingcute-chart-line-line", text: "See what your agents spend in tokens and cost, and which skills and MCP tools they use. Only daily totals leave your computer." }
-const toggle = "rounded px-2 py-1 text-sm text-muted aria-pressed:bg-elevated aria-pressed:text-highlighted aria-pressed:font-medium"
+const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted aria-pressed:bg-elevated aria-pressed:text-highlighted aria-pressed:font-medium"
 </script>
 
 <template>
@@ -130,7 +129,7 @@ const toggle = "rounded px-2 py-1 text-sm text-muted aria-pressed:bg-elevated ar
       </div>
       <div class="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
         <div v-if="metric !== 'limits'" class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage period">
-          <button v-for="option in periodOptions" :key="option.days" type="button" :class="toggle" :aria-pressed="range === option.days" @click="range = option.days">{{ option.label }}</button>
+          <button v-for="days in usageRanges" :key="days" type="button" :class="toggle" :aria-pressed="range === days" @click="range = days">{{ days }} days</button>
         </div>
         <div class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage metric">
           <button v-for="option in metricOptions" :key="option.value" type="button" :class="toggle" :aria-pressed="metric === option.value" @click="metric = option.value">{{ option.label }}</button>

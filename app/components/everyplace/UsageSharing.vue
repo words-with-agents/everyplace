@@ -11,7 +11,7 @@ const cli = cliPrefix(origin, archive)
 const { copy, copied, text: copiedText } = useClipboard({ legacy: true })
 const commands = [
   { title: "Review local history", command: `${cli} usage` },
-  { title: "Share daily totals", command: usageShareCommand(origin, props.workspace.id, archive) },
+  { title: "Share the last 30 days", command: usageShareCommand(origin, props.workspace.id, archive) },
 ]
 const toast = useToast()
 const savingAccess = ref(false)
@@ -46,7 +46,7 @@ async function changeAccess() {
             <UiButton size="sm" variant="ghost" :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy command to ${step.title.toLowerCase()}`" @click="copy(step.command)" />
           </div>
         </div>
-        <p class="text-xs text-muted">Local history has no expiry. Sharing sends names, counts, errors and timings from all projects for the last 30 days to this workspace, including activity before pairing. Everyplace connectors need separate usage access to see those totals.</p>
+        <p class="text-xs text-muted">Add <code>--usage-days 90</code> to include older totals. This workspace shows up to 90 days of names, counts, errors and timings across all projects, including activity before pairing. Authorized connectors with usage access can read the last 30 days.</p>
       </section>
     </details>
 
