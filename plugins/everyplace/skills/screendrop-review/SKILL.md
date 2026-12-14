@@ -40,10 +40,10 @@ Read the transcript with `transcribe_if_missing` false. Transcribing changes the
 { "recording": "<recording id>", "transcribe_if_missing": false, "include_cut_words": false }
 ```
 
-Read clicks and shortcuts for the window the user asked about. Leave `include_cursor` out unless the user asks for the cursor path.
+Read clicks and shortcuts for the window the user asked about. Set `include_cursor` to false unless the user asks for the cursor path. Pass both bounds of the requested window.
 
 ```json get_input_events
-{ "recording": "<recording id>", "clock": "source", "start": 10, "end": 20 }
+{ "recording": "<recording id>", "clock": "source", "start": 10, "end": 20, "include_cursor": false }
 ```
 
 ## When a read fails or comes back empty
@@ -54,9 +54,9 @@ Report what is missing and stop that part. Never fill a gap with a guess, anothe
 | --- | --- |
 | `isError` or an access error on `list_recordings` | Stop. Report the reason Screendrop gave. Do not retry on another profile. |
 | `isError` on a read with the chosen id | Stop. Report that the recording can't be read, for example because it was deleted or moved. Do not list again to find a replacement. |
-| `get_frame` returns no image block | Report that no frame exists at that time. Check the time against the recording's duration from `list_recordings`. |
-| `get_transcript` has no words | Report that the recording has no transcript and ask before transcribing. |
-| `get_input_events` has no events | Report that no clicks or shortcuts were recorded in that window. |
+| `get_frame` returns no image block | Say that Screendrop returned no image for that time. Check the time against the recording's duration from `list_recordings`. |
+| `get_transcript` has no words | Report that no words were returned. Check whether a transcript exists and ask before transcribing. |
+| `get_input_events` has no events | Say that Screendrop returned no clicks or shortcuts for that window. |
 
 ## Keep the recording private
 

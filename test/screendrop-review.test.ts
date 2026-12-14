@@ -17,8 +17,8 @@ const schemas = {
   get_frame: v.strictObject({ recording: Recording, clock: Clock, time: Seconds, max_size: v.optional(v.pipe(v.number(), v.integer(), v.maxValue(1280))) }),
   get_transcript: v.strictObject({ recording: Recording, include_cut_words: v.optional(v.boolean()), transcribe_if_missing: v.literal(false) }),
   get_input_events: v.strictObject({
-    recording: Recording, clock: Clock, start: v.optional(Seconds), end: v.optional(Seconds),
-    include_cursor: v.optional(v.literal(false)), cursor_hz: v.optional(v.number()),
+    recording: Recording, clock: Clock, start: Seconds, end: Seconds,
+    include_cursor: v.literal(false), cursor_hz: v.optional(v.number()),
   }),
 }
 // Every other tool Screendrop offers edits the project, writes files or opens a window.
@@ -39,7 +39,7 @@ test("the skill reads only and keeps side effects behind the user", () => {
   for (const tool of WRITES) assert.doesNotMatch(skill, new RegExp("`" + tool + "`"), tool)
   assert.match(skill, /Executor is out of scope/)
   assert.match(skill, /ask the user first and only then repeat the call with it true/)
-  assert.match(skill, /Leave `include_cursor` out unless the user asks/)
+  assert.match(skill, /Set `include_cursor` to false unless the user asks/)
   assert.match(skill, /Do not save it, upload it, or decode it to a file/)
 })
 
@@ -54,9 +54,9 @@ test("denied access and missing media stop that part without a substitute", () =
   const rows = Object.fromEntries([...skill.matchAll(/^\| (.+?) \| (.+?) \|$/gm)].slice(2).map(([, when, action]) => [when, action]))
   assert.match(rows["`isError` or an access error on `list_recordings`"] ?? "", /Stop\..*Do not retry on another profile/)
   assert.match(rows["`isError` on a read with the chosen id"] ?? "", /Do not list again to find a replacement/)
-  assert.match(rows["`get_frame` returns no image block"] ?? "", /no frame exists at that time/)
+  assert.match(rows["`get_frame` returns no image block"] ?? "", /returned no image for that time/)
   assert.match(rows["`get_transcript` has no words"] ?? "", /ask before transcribing/)
-  assert.match(rows["`get_input_events` has no events"] ?? "", /no clicks or shortcuts were recorded/)
+  assert.match(rows["`get_input_events` has no events"] ?? "", /returned no clicks or shortcuts/)
   assert.match(skill, /Never fill a gap with a guess, another recording or a nearby time/)
 })
 
