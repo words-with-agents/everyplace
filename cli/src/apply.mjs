@@ -142,6 +142,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
   const nextFiles = {}
   const nextModes = {}
   const nextRequirements = {}
+  const pendingSidecars = []
   const oldModes = manifest.modes ?? {}
   const oldRequirements = manifest.sidecarRequirements ?? {}
   const oldFiles = Object.keys(manifest.files)
@@ -178,6 +179,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     const blocked = !importConflict && refreshSkill({ store, prefix, desired, previous: manifest.files, previousModes: oldModes, report })
     const conflict = importConflict || (blocked && `${name} as they were: the installed skill has local changes`)
     if (conflict) {
+      if (requirement !== undefined) pendingSidecars.push(name)
       report.conflicts.push(conflict)
       if (blocked) report.kept.push(blocked)
       preserveSkill(name, previous)
@@ -308,7 +310,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n")
+  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n")
   return report
 }
 
@@ -321,7 +323,8 @@ export function checkInstallation(store) {
       const file = join(store, rel)
       const stat = lstatSync(file, { throwIfNoEntry: false })
       if (stat?.isFile() && stat.size > 16 * 1024 * 1024) return null
-      if (!stat?.isFile() || hash(readFileSync(file)) !== expected) changed++
+      const mode = manifest.modes?.[rel]
+      if (!stat?.isFile() || (mode !== undefined && (stat.mode & 0o7777) !== mode) || hash(readFileSync(file)) !== expected) changed++
     }
     for (const [link, target] of Object.entries(manifest.links)) {
       if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() || readlinkSync(link) !== target) changed++

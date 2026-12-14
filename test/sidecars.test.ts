@@ -4,9 +4,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
-import { apply } from "../cli/src/apply.mjs"
+import { apply, checkInstallation } from "../cli/src/apply.mjs"
 // @ts-expect-error plain JavaScript package
 import { attachmentDigest, importSidecars } from "../cli/src/sidecars.mjs"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
 
 const BODY = "---\nname: pdf\ndescription: PDFs\n---\nRun scripts/fill.sh"
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00])
@@ -547,4 +549,89 @@ test("refresh cannot remove the manifest beside installed dependencies", t => {
   assert.ok(!existsSync(join(installed, "package.json")))
   assert.equal(readFileSync(join(installed, "fill.sh"), "utf8"), "updated")
   assert.deepEqual(sync(paths).conflicts, [])
+})
+
+test("the first sync reports a required import to Doctor and sidecars check", async t => {
+  const { home, from, store, dir } = setup(t)
+  const data = join(store, "..")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  mkdirSync(data, { recursive: true })
+  writeFileSync(join(data, "config.json"), JSON.stringify({ server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }))
+  let doctorSkills: unknown
+  let items = [{ ...skill(), source: "file:skillrc-local" }]
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    const report = JSON.parse(String(init?.body))
+    if (!report.doctorFiles) return Response.json({ items, revision: 1, doctorId: "doctor" })
+    doctorSkills = report.doctorFiles.skills
+    return Response.json({})
+  })
+  const logs: string[] = []
+  const run = (...args: string[]) => main(args, { env, log: (line: string) => logs.push(line) })
+  assert.equal(await run("sync"), 2)
+  assert.ok(logs.some(line => line.includes("re-export")))
+  assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 1 })
+  assert.equal(await run("sidecars", "check"), 2)
+  assert.deepEqual(JSON.parse(logs.at(-1)!), doctorSkills)
+  items = [{ ...skill(), source: required() }]
+  assert.equal(await run("sync"), 2)
+  assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 1 })
+  assert.equal(await run("sidecars", "check"), 2)
+  assert.deepEqual(JSON.parse(logs.at(-1)!), doctorSkills)
+  importSidecars({ from, home, store, dir })
+  assert.equal(await run("sync"), 0)
+  assert.deepEqual(doctorSkills, { required: 1, protected: 0, issues: 0 })
+  assert.equal(await run("sidecars", "check"), 0)
+  assert.equal(await run("sidecars", "protect"), 0)
+  items = [{ ...skill(), source: required(["scripts/fill.sh"]) }]
+  assert.equal(await run("sync"), 2)
+  assert.deepEqual(doctorSkills, { required: 1, protected: 1, issues: 1 })
+})
+
+test("protected local skill files recover missing bytes and modes, never local edits or links", async t => {
+  const { root, home, from, store, dir } = setup(t)
+  const where = { store, home, sidecars: dir, data: join(store, "..") }
+  const config = { server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }
+  const items = [{ ...skill(), source: required() }]
+  importSidecars({ from, dir, home, store })
+  apply({ ...where, items })
+  const logo = join(dir, "pdf/assets/logo.png")
+  const run = join(dir, "pdf/scripts/fill.sh")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: where.data }
+  const logs: string[] = []
+  const commands = (...args: string[]) => main(["sidecars", ...args], { env, log: (line: string) => logs.push(line) })
+  writeFileSync(join(where.data, "config.json"), JSON.stringify(config))
+  assert.equal(await commands("protect"), 0)
+  assert.equal(await commands("check"), 0)
+  const out = join(root, "export")
+  assert.equal(await commands("export", out), 0)
+  const target = join(root, "target")
+  assert.deepEqual(importSidecars({ from: out, dir: target, home, store }).imported, ["pdf"])
+  assert.deepEqual(readFileSync(join(target, "pdf/assets/logo.png")), PNG)
+  assert.equal(statSync(join(target, "pdf/scripts/fill.sh")).mode & 0o777, 0o755)
+  const installed = join(store, "skills/pdf/scripts/fill.sh")
+  chmodSync(installed, 0o600)
+  assert.equal(checkInstallation(store), 1)
+  chmodSync(installed, 0o755)
+  rmSync(join(dir, "pdf"), { recursive: true })
+  assert.equal(await commands("check"), 2)
+  assert.deepEqual(JSON.parse(logs.at(-1)!), { required: 1, protected: 1, issues: 1 })
+  t.mock.method(globalThis, "fetch", async () => Response.json({ items, revision: 1 }))
+  const sync = () => main(["sync"], { env, log() {} })
+  writeFileSync(join(where.data, "config.json"), JSON.stringify({ ...config, token: "other" }))
+  assert.equal(await sync(), 2)
+  assert.equal(existsSync(logo), false)
+  writeFileSync(join(where.data, "config.json"), JSON.stringify(config))
+  rmSync(join(store, "skills/pdf"), { recursive: true })
+  assert.equal(await sync(), 0)
+  assert.deepEqual(readFileSync(logo), PNG)
+  assert.equal(statSync(run).mode & 0o777, 0o755)
+  writeFileSync(run, "local edit")
+  rmSync(logo)
+  assert.equal(await sync(), 2)
+  assert.equal(readFileSync(run, "utf8"), "local edit")
+  assert.equal(existsSync(logo), false)
+  rmSync(join(dir, "pdf"), { recursive: true })
+  symlinkSync(root, join(dir, "pdf"))
+  assert.equal(await sync(), 2)
+  assert.equal(existsSync(join(root, "assets")), false)
 })
