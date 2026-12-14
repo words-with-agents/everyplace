@@ -10,6 +10,7 @@ import ComputerList from "./ComputerList.vue"
 import ComputerSettings from "./ComputerSettings.vue"
 import ComputerSync from "./ComputerSync.vue"
 import CopyPrompt from "./CopyPrompt.vue"
+import FleetJobs from "./FleetJobs.vue"
 import JobMap from "./JobMap.vue"
 import PairModal from "./PairModal.vue"
 
@@ -21,8 +22,11 @@ const machine = computed(() => props.workspace.machines.find(m => m.id === selec
 const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
 const needsInput = ref(false)
-const labels = { overview: "Overview", sessions: "Sessions", sync: "Sync", settings: "Settings", capacity: "Capacity" }
-const tabs = computed(() => ["overview", "sessions", "sync", machine.value ? "settings" : "capacity"] as const)
+const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", sync: "Sync", settings: "Settings", capacity: "Capacity" }
+const hasJobs = computed(() => machine.value?.sharesJobs ?? props.workspace.machines.some(m => m.sharesJobs))
+const tabs = computed<(keyof typeof labels)[]>(() => [
+  "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "sync", machine.value ? "settings" : "capacity",
+])
 const tab = ref<keyof typeof labels>("overview")
 const content = ref<HTMLElement>()
 const editing = ref(false)
@@ -35,6 +39,9 @@ function select(id: string | null, inbox = false) {
   else if (needsInput.value || !tabs.value.includes(tab.value)) tab.value = "overview"
   needsInput.value = inbox
 }
+watch(hasJobs, enabled => {
+  if (!enabled && tab.value === "jobs") tab.value = "overview"
+})
 watch(machine, current => {
   if (!current && selected.value) {
     editing.value = false
@@ -107,7 +114,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           </button>
           <UiButton class="-mr-3 ml-auto min-h-11 min-w-11" variant="ghost" icon="i-lucide-plus" aria-label="Add computer" @click="pair()" />
         </div>
-        <nav v-if="workspace.machines.length" class="flex h-[calc(var(--bar)-1px)] gap-6 max-[831px]:gap-4 max-[661px]:h-auto max-[661px]:min-h-[39px] max-[376px]:gap-3" aria-label="Computer pages">
+        <nav v-if="workspace.machines.length" class="flex h-[calc(var(--bar)-1px)] gap-6 max-[831px]:gap-4 max-[661px]:h-auto max-[661px]:justify-between max-[661px]:gap-1 max-[661px]:min-h-[39px]" aria-label="Computer pages">
           <button
             v-for="page in tabs" :key="page" type="button" class="computer-tab" :aria-current="page === tab ? 'page' : undefined"
             @click="tab = page; needsInput = false"
@@ -126,6 +133,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
               <CopyPrompt action="pair" :workspace="workspace" />
             </div>
           </div>
+          <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" :machine-id="machine?.id" />
           <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings

@@ -1,0 +1,147 @@
+<script setup lang="ts">
+import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
+import { jobUsage, type MachineJobs } from "../../../shared/jobs"
+import { formatDuration, shortDay } from "../../../shared/usage-view"
+import type { WorkspaceDetail } from "../Workspace.vue"
+
+const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string; analytics?: boolean }>()
+const { data, error, refresh, status } = useLazyFetch<MachineJobs[]>(`/api/workspaces/${props.workspace.id}/jobs`, { server: false, deep: false })
+const visibility = useDocumentVisibility()
+function poll() {
+  if (visibility.value === "visible" && status.value !== "pending") void refresh()
+}
+watch(visibility, poll)
+useIntervalFn(poll, 15_000)
+const now = useClock(props.analytics ? 15_000 : 1000)
+const lane = ref("")
+const selected = ref("")
+const machines = computed(() => props.workspace.machines.filter(m => m.sharesJobs))
+watch(machines, rows => {
+  if (selected.value && !rows.some(m => m.id === selected.value)) selected.value = ""
+})
+const reports = computed(() => {
+  const id = props.machineId || selected.value
+  return (data.value ?? []).filter(r => (!id || id === r.machineId) && machines.value.some(m => m.id === r.machineId))
+})
+const name = (id: string) => machines.value.find(m => m.id === id)?.name
+const stale = (report: MachineJobs) => now.value.getTime() - report.reportedAt >= 120_000
+const fresh = computed(() => reports.value.filter(r => !stale(r)))
+const queue = computed(() => fresh.value.flatMap(r => r.queue.map(job => ({ ...job, machine: name(r.machineId) })))
+  .sort((a, b) => a.submittedAt - b.submittedAt))
+const running = computed(() => queue.value.filter(job => job.startedAt != null).length)
+const liveCount = computed(() => fresh.value.reduce((n, r) => n + r.liveCount, 0))
+const recent = computed(() => reports.value.flatMap(r => r.recent.map(job => ({ ...job, machine: name(r.machineId) })))
+  .sort((a, b) => b.endedAt - a.endedAt).slice(0, 20))
+const today = computed(() => Math.floor(now.value.getTime() / 86_400_000))
+const usage = computed(() => jobUsage(reports.value, lane.value, today.value * 86_400_000))
+const projects = computed(() => reports.value.flatMap(r => r.projects.map(p => ({ ...p, machine: name(r.machineId) })))
+  .sort((a, b) => b.runMs - a.runMs).slice(0, 10))
+const elapsed = (start: number) => formatDuration(Math.max(0, now.value.getTime() - start))
+const timestamp = (time: number) => new Date(time).toLocaleString("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+</script>
+
+<template>
+  <div class="flex flex-col gap-6 text-sm tabular-nums">
+    <header class="flex flex-wrap items-center justify-between gap-3">
+      <h2 v-if="analytics" class="text-lg font-semibold">Fleetjobs</h2>
+      <h1 v-else class="computer-heading">Jobs</h1>
+      <select v-if="analytics" v-model="selected" class="max-w-full bg-default" aria-label="Computer">
+        <option value="">All computers</option>
+        <option v-for="m in machines" :key="m.id" :value="m.id">{{ m.name }}</option>
+      </select>
+    </header>
+    <div v-if="error" role="alert">Couldn't load jobs. <UiButton label="Try again" variant="ghost" @click="refresh()" /></div>
+    <p v-else-if="!data" role="status">Loading jobs…</p>
+    <p v-else-if="!reports.length" class="text-muted">No job reports available.</p>
+    <template v-else>
+      <section v-if="!analytics">
+        <h2 class="mb-2 flex flex-wrap items-baseline gap-2 font-medium">
+          Live queue
+          <span v-if="liveCount" class="text-xs font-normal text-muted">
+            {{ queue.length === liveCount ? `${running} running · ${liveCount - running} queued` : `${liveCount} jobs` }}
+          </span>
+        </h2>
+        <p v-if="fresh.length && !queue.length" class="py-2 text-muted">No jobs running or queued.</p>
+        <div v-for="(job, index) in queue" :key="index" class="flex items-center justify-between gap-3 border-b border-default py-2.5">
+          <div class="min-w-0">
+            <p class="truncate font-medium">{{ job.project }}</p>
+            <p class="text-xs wrap-anywhere text-muted">{{ job.machine }} · {{ job.lane }}{{ job.remote ? ' · remote' : '' }}</p>
+          </div>
+          <div class="shrink-0 text-right">
+            <p>{{ job.startedAt ? 'Running' : 'Queued' }} · {{ elapsed(job.startedAt ?? job.submittedAt) }}</p>
+            <p v-if="job.startedAt" class="text-xs text-muted">Waited {{ formatDuration(job.startedAt - job.submittedAt) }}</p>
+            <p v-if="job.startedAt && job.estimateMs && job.startedAt + job.estimateMs > now.getTime()" class="text-xs text-muted">
+              About {{ formatDuration(job.startedAt + job.estimateMs - now.getTime()) }} left
+            </p>
+            <p v-else-if="job.estimateMs" class="text-xs text-muted">Est. run {{ formatDuration(job.estimateMs) }}</p>
+          </div>
+        </div>
+        <p v-if="queue.length < liveCount" class="mt-2 text-xs text-muted">Showing the first 100 jobs per computer.</p>
+      </section>
+      <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+        <p v-for="r in reports" :key="r.machineId" class="wrap-anywhere">{{ name(r.machineId) }} · {{ stale(r) ? 'Queue unavailable. Last report' : 'Updated' }} {{ timestamp(r.reportedAt) }}</p>
+      </div>
+      <section class="flex flex-col gap-4">
+        <header class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="font-medium">Last 7 days <span class="text-xs text-muted">UTC</span></h2>
+          <select v-model="lane" class="bg-default text-xs" aria-label="History lane">
+            <option value="">Both lanes</option><option value="heavy">Heavy</option><option value="light">Light</option>
+          </select>
+        </header>
+        <p v-if="!usage.count" class="text-muted">No completed runs in this period.</p>
+        <template v-else>
+          <dl class="grid grid-cols-3 gap-3">
+            <div v-for="[label, value] in [['Completed', usage.count], ['Average wait', formatDuration(usage.wait)], ['Average run', formatDuration(usage.run)]]" :key="label">
+              <dt class="text-xs text-muted">{{ label }}</dt>
+              <dd class="mt-1 text-lg font-medium">{{ value }}</dd>
+            </div>
+          </dl>
+          <p>{{ usage.waitedLonger }} of {{ usage.count }} jobs waited longer than they ran.</p>
+          <div>
+            <div class="mb-1 flex justify-end gap-3 text-xs text-muted">
+              <span><i class="inline-block size-2 rounded-sm bg-action" /> Wait</span>
+              <span><i class="inline-block size-2 rounded-sm bg-quiet" /> Run</span>
+            </div>
+            <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 py-1 text-xs">
+              <template v-for="day in usage.days" :key="day.day">
+                <span>{{ shortDay(day.day) }}</span>
+                <div class="flex h-2 overflow-hidden rounded-sm" aria-hidden="true">
+                  <i class="bg-action" :style="{ width: (day.wait ?? 0) / usage.peak * 100 + '%' }" />
+                  <i class="bg-quiet" :style="{ width: (day.run ?? 0) / usage.peak * 100 + '%' }" />
+                </div>
+                <span v-if="day.count" class="text-right text-muted">
+                  <span class="sr-only">Average wait </span>{{ formatDuration(day.wait) }} /
+                  <span class="sr-only">average run </span>{{ formatDuration(day.run) }}
+                </span>
+                <span v-else class="text-right text-muted">–</span>
+              </template>
+            </div>
+          </div>
+          <p class="text-xs text-muted">{{ usage.failed }} nonzero exits · {{ usage.retried }} retried · {{ usage.remote }} ran remotely</p>
+        </template>
+        <p v-if="usage.neverStarted" class="text-xs text-muted">{{ usage.neverStarted }} jobs ended before starting and are excluded from averages.</p>
+      </section>
+      <section v-if="analytics && projects.length">
+        <h2 class="font-medium">Most run time by project</h2>
+        <p class="my-1 text-xs text-muted">Both lanes · seven days per computer at its last report</p>
+        <div v-for="(p, index) in projects" :key="index" class="flex justify-between gap-3 border-b border-default py-2">
+          <div class="min-w-0"><p class="truncate">{{ p.project }}</p><p class="text-xs text-muted">{{ p.machine }} · {{ p.count }} jobs</p></div>
+          <div class="shrink-0 text-right">{{ formatDuration(p.runMs) }}<p class="text-xs text-muted">{{ formatDuration(p.waitMs) }} queued</p></div>
+        </div>
+      </section>
+      <section v-if="!analytics && recent.length">
+        <h2 class="mb-1 font-medium">Recent jobs</h2>
+        <div v-for="(job, index) in recent" :key="index" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">
+          <div class="min-w-0">
+            <p class="truncate">{{ job.project }} · {{ job.startedAt == null ? 'Never started' : job.failed ? 'Failed' : 'Passed' }}</p>
+            <p class="text-xs wrap-anywhere text-muted">{{ job.machine }} · {{ job.lane }}{{ job.remote ? ' · remote' : '' }}{{ job.retried ? ' · retried' : '' }}</p>
+          </div>
+          <div class="text-right text-xs text-muted">
+            <p>{{ timestamp(job.endedAt) }}</p>
+            <p v-if="job.startedAt">{{ formatDuration(job.startedAt - job.submittedAt) }} wait · {{ formatDuration(job.endedAt - job.startedAt) }} run</p>
+          </div>
+        </div>
+      </section>
+    </template>
+  </div>
+</template>

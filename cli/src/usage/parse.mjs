@@ -33,11 +33,15 @@ function classify(name, skill) {
   return { kind: "tool", server: "", name: label(name) }
 }
 
-// Only a Git root's public-looking basename can become a project label.
-function project(cwd) {
+export function projectLabel(cwd) {
   if (typeof cwd !== "string" || !isAbsolute(cwd)) return
   const name = label(basename(cwd))
-  if (name !== "other" && !SENSITIVE_FILE.test(name) && !containsSecret(name) && existsSync(join(cwd, ".git"))) return name
+  if (name !== "other" && !SENSITIVE_FILE.test(name) && !containsSecret(name)) return name
+}
+
+function project(cwd) {
+  const name = projectLabel(cwd)
+  if (name && existsSync(join(cwd, ".git"))) return name
 }
 
 // Token counts are the only numbers read from a model message. Names that are not a plain model id become "other".
