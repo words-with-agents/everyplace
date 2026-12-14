@@ -201,6 +201,9 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
     const view = await getWorkspace(db, "u1", ws!.id)
     assert.equal(view.machines[0]!.revision, view.revision)
+    log.length = 0
+    assert.equal(await run("status"), 0)
+    assert.ok(log.includes(`Computer ${view.machines[0]!.id}`))
 
     await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
     const project = join(home, "repo")

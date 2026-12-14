@@ -116,3 +116,25 @@ test("a new instruction stays off for the agents that have every instruction off
   assert.deepEqual(await exclusions(laptop.id), [{ itemId: style.id, agent: "claude" }])
   assert.deepEqual(await exclusions(office.id), [], "an agent with only some instructions off gets the new one")
 })
+
+test("an instruction created for one computer starts off on every other computer and agent", async () => {
+  const db = testDb()
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const pair = async (id = ws!.id) => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+    return machineFromToken(db, "Bearer " + token)
+  }
+  const laptop = await pair()
+  const office = await pair()
+  const outside = await pair(other!.id)
+  const body = { kind: "instruction" as const, name: "prefer.md", body: "Prefer direct reads." }
+  await assert.rejects(saveItem(db, "owner", ws!.id, { ...body, machineId: outside.id }), { status: 404 })
+  await assert.rejects(saveItem(db, "owner", ws!.id, { ...body, machineId: "mc_missing" }), { status: 404 })
+  const item = await saveItem(db, "owner", ws!.id, { ...body, machineId: laptop.id })
+  const off = async (id: string) => (await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === id)?.exclusions.filter(e => e.itemId === item.id).map(e => e.agent).sort()
+  assert.deepEqual(await off(laptop.id), [])
+  assert.deepEqual(await off(office.id), ["antigravity", "claude", "codex", "gemini"])
+  const synced = async (machine: typeof laptop) => (await deviceSync(db, machine, { since: -1, applied: -1 })).items?.find(entry => entry.id === item.id)
+  assert.equal((await synced(office))?.disabledAgents?.length, 4)
+  assert.equal((await synced(laptop))?.disabledAgents, undefined)
+})

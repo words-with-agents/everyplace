@@ -5,7 +5,7 @@ import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
-import { skillAgents } from "../../shared/agents.ts"
+import { agentIds, skillAgents } from "../../shared/agents.ts"
 import { canUseTeleproxy } from "./access.ts"
 import { everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
@@ -62,6 +62,7 @@ export interface ItemInput {
   source?: string
   profile?: string
   version?: number
+  machineId?: string
 }
 export type DeviceReport = InferOutput<typeof SyncBody>
 
@@ -272,6 +273,13 @@ async function keepInstructionsOff(db: Db, workspaceId: string, itemId: string) 
   if (off.length) await db.insert(skillExclusions).values(off.map(target => ({ ...target, itemId }))).onConflictDoNothing()
 }
 
+/** The workspace's other computers, or 404 when `machineId` is not one of its computers. */
+async function otherMachines(db: Db, workspaceId: string, machineId: string) {
+  const machines = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId))
+  if (!machines.some(machine => machine.id === machineId)) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
+  return machines.map(machine => machine.id).filter(id => id !== machineId)
+}
+
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
 export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
   const workspace = await ownWorkspace(db, userId, workspaceId)
@@ -280,11 +288,15 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
   }
   const now = Date.now()
   const source = input.source ?? ""
+  const others = !input.id && input.machineId ? await otherMachines(db, workspaceId, input.machineId) : []
   let saved: Item | undefined
   try {
     if (!input.id) {
       const row = { id: newId("it_"), workspaceId, kind: input.kind, name: input.name, body: input.body, source, version: 1, updatedAt: now }
       await db.insert(everyplaceItems).values(row)
+      if (others.length) {
+        await db.insert(skillExclusions).values(others.flatMap(machineId => agentIds.map(agent => ({ machineId, itemId: row.id, agent }))))
+      }
       if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id)
       saved = { id: row.id, kind: row.kind, name: row.name, body: row.body, source, version: 1, updatedAt: now }
     } else {

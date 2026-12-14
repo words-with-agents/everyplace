@@ -8,6 +8,7 @@ import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
+import ReadPreference from "./ReadPreference.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import type { PaletteTarget } from "./CommandPalette.vue"
@@ -312,6 +313,7 @@ const actions = (item: Item) => [
           <summary class="cursor-pointer font-medium">More ways to add and set up</summary>
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <ExecutorImport :workspace="workspace" @find="query = $event" @refresh="emit('refresh')" />
+            <ReadPreference :workspace="workspace" :inventory="inventory" @refresh="emit('refresh')" />
             <CopyPrompt action="connection" :workspace="workspace" />
             <CopyPrompt v-if="connections.length" action="config" :workspace="workspace" />
           </div>
