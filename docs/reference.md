@@ -167,7 +167,9 @@ Use `everyplace settings check` to compare, `everyplace settings apply` to retry
 
 After importing required local files with `sync --sidecars-from`, run `everyplace sidecars protect`. It keeps a verified recovery copy on this computer. Repeat after refreshing the source. Full syncs restore missing files, including executables, and leave edits and links alone. The watcher requests a full sync every 30 minutes on protected computers. Use `everyplace sidecars check` to see which folders need attention.
 
-For another computer, run `everyplace sidecars export <new-directory>`, transfer the directory privately and run `everyplace sync --sidecars-from <directory>` on the paired destination. Check that the files belong on that computer before importing. Run `everyplace sidecars protect` there too.
+To [fetch missing folders over SSH](skill-sidecars.md#set-up-another-computer-over-ssh), use `everyplace pair --private-from user@desk` on the new computer. The source must already have the skill in the same workspace.
+
+For a manual transfer, run `everyplace sidecars export <new-directory>`, transfer the directory privately and run `everyplace sync --sidecars-from <directory>` on the paired destination. Check that the files belong on that computer before importing. Run `everyplace sidecars protect` there too.
 
 Open **Doctor**, run checks and expand a computer to see settings status and backup counts. These also appear in `doctor.result.files` through MCP. The recovery copies and local configuration files stay on the computer.
 

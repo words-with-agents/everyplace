@@ -19,6 +19,19 @@ everyplace skills --help
 
 You can also pass `--workspace` and `--server`. Use the HTTPS origin that issued your token. Add `--json` for machine-readable output. Omit `--yes` to preview a write locally, including the contents of files to upload. Keep previews out of shared terminal logs.
 
+## Import a downloaded collection
+
+Check the license and unpack the download into a separate directory. Point the command at the directory whose immediate children are skill folders. Review the offline preview first. Publishing sends the instructions and every accepted text file to your workspace.
+
+```sh
+everyplace skills import ./skills
+everyplace skills import ./skills --yes
+```
+
+The second command checks existing names before publishing anything. It skips identical releases and stops if a skill differs. Move that folder out of the import directory to keep your version, or review the differences and publish an explicit update. If the connection drops during publication, repeat the import. Each skill has its own revision.
+
+For a single folder use `everyplace skills publish ./skills/review`. To keep attachments on your own computers or preserve executable files and images, use [local skill files](skill-sidecars.md). Both options publish `SKILL.md`. Only use them for instructions you can store in that workspace.
+
 ## Publish to GitHub
 
 Use the GitHub CLI account that can write to the destination repository. Preview the paths offline and check who can read the repository before publishing. Anyone with access can read the published files immediately.

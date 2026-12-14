@@ -7,7 +7,7 @@ import { adoptableTarget, agentSkillDirs, hash, lexists, manifestFile, pairingKe
 const INDEX = ".everyplace-sidecars.json"
 const LEGACY_INDEX = ".loadout-sidecars.json"
 export const isSidecarIndex = (rel) => rel === INDEX || rel === LEGACY_INDEX
-const safeAttachment = (rel) => rel !== "SKILL.md" && !isSidecarIndex(rel) && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
+export const safeAttachment = (rel) => rel !== "SKILL.md" && !isSidecarIndex(rel) && rel.split("/").every(part => part && part !== "." && part !== ".." && !part.includes("\\"))
 export const attachmentDigest = (paths) => hash(JSON.stringify([...paths].sort()))
 
 function indexFile(dir, name) {
@@ -182,6 +182,19 @@ export function describeImport(report, dir) {
   return lines
 }
 
+export function verifiedSkill(manifest, name, dir, store) {
+  const prefix = "skills/" + name + "/"
+  const skill = prefix + "SKILL.md"
+  const path = store ? skill : name + "/SKILL.md"
+  if (!regularFile(store ?? dir, path)) return null
+  const body = readFileSync(join(store ?? dir, path))
+  if (hash(body) !== manifest.files[skill]) return null
+  const { conflict, files } = sidecarFiles(dir, name, body, manifest.sidecarRequirements[name])
+  if (conflict || files.some(([path, bytes, mode]) => manifest.files[path] !== hash(bytes) || manifest.modes[path] !== mode))
+    return null
+  return { body, files: files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode]) }
+}
+
 // A recovery copy is local to this pairing. Its index is never taken from workspace items.
 export function localSkills({ store, data, sidecars }, config, mode, out, log) {
   const folder = join("private", "skill-recovery", pairingKey(config))
@@ -207,27 +220,16 @@ export function localSkills({ store, data, sidecars }, config, mode, out, log) {
         throw new Error()
       }
       const digest = applied[name]
-      const prefix = "skills/" + name + "/"
-      const skill = prefix + "SKILL.md"
       if (!SKILL_NAME.test(name) || !digest || linkOnPath(data, folder)) throw new Error()
       const protectedDir = join(snapshot, name)
-      function verified(dir, root, path) {
-        if (!regularFile(root, path)) return null
-        const body = readFileSync(join(root, path))
-        if (hash(body) !== manifest.files[skill]) return null
-        const { conflict, files } = sidecarFiles(dir, name, body, digest)
-        if (conflict || files.some(([path, bytes, mode]) => manifest.files[path] !== hash(bytes) || manifest.modes[path] !== mode))
-          return null
-        return { body, files: files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode]) }
-      }
-      const backup = () => verified(snapshot, snapshot, name + "/SKILL.md")
+      const backup = () => verifiedSkill(manifest, name, snapshot)
       const backedUp = lexists(protectedDir) && backup()
       if (recovering) {
         if (backedUp) restoreMissing(sidecars, name, backedUp.body, backedUp.files)
         continue
       }
       if (backedUp) report.protected++
-      const live = verified(sidecars, store, skill)
+      const live = verifiedSkill(manifest, name, sidecars, store)
       if (!live) throw new Error()
       const { body, files } = live
       if (out || (mode === "protect" && !backedUp)) {
