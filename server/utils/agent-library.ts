@@ -50,7 +50,7 @@ export function agentLibrary(db: Db, userId: string) {
     },
     async computers(id: string) {
       const rows = await db.select({
-        id: machines.id, name: machines.name, lastSeen: machines.lastSeen, setup: machines.setup, primaryMachineId: spaces.primaryMachineId,
+        id: machines.id, name: machines.name, skillsOnly: machines.skillsOnly, lastSeen: machines.lastSeen, setup: machines.setup, primaryMachineId: spaces.primaryMachineId,
       }).from(machines).innerJoin(spaces, eq(spaces.id, machines.workspaceId))
         .where(inSpace(id)).orderBy(asc(machines.createdAt))
       const now = Date.now()

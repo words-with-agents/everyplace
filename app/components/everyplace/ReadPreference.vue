@@ -16,7 +16,7 @@ const chosen = ref("")
 const kept = computed(() => existing.value && readPreferenceComputer(existing.value.body))
 const machineId = computed(() => existing.value ? kept.value : chosen.value)
 const machine = computed(() => props.workspace.machines.find(m => m.id === machineId.value))
-const body = computed(() => machine.value && readPreference(verified.value, props.workspace.importProfile, machine.value.id))
+const body = computed(() => machine.value && !machine.value.skillsOnly && readPreference(verified.value, props.workspace.importProfile, machine.value.id))
 
 async function remove() {
   const item = existing.value
@@ -74,7 +74,8 @@ async function save() {
         <p v-else>No apps have a current verified read. This preference won’t sync until it covers a verified app.</p>
         <p class="text-muted">Import profile · <strong class="text-default">{{ workspace.importProfile }}</strong></p>
         <template v-if="existing">
-          <p v-if="machine">Computer · <strong>{{ machine.name }}</strong>. Updating refreshes the app list without changing agent settings.</p>
+          <p v-if="machine?.skillsOnly">{{ machine.name }} syncs skills only. This preference is paused.</p>
+          <p v-else-if="machine">Computer · <strong>{{ machine.name }}</strong>. Updating refreshes the app list without changing agent settings.</p>
           <p v-else role="alert" class="text-warning">
             {{ kept ? "The computer this preference names is no longer paired." : "This preference was edited by hand." }}
             Remove {{ readPreferenceName }} in Instructions, then add it again.
@@ -85,7 +86,7 @@ async function save() {
           <label for="read-preference-computer" class="font-medium">Computer</label>
           <select id="read-preference-computer" v-model="chosen" data-slot="select-trigger" class="cursor-pointer pointer-coarse:min-h-11 pointer-coarse:text-base">
             <option value="" disabled>Choose a computer</option>
-            <option v-for="m in workspace.machines" :key="m.id" :value="m.id">{{ m.name }}</option>
+            <option v-for="m in workspace.machines" :key="m.id" :value="m.id" :disabled="m.skillsOnly">{{ m.name }}{{ m.skillsOnly ? " (skills only)" : "" }}</option>
           </select>
           <p class="text-xs text-muted">The preference applies only on the chosen computer.</p>
         </div>

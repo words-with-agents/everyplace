@@ -51,8 +51,13 @@ function isConnectionUrl(value: string) {
 }
 
 const MachineName = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))
-export const MachineBody = v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) })
+export const SyncScope = v.strictObject({ skillsOnly: v.boolean() })
+export const MachineBody = v.union([
+  v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) }),
+  SyncScope,
+])
 export const PairBody = v.object({
+  skillsOnly: v.optional(v.boolean()),
   code: v.pipe(v.string(), v.maxLength(20)),
   name: MachineName,
 })

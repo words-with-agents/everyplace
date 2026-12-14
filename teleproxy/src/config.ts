@@ -1,3 +1,4 @@
+import { lstatSync, readFileSync } from "node:fs"
 import { Pool } from "./pool.ts"
 
 export type Route = "native" | "messages-via-responses" | "responses-via-messages"
@@ -13,7 +14,7 @@ interface Listener {
 
 export type TeleproxyConfig = Listener & (
   | { pool: Pool, route: "native", upstream?: never }
-  | { pool?: never, route: Route, upstream: URL, upstreamKey: string, upstreamAuth: "bearer" | "x-api-key" }
+  | { pool?: never, route: Route, upstream: URL, upstreamKey: string, codexFallback?: { port: number, key: string }, upstreamAuth: "bearer" | "x-api-key" }
 )
 
 const routes: Route[] = ["native", "messages-via-responses", "responses-via-messages"]
@@ -38,8 +39,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): TeleproxyConfig {
     maxTokens: integer(env, "TELEPROXY_MAX_TOKENS", 4096, 1, 1_000_000),
     timeoutMs: integer(env, "TELEPROXY_TIMEOUT_MS", 120_000, 100, 3_600_000),
   }
+  const fallbackFile = env.TELEPROXY_CODEX_FALLBACK_KEY_FILE
+  const fallbackPort = integer(env, "TELEPROXY_CODEX_FALLBACK_PORT", 0, 1, 65535)
   if (env.TELEPROXY_POOL_DIR) {
-    if (env.TELEPROXY_UPSTREAM_URL || env.TELEPROXY_UPSTREAM_KEY || env.TELEPROXY_UPSTREAM_KEY_FILE || (env.TELEPROXY_ROUTE && env.TELEPROXY_ROUTE !== "native"))
+    if (fallbackPort || fallbackFile || env.TELEPROXY_UPSTREAM_URL || env.TELEPROXY_UPSTREAM_KEY
+      || env.TELEPROXY_UPSTREAM_KEY_FILE || (env.TELEPROXY_ROUTE && env.TELEPROXY_ROUTE !== "native"))
       throw new Error("Choose native pool or upstream mode")
     const pool = new Pool(env.TELEPROXY_POOL_DIR, env)
     if (pool.accounts.some(a => a.credentials.access_token === clientToken || a.credentials.refresh_token === clientToken))
@@ -69,7 +73,22 @@ export function loadConfig(env: NodeJS.ProcessEnv): TeleproxyConfig {
   const route = (env.TELEPROXY_ROUTE ?? "native") as Route
   if (!routes.includes(route)) throw new Error(`TELEPROXY_ROUTE must be one of ${routes.join(", ")}`)
 
-  return { ...common, upstream, upstreamKey, upstreamAuth, route }
+  let codexFallback
+  if (fallbackPort || fallbackFile) {
+    if (!fallbackPort || !fallbackFile) throw new Error("Set both TELEPROXY_CODEX_FALLBACK_PORT and TELEPROXY_CODEX_FALLBACK_KEY_FILE")
+    if (route !== "native" || upstream.protocol !== "http:")
+      throw new Error("Codex failover requires a native loopback HTTP upstream")
+    if (fallbackPort === common.port || fallbackPort === Number(upstream.port || 80))
+      throw new Error("Use a separate Codex fallback port")
+    const info = lstatSync(fallbackFile, { throwIfNoEntry: false })
+    if (!info?.isFile() || info.uid !== process.getuid?.() || info.mode & 0o077)
+      throw new Error("Use a private, owner-only TELEPROXY_CODEX_FALLBACK_KEY_FILE")
+    const key = readFileSync(fallbackFile, "utf8").trim()
+    if (key.length < 32 || key === clientToken || key === upstreamKey)
+      throw new Error("Use a separate Codex fallback token of at least 32 characters")
+    codexFallback = { port: fallbackPort, key }
+  }
+  return { ...common, upstream, upstreamKey, upstreamAuth, route, codexFallback }
 }
 
 function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {

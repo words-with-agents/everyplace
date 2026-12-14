@@ -111,8 +111,8 @@ function statusLine(home) {
   const session = read(limits?.five_hour)
   const week = read(limits?.seven_day)
   if (session || week) {
-    const file = snapshot(home)
-    replaceFile(file, JSON.stringify({ session, week, checked, models: quota(home, checked).models }), 0o600)
+    const previous = quota(home, checked)
+    replaceFile(snapshot(home), JSON.stringify({ ...previous, session: session ?? previous.session, week: week ?? previous.week, checked }), 0o600)
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
