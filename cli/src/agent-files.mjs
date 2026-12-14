@@ -86,8 +86,10 @@ function writeBlock({ file, block, ours, home }) {
   if (!found && !block) return {}
   const held = hold(stat, found, ours)
   if (held) return { held, next: held === "removed" ? null : ours }
+  // Taking the block out also takes the blank line it was added after.
+  const replaced = found && current.replace(found, () => block)
   const updated = found
-    ? current.replace(found, () => block)
+    ? (block ? replaced : replaced.replace(/\n+$/, "\n"))
     : `${current ? current.replace(/\n*$/, "\n\n") : ""}${block}`
   if (!updated.trim()) {
     rmSync(file)
