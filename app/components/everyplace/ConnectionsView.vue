@@ -4,6 +4,7 @@ import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import { matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
@@ -35,7 +36,6 @@ defineExpose({ search: () => searchInput.value?.focus() })
 const query = ref("")
 const term = computed(() => query.value.trim())
 const hasInventory = computed(() => !!props.inventory?.length)
-const accountCount = computed(() => props.inventory?.reduce((count, app) => count + app.accounts.length, 0) ?? 0)
 const current = computed(() => props.workspace.machines.filter((m) => m.revision >= props.workspace.revision).length)
 
 const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
@@ -43,10 +43,12 @@ const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
 const selectedId = ref(props.itemId)
 const selected = computed(() => filtered.value.find(row => rowId(row) === selectedId.value || row.items.some(item => item.id === selectedId.value)))
+const pendingSetup = (row: ConnectionRow<Item>) => row.app?.status === "pending" || !row.items.length
 const groups = computed(() => [
-  { title: "Saved", rows: filtered.value.filter(row => row.items.length) },
-  { title: "No address saved", rows: filtered.value.filter(row => !row.items.length) },
+  { title: "Saved", rows: filtered.value.filter(row => !pendingSetup(row)) },
+  { title: "Pending setup", rows: filtered.value.filter(pendingSetup) },
 ])
+const warning = (row: ConnectionRow<Item>) => row.app?.status === "attention" ? "Action needed" : pendingSetup(row) ? "Pending setup" : undefined
 const panel = useTemplateRef("panel")
 async function select(row?: ConnectionRow<Item>) {
   selectedId.value = row && rowId(row)
@@ -197,12 +199,13 @@ const actions = (item: Item) => [
 <template>
   <div class="explorer">
     <aside class="explorer-list" :class="selected && 'max-lg:hidden'" aria-label="Connection list">
-      <div class="explorer-bar justify-between">
-        <h1 tabindex="-1" class="flex min-w-0 items-center gap-2 font-semibold">
-          <span class="truncate font-normal max-lg:hidden">{{ workspace.name }}</span>
-          <span class="font-normal text-dimmed max-lg:hidden">/</span> Connections
-        </h1>
-        <UiButton v-if="selected" icon="i-lucide-plus" size="sm" variant="ghost" aria-label="Add custom connection" @click="edit()" />
+      <div class="explorer-bar">
+        <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
+        <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
+        <h1 tabindex="-1" class="font-semibold">Connections</h1>
+        <UiTooltip text="Add custom connection">
+          <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
+        </UiTooltip>
       </div>
       <UiInput ref="searchInput" size="sm" class="my-2 lg:mx-2" v-model="query" type="search" aria-label="Search connections and apps" placeholder="Search apps and servers" icon="i-lucide-search" />
       <nav v-if="rows.length" class="explorer-tree" aria-label="Connections">
@@ -219,7 +222,9 @@ const actions = (item: Item) => [
               >
                 <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
                 <UiIcon v-else name="i-mingcute-plugin-2-line" />
-                <span>{{ rowName(row) }}</span>
+                <span class="truncate">{{ rowName(row) }}</span>
+                <UiIcon v-if="warning(row)" name="i-lucide-triangle-alert" class="ml-auto shrink-0 text-warning" />
+                <span v-if="warning(row)" class="sr-only">{{ warning(row) }}</span>
               </button>
             </div>
           </details>
@@ -237,20 +242,17 @@ const actions = (item: Item) => [
       </div>
 
       <section v-else-if="filtered.length" class="flex flex-col gap-3">
-        <header class="explorer-bar flex-wrap justify-between">
+        <header v-if="selected" class="explorer-bar flex-wrap justify-between">
           <h2 class="flex min-w-0 items-center gap-2 font-semibold wrap-anywhere">
-            <span v-if="selected && connectedLogo(selected)" class="brand" :style="connectedLogo(selected)" aria-hidden="true" />
-            {{ selected ? rowName(selected) : 'All connections' }}
-            <span v-if="!selected" class="text-sm font-normal text-muted">{{ filtered.length }}</span>
+            <span v-if="connectedLogo(selected)" class="brand" :style="connectedLogo(selected)" aria-hidden="true" />
+            {{ rowName(selected) }}
           </h2>
-          <UiButton v-if="!selected && !term" icon="i-lucide-plus" variant="outline" label="Add custom connection" @click="edit()" />
         </header>
-        <p v-if="hasInventory && !selected && !term" class="text-sm text-muted">
-          {{ inventory.length }} {{ inventory.length === 1 ? 'app' : 'apps' }} in Executor ·
-          {{ accountCount }} {{ accountCount === 1 ? 'account' : 'accounts' }} at last import
-        </p>
-        <ul v-if="!selected" class="divide-y divide-default border-y border-default">
-          <li v-for="row in filtered" :key="rowId(row)">
+        <AgentMatrix
+          v-if="!selected" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
+          @refresh="emit('refresh')"
+        >
+          <template #row-head="{ row }">
             <button type="button" class="everyplace-row gap-3 py-3" @click="select(row)">
               <span v-if="connectedLogo(row)" class="brand" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
@@ -259,10 +261,9 @@ const actions = (item: Item) => [
                 <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
               </span>
               <ConnectionAccountStatus v-if="row.app" :app="row.app" :saved="!!row.items.length" compact />
-              <UiIcon name="i-lucide-chevron-right" class="text-dimmed" />
             </button>
-          </li>
-        </ul>
+          </template>
+        </AgentMatrix>
         <div v-else class="divide-y divide-default border-y border-default">
           <div v-if="selected.app" class="flex items-center justify-between gap-2 py-4">
             <div>

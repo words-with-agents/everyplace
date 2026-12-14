@@ -190,7 +190,7 @@ export function apply({ items, store, home, project, sidecars }) {
   if (project) {
     // Only the local watcher chooses a project. No path or command comes from the website.
     const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
-    const servers = items.filter(item => item.kind === "connection").map(({ id, body }) => ({
+    const servers = agent => items.filter(item => item.kind === "connection" && !item.disabledAgents?.includes(agent)).map(({ id, body }) => ({
       // Clients merge project settings with the user's own servers by key.
       name: `loadout_${id}`, url: new URL(body.trim()).href,
     }))
@@ -203,14 +203,18 @@ export function apply({ items, store, home, project, sidecars }) {
       add("AGENTS.md", text)
       add("CLAUDE.md", text)
     }
-    if (servers.length) {
-      const mcpServers = Object.fromEntries(servers.map(({ name, url }) => [name, { type: "http", url }]))
+    const claude = servers("claude")
+    if (claude.length) {
+      const mcpServers = Object.fromEntries(claude.map(({ name, url }) => [name, { type: "http", url }]))
       add(".mcp.json", JSON.stringify({ mcpServers }, null, 2) + "\n")
-      const toml = servers.map(({ name, url }) =>
+    }
+    const codex = servers("codex")
+    if (codex.length) {
+      const toml = codex.map(({ name, url }) =>
         `[mcp_servers.${JSON.stringify(name)}]\nurl = ${JSON.stringify(url)}\n`,
       )
-      const codex = join(project, ".codex")
-      if (lexists(codex) && !lstatSync(codex).isDirectory()) report.local.push(codex)
+      const folder = join(project, ".codex")
+      if (lexists(folder) && !lstatSync(folder).isDirectory()) report.local.push(folder)
       else add(".codex/config.toml", toml.join("\n"))
     }
   }

@@ -73,6 +73,7 @@ export const everyplaceMachines = sqliteTable(
     revision: integer("revision").notNull().default(-1),
     skillFiles: integer("skill_files", { mode: "boolean" }).notNull().default(false),
     skillTargets: integer("skill_targets", { mode: "boolean" }).notNull().default(false),
+    connectionTargets: integer("connection_targets", { mode: "boolean" }).notNull().default(false),
     conflict: integer("conflict", { mode: "boolean" }).notNull().default(false),
     diskFree: integer("disk_free"),
     memoryFree: integer("memory_free"),
@@ -141,7 +142,7 @@ export const consoleLinks = sqliteTable("console_links", {
   expiresAt: integer("expires_at").notNull(),
 })
 
-/** Skills go to both agent folders unless the owner turns a destination off. */
+/** Skills and connections reach both agents unless the owner turns a destination off. */
 export const skillExclusions = sqliteTable(
   "skill_exclusions",
   {

@@ -6,6 +6,7 @@ import { skillFields } from "../../../shared/skill-fields"
 import { summarize, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
+import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import ItemEditor from "./ItemEditor.vue"
 import SkillOrganizations from "./SkillOrganizations.vue"
@@ -89,7 +90,7 @@ function sortBy(key: SortKey) {
   sort.value = key
 }
 const rows = computed(() => visible.value.map(skill => ({
-  skill, calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
+  skill, items: [skill], calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
   tokens: estimateTokens(skill.body.length),
 })).filter(row => {
   if (summary.value.empty || filter.value === "all") return true
@@ -202,37 +203,37 @@ function deleted() {
           <option value="errors">With reported skill errors</option>
         </select>
       </div>
-      <table class="w-full table-fixed text-left text-[13px]">
-        <thead>
-          <tr>
-            <th
-              v-for="col in columns" :key="col.key" scope="col" class="pb-2 text-xs font-medium text-muted"
-              :class="col.key !== 'name' && 'w-20 text-right sm:w-28'"
-              :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
-            >
-              <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">
-                {{ col.label }}<UiIcon v-if="sort === col.key" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
-              </button>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.skill.id" class="border-t border-default hover:bg-muted">
-            <th scope="row" class="pr-3 text-left font-normal">
-              <button type="button" :title="row.skill.description" class="block w-full cursor-pointer py-2 text-left" @click="select(row.skill.id)">
-                <span class="block truncate font-medium">{{ row.skill.name }}</span>
-                <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
-                <span class="block truncate text-xs text-muted" :title="row.skill.group.title">{{ row.skill.group.label }}</span>
-              </button>
-            </th>
-            <td class="text-right tabular-nums">
-              {{ row.calls ?? "—" }}
-              <span v-if="row.errors" class="block text-xs text-error">{{ row.errors }} reported {{ row.errors === 1 ? "error" : "errors" }}</span>
-            </td>
-            <td class="text-right tabular-nums">{{ row.tokens }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <AgentMatrix :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
+        <template #corner>
+          <button type="button" class="cursor-pointer hover:text-default" @click="sortBy('name')">
+            Skill<UiIcon v-if="sort === 'name'" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
+          </button>
+        </template>
+        <template #lead-head>
+          <th
+            v-for="col in columns.slice(1)" :key="col.key" scope="col" rowspan="2" class="w-28 px-2 pb-2 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
+            :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
+          >
+            <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">
+              {{ col.label }}<UiIcon v-if="sort === col.key" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
+            </button>
+          </th>
+        </template>
+        <template #row-head="{ row }">
+          <button type="button" :title="row.skill.description" class="block w-full cursor-pointer py-2 text-left" @click="select(row.skill.id)">
+            <span class="block truncate font-medium">{{ row.skill.name }}</span>
+            <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
+            <span class="block truncate text-xs text-muted" :title="row.skill.group.title">{{ row.skill.group.label }}</span>
+          </button>
+        </template>
+        <template #lead="{ row }">
+          <td class="px-2 text-right tabular-nums">
+            {{ row.calls ?? "—" }}
+            <span v-if="row.errors" class="block text-xs text-error">{{ row.errors }} reported {{ row.errors === 1 ? "error" : "errors" }}</span>
+          </td>
+          <td class="px-2 text-right tabular-nums">{{ row.tokens }}</td>
+        </template>
+      </AgentMatrix>
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="query = ''; filter = 'all'">Clear filters</button></p>
       <p id="skill-usage-scope" class="mt-4 text-xs text-muted" role="status">
         <template v-if="error">Usage unavailable.</template>

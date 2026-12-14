@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useIntervalFn } from "@vueuse/core"
 import type { Item, Machine, WorkspaceDetail } from "../Workspace.vue"
+import { agents, type Agent } from "../../utils/agents"
 import MachineStatus from "./MachineStatus.vue"
 
 const props = defineProps<{ item: Item; workspace: WorkspaceDetail }>()
@@ -8,11 +9,6 @@ const emit = defineEmits<{ refresh: [] }>()
 const toast = useToast()
 const now = useClock(15_000)
 const isOnline = (machine: Machine) => now.value.getTime() - machine.lastSeen < 120_000
-const agents = [
-  { id: "codex", name: "Codex", icon: "i-simple-icons-openai", hint: "Uses ~/.agents/skills, shared with other compatible agents." },
-  { id: "claude", name: "Claude Code", icon: "i-simple-icons-claudecode", hint: "Uses ~/.claude/skills." },
-] as const
-type Agent = typeof agents[number]["id"]
 interface Change {
   agent: Agent
   enabled: boolean

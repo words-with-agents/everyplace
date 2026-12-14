@@ -307,6 +307,23 @@ test("project sync links only requested settings, preserves local files and deta
   assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "local")
 })
 
+test("project sync writes each connection only for the agents it is enabled for", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  mkdirSync(project)
+  const docs = item("connection", "docs", "https://example.org/mcp")
+  const wiki = item("connection", "wiki", "https://example.net/mcp")
+  const servers = () => Object.keys(JSON.parse(readFileSync(join(project, ".mcp.json"), "utf8")).mcpServers)
+  apply({ items: [{ ...docs, disabledAgents: ["codex"] }, { ...wiki, disabledAgents: ["claude"] }], store, home, project })
+  assert.deepEqual(servers(), ["loadout_docs"])
+  assert.equal(readFileSync(join(project, ".codex/config.toml"), "utf8"), '[mcp_servers."loadout_wiki"]\nurl = "https://example.net/mcp"\n')
+  apply({ items: [{ ...docs, disabledAgents: ["codex", "claude"] }, { ...wiki, disabledAgents: ["claude"] }], store, home, project })
+  assert.ok(!existsSync(join(project, ".mcp.json")))
+  assert.ok(existsSync(join(project, ".codex/config.toml")))
+  apply({ items: [{ ...docs, disabledAgents: ["codex", "claude"] }], store, home, project })
+  assert.ok(!existsSync(join(project, ".codex/config.toml")))
+})
+
 test("project sync leaves a redirected Codex configuration directory alone", t => {
   const { home, store } = temp(t)
   const project = join(home, "repo")

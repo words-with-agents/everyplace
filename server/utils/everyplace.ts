@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, gt, isNull, sql } from "drizzle-orm"
+import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
 import type { MachineBody, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
@@ -32,6 +32,7 @@ export interface Machine {
   revision: number
   skillFiles: boolean
   skillTargets: boolean
+  connectionTargets: boolean
   exclusions: Pick<typeof skillExclusions.$inferSelect, "itemId" | "agent">[]
   conflict: boolean
   diskFree: number | null
@@ -151,12 +152,13 @@ const targetColumns = { itemId: skillExclusions.itemId, agent: skillExclusions.a
 export async function setSkillTarget(db: Db, userId: string, workspaceId: string, machineId: string, target: InferOutput<typeof SkillTargetBody>) {
   await ownWorkspace(db, userId, workspaceId)
   const { itemId, agent, enabled } = target
-  const [machine] = await db.select({ supported: everyplaceMachines.skillTargets, skillFiles: everyplaceMachines.skillFiles, files: everyplaceItems.files }).from(everyplaceMachines)
+  const [machine] = await db.select({ kind: everyplaceItems.kind, skillTargets: everyplaceMachines.skillTargets, connectionTargets: everyplaceMachines.connectionTargets, skillFiles: everyplaceMachines.skillFiles, files: everyplaceItems.files }).from(everyplaceMachines)
     .innerJoin(everyplaceItems, eq(everyplaceItems.workspaceId, everyplaceMachines.workspaceId))
     .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, machineId),
-      eq(everyplaceItems.kind, "skill"), eq(everyplaceItems.id, itemId)))
-  if (!machine) throw new HTTPError({ status: 404, message: "No matching skill and computer." })
-  if (!machine.supported || (enabled && !machine.skillFiles && machine.files && Object.keys(machine.files).length)) throw new HTTPError({ status: 409, message: "Update the CLI on this computer first." })
+      inArray(everyplaceItems.kind, ["skill", "connection"]), eq(everyplaceItems.id, itemId)))
+  if (!machine) throw new HTTPError({ status: 404, message: "No matching skill or connection and computer." })
+  const supported = machine.kind === "skill" ? machine.skillTargets : machine.connectionTargets
+  if (!supported || (enabled && !machine.skillFiles && machine.files && Object.keys(machine.files).length)) throw new HTTPError({ status: 409, message: "Update the CLI on this computer first." })
   if (enabled) {
     await db.delete(skillExclusions).where(and(eq(skillExclusions.machineId, machineId),
       eq(skillExclusions.itemId, itemId), eq(skillExclusions.agent, agent)))
@@ -196,6 +198,7 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         revision: m.revision,
         skillFiles: m.skillFiles,
         skillTargets: m.skillTargets,
+        connectionTargets: m.connectionTargets,
         exclusions: exclusions.filter(e => e.machineId === m.id).map(({ itemId, agent }) => ({ itemId, agent })),
         conflict: m.conflict,
         diskFree: m.diskFree,
@@ -391,6 +394,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       lastSeen: Date.now(),
       skillFiles: report.skillFiles ?? false,
       skillTargets: report.skillTargets ?? false,
+      connectionTargets: report.connectionTargets ?? false,
       revision: Math.min(report.applied, revision),
       conflict: report.conflict,
       diskFree: report.diskFree ?? null,
@@ -398,7 +402,7 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
       jobs: JSON.stringify(report.jobs ?? []),
     })
     .where(eq(everyplaceMachines.id, machine.id))
-  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report.skillTargets, report.skillFiles)
+  const items = report.since === revision ? null : await deviceItems(db, machine.id, machine.workspaceId, report)
   const response = machine.discoveryId ? { revision, items, discoveryId: machine.discoveryId } : { revision, items }
   const check = machine.doctor
   if (!check || check.result) return response
@@ -411,18 +415,18 @@ export async function deviceSync(db: Db, machine: typeof everyplaceMachines.$inf
   return response
 }
 
-async function deviceItems(db: Db, machineId: string, workspaceId: string, supported = false, skillFiles = false) {
+async function deviceItems(db: Db, machineId: string, workspaceId: string, { skillTargets, connectionTargets, skillFiles }: DeviceReport) {
   const [items, exclusions] = await Promise.all([
     itemsOf(db, workspaceId),
     db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId)),
   ])
   return items.flatMap(item => {
-    if (item.kind !== "skill") return [item]
+    if (item.kind !== "skill" && item.kind !== "connection") return [item]
     if (item.files && !skillFiles && Object.keys(item.files).length) return []
     const disabledAgents = exclusions.filter(e => e.itemId === item.id).map(e => e.agent)
     if (!disabledAgents.length) return [item]
-    // A downgraded client links every skill to both agents. Withhold restricted skills until it upgrades.
-    if (!supported || (item.optIn && disabledAgents.length === 2)) return []
+    // A downgraded client reaches both agents with every skill and connection. Withhold restricted ones until it upgrades.
+    if (!(item.kind === "skill" ? skillTargets : connectionTargets) || (item.optIn && disabledAgents.length === 2)) return []
     return [{ ...item, disabledAgents }]
   })
 }
