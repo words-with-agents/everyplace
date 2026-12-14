@@ -12,9 +12,14 @@ Ask the user which Linear workspace to read, then set up a dedicated Codex profi
 ```sh
 server="linear-<workspace-label>"
 profile="$HOME/.local/share/everyplace/$server"
-mkdir -p "$profile"
-CODEX_HOME="$profile" codex mcp add "$server" --url https://mcp.linear.app/mcp/readonly
-CODEX_HOME="$profile" codex mcp login "$server"
+(
+  set -e
+  mkdir -p "$profile"
+  cd "$profile"
+  export CODEX_HOME="$profile"
+  codex mcp add "$server" --url https://mcp.linear.app/mcp/readonly
+  codex mcp login "$server"
+)
 ```
 
 The user signs in to Linear in their browser and picks the workspace there. Don't sign in for them. On Linear's consent screen they can limit the connection to a subset of teams; suggest they choose only the team they want read. Register this command as a stdio MCP server in the client, replacing `$profile` with its absolute path and `${server}` with the same alias used for login:
@@ -27,10 +32,10 @@ Never add another Linear tool to this command, and never register `https://mcp.l
 
 ## Check the connection and choose the scope
 
-Do each step before the first read in a session. Stop at the first failure. Never switch to another profile, alias, workspace or account without the user.
+Use the choices the user already gave. Ask only for missing details. Make dependent calls one at a time. Stop at the first failure. Never switch to another profile, alias, workspace or account without the user.
 
-1. Ask the user for the workspace's URL slug (the `<workspace>` in `https://linear.app/<workspace>/…`), the team's key (such as `ENG`) and the project's name. Ask for an issue only if they want one. Accept only an issue identifier (`ENG-123`) or a Linear issue link. Don't search or list issues to guess which one they meant.
-2. Call `search` with `{}` and confirm it lists exactly the six granted paths for this alias. If a path is missing, the profile is signed out or Linear no longer marks that tool read-only. Report which one is missing and stop. An empty list does not prove a lack of permissions.
+1. Require the workspace's URL slug (the `<workspace>` in `https://linear.app/<workspace>/…`), the team's key (such as `ENG`) and, for a specific project or issue, the project's name. A team project list needs no project name. Accept only an issue identifier (`ENG-123`) or a Linear issue link. Don't search or list issues to guess which one they meant.
+2. Call `search` with `{}` and confirm it lists exactly the six granted paths for this alias. If a path is missing, report which one and stop. Before using a tool, check its inputs with `describe`. Stop if it lacks a required field. An empty list does not prove a lack of permissions.
 3. Call `list_teams`. Keep the result private until the team is confirmed. Follow any continuation as described below before deciding that exactly one team has the user's key, compared exactly. If no team or more than one team has that key, show nothing and stop. Never pick a team by name, a partial match or because it is the only one.
 
 ```json call
@@ -53,7 +58,7 @@ Filter by the team's `id`. A project can belong to several teams; this list retu
 { "path": "linear-work.list_projects", "input": { "teamId": "<team id>", "limit": 50 } }
 ```
 
-Follow any continuation before matching the user's project name exactly. If several match, ask the user for the project's link and use it only if exactly one project's `url` equals it. If none match, stop. Then call `get_project` with that project's `uuid`, not its display `id` or name. If the `uuid` is missing, stop. Check that the returned `uuid` matches and that its `url` starts with `https://linear.app/<workspace>/`. A different workspace slug means the profile is signed in to another workspace: stop without showing the project and report the mismatch.
+Follow any continuation before selecting a project. Require each project URL to start with `https://linear.app/<workspace>/` before disclosing results. If the user only asked for the team's projects, return the project names and links and stop. Otherwise match the user's project name exactly. If several match, ask the user for the project's link and use it only if exactly one project's `url` equals it. If none match, stop. Then call `get_project` with that project's `uuid`, not its display `id` or name. If the `uuid` is missing, stop. Check that the returned `uuid` matches and that its `url` starts with `https://linear.app/<workspace>/`. A different workspace slug means the profile is signed in to another workspace: stop without showing the project and report the mismatch.
 
 ```json call
 { "path": "linear-work.get_project", "input": { "query": "<project uuid>" } }
@@ -63,7 +68,7 @@ For `list_teams` and `list_projects`, if the response reports another page, pass
 
 ## Read the project's issues
 
-Pass the team's `id` and the project's `uuid`, never their names. Linear's filters also accept names, and two teams can each have a project with the same name, so a name can return another team's issues.
+Use `list_issues` only when the user requested a list. For a single named issue go directly to the next section after verifying the project. Pass the team's `id` and the project's `uuid`, never their names. Linear's filters also accept names, and two teams can each have a project with the same name, so a name can return another team's issues.
 
 ```json call
 { "path": "linear-work.list_issues", "input": { "team": "<team id>", "project": "<project uuid>", "orderBy": "updatedAt", "limit": 25 } }
