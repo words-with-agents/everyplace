@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { request } from "node:http"
-import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 
 export const snapshot = home => join(home, "everyplace-quota.json")
@@ -26,12 +26,40 @@ function readRegularFile(path) {
   return readFileSync(path, "utf8")
 }
 
-function installHooks(home) {
+function hookPlugin(home, launcher) {
+  const root = join(home, "rotation-plugin")
+  const manifestDir = join(root, ".claude-plugin")
+  const hooksDir = join(root, "hooks")
+  for (const dir of [root, manifestDir, hooksDir]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    if (!lstatSync(dir).isDirectory()) throw new Error(`Not a directory: ${dir}`)
+  }
+  const settings = { hooks: {} }
+  addHooks(settings, launcher)
+  for (const [file, content] of [
+    [join(manifestDir, "plugin.json"), JSON.stringify({ name: "everyplace-teleproxy-rotation" })],
+    [join(hooksDir, "hooks.json"), JSON.stringify(settings)],
+  ]) {
+    if (readRegularFile(file) !== content) replaceFile(file, content, 0o600)
+  }
+  return root
+}
+
+function installHooks(home, args, flags) {
   const launcher = join(home, "rotation-hook.mjs")
   const source = readFileSync(import.meta.filename, "utf8")
   if (readRegularFile(launcher) !== source) replaceFile(launcher, source, 0o700)
   const path = join(home, "settings.json")
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    const plugin = hookPlugin(home, launcher)
+    return [...flags, "--plugin-dir", plugin, ...args.slice(flags.length)]
+  }
   const settings = JSON.parse(readRegularFile(path) ?? "{}")
+  if (addHooks(settings, launcher)) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
+  return args
+}
+
+function addHooks(settings, launcher) {
   settings.hooks ??= {}
   const command = quote(launcher) + " --teleproxy-hook"
   let changed = false
@@ -41,7 +69,7 @@ function installHooks(home) {
     groups.push({ hooks: [{ type: "command", command }] })
     changed = true
   }
-  if (changed) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
+  return changed
 }
 
 function window(left, renews, now) {
@@ -216,7 +244,7 @@ export async function runPoolClaude(dir, args, env) {
   if (error === "session_limited") throw new Error("This session's profile has no available quota. Resume after the reset.")
   if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")
   const home = join(dir, "claude", name)
-  if (registration) installHooks(home)
+  if (registration) args = installHooks(home, args, flags)
   if (registration && headless)
     return printClaude(dir, args, claudeEnvironment(home, env, registration, true), format)
   return runClaude(home, args, env, registration)

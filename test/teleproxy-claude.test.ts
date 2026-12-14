@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -46,10 +46,14 @@ if (args[0] === "auth") {
   process.exit(env.AUTH_FAIL ? 7 : 0)
 }
 if (env.HOOK_INPUT) {
-  const { hooks } = JSON.parse(require("node:fs").readFileSync(home + "/settings.json", "utf8"))
+  const { readFileSync } = require("node:fs")
+  const sources = [JSON.parse(readFileSync(home + "/settings.json", "utf8"))]
+  const index = args.lastIndexOf("--plugin-dir")
+  if (index >= 0) sources.push(JSON.parse(readFileSync(args[index + 1] + "/hooks/hooks.json", "utf8")))
   const event = JSON.parse(env.HOOK_INPUT)
-  for (const group of hooks?.[event.hook_event_name] ?? [])
-    for (const hook of group.hooks) require("node:child_process").execSync(hook.command, { input: env.HOOK_INPUT })
+  for (const { hooks } of sources)
+    for (const group of hooks?.[event.hook_event_name] ?? [])
+      for (const hook of group.hooks) require("node:child_process").execSync(hook.command, { input: env.HOOK_INPUT })
 }
 const stdin = require("node:fs").readFileSync(0, "utf8")
 if (env.CLI_OUTPUT) {
@@ -87,7 +91,9 @@ async function rotation(t: TestContext, prepare?: (dir: string) => void) {
     return server
   }
   const server = await start()
-  const launch = async (args: string[], { event, fromCli, outputText }: { event?: object, fromCli?: boolean, outputText?: string } = {}) => {
+  const launch = async (args: string[], { event, fromCli, outputText, checkArgs }: {
+    event?: object, fromCli?: boolean, outputText?: string, checkArgs?: (actual: string[]) => void
+  } = {}) => {
     const child = spawn(fromCli ? process.execPath : launcher, fromCli ? [cli, "teleproxy", "claude", ...args] : args,
       { env: { ...env, HOOK_INPUT: JSON.stringify(event), CLI_OUTPUT: outputText }, cwd: dir })
     let stdout = "", stderr = ""
@@ -103,11 +109,41 @@ async function rotation(t: TestContext, prepare?: (dir: string) => void) {
     if (exit !== 3) throw new Error(stderr)
     const output = JSON.parse(stdout)
     assert.equal(output.stdin, "private prompt")
-    assert.deepEqual(output.args, args)
+    if (checkArgs) checkArgs(output.args)
+    else assert.deepEqual(output.args, args)
     return basename(output.home)
   }
   return { dir, launch, auth, server, start }
 }
+
+test("linked Claude settings stay untouched while automatic launches report ownership and limits", { skip: process.platform !== "linux" }, async t => {
+  const linked = (dir: string) => join(dir, "claude", "one", "settings.json")
+  const original = '{"forceLoginMethod":"claudeai"}\n'
+  const { dir, launch } = await rotation(t, dir => {
+    const shared = join(dir, "shared-settings.json")
+    writeFileSync(shared, original, { mode: 0o400 })
+    rmSync(linked(dir))
+    symlinkSync(shared, linked(dir))
+  })
+  const session = crypto.randomUUID()
+  const override = join(dir, "override.json")
+  writeFileSync(override, '{"language":"english"}')
+  const plugin = ["--plugin-dir", join(dir, "claude", "one", "rotation-plugin")]
+  assert.equal(await launch(["--settings=" + override, "--", "prompt"], {
+    event: { hook_event_name: "SessionStart", session_id: session, cwd: dir },
+    checkArgs: actual => assert.deepEqual(actual, ["--settings=" + override, ...plugin, "--", "prompt"]),
+  }), "one")
+  const resume = ["--resume", session]
+  assert.equal(await launch(resume, {
+    event: { hook_event_name: "StopFailure", error: "rate_limit" },
+    checkArgs: actual => assert.deepEqual(actual, [...resume, ...plugin]),
+  }), "one")
+  await assert.rejects(launch(resume), /no available quota/)
+  assert.equal(await launch([]), "two")
+  assert.ok(lstatSync(linked(dir)).isSymbolicLink())
+  assert.equal(readFileSync(linked(dir), "utf8"), original)
+  assert.equal(readFileSync(override, "utf8"), '{"language":"english"}')
+})
 
 test("one Claude launcher rotates fresh CLI and SDK work and keeps session ownership across restarts", { skip: process.platform !== "linux" }, async t => {
   const { dir, launch, auth, server, start } = await rotation(t)
