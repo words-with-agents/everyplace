@@ -1,9 +1,26 @@
 ---
 name: posthog-events
-description: Use when the user asks how often PostHog events happened, such as event totals or daily active users over the last days, through a direct PostHog connection in a Codex profile.
+description: Use when the user asks how often PostHog events happened, such as event totals or daily active users over the last days, or wants to check which PostHog project a Codex profile can reach, through a direct PostHog connection in that profile.
 ---
 
 Read aggregate event counts through `everyplace posthog-events`. It uses the direct hosted PostHog MCP connection (`https://mcp.posthog.com/mcp`) in the selected Codex profile. Never call PostHog tools directly for this skill: `project-get` can return an ingestion token that must not enter the session. Executor and `everyplace gateway` are out of scope. Never call `switch-project`, `switch-organization`, `execute-sql` or any tool that creates, updates or deletes, and never capture events.
+
+## Check the active project
+
+Run this check from the trusted project directory to compare the active project's ID and name without reading events.
+
+```sh
+CODEX_HOME="<absolute-profile-path>" everyplace posthog-events --check '<server>' '<project-id>' '<project-name>'
+```
+
+It runs the same registration, URL pinning and runtime checks as a count, then calls `project-get` once and prints only `{ "ok": true, "check": "identity", "project": { "id", "name" } }`. It never queries events, switches project or organization, or starts a login. On failure, `code` says why:
+
+- `signed-out`: the profile has no PostHog sign-in. Ask the user to sign in from Codex in that profile, then check again. Don't sign in for them.
+- `project-mismatch`: the profile is signed in to a different project. The CLI doesn't print which one. Ask the user which project they meant; never switch it.
+- `unregistered` or `unsafe-runtime`: the registration or runtime isn't one direct hosted PostHog OAuth connection with `exec`.
+- `unverified` or `unavailable`: PostHog or Codex didn't return a recognizable project.
+
+A pass confirms the active project for the login Codex used during this check. Personal and Work can share an OAuth login when the same OS user uses the same server name and URL with the direct OS keyring. Separate `CODEX_HOME` directories alone do not isolate credentials. Check each profile against its expected project. Never report that the accounts or sign-ins are independent based on this result.
 
 ## Count events
 
