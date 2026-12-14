@@ -73,11 +73,17 @@ export function saved(dir, id = readLink(join(dir, "current")), { allowDamaged =
   const baseline = read("baseline.json")
   const history = regularFile(root, "history.json") && read("history.json")
   const metadata = { id, baseline, upstream: history ? history.upstream : baseline, previous: history?.previous }
+  const baselineSkills = allowDamaged
+    ? [...new Set(Object.keys(baseline).map(path => path.split("/")[0]).filter(name => SKILL_NAME.test(name)))]
+    : []
   try {
-    return { ...inspect(folderFiles(join(root, "files"))), ...metadata }
+    const live = inspect(folderFiles(join(root, "files")))
+    if (baselineSkills.some(name => !live.skills.has(name))) {
+      return { ...live, ...metadata, damaged: true, skills: new Set([...live.skills, ...baselineSkills]) }
+    }
+    return { ...live, ...metadata }
   } catch (error) {
     if (!allowDamaged) throw error
-    const skills = new Set(Object.keys(baseline).map(path => path.split("/")[0]).filter(name => SKILL_NAME.test(name)))
-    return { ...metadata, damaged: true, skills }
+    return { ...metadata, damaged: true, skills: new Set(baselineSkills) }
   }
 }
