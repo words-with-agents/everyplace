@@ -7,6 +7,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 printf '{"name":"teleproxy-smoke","private":true,"type":"module"}\n' > package.json
 npm_config_cache="$work/.npm" npm install --offline --ignore-scripts --no-audit --no-fund --silent \
-  "$here/ai-protocols-0.0.0.tgz" "$here/loadout-teleproxy-0.0.0.tgz"
-cd node_modules/@loadout/teleproxy
+  "$here/ai-protocols-0.0.0.tgz" "$here/everyplace-teleproxy-0.0.0.tgz"
+test node_modules/.bin/teleproxy-pilot -ef node_modules/@everyplace/teleproxy/dist/src/cli.js
+cd node_modules/@everyplace/teleproxy
 node --test dist/test/*.test.js

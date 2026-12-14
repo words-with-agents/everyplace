@@ -8,7 +8,7 @@ After=everyplace-cliproxy-tunnel.service
 
 [Service]
 EnvironmentFile=%h/.config/everyplace/teleproxy.env
-ExecStart=/bin/sh -c 'TELEPROXY_UPSTREAM_KEY="$$(cat "$$TELEPROXY_UPSTREAM_KEY_FILE")" exec node %h/.local/share/everyplace/teleproxy/current/node_modules/@loadout/teleproxy/dist/src/cli.js'
+ExecStart=/bin/sh -c 'TELEPROXY_UPSTREAM_KEY="$$(cat "$$TELEPROXY_UPSTREAM_KEY_FILE")" exec node %h/.local/share/everyplace/teleproxy/current/node_modules/.bin/teleproxy-pilot'
 Restart=always
 RestartSec=5
 

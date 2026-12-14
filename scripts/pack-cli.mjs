@@ -69,17 +69,18 @@ try {
   const npm = pack({ ...cli, bin: { everyplace: cli.bin.everyplace } })
   renameSync(npm, join(".data", `${cli.name}-${cli.version}.tgz`))
 
-  // Preserve the npm identity and both commands for existing offline installations.
   const bundledDependencies = Object.keys(cli.dependencies)
   for (const name of bundledDependencies) bundle(name, "node_modules", stage)
-  const packed = pack({ ...cli, name: "loadout", private: true, bundledDependencies })
+  const offline = { ...cli, private: true, bundledDependencies }
+  // Existing global installations need the original package name to upgrade in place.
+  renameSync(pack({ ...offline, name: "loadout" }), "public/loadout.tgz")
+  const packed = pack(offline)
   const bytes = readFileSync(packed)
   const digest = createHash("sha256").update(bytes).digest("hex")
   const directory = "public/everyplace-cli"
   rmSync(directory, { recursive: true, force: true })
   mkdirSync(directory, { recursive: true })
   writeFileSync(join(directory, `${digest}.tgz`), bytes)
-  writeFileSync("public/loadout.tgz", bytes)
   renameSync(packed, "public/everyplace.tgz")
 } finally {
   rmSync(stage, { recursive: true, force: true })

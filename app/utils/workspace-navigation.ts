@@ -3,7 +3,7 @@ import { viewPath, type View } from "../../shared/workspace-routes.ts"
 
 const skills = viewPath("skills")
 const addSkill = viewPath("add-skill")
-const skillOrigin = "loadoutSkillOrigin"
+const skillOrigin = "everyplaceSkillOrigin"
 type BrowserHistory = Pick<Window, "history" | "location">
 
 function rememberSkillsOrigin(browser: BrowserHistory, workspace: string) {

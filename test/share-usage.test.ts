@@ -10,7 +10,7 @@ const row = (day: string, kind: string, name: string, calls = 1, server = "") =>
   ({ day, kind, name, server, calls, errors: 0, timed: calls, durationMs: calls * 10 })
 
 function setup(t: TestContext) {
-  const data = mkdtempSync(join(tmpdir(), "loadout-share-"))
+  const data = mkdtempSync(join(tmpdir(), "everyplace-share-"))
   t.after(() => rmSync(data, { recursive: true, force: true }))
   const bodies: any[] = []
   return { data, bodies, send: async (body: unknown) => { bodies.push(body); return { stored: true } } }

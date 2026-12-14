@@ -2,7 +2,7 @@
 
 A loopback proxy in TypeScript, for testing a replacement for the CLIProxyAPI server behind **Library → Teleproxy**. It accepts Anthropic Messages and OpenAI Responses requests from local agents and forwards them to a single upstream with one credential. It can also route Messages clients to a Responses upstream, or Responses clients to a Messages upstream, using [ai-protocols](https://github.com/onmax/ai-protocols).
 
-This pilot does not replace the Loadout sign-in flow, the OAuth panel or the account files. It reads its settings from its own environment and writes nothing to disk by default.
+This pilot does not replace the Everyplace sign-in flow, the OAuth panel or the account files. It reads its settings from its own environment and writes nothing to disk by default.
 
 ## Install
 
@@ -94,7 +94,7 @@ Pass `{ "promptSignals": true }` to `get_teleproxy_usage` to read daily counts f
 
 ## Roll back
 
-Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediately, gives open streams two seconds, then closes them and frees the port. Point clients back at their previous base URL, or restart with `TELEPROXY_ROUTE=native`. The pilot changes no client or Loadout settings, so stopping it reverts everything.
+Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediately, gives open streams two seconds, then closes them and frees the port. Point clients back at their previous base URL, or restart with `TELEPROXY_ROUTE=native`. The pilot changes no client or Everyplace settings, so stopping it reverts everything.
 
 ## Run as a service on a second computer
 
@@ -109,7 +109,7 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
    mkdir -p "$dir" && cd "$dir" && tar xzf /path/to/teleproxy-pilot-offline.tgz
    echo '{"private":true,"type":"module"}' > package.json
    npm install --offline --ignore-scripts --no-audit --no-fund \
-     ./teleproxy-pilot/ai-protocols-0.0.0.tgz ./teleproxy-pilot/loadout-teleproxy-0.0.0.tgz
+     ./teleproxy-pilot/ai-protocols-0.0.0.tgz ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
    ln -sfn "$dir" ~/.local/share/everyplace/teleproxy/current
    ```
 
@@ -133,7 +133,7 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
 
    The unit reads the upstream key from `TELEPROXY_UPSTREAM_KEY_FILE` when it starts, so the env file holds no copy of it. With Everyplace profiles, use the profile's `data/usage` directory for `TELEPROXY_USAGE_DIR`.
 
-3. Install the units from the archive:
+3. Install the units from the archive, including on upgrades. The current templates use the installed `teleproxy-pilot` command so they work across package renames.
 
    ```sh
    mkdir -p "$HOME/.config/systemd/user"
