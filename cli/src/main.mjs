@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { hash, writeFile } from "./files.mjs"
 import { agentFiles, managedBlocks } from "./agent-files.mjs"
-import { apply, checkInstallation, describe, detach } from "./apply.mjs"
+import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
 import { describeImport, importSidecars } from "./sidecars.mjs"
 
 const DEFAULT_SERVER = "https://everyplace.dev"
@@ -20,6 +20,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] fetch everything now, and keep polling with --watch
+  everyplace sync --adopt-links-from <dir>...                  replace another manager's skill links into <dir> with Everyplace's
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
@@ -65,7 +66,7 @@ export function paths(env = process.env) {
   const legacyMarker = join(legacy, UNPAIRED)
   // A test home keeps every agent's folder inside it, whatever moves them on this computer.
   return { home, agentEnv: testHome ? {} : env, data, skillAuditor: env.EVERYPLACE_SKILL_AUDITOR, legacy: resolve(data) === resolve(legacy), staleMarker: resolve(data) === resolve(current) ? legacyMarker : null,
-    config: join(data, "config.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
+    config: join(data, "config.json"), adopted: join(data, "adopted-links.json"), store: join(data, "workspace"), sidecars: join(data, "sidecars") }
 }
 
 const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null)
@@ -118,7 +119,7 @@ async function machineState(home, jobs) {
 }
 
 /** One poll. Returns the workspace revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [] }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   const state = { ...await machineState(home, jobs), skillTargets: true, connectionTargets: true, skillFiles: true }
@@ -147,7 +148,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (!res.items && !res.doctorId) return res.revision
   let conflict
   if (res.items) {
-    const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars })
+    const report = apply({ items: res.items, store, home, env: where.agentEnv, project: where.project, sidecars: where.sidecars, adopt, adoptedFile: where.adopted })
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
@@ -254,6 +255,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       allow: { type: "string", multiple: true },
       "codex-home": { type: "string" },
       "skills-from": { type: "string" },
+      "adopt-links-from": { type: "string", multiple: true },
       server: { type: "string" },
       workspace: { type: "string" },
       tailscale: { type: "boolean" },
@@ -432,6 +434,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       renameSync(where.sidecars, backup)
       log(`Local skill files kept in ${backup}`)
     }
+    restoreAdopted(where.adopted, log)
     if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
     unlinkSync(where.config)
     if (where.staleMarker && existsSync(where.staleMarker)) {
@@ -461,6 +464,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     log(`Workspace ${config.workspaceName} on ${config.server}`)
     log(`Files in ${where.store}`)
+    for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
+      log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
     log(`Activity sharing: ${activityClient(where, config).enabled() ? "on" : "off"}`)
     return 0
   }
@@ -514,9 +519,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (bound && (config.workspaceId !== expectedWorkspace || new URL(config.server).origin !== new URL(expectedServer).origin))
       throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
     if (values.project) where.project = resolve(values.project)
+    const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
     if (values["sidecars-from"]) {
-      const report = importSidecars({ from: resolve(values["sidecars-from"]), dir: where.sidecars, home: where.home, store: where.store, refresh: values["refresh-sidecars"] })
+      const report = importSidecars({ from: resolve(values["sidecars-from"]), dir: where.sidecars, home: where.home, store: where.store, refresh: values["refresh-sidecars"], adopt })
       for (const line of describeImport(report, where.sidecars)) log(line)
     }
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
@@ -532,7 +538,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     while (true) {
       try {
         if (!consentOnly)
-          applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"] })
+          applied = since = await syncOnce({ config, where, since, applied, log, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
         failures = 0
         try {
           const sharing = activity.enabled()
