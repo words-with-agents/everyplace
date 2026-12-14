@@ -66,7 +66,8 @@ async function save(value: ProxyEndpoint | null) {
           {{ label }} <UiIcon name="i-lucide-arrow-up-right" />
         </a>
       </div>
-      <p class="text-muted">On {{ machine.name }}, set <code>CLIPROXY_API_KEY</code> for Caddy to a random client key of at least 32 characters from CLIProxyAPI. Add the site block to your Caddyfile and reload Caddy.</p>
+      <p class="text-muted">On {{ machine.name }}, disable Caddy’s <code>--environ</code> startup flag before adding the key. Follow the <a href="https://github.com/words-with-agents/everyplace/blob/main/docs/reference.md#set-the-caddy-client-key" class="font-medium underline" target="_blank" rel="noopener noreferrer">Caddy client key setup</a>. Restart Caddy after changing its environment. Reload only for Caddyfile changes.</p>
+      <p class="text-muted">The gateway URL supports Codex and Claude Code, not Gemini.</p>
       <div class="flex flex-wrap gap-2">
         <UiButton size="sm" variant="outline" icon="i-lucide-copy" :label="copied && text === endpoint.caddyfile ? 'Copied' : 'Copy site block'" @click="copy(endpoint.caddyfile)" />
         <UiButton size="sm" variant="outline" icon="i-lucide-copy" :label="copied && text === endpoint.gateway ? 'Copied' : 'Copy gateway URL'" @click="copy(endpoint.gateway)" />
