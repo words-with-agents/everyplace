@@ -1,6 +1,6 @@
 # Teleproxy
 
-Manage Claude Code profiles and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to a single upstream. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
+Manage Claude Code profiles and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to local or remote upstreams. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
 
 ## Install
 
@@ -107,7 +107,7 @@ Messages and token counting return a local 403 by default. To enable them, expli
 - Codex usage is checked at startup and every 15 minutes by default. Run `everyplace teleproxy share --watch` with the same pool directory on the paired primary to update Everyplace. To enable reviewed Codex resets, set `TELEPROXY_ALLOW_RESETS=1` on the service and pass `--allow-resets` to the sharing command. The existing credit preview, confirmation, recheck and pending marker still apply. The proxy cannot change provider reset dates.
 - Weekly messages are off by default. Set `TELEPROXY_CODEX_WARM_MODEL` for Codex or `TELEPROXY_CLAUDE_WARM_MODEL=haiku` for Claude Code. The latter also enables plan checks. Claude skips the message when extra usage is enabled or unknown, the session window shows usage, or the profile was recently selected or rate limited. Set `TELEPROXY_WARM_HOURS_UTC=8,12,16` to restrict sends to those hours. A fresh unused weekly allowance and available session quota permit one small `hey` request. It uses real quota. The pool saves the attempt before sending, skips active accounts and waits a week when no renewal time exists.
 
-## Run with one upstream
+## Run with an upstream
 
 ```sh
 export TELEPROXY_CLIENT_TOKEN="$(openssl rand -hex 32)"
@@ -145,6 +145,17 @@ The last two routes always use the native upstream format. Keep clients on their
 
 Any other path returns 404 and never reaches the upstream. Other query parameters are dropped.
 
+### Move Codex clients while keeping an existing Messages service
+
+Point `TELEPROXY_UPSTREAM_URL` at a local native pool or its SSH tunnel and supply its client token as `TELEPROXY_UPSTREAM_KEY`. To keep serving existing Messages clients on the same listener, set both variables below in native upstream mode.
+
+```sh
+TELEPROXY_MESSAGES_PORT=18317
+TELEPROXY_MESSAGES_KEY_FILE=/absolute/path/to/messages-token
+```
+
+Only `/v1/messages` and `/v1/messages/count_tokens` go to this loopback port. Its bearer token file must be owner-only and contain at least 32 characters. Models, Responses and Chat Completions use the primary. Responses and Chat Completions forward Codex session, conversation, beta and turn headers, including during WebSocket handshakes. Remove both settings when the last Messages client has migrated.
+
 ### Use another computer when the primary tunnel goes down
 
 Run a [native Codex pool](#run-a-native-codex-pool) on the standby computer with its own sign-in and client token. Verify that it works independently. A proxy that tunnels back to the primary will fail in the same outage. Keep the standby on loopback and give each client a second SSH tunnel, as follows.
@@ -162,7 +173,7 @@ TELEPROXY_CODEX_FALLBACK_KEY_FILE=/absolute/path/to/standby-token
 
 In native upstream mode, Teleproxy checks the local primary tunnel with a credential-free `HEAD /v1/models` (under any configured URL prefix) before model listings, Responses requests and WebSocket handshakes without known turn state. This costs one round trip. Any HTTP response keeps the primary selected, including an authentication error or rate limit. A connection failure or a stall of two seconds (half the configured timeout if shorter) selects the standby. The next request without known turn state checks the primary again. Requests with recently observed Codex turn state go directly to the upstream that issued it and fail if that upstream is unavailable.
 
-Teleproxy sends each prompt once. An open WebSocket stays on the upstream it connected to: new turns on that socket do not trigger probes. If the tunnel stalls without closing the socket, the client must detect the stall and reconnect. A new session may be needed after switching accounts. Messages and Chat Completions stay on the primary. Remove both settings and restart to disable failover.
+Teleproxy sends each prompt once. An open WebSocket stays on the upstream it connected to: new turns on that socket do not trigger probes. If the tunnel stalls without closing the socket, the client must detect the stall and reconnect. A new session may be needed after switching accounts. Failover leaves Messages and Chat Completions on their configured upstreams. Remove both settings and restart to disable failover.
 
 ### Responses over WebSocket
 

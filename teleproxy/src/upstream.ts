@@ -44,9 +44,11 @@ export function createUpstreamRouter(config: TeleproxyConfig) {
       owners.set(observed, { upstream, expires: Date.now() + 30 * 60_000 })
     } : undefined
 
-    if (upstream === "standby" && fallback) {
-      headers.set("authorization", `Bearer ${fallback.key}`)
-      return { target: new URL(`http://127.0.0.1:${fallback.port}${endpoint}`), headers, timeoutMs: config.timeoutMs, onTurnState }
+    const messages = endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens"
+    const local = upstream === "standby" ? fallback : messages ? config.messages : undefined
+    if (local) {
+      headers.set("authorization", `Bearer ${local.key}`)
+      return { target: new URL(`http://127.0.0.1:${local.port}${endpoint}`), headers, timeoutMs: config.timeoutMs, onTurnState }
     }
     if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
     else headers.set("x-api-key", config.upstreamKey)

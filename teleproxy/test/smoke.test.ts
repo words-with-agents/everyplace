@@ -277,6 +277,45 @@ describe("teleproxy pilot smoke", () => {
     assert.ok(!pilot.logs().includes(upstreamKey))
   })
 
+  test("keeps Messages and token counting on their own listener while moving Codex", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-messages-"))
+    t.after(() => rmSync(dir, { recursive: true }))
+    const keyFile = join(dir, "messages")
+    const key = randomBytes(32).toString("hex")
+    writeFileSync(keyFile, key, { mode: 0o600 })
+    const paths: string[] = []
+    const messages = createServer((req, res) => {
+      paths.push(req.url!)
+      assert.equal(req.headers.authorization, `Bearer ${key}`)
+      assert.equal(req.headers.session_id, undefined)
+      assert.equal(req.headers["x-api-key"], undefined)
+      res.writeHead(200).end()
+    })
+    await new Promise<void>(resolve => messages.listen(0, "127.0.0.1", resolve))
+    t.after(() => { messages.closeAllConnections(); messages.close() })
+    const env = {
+      TELEPROXY_MESSAGES_PORT: String((messages.address() as AddressInfo).port),
+      TELEPROXY_MESSAGES_KEY_FILE: keyFile,
+    }
+    const config = { ...env, TELEPROXY_CLIENT_TOKEN: clientToken, TELEPROXY_UPSTREAM_URL: mockUrl, TELEPROXY_UPSTREAM_KEY: upstreamKey }
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_MESSAGES_KEY_FILE: "" }), /Set both/)
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_MESSAGES_PORT: new URL(mockUrl).port }), /separate Messages port/)
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_ROUTE: "messages-via-responses" }), /native loopback/)
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_POOL_DIR: dir }), /pool or upstream/)
+    const pilot = await startPilot(env)
+    const headers = { session_id: "session-a" }
+    for (const path of ["/v1/messages", "/v1/messages/count_tokens"])
+      assert.equal((await call(pilot.url, path + "?beta=true", { body: ask, headers })).status, 200)
+    assert.deepEqual(paths, ["/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"])
+    assert.equal((await call(pilot.url, "/v1/models", { method: "GET" })).status, 200)
+    for (const path of ["/v1/responses", "/v1/chat/completions"]) {
+      assert.equal((await call(pilot.url, path, { body: askResponses, headers })).status, 200)
+      assert.equal(lastSeen().headers.session_id, headers.session_id)
+      assert.equal(lastSeen().headers.authorization, `Bearer ${upstreamKey}`)
+    }
+    assert.ok(!pilot.logs().includes(key))
+  })
+
   test("rejects unauthorized requests before reaching upstream", async () => {
     const before = seen.length
     const cases: Array<[number, Parameters<typeof call>[2] & { path?: string }]> = [

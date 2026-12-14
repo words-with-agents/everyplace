@@ -145,7 +145,8 @@ function validateClient(req: IncomingMessage, tokenDigests: Buffer[]): void {
 
 function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: Endpoint) {
   const headers = new Headers()
-  const names = config.pool && !endpoint.startsWith("/v1/messages")
+  const codex = endpoint === "/v1/responses" || endpoint === "/v1/chat/completions"
+  const names = (config.pool || config.messages) && codex
     ? ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]
     : endpoint === "/v1/responses" ? [turnStateHeader] : []
   for (const name of names) {
