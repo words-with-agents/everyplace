@@ -328,8 +328,13 @@ export function restoreAdopted(adoptedFile, log) {
   if (!record) return
   for (const [link, old] of Object.entries(JSON.parse(record))) {
     if (lexists(link)) continue
-    mkdirSync(dirname(link), { recursive: true })
-    symlinkSync(old, link, "dir")
+    try {
+      mkdirSync(dirname(link), { recursive: true })
+      symlinkSync(old, link, "dir")
+    } catch (error) {
+      if (error.code === "ENOTDIR" || error.code === "EEXIST") continue
+      throw error
+    }
     log(`restored ${link} (was ${old})`)
   }
   rmSync(adoptedFile)
@@ -339,8 +344,13 @@ export function restoreAdopted(adoptedFile, log) {
 export function skillCounts(store, home) {
   const ours = JSON.parse(readOrNull(manifestFile(store)) ?? '{"links":{}}').links
   return Object.entries(skillDestinations(home)).flatMap(([agent, dir]) => {
-    if (!existsSync(dir)) return []
-    const names = readdirSync(dir).filter(name => !name.startsWith("."))
+    let names
+    try {
+      names = readdirSync(dir).filter(name => !name.startsWith("."))
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return []
+      throw error
+    }
     const mine = names.filter(name => {
       const link = join(dir, name)
       return ours[link] && readLink(link) === ours[link]

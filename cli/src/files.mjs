@@ -15,7 +15,13 @@ export const skillDestinations = (home) => ({
 })
 export const agentSkillDirs = (home) => Object.values(skillDestinations(home))
 
-export const readLink = (path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(path) : undefined
+export function readLink(path) {
+  try {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return readlinkSync(path)
+  } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
+  }
+}
 
 export function adoptableTarget(link, old, target, recorded, roots) {
   if (old === undefined || old === target || recorded || !roots.length) return

@@ -135,6 +135,37 @@ test("status counts locally replaced links and folders as elsewhere", (t) => {
     { agent: "claude", dir: "~/.claude/skills", mine: 1, elsewhere: 2 })
 })
 
+test("status and unpair continue when an adopted skills directory becomes a file", async (t) => {
+  const { home, adoptedFile } = temp(t)
+  const data = join(home, "data")
+  const store = join(data, "workspace")
+  const config = join(data, "config.json")
+  const from = join(home, "source")
+  const claude = join(home, ".claude/skills")
+  const codex = join(home, ".agents/skills")
+  for (const dir of [claude, codex]) {
+    mkdirSync(dir, { recursive: true })
+    symlinkSync("../../source/a", join(dir, "a"))
+  }
+  apply({ items: [item("a"), item("b")], store, home, adopt: [from], adoptedFile })
+  writeFileSync(config, JSON.stringify({ server: "https://example.test", token: "token" }))
+  rmSync(claude, { recursive: true })
+  writeFileSync(claude, "my local file")
+
+  assert.deepEqual(skillCounts(store, home), [{ agent: "codex", dir: "~/.agents/skills", mine: 2, elsewhere: 0 }])
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.pathname, "/api/device/unpair")
+    return Response.json({})
+  })
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data, PATH: "" }
+  assert.equal(await main(["unpair"], { env, log: () => {} }), 0)
+  assert.equal(readFileSync(claude, "utf8"), "my local file")
+  assert.equal(readlinkSync(join(codex, "a")), "../../source/a")
+  assert.equal(lstatSync(codex).isDirectory(), true)
+  assert.equal(existsSync(join(codex, "b")), false)
+  for (const file of [config, adoptedFile, store]) assert.equal(existsSync(file), false)
+})
+
 test("unpair preserves the original instruction file's exact trailing whitespace", (t) => {
   for (const before of ["rules", "rules\n", "rules\n\n", "rules\n \n\n", "rules\r\n\r\n", "\n", ""]) {
     const { home, store } = temp(t)
@@ -148,6 +179,17 @@ test("unpair preserves the original instruction file's exact trailing whitespace
     detach(store, home)
     assert.equal(readFileSync(file, "utf8"), before)
   }
+})
+
+test("unpair separates user instruction lines on either side of the managed block", (t) => {
+  const { home, store } = temp(t)
+  const file = join(home, ".claude/CLAUDE.md")
+  mkdirSync(join(home, ".claude"))
+  writeFileSync(file, "- first")
+  apply({ items: [{ ...item("i"), kind: "instruction", body: "Managed" }], home, store })
+  writeFileSync(file, readFileSync(file, "utf8") + "- second\n")
+  detach(store, home)
+  assert.equal(readFileSync(file, "utf8"), "- first\n- second\n")
 })
 
 test("antigravity is linked only where ~/.gemini exists and follows the codex setting", (t) => {

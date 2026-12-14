@@ -97,7 +97,10 @@ function writeBlock({ file, text, ours, home }) {
     const after = current.slice(match.index + found.length)
     if (!block && saved && saved !== "new") {
       const added = "\n".repeat(Number(saved))
-      if (added && before.endsWith(added)) before = before.slice(0, -added.length)
+      if (added && before.endsWith(added)) {
+        before = before.slice(0, -added.length)
+        if (before && !before.endsWith("\n") && after && !/^\r?\n/.test(after)) before += "\n"
+      }
     }
     if (!block && !saved && !after) before = before.replace(/\n\n$/, "\n")
     updated = before + block + after
