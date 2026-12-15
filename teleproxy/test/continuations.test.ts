@@ -37,3 +37,21 @@ test("skip oversized and binary frames without losing the next text frame", () =
   observe(Buffer.concat([Buffer.from([0x82, binary.length]), binary, Buffer.from([0x81, text.length]), text]))
   assert.deepEqual(states, ["observed"])
 })
+
+test("only complete terminal usage errors report a limit, even across control frames", () => {
+  const resets: Array<number | undefined> = []
+  const observe = observeWebSocketTurnState(() => {}, reset => resets.push(reset))
+  const error = { type: "usage_limit_reached", resets_at: 1893456000 }
+  for (const event of [
+    { type: "error", status: 403, error },
+    { type: "error", status: 429, error: { code: "rate_limit_exceeded" } },
+    { type: "response.output_text.delta", error },
+    { type: "error", status: 429, error },
+  ]) {
+    const data = Buffer.from(JSON.stringify(event))
+    observe(Buffer.concat([Buffer.from([1, 2]), data.subarray(0, 2), Buffer.from([137, 0])]))
+    assert.deepEqual(resets, [])
+    observe(Buffer.concat([Buffer.from([128, data.length - 2]), data.subarray(2)]))
+  }
+  assert.deepEqual(resets, [1893456000000])
+})

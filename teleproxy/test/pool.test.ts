@@ -571,3 +571,146 @@ test("streamed function calls keep their IDs through a tool result and a follow-
   assert.equal(next[1].choices[0].delta.content, "42")
   assert.equal(next[2].choices[0].finish_reason, "stop")
 })
+
+test("the private socket rotates only a recently limited session, without replay or moving its turn state", async t => {
+  const model = "gpt-6.3-astra"
+  const headers = new Headers({ session_id: "native-id" })
+  const data = 'data: {"type":"response.created","response":{"id":"original"}}\n\ndata: {"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}}\n\n'
+  let calls = 0
+  const pool = new Pool(fixture(t), {}, async () => {
+    calls++
+    return new Response(data, { headers: { "content-type": "text/event-stream" } })
+  })
+  const [owner, other] = pool.accounts
+  pool.acceptWebSocket(headers, "turn", owner)
+  const reply = await pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(1000))
+  assert.equal(await reply.text(), data)
+  assert.equal(await pool.select({}, headers), undefined)
+  const server = control(pool)
+  t.after(() => { server.close() })
+  await once(server, "listening")
+  const recover = (sessionId = "native-id", failedAt = new Date().toISOString()) =>
+    client(pool.dir, "/recover-codex", { sessionId, failedAt, model }).then(body => JSON.parse(body).ready)
+  assert.equal(await recover(), false)
+  other.week = { left: 100, renews: Date.now() + 60_000 }
+  other.checked = Date.now()
+  const expires = other.credentials.expired
+  other.credentials.expired = new Date(0).toISOString()
+  assert.equal(await recover(), false)
+  other.credentials.expired = expires
+  assert.equal(await recover("other-id"), false)
+  assert.equal(await recover("native-id", new Date(0).toISOString()), false)
+  assert.equal(await recover("native-id", "invalid"), false)
+  assert.equal(await recover(), true)
+  assert.equal(await recover(), false)
+  assert.equal(await pool.select({}, headers), other)
+  assert.equal(await pool.select({ previous_response_id: "original" }, headers), undefined)
+  assert.equal(await pool.select({}, new Headers({ "x-codex-turn-state": "turn" })), undefined)
+  owner.blockedUntil = 0
+  assert.equal(await pool.select({ previous_response_id: "original" }, headers), owner)
+  assert.equal(calls, 1)
+})
+
+test("HTTP continuation limits require an explicit subscription error", async t => {
+  const pool = new Pool(fixture(t), {}, async () => Response.json({ error: { type: code } }, { status: 429 }))
+  const [owner, other] = pool.accounts
+  other.checked = Date.now()
+  other.session = { left: 100, renews: Date.now() + 60_000 }
+  const headers = new Headers({ "session-id": "native-id", "x-codex-turn-state": "turn" })
+  pool.bindTurnState("turn", owner)
+  const model = "gpt-6.3-astra"
+  let code: string
+  for (code of ["rate_limit_exceeded", "usage_limit_reached"]) {
+    owner.blockedUntil = 0
+    const reply = await pool.request("/v1/responses", new URLSearchParams(), headers,
+      Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(1000))
+    assert.equal(reply.status, 429)
+    assert.deepEqual(await reply.json(), { error: { type: code } })
+    assert.deepEqual(await manage(pool, "/recover-codex", {
+      sessionId: "native-id", model, failedAt: new Date().toISOString(),
+    }), { ready: code === "usage_limit_reached" })
+  }
+})
+
+test("the native listener observes quota in WebSocket handshakes and first frames", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {})
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const provider = createServer()
+  const proxy = createTeleproxy(config, () => {})
+  const listen = async (server: typeof provider) => {
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    t.after(() => { server.close() })
+    return new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`)
+  }
+  const target = await listen(provider)
+  const url = await listen(proxy)
+  const upstream = pool.upstream.bind(pool)
+  pool.upstream = (...args) => ({ ...upstream(...args), target })
+  const error = { type: "usage_limit_reached", resets_in_seconds: 3600 }
+  const payload = Buffer.from(JSON.stringify({ type: "error", status: 429, error }))
+  const frame = Buffer.concat([Buffer.from([129, payload.length]), payload])
+  provider.on("upgrade", (req, socket) => {
+    if (req.headers["thread-id"] === "handshake") {
+      const body = JSON.stringify({ error })
+      return socket.end(`HTTP/1.1 429 Rate limited\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
+    }
+    socket.end(Buffer.concat([Buffer.from("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"), frame]))
+  })
+  for (const sessionId of ["handshake", "frame"]) {
+    const [owner, other] = pool.accounts
+    owner.blockedUntil = 0
+    other.checked = Date.now()
+    other.week = { left: 50, renews: Date.now() + 60_000 }
+    pool.acceptWebSocket(new Headers({ session_id: sessionId }), undefined, owner)
+    const result = await new Promise<number | Buffer>((resolve, reject) => {
+      request(url, { headers: { "x-api-key": config.clientToken, "thread-id": sessionId, "session-id": sessionId, connection: "Upgrade",
+        upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+        .once("response", response => { response.resume(); resolve(response.statusCode!) })
+        .once("upgrade", (_, socket, head) => {
+          const chunks = [head]
+          socket.on("data", chunk => chunks.push(chunk))
+          socket.once("end", () => { socket.destroy(); resolve(Buffer.concat(chunks)) })
+        }).once("error", reject).end()
+    })
+    assert.deepEqual(result, sessionId === "frame" ? frame : 429)
+    assert.ok(owner.blockedUntil > Date.now() + 3500_000)
+    assert.equal(pool.recoverCodex({ sessionId, failedAt: new Date().toISOString(), model: "test" }), true)
+  }
+})
+
+test("other sessions pinned to a depleted subscription also get an actionable quota failure", async t => {
+  const pool = new Pool(fixture(t), {}, async () => assert.fail("must not send a blocked continuation"))
+  const model = "gpt-6.3-astra"
+  const [owner, other] = pool.accounts
+  const headers = new Headers({ "thread-id": "sibling" })
+  pool.acceptWebSocket(headers, "sibling-turn", owner)
+  const reset = Date.now() + 3600_000
+  pool.usageLimit(new Headers({ "thread-id": "first" }), owner, reset)
+  const post = () => pool.request("/v1/responses", new URLSearchParams(), headers, Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(1000))
+  headers.set("x-codex-turn-state", "unknown")
+  assert.equal((await post()).status, 503)
+  headers.set("x-codex-turn-state", "sibling-turn")
+  const reply = await post()
+  assert.equal(reply.status, 429)
+  assert.equal((await reply.json()).error.type, "usage_limit_reached")
+  other.checked = Date.now()
+  other.week = { left: 100, renews: reset }
+  assert.equal(pool.recoverCodex({ sessionId: "sibling", failedAt: new Date().toISOString(), model }), true)
+  assert.equal(await pool.select({}, headers), undefined)
+  headers.delete("x-codex-turn-state")
+  assert.equal(await pool.select({}, headers), other)
+})
+
+test("a fresh zero quota reading protects pinned sessions before a request fails", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner] = pool.accounts
+  const headers = new Headers({ "thread-id": "pinned" })
+  pool.acceptWebSocket(headers, undefined, owner)
+  owner.checked = Date.now()
+  owner.week = { left: 0, renews: Date.now() + 3600_000 }
+  assert.equal(pool.pinnedLimit({}, headers), owner.week.renews)
+})

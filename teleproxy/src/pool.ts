@@ -10,8 +10,17 @@ import { affinityKey, affinityTtl, parseLimits, remaining, Router, type Window }
 const codexApi = "https://chatgpt.com/backend-api/codex"
 const quotaBase = "https://chatgpt.com/backend-api/wham/"
 const hour = 3600_000
+const quotaInterval = 15 * 60_000
 type Tick = { at: number, renewal: number | null }
 type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_id?: string }
+
+function codexSession(headers: Headers) {
+  return headers.get("thread-id") || headers.get("session-id") || headers.get("session_id")
+}
+
+export function usageError(until: number) {
+  return { error: { type: "usage_limit_reached", message: "Usage limit reached", resets_at: Math.floor(until / 1000) } }
+}
 
 function auth(account: Account, input?: Headers) {
   const headers = new Headers(input)
@@ -32,7 +41,7 @@ export class Pool {
   readonly env: NodeJS.ProcessEnv
   readonly http: typeof fetch
   readonly #anthropicKey?: string
-  readonly #owners = new Map<string, { account: Account, expires: number }>()
+  readonly #owners = new Map<string, { account: Account, at: number }>()
   readonly #claudeChecks = new Map<string, number>()
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
@@ -89,6 +98,7 @@ export class Pool {
     }
     if (reset && value.outcome === "reset") {
       account.blockedUntil = 0
+      account.usageBlockedUntil = undefined
       account.week = account.session = account.checked = undefined
     }
     return value
@@ -101,7 +111,7 @@ export class Pool {
   #owner(kind: string, value: string) {
     const key = affinityKey("codex", kind, value)
     const entry = key && this.#owners.get(key)
-    if (entry && entry.expires > Date.now()) return entry.account
+    if (entry && entry.at + affinityTtl > Date.now()) return entry.account
   }
 
   #bind(kind: string, value: string, account: Account) {
@@ -109,11 +119,53 @@ export class Pool {
     if (!key) return
     this.#owners.delete(key)
     if (this.#owners.size >= 4096) this.#owners.delete(this.#owners.keys().next().value!)
-    this.#owners.set(key, { account, expires: Date.now() + affinityTtl })
+    this.#owners.set(key, { account, at: Date.now() })
+  }
+
+  usageLimit(headers: Headers, account: Account, resetAt?: number) {
+    const now = Date.now()
+    const until = resetAt && Number.isFinite(resetAt) && resetAt > now ? resetAt : now + quotaInterval
+    account.usageBlockedUntil = Math.max(account.usageBlockedUntil ?? 0, until)
+    account.blockedUntil = Math.max(account.blockedUntil, account.usageBlockedUntil)
+    const session = codexSession(headers)
+    if (session) this.#bind("usage-limit", session, account)
+    return account.usageBlockedUntil
+  }
+
+  // Another thread on the same depleted account can hit its pin before it sees a provider error.
+  pinnedLimit(payload: ModelBody, headers: Headers) {
+    const owner = this.#continuation(payload, headers)
+    if (!owner || owner.needsLogin) return
+    const now = Date.now()
+    if (owner.usageBlockedUntil && owner.usageBlockedUntil > now)
+      return this.usageLimit(headers, owner, owner.usageBlockedUntil)
+    const depleted = [owner.session, owner.week].find(w => w?.left === 0 && (!w.renews || w.renews > now))
+    if (depleted) return this.usageLimit(headers, owner, depleted.renews ?? undefined)
+  }
+
+  recoverCodex({ sessionId, failedAt, model }: { sessionId?: string, failedAt?: string, model?: string }) {
+    const key = affinityKey("codex", "usage-limit", sessionId)
+    if (!key || !sessionId || typeof failedAt !== "string" || typeof model !== "string" || !model) return false
+    const limit = this.#owners.get(key)
+    const now = Date.now()
+    const failed = Date.parse(failedAt)
+    if (!limit || !Number.isFinite(failed) || now - limit.at > quotaInterval || Math.abs(failed - limit.at) > 90_000) return false
+    const owner = this.#owner("websocket-session", sessionId)
+    if (owner && owner !== limit.account) return false
+    const candidates = this.accounts.filter(a => a.credentials.account_id !== limit.account.credentials.account_id &&
+      !a.needsLogin && Date.parse(a.credentials.expired) > now + 60_000 &&
+      a.checked && now - a.checked <= quotaInterval + 60_000 &&
+      [a.session, a.week].some(w => w && (!w.renews || w.renews > now)))
+    const next = this.router.choose(candidates, "codex", model, undefined, now)
+    if (!next) return false
+    // Only the fresh turn moves. Explicit response and turn tokens keep their original owner.
+    this.#owners.delete(key)
+    this.#bind("websocket-session", sessionId, next)
+    return true
   }
 
   acceptWebSocket(headers: Headers, turnState: string | undefined, account: Account) {
-    const session = headers.get("session_id")
+    const session = codexSession(headers)
     if (session) this.#bind("websocket-session", session, account)
     this.bindTurnState(turnState, account)
   }
@@ -123,20 +175,24 @@ export class Pool {
   }
 
   #webSocketOwner(headers: Headers) {
-    const session = headers.get("session_id")
+    const session = codexSession(headers)
     if (session) return this.#owner("websocket-session", session)
   }
 
-  async select(payload: ModelBody, headers: Headers, exclude = new Set<string>()) {
-    const model = payload.model || ""
-    const session = headers.get("session_id")
-    const key = affinityKey("codex", model, payload.prompt_cache_key || session)
+  #continuation(payload: ModelBody, headers: Headers) {
     const turnState = headers.get(turnStateHeader)
     const previous = payload.previous_response_id
     const turnOwner = turnState ? this.#owner("turn-state", turnState) : undefined
     const responseOwner = previous ? this.#owner("response", previous) : undefined
-    if ((turnState && !turnOwner) || (previous && !responseOwner) || (turnOwner && responseOwner && turnOwner !== responseOwner)) return
-    const owner = turnOwner || responseOwner || this.#webSocketOwner(headers)
+    if ((turnState && !turnOwner) || (previous && !responseOwner) || (turnOwner && responseOwner && turnOwner !== responseOwner)) return null
+    return turnOwner || responseOwner || this.#webSocketOwner(headers)
+  }
+
+  async select(payload: ModelBody, headers: Headers, exclude = new Set<string>()) {
+    const model = payload.model || ""
+    const key = affinityKey("codex", model, payload.prompt_cache_key || codexSession(headers))
+    const owner = this.#continuation(payload, headers)
+    if (owner === null) return
     for (;;) {
       const now = Date.now()
       const candidates = this.accounts.filter(account => !account.needsLogin && !exclude.has(account.id) && (!owner || account === owner))
@@ -203,7 +259,11 @@ export class Pool {
     const continuation = payload.previous_response_id || input.has(turnStateHeader) || this.#webSocketOwner(input)
     for (;;) {
       const account = await this.select(payload, input, excluded)
-      if (!account) return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
+      if (!account) {
+        const until = this.pinnedLimit(payload, input)
+        if (until) return Response.json(usageError(until), { status: 429 })
+        return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
+      }
       const { target, headers } = this.upstream(account, endpoint, input, query)
       account.busy++
       let result: Response
@@ -212,6 +272,7 @@ export class Pool {
       } finally {
         account.busy--
       }
+      const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
       if (result.status === 401) account.needsLogin = true
       if (result.status !== 429) {
         if (list && result.ok) {
@@ -223,15 +284,17 @@ export class Pool {
         if (chat) return chatReply(result, streaming, includeUsage)
         if (result.ok && endpoint === "/v1/responses") {
           this.bindTurnState(result.headers.get(turnStateHeader), account)
-          return trackResponseIds(result, id => this.#bind("response", id, account))
+          return trackResponseIds(result, id => this.#bind("response", id, account), limited)
         }
         return result
       }
-      account.blockedUntil = retryAt(result.headers.get("retry-after"), Date.now())
+      account.blockedUntil = Math.max(account.blockedUntil, retryAt(result.headers.get("retry-after"), Date.now()))
       excluded.add(account.id)
       // No replay of a continuation, a network failure, or a started stream.
       if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
-        && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) return result
+        && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
+        return endpoint === "/v1/responses" ? trackResponseIds(result, () => {}, limited) : result
+      }
       await result.body?.cancel()
     }
   }
@@ -241,7 +304,7 @@ export class Pool {
       const now = Date.now()
       if (account.needsLogin || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
       try {
-        if (!account.checked || now - account.checked >= 15 * 60_000 || (account.week?.renews ?? Infinity) <= now)
+        if (!account.checked || now - account.checked >= quotaInterval || (account.week?.renews ?? Infinity) <= now)
           await this.quota(account)
         await this.warm(account, now)
       } catch {
@@ -266,7 +329,7 @@ export class Pool {
   async warm(account: Account, now: number) {
     const model = this.env.TELEPROXY_CODEX_WARM_MODEL
     const week = account.week
-    if (!model || account.needsLogin || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > 15 * 60_000
+    if (!model || account.needsLogin || this.env.TELEPROXY_POOL_READ_ONLY === "1" || !week || !account.checked || now - account.checked > quotaInterval
       || !remaining(account, now, model).left) return
     await fresh(account, this.env, this.http)
     if (account.busy || account.lastUsed >= account.checked || account.blockedUntil > now || account.week !== week

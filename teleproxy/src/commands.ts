@@ -19,6 +19,14 @@ export async function poolCommand(args: string[], env: NodeJS.ProcessEnv) {
   }
   if (action === "claude" || provider === "claude") return claudeCommand(args, dir, env)
   privateDirectory(dir)
+  if (action === "recover-codex" && args.length === 1) {
+    const lines = createInterface({ input: process.stdin })
+    for await (const line of lines) {
+      console.log(await client(dir, "/recover-codex", JSON.parse(line)))
+      return 0
+    }
+    throw new Error("Provide a Codex recovery request on stdin")
+  }
   if (action === "login" && provider === "codex" && args.length === 3) {
     login(dir, provider, args[2])
     console.log(await client(dir, "/reload"))
