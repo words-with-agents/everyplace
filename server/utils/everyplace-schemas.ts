@@ -11,9 +11,12 @@ export const WorkspaceParams = v.object({ id: Id("ws_") })
 export const ItemParams = v.object({ id: Id("ws_"), itemId: Id("it_") })
 export const MachineParams = v.object({ id: Id("ws_"), machineId: Id("mc_") })
 
+const PngImage = v.pipe(v.string(), v.maxLength(65536), v.regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/))
+export const DeviceIcon = v.nullable(v.union([v.picklist(computerIcons), v.pipe(PngImage, v.transform(value => value as `data:image/png;base64,${string}`))]))
+
 export const WorkspaceSettings = v.object({
   name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)),
-  logo: v.nullable(v.pipe(v.string(), v.maxLength(65536), v.regex(/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/))),
+  logo: v.nullable(PngImage),
 })
 
 export const ItemBody = v.pipe(
@@ -53,7 +56,7 @@ function isConnectionUrl(value: string) {
 const MachineName = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))
 export const SyncScope = v.strictObject({ skillsOnly: v.boolean() })
 export const MachineBody = v.union([
-  v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) }),
+  v.strictObject({ name: MachineName, icon: DeviceIcon }),
   SyncScope,
 ])
 export const PairBody = v.object({
@@ -68,6 +71,12 @@ export const SkillTargetBody = v.strictObject({
   agent: v.picklist(agentIds),
   enabled: v.boolean(),
 })
+export const TargetDefault = v.strictObject({
+  itemIds: v.pipe(v.array(Id("it_")), v.minLength(1)),
+  agent: v.picklist(["codex", "claude"]),
+  enabled: v.boolean(),
+})
+export const MachineTarget = v.strictObject({ ...SkillTargetBody.entries, enabled: v.nullable(v.boolean()) })
 const Count = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1_000_000))
 const Size = v.pipe(v.number(), v.integer(), v.minValue(0))
 const SharedPath = v.pipe(v.string(), v.maxLength(500))

@@ -17,7 +17,9 @@ import PairModal from "./PairModal.vue"
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void>; machineId?: string; linkedMachineId?: string | null }>()
 defineEmits<{ home: [] }>()
 const linkedSelection = computed(() => initialComputerId(props.workspace, props.linkedMachineId))
-const selected = ref(linkedSelection.value)
+const scope = useComputerScope()
+const selected = ref<string | null>(scope.value || null)
+watch(scope, id => { if (id !== (selected.value ?? "")) select(id || null) })
 const machine = computed(() => props.workspace.machines.find(m => m.id === selected.value) ?? null)
 const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
@@ -35,6 +37,7 @@ const choosing = ref(false)
 function select(id: string | null, inbox = false) {
   choosing.value = false
   selected.value = id
+  scope.value = id ?? ""
   if (inbox) tab.value = "sessions"
   else if (needsInput.value || !tabs.value.includes(tab.value)) tab.value = "overview"
   needsInput.value = inbox
@@ -51,7 +54,7 @@ watch(machine, current => {
 watch([tab, selected, needsInput], () => content.value?.scrollTo(0, 0))
 watch([() => props.linkedMachineId, linkedSelection], ([id]) => {
   if (id !== undefined) select(linkedSelection.value)
-})
+}, { immediate: true })
 // The search opens a computer through ?item=. Clearing it once applied lets the same choice select it again.
 const route = useRoute()
 const router = useRouter()
@@ -73,7 +76,7 @@ function pair(peer?: TailscalePeer, source = "") {
 }
 
 function showSessions() {
-  select(null)
+  needsInput.value = false
   tab.value = "sessions"
 }
 defineExpose({ pair, showSessions })

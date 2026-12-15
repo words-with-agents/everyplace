@@ -78,7 +78,7 @@ async function answer(accept: boolean) {
         <h2 class="text-base font-semibold">What this agent can access</h2>
         <p>This agent can read skills, instructions, connection names and paired computer details in every workspace where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports.</p>
         <p>Reports include resource readings, instruction file status, memory file counts and MCP registration counts. It can read shared daily totals only where you also allow connector usage access.</p>
-        <p>Where you allow publishing, it can create and edit skills on all paired computers and request new checks.</p>
+        <p>Where you allow publishing, it can create and edit skills on all paired computers, request new checks and change workspace logos and computer images.</p>
       </div>
       <fieldset v-if="workspaces?.length" class="space-y-2" :disabled="pending">
         <legend class="text-base font-semibold">Agent access by workspace</legend>

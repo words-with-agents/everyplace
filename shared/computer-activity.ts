@@ -1,5 +1,5 @@
 export const computerIcons = ["ridge", "server", "tide", "dusk", "forest", "desktop", "mini", "tower"] as const
-export type ComputerIcon = typeof computerIcons[number]
+export type ComputerIcon = typeof computerIcons[number] | `data:image/png;base64,${string}`
 
 export interface ComputerSession {
   id: string

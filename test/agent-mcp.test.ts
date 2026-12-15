@@ -5,7 +5,7 @@ import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
-import { claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
+import { getWorkspace, listWorkspaces, claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
@@ -59,7 +59,7 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
     "create_skill", "get_doctor", "get_skill", "get_skill_proposal_base", "get_usage", "list_computers", "list_connections",
-    "list_workspaces", "propose_skill", "run_doctor", "search_skills", "update_skill",
+    "list_workspaces", "propose_skill", "run_doctor", "search_skills", "set_computer_icon", "set_workspace_logo", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
@@ -450,4 +450,30 @@ test("an agent updates its own skill folder and checks the computers with Doctor
   assert.equal(report.computers[0].doctor.id, run.id)
   assert.equal(report.computers[0].doctor.result.changed, 0)
   assert.deepEqual(report.computers[0].setup, setup)
+})
+
+test("MCP image changes require publish access to the matching workspace and preserve names", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const other = await createWorkspace(db, "owner", "Second")
+  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  const rpc = client(db)
+  const call = (name: string, args: object) => rpc("tools/call", { name, arguments: args })
+  await setAgentAccess(db, "owner", other.id, "publish")
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal((await call("set_workspace_logo", { id, logo })).isError, true)
+  assert.equal((await call("set_computer_icon", { id, machineId, icon: "server" })).isError, true)
+  assert.equal((await call("set_computer_icon", { id: other.id, machineId, icon: "server" })).isError, true)
+  await setAgentAccess(db, "owner", id, "publish")
+  assert.equal((await call("set_workspace_logo", { id, logo })).isError, false)
+  assert.equal((await call("set_computer_icon", { id, machineId, icon: logo })).isError, false)
+  assert.equal((await call("set_computer_icon", { id, machineId, icon: "https://example.org/x.png" })).isError, true)
+  const machine = (await getWorkspace(db, "owner", id)).machines[0]!
+  assert.equal(machine.name, "Laptop")
+  assert.equal(machine.icon, logo)
+  const first = (await listWorkspaces(db, "owner", true)).find(w => w.id === id)!
+  assert.equal(first.name, "First")
+  assert.equal(first.logo, logo)
+  assert.doesNotMatch(JSON.stringify(await call("list_computers", { id })), /base64/)
 })

@@ -41,10 +41,11 @@ const detail = useTemplateRef("detail")
 watch(file, () => {
   if (detail.value) detail.value.scrollTop = 0
 }, { flush: "post" })
-const activityMachine = ref("")
+const scope = useComputerScope()
+const activityOnly = ref(false)
 async function showActivity() {
   await select()
-  activityMachine.value = ""
+  activityOnly.value = true
   filter.value = "all"
   sort.value = "calls"
   descending.value = true
@@ -68,7 +69,7 @@ const groups = computed(() => Array.from(Map.groupBy(skills.value, skill => skil
 const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
 const now = useClock(60_000)
 const summary = computed(() => summarize(data.value?.rows ?? [], {
-  range: 30, now: now.value.getTime(), skillNames: skills.value.map(skill => skill.name),
+  range: 30, machineId: scope.value || undefined, now: now.value.getTime(), skillNames: skills.value.map(skill => skill.name),
 }))
 const usage = computed(() => new Map(summary.value.skills.map(row => [row.name, row])))
 const filter = ref("all")
@@ -192,7 +193,7 @@ function deleted() {
           <option value="errors">With reported skill errors</option>
         </select>
       </div>
-      <AgentMatrix v-model:machine-id="activityMachine" :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
+      <AgentMatrix v-model:activity-only="activityOnly" :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
         <template #corner>
           <button type="button" class="cursor-pointer hover:text-default" @click="sortBy('name')">
             Skill<UiIcon v-if="sort === 'name'" :name="descending ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'" />
@@ -200,7 +201,7 @@ function deleted() {
         </template>
         <template #lead-head>
           <th
-            v-for="col in columns.slice(1)" :key="col.key" scope="col" rowspan="2" class="w-20 px-1 pb-2 md:w-28 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
+            v-for="col in columns.slice(1)" :key="col.key" scope="col" class="w-20 px-1 pb-2 md:w-28 text-right align-bottom text-xs font-medium whitespace-nowrap text-muted"
             :aria-sort="sort === col.key ? (descending ? 'descending' : 'ascending') : undefined"
           >
             <button type="button" class="cursor-pointer hover:text-default" @click="sortBy(col.key)">

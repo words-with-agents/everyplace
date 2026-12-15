@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, ne } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
-import { type Db, ownWorkspace, saveItem } from "./everyplace.ts"
+import { type Db, type Machine, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { ItemBody } from "./everyplace-schemas.ts"
@@ -47,6 +47,14 @@ export function agentLibrary(db: Db, userId: string) {
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
       return item && { ...item, files: item.files ?? {} }
+    },
+    async setLogo(id: string, logo: string | null) {
+      await requirePublishing(id)
+      return updateWorkspace(db, userId, id, { logo })
+    },
+    async setIcon(id: string, machineId: string, icon: Machine["icon"]) {
+      await requirePublishing(id)
+      return updateMachine(db, userId, id, machineId, { icon })
     },
     async computers(id: string) {
       const rows = await db.select({

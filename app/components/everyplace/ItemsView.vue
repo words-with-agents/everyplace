@@ -40,7 +40,19 @@ const reported = computed(() => computers.value.some((machine) => machine.agentF
 const intro = computed(() => !items.value.length && !draft.value && !reported.value ? { icon: copy.value.icon, text: copy.value.lead } : undefined)
 const showList = ref(false)
 const selectedId = ref<string | null>(props.itemId ?? items.value[0]?.id ?? null)
-const machineId = ref<string | null>(selectedId.value ? null : computers.value.find((machine) => machine.agentFiles)?.id ?? null)
+const scope = useComputerScope()
+const machineId = ref<string | null>(props.itemId ? null : scope.value || (selectedId.value ? null : computers.value.find(m => m.agentFiles)?.id ?? null))
+watch(scope, async (id, previous) => {
+  if (props.kind !== "instruction" || id === (machineId.value ?? "")) return
+  const ready = await finishEditing()
+  if (scope.value !== id) return
+  if (!ready) {
+    scope.value = previous
+    return
+  }
+  draft.value = null
+  machineId.value = id || null
+})
 const machine = computed(() => draft.value ? null : computers.value.find((m) => m.id === machineId.value) ?? null)
 const selected = computed(() => draft.value ?? (machine.value ? null : items.value.find((item) => item.id === selectedId.value)) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
@@ -53,6 +65,7 @@ async function create() {
   showList.value = false
   if (!await finishEditing()) return
   machineId.value = null
+  if (props.kind === "instruction") scope.value = ""
   draft.value = { id: "", kind: props.kind, name: copy.value.name, body: copy.value.starter, source: "", version: 0, updatedAt: Date.now() }
 }
 async function select(id: string) {
@@ -60,13 +73,14 @@ async function select(id: string) {
   if (!await finishEditing()) return
   draft.value = null
   machineId.value = null
+  if (props.kind === "instruction") scope.value = ""
   selectedId.value = id
 }
 async function selectMachine(id: string) {
   showList.value = false
   if (!await finishEditing()) return
   draft.value = null
-  machineId.value = id
+  scope.value = machineId.value = id
 }
 function saved(item: Item) {
   draft.value = null

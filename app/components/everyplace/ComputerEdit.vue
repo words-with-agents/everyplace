@@ -12,9 +12,10 @@ const labels = {
   ridge: "Sunrise", server: "Server", tide: "Coast", dusk: "Twilight",
   forest: "Forest", desktop: "Desktop", mini: "Mini", tower: "Tower",
 }
+const { choose, busy, error } = useImageUpload(image => { icon.value = image })
 const saving = ref(false)
 async function save() {
-  if (!name.value.trim() || saving.value) return
+  if (!name.value.trim() || saving.value || busy.value) return
   saving.value = true
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, {
@@ -46,12 +47,17 @@ async function save() {
             <ComputerDevice :icon="choice" class="w-full" />
           </button>
         </fieldset>
+        <div class="flex items-center gap-3">
+          <ComputerDevice v-if="icon.startsWith('data:')" :icon="icon" class="w-16" />
+          <UiButton label="Upload computer image" variant="outline" :loading="busy" @click="choose()" />
+        </div>
+        <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
       </form>
     </template>
     <template #footer>
       <div class="flex justify-end gap-2">
         <UiButton variant="ghost" label="Cancel" @click="emit('close')" />
-        <UiButton type="submit" form="edit-computer" label="Save changes" :disabled="!name.trim()" :loading="saving" />
+        <UiButton type="submit" form="edit-computer" label="Save changes" :disabled="busy || !name.trim()" :loading="saving" />
       </div>
     </template>
   </UiModal>

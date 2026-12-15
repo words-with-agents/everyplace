@@ -54,13 +54,13 @@ async function copy(text: string, launch = false) {
           <p class="mt-2 text-xs text-muted">Check for private details before sharing. Paste into {{ destination }}, review and send. Your provider’s usage limits apply.</p>
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <UiButton class="rounded-full" icon="i-lucide-arrow-up-right" :label="`Copy & open ${destination}`" @click="copy(prompt, true)" />
-            <UiButton class="min-w-28 justify-center rounded-full" variant="outline" :label="copied === prompt ? 'Copied' : 'Copy prompt'" @click="copy(prompt)" />
+            <UiButton class="min-w-28 justify-center rounded-full" variant="outline" :label="copied === prompt ? 'Copied' : `Copy ${destination} setup prompt`" @click="copy(prompt)" />
             <a v-if="copied === prompt" class="text-xs underline" :href="chats[destination].url" target="_blank" rel="noreferrer">Open chat</a>
           </div>
         </div>
         <details class="border-t border-default pt-4">
           <summary class="cursor-pointer font-medium">Connect for live access</summary>
-          <p class="mt-3 text-muted">Read access lets all agents you authorize see skills, instructions, app names and paired computer details in this workspace. This includes computer names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports. Reports include resource readings, instruction file status, memory file counts and MCP registration counts. You can separately allow them to see shared totals on the Usage page. Publishing also lets them create and update skills on every paired computer and request new checks.</p>
+          <p class="mt-3 text-muted">Read access lets all agents you authorize see skills, instructions, app names and paired computer details in this workspace. This includes computer names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports. Reports include resource readings, instruction file status, memory file counts and MCP registration counts. You can separately allow them to see shared totals on the Usage page. Publishing also lets them create and update skills on every paired computer, request new checks and change workspace logos and computer images.</p>
           <AgentAccessSelect class="mt-3" :workspace-id="workspace.id" :access="workspace.agentAccess" @saved="emit('refresh')" />
           <p v-if="workspace.agentAccess === 'off'" class="mt-3 text-muted">Enable access here first. A copied prompt still works while access is off.</p>
           <template v-else>

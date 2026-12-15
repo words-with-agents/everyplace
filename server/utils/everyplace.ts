@@ -3,9 +3,9 @@ import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core"
 import type { InferOutput } from "valibot"
-import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, SkillTargetBody, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
+import type { AgentFiles, BundlePeer, MachineBody, ModelEdit, MachineTarget, TargetDefault, SyncBody, TailscaleBody, WorkspaceSettings } from "./everyplace-schemas.ts"
 import { HTTPError } from "h3"
-import { agentIds, skillAgents } from "../../shared/agents.ts"
+import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
@@ -22,6 +22,7 @@ export interface Item {
   files?: Record<string, string>
   managed?: boolean
   shared?: boolean
+  targetDefaults?: Partial<Record<SkillAgent, boolean>>
   optIn?: boolean
   name: string
   body: string
@@ -39,6 +40,7 @@ export interface Machine {
   skillFiles: boolean
   skillTargets: boolean
   connectionTargets: boolean
+  overrides: Pick<typeof skillExclusions.$inferSelect, "itemId" | "agent">[]
   exclusions: Pick<typeof skillExclusions.$inferSelect, "itemId" | "agent">[]
   conflict: boolean
   diskFree: number | null
@@ -126,7 +128,7 @@ export async function createWorkspace(db: Db, userId: string, name: string) {
   return { id: row.id, name: row.name }
 }
 
-export async function updateWorkspace(db: Db, userId: string, workspaceId: string, settings: InferOutput<typeof WorkspaceSettings>) {
+export async function updateWorkspace(db: Db, userId: string, workspaceId: string, settings: Pick<InferOutput<typeof WorkspaceSettings>, "logo"> & { name?: string }) {
   try {
     const [updated] = await db.update(everyplaceWorkspaces)
       .set(settings)
@@ -157,13 +159,42 @@ function itemRows(db: Db, workspaceId: string, skillsOnly = false) {
     .orderBy(asc(everyplaceItems.kind), asc(everyplaceItems.name))
 }
 
-async function itemsOf(db: Db, workspaceId: string): Promise<Item[]> {
-  return (await itemRows(db, workspaceId)).map(toItem)
+async function workspaceItems(db: Db, workspaceId: string, unchanged: boolean) {
+  if (unchanged) {
+    const rows = await db.select({ id: everyplaceItems.id, kind: everyplaceItems.kind, optIn: everyplaceItems.optIn, targetDefaults: everyplaceItems.targetDefaults })
+      .from(everyplaceItems).where(eq(everyplaceItems.workspaceId, workspaceId))
+    return { rows, items: null }
+  }
+  const rows = await itemRows(db, workspaceId)
+  return { rows, items: rows.map(row => ({ ...toItem(row), ...(row.targetDefaults && { targetDefaults: row.targetDefaults }) })) }
 }
 
-const targetColumns = { itemId: skillExclusions.itemId, agent: skillExclusions.agent }
+const targetColumns = { itemId: skillExclusions.itemId, agent: skillExclusions.agent, enabled: skillExclusions.enabled, automatic: skillExclusions.automatic }
+type Target = Pick<typeof skillExclusions.$inferSelect, keyof typeof targetColumns>
 
-export async function setSkillTarget(db: Db, userId: string, workspaceId: string, machineId: string, target: InferOutput<typeof SkillTargetBody>) {
+function excludedAgents(item: Pick<typeof everyplaceItems.$inferSelect, "id" | "kind" | "optIn" | "targetDefaults">, targets: Map<string, Target[]>) {
+  const choices = targets.get(item.id) ?? []
+  if (item.kind === "instruction") return choices.map(t => t.agent)
+  if (item.kind === "script") return []
+  return skillAgents.map(a => a.id).filter(agent =>
+    !(choices.find(t => !t.automatic && t.agent === agent)?.enabled ?? item.targetDefaults?.[agent] ?? !item.optIn),
+  ).sort()
+}
+
+export async function setTargetDefault(db: Db, userId: string, workspaceId: string, input: InferOutput<typeof TargetDefault>) {
+  await ownWorkspace(db, userId, workspaceId)
+  const { itemIds, agent, enabled } = input
+  const match = and(eq(everyplaceItems.workspaceId, workspaceId), sql`${everyplaceItems.id} IN (SELECT value FROM json_each(${JSON.stringify(itemIds)}))`,
+    inArray(everyplaceItems.kind, ["skill", "connection"]))
+  const changed = await db.update(everyplaceItems).set({
+    targetDefaults: sql`json_set(coalesce(target_defaults, '{}'), ${"$." + agent}, json(${JSON.stringify(enabled)}))`,
+  }).where(and(match, sql`(SELECT count(*) FROM loadout_items WHERE ${match}) = ${itemIds.length}`)).returning({ id: everyplaceItems.id })
+  if (!changed.length) throw notFound()
+  const { revision } = await ownWorkspace(db, userId, workspaceId)
+  return { revision }
+}
+
+export async function setSkillTarget(db: Db, userId: string, workspaceId: string, machineId: string, target: InferOutput<typeof MachineTarget>) {
   await ownWorkspace(db, userId, workspaceId)
   const { itemId, agent, enabled } = target
   // Skills and connections reach only the agents with a skills folder; instructions reach them all.
@@ -177,14 +208,14 @@ export async function setSkillTarget(db: Db, userId: string, workspaceId: string
   // A computer that reports its agents' files honours instructions turned off for an agent.
   const supported = machine.kind === "skill" ? machine.skillTargets : machine.kind === "connection" ? machine.connectionTargets : !!machine.agentFiles
   if (!supported || (enabled && !machine.skillFiles && machine.files && Object.keys(machine.files).length)) throw new HTTPError({ status: 409, message: "Update the CLI on this computer first." })
-  if (enabled) {
+  if (enabled === null && machine.kind === "instruction") throw new HTTPError({ status: 400, message: "Choose an instruction setting." })
+  if (enabled === null || (machine.kind === "instruction" && enabled)) {
     await db.delete(skillExclusions).where(and(eq(skillExclusions.machineId, machineId),
       eq(skillExclusions.itemId, itemId), eq(skillExclusions.agent, agent)))
   } else {
-    await db.insert(skillExclusions).values({ machineId, itemId, agent }).onConflictDoUpdate({
+    await db.insert(skillExclusions).values({ machineId, itemId, agent, enabled }).onConflictDoUpdate({
       target: [skillExclusions.machineId, skillExclusions.itemId, skillExclusions.agent],
-      set: { automatic: false },
-      setWhere: eq(skillExclusions.automatic, true),
+      set: { automatic: false, enabled },
     })
   }
   const { revision } = await ownWorkspace(db, userId, workspaceId)
@@ -195,8 +226,8 @@ export function getWorkspace(db: Db, userId: string, workspaceId: string): Promi
 export function getWorkspace(db: Db, userId: string, workspaceId: string, since: string | null): Promise<WorkspaceUpdate>
 export async function getWorkspace(db: Db, userId: string, workspaceId: string, since?: string | null) {
   const workspace = await ownWorkspace(db, userId, workspaceId)
-  const [items, machines, exclusions] = await Promise.all([
-    since === String(workspace.revision) ? null : itemsOf(db, workspaceId),
+  const [{ rows, items }, machines, exclusions] = await Promise.all([
+    workspaceItems(db, workspaceId, since === String(workspace.revision)),
     db.select({ machine: everyplaceMachines, jobsAt: computerJobs.reportedAt }).from(everyplaceMachines)
       .leftJoin(computerJobs, eq(computerJobs.machineId, everyplaceMachines.id))
       .where(eq(everyplaceMachines.workspaceId, workspaceId)).orderBy(asc(everyplaceMachines.createdAt)),
@@ -214,8 +245,10 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
     primaryMachineId: workspace.primaryMachineId,
     modelRules: workspace.modelRules?.filter(rule => !rule.machineId || machines.some(m => m.machine.id === rule.machineId)) ?? null,
     items,
-    machines: machines.map(
-      ({ machine: m, jobsAt }): Machine => ({
+    machines: machines.map(({ machine: m, jobsAt }): Machine => {
+      const choices = exclusions.filter(e => e.machineId === m.id)
+      const byItem = Map.groupBy(choices, e => e.itemId)
+      return {
         id: m.id,
         name: m.name,
         icon: m.icon,
@@ -225,7 +258,8 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         skillFiles: m.skillFiles,
         skillTargets: m.skillTargets,
         connectionTargets: m.connectionTargets,
-        exclusions: exclusions.filter(e => e.machineId === m.id).map(({ itemId, agent }) => ({ itemId, agent })),
+        exclusions: rows.flatMap(row => excludedAgents(row, byItem).map(agent => ({ itemId: row.id, agent }))),
+        overrides: choices.filter(e => !e.automatic).map(({ itemId, agent }) => ({ itemId, agent })),
         conflict: m.conflict,
         diskFree: m.diskFree,
         memoryFree: m.memoryFree,
@@ -236,8 +270,8 @@ export async function getWorkspace(db: Db, userId: string, workspaceId: string, 
         modelReport: m.modelReport,
         agentFiles: m.agentFiles,
         tailscale: m.discoveryId ? m.tailscale ?? { checkedAt: null, peers: null } : null,
-      }),
-    ),
+      }
+    }),
   }
 }
 
@@ -411,7 +445,7 @@ export async function setPrimary(db: Db, userId: string, workspaceId: string, ma
   return updated
 }
 
-export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody>) {
+export async function updateMachine(db: Db, userId: string, workspaceId: string, machineId: string, edit: InferOutput<typeof MachineBody> | Pick<Machine, "icon">) {
   await ownWorkspace(db, userId, workspaceId)
   const [updated] = await db.update(everyplaceMachines).set(edit)
     .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
@@ -482,12 +516,13 @@ export async function teleproxyServer(db: Db, authorization: string | null, user
 }
 
 /** One outstanding read-only check per computer. A new request supersedes any previous one. */
-export async function requestDoctor(db: Db, userId: string, workspaceId: string) {
+export async function requestDoctor(db: Db, userId: string, workspaceId: string, machineId?: string) {
   await ownWorkspace(db, userId, workspaceId)
   const doctor = { id: newId("dc_"), requestedAt: Date.now() }
   const queued = await db.update(everyplaceMachines).set({ doctor })
-    .where(eq(everyplaceMachines.workspaceId, workspaceId))
+    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), machineId ? eq(everyplaceMachines.id, machineId) : undefined))
     .returning({ id: everyplaceMachines.id })
+  if (machineId && !queued.length) throw notFound()
   return { ...doctor, computers: queued.length }
 }
 
@@ -562,6 +597,7 @@ async function deviceItems(db: Db, machineId: string, workspaceId: string, profi
   // A concurrent insert must not appear in the item list after we read its exclusions.
   const rows = await itemRows(db, workspaceId, skillsOnly)
   const exclusions = await db.select(targetColumns).from(skillExclusions).where(eq(skillExclusions.machineId, machineId))
+  const byItem = Map.groupBy(exclusions, e => e.itemId)
   const active = rows.some(row => row.readPreference?.machineId === machineId)
     ? verifiedReads(await workspaceInventory(db, workspaceId), rows) : []
   return rows.flatMap(row => {
@@ -576,7 +612,7 @@ async function deviceItems(db: Db, machineId: string, workspaceId: string, profi
     }
     if (item.kind !== "skill" && item.kind !== "connection" && item.kind !== "instruction") return [item]
     if (item.files && !skillFiles && Object.keys(item.files).length) return []
-    const disabledAgents = exclusions.filter(e => e.itemId === item.id).map(e => e.agent)
+    const disabledAgents = excludedAgents(row, byItem)
     if (!disabledAgents.length) return [item]
     // Global instruction files are the only place that reads these; a client without them writes none.
     if (item.kind === "instruction") {

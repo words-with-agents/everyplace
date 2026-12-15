@@ -14,13 +14,10 @@ watch(visibility, poll)
 useIntervalFn(poll, 15_000)
 const now = useClock(props.analytics ? 15_000 : 1000)
 const lane = ref("")
-const selected = ref("")
+const selected = useComputerScope()
 const machines = computed(() => props.workspace.machines.filter(m => m.sharesJobs))
-watch(machines, rows => {
-  if (selected.value && !rows.some(m => m.id === selected.value)) selected.value = ""
-})
 const reports = computed(() => {
-  const id = props.machineId || selected.value
+  const id = props.analytics ? selected.value : props.machineId
   return (data.value ?? []).filter(r => (!id || id === r.machineId) && machines.value.some(m => m.id === r.machineId))
 })
 const name = (id: string) => machines.value.find(m => m.id === id)?.name
@@ -47,7 +44,7 @@ const timestamp = (time: number) => new Date(time).toLocaleString("en", { month:
       <h1 v-else class="computer-heading">Jobs</h1>
       <select v-if="analytics" v-model="selected" class="max-w-full bg-default" aria-label="Computer">
         <option value="">All computers</option>
-        <option v-for="m in machines" :key="m.id" :value="m.id">{{ m.name }}</option>
+        <option v-for="m in workspace.machines" :key="m.id" :value="m.id">{{ m.name }}</option>
       </select>
     </header>
     <div v-if="error" role="alert">Couldn't load jobs. <UiButton label="Try again" variant="ghost" @click="refresh()" /></div>
