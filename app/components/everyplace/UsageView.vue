@@ -137,7 +137,7 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
     <FleetJobs v-if="showJobs" :workspace="workspace" analytics />
     <div v-if="!showJobs && (hasRows || (!rows && !failed))" :inert="!rows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
       <div class="flex min-w-0 items-center gap-4 text-sm font-medium">
-        <UiDropdownMenu v-slot="{ trigger }" :items="computerItems" :content="{ align: 'start' }">
+        <UiDropdownMenu v-if="metric !== 'limits'" v-slot="{ trigger }" :items="computerItems" :content="{ align: 'start' }">
           <button v-bind="trigger" type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
         </UiDropdownMenu>
         <UiDropdownMenu v-slot="{ trigger }" :items="providerItems" :content="{ align: 'start' }">

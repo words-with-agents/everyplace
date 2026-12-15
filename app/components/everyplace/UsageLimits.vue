@@ -18,6 +18,7 @@ const groups = computed(() => (Object.keys(PROVIDERS) as UsageProvider[])
 
 <template>
   <div class="flex flex-col gap-8">
+    <p v-if="primary" class="text-sm text-muted">Limits from {{ primary.name }} (primary computer)</p>
     <p v-if="!primary" class="text-sm text-muted">Pair a computer to see limits.</p>
     <p v-else-if="status === 'pending' && !data" class="text-sm text-muted" role="status">Loading limits…</p>
     <p v-else-if="error" role="alert" class="text-sm text-error">Couldn't load limits. Try again.</p>
