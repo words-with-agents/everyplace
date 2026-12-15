@@ -8,7 +8,7 @@ import { promisify } from "node:util"
 import { containsSecret } from "./redaction.mjs"
 
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
-export async function withCodexMcp(env, cwd, use, { overrides = [], waitFor } = {}) {
+export async function withCodexMcp(env, cwd, use, { overrides = [], waitFor, deferClose } = {}) {
   const timeout = 45_000
   const deadline = performance.now() + timeout
   const child = spawn("codex", [...overrides, "app-server", "--stdio"], {
@@ -78,8 +78,9 @@ export async function withCodexMcp(env, cwd, use, { overrides = [], waitFor } = 
     reader.close()
     child.stdin.end()
     const timeout = setTimeout(() => child.kill("SIGKILL"), 1500)
-    await exited
-    clearTimeout(timeout)
+    const closed = exited.then(() => clearTimeout(timeout))
+    if (deferClose) deferClose(closed)
+    else await closed
   }
 }
 
