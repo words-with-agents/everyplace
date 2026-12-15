@@ -1,5 +1,9 @@
 minimumReleaseAgeExclude:
   - fleethosts@0.4.0
+  - '@loadsheet/core@0.4.2'
+  - '@loadsheet/harnesses@0.4.2'
+  - '@loadsheet/kit@0.4.2'
+  - '@loadsheet/schema@0.4.2'
 
 blockExoticSubdeps: false
 
