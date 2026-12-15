@@ -515,10 +515,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "gateway" && (values.allow || values.prompt || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
     throw new Error("--allow, --prompt, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
+  const isSkillsOnly = () => skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly
   const checkPairing = (config, full = false) => {
     const current = readConfig(where.config)
     if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
-    if (full && (!config || skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly)) throw new Error("This operation requires a full pairing.")
+    if (full && (!config || isSkillsOnly())) throw new Error("This operation requires a full pairing.")
   }
   const controls = ["sync", "pause", "withdraw", "status"].filter(key => values[key])
   if (controls.length && (command !== "limitations" || controls.length !== 1 || positionals.length !== 1
@@ -881,7 +882,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           log("Couldn't share usage or activity. Run the same command again to retry.")
           reportFailed = true
         }
-        if (!consentOnly && !skillsOnly) {
+        if (!consentOnly && !isSkillsOnly()) {
           try {
             await workflows.syncLimitations()
           } catch (error) {

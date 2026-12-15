@@ -8,7 +8,7 @@ import { pairingKey } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
-import { fleetLimitations, fleetTool } from "./fleet-limitations.mjs"
+import { fleetLimitations, fleetTool, fleetUnavailable } from "./fleet-limitations.mjs"
 import { decisionReport, decisionTool } from "./decisions.mjs"
 import { workflowReport, workflowTools } from "./workflow-report.mjs"
 import {
@@ -192,7 +192,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
     if (!config) throw new Error("Pair this computer before managing limitation sharing.")
     checkPairing(values.sync)
     if (!values.status) {
-      update(folder, db => {
+      const saved = update(folder, db => {
         checkPairing(values.sync)
         if (values.pause) {
           db.exec("DELETE FROM meta WHERE key = 'limitationSync' AND json_extract(value, '$.withdraw') = 0")
@@ -200,12 +200,17 @@ export function workflowClient(where, config, values, checkPairing, send) {
           const setting = { revision: randomUUID(), withdraw: !!values.withdraw, names: [...allowed] }
           db.prepare("INSERT OR REPLACE INTO meta VALUES ('limitationSync', ?)").run(JSON.stringify(setting))
         }
-      })
+      }, syncSetting)
       if (!values.pause) {
         try {
           await syncLimitations()
         } catch {
-          throw new Error("Could not sync limitation counts. Check the pairing and run everyplace sync to retry.")
+          checkPairing()
+          if (readSnapshot(folder, syncSetting) !== saved)
+            throw new Error("Could not sync limitation counts. Sharing changed. Check everyplace limitations --status.")
+          if (values.withdraw)
+            throw new Error("Automatic sharing is off. Withdrawal is pending. Run everyplace sync to retry.")
+          throw new Error("Could not sync limitation counts. Automatic sharing is enabled and will retry. Run everyplace limitations --pause to stop.")
         }
       }
     }
@@ -273,7 +278,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
       } catch {
         const text = name === reportTool.name
           ? "Could not save report. Check the pairing and fields. Omit sensitive data."
-          : "Check the pairing, workflow files and query."
+          : name === fleetTool.name ? fleetUnavailable : "Check the pairing, workflow files and query."
         return { result: { isError: true, content: [{ type: "text", text }] } }
       }
     },

@@ -115,6 +115,17 @@ test("reads discard private error bodies, old responses and results after a pair
   await assert.rejects(run("--fleet"), /Pairing changed/)
 })
 
+test("HTML from an older server gives sanitized fleet advice in the CLI and MCP", async t => {
+  const { pair, run, rpc } = fixture(t)
+  pair()
+  t.mock.method(globalThis, "fetch", async () => new Response("<html>private-message</html>"))
+  await assert.rejects(run("--fleet"), /server version/)
+  const [reply] = await rpc(["mcp", "--fleet-limitations"], { method: "tools/call", params: { name: "get_my_limitations" } })
+  assert.equal(reply.result.isError, true)
+  assert.match(reply.result.content[0].text, /server version/)
+  assert.doesNotMatch(JSON.stringify(reply), /workflow files|private-message|example.test|fake/)
+})
+
 type Upload = { day: string, updatedAt: number, limitations: { rows: { server: string | null, tool: string | null, reports: number }[] } }
 
 function uploads(t: TestContext, send: () => Promise<Response> = async () => Response.json({ stored: true })): Upload[] {
@@ -173,6 +184,17 @@ test("only explicit pairing consent backfills reports, shares exact names and re
   assert.equal(sent.length, 4)
 })
 
+test("a persisted skills-only downgrade skips automatic counts and allows ordinary sync", async t => {
+  const { pair, run, skillsOnly, report, sync } = fixture(t)
+  pair()
+  const sent = uploads(t)
+  await run("--sync")
+  skillsOnly()
+  await report()
+  assert.equal(await sync(), 0)
+  assert.equal(sent.length, 1)
+})
+
 test("offline withdrawal retries on ordinary sync and preserves local history and unshared days", async t => {
   const { pair, run, report, sync } = fixture(t)
   pair()
@@ -180,7 +202,8 @@ test("offline withdrawal retries on ordinary sync and preserves local history an
   const sent = uploads(t, async () => online ? Response.json({ stored: true }) : Response.json({ message: "private-error" }, { status: 500 }))
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T12:00Z") })
   await report()
-  await assert.rejects(run(...grant), /Could not sync limitation counts/)
+  await assert.rejects(run(...grant), /sharing is enabled.*everyplace limitations --pause/)
+  assert.equal((await run("--status")).sync, true)
   online = true
   assert.equal(await sync(), 0)
   assert.equal(sent[1]!.limitations.rows[0]!.reports, 1)
@@ -190,7 +213,7 @@ test("offline withdrawal retries on ordinary sync and preserves local history an
   await sync()
   assert.equal(sent.length, 2)
   online = false
-  await assert.rejects(run("--withdraw"), /Could not sync limitation counts/)
+  await assert.rejects(run("--withdraw"), /Withdrawal is pending/)
   assert.deepEqual(await run("--status"), { ...disabled, withdrawalPending: true })
   online = true
   assert.equal(await sync(), 0)

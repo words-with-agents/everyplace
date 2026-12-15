@@ -6,6 +6,7 @@ const name = /^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$/
 const impacts = ["blocked", "completed", "unknown"]
 const toolName = { type: "string", pattern: name.source }
 
+export const fleetUnavailable = "Fleet limitations unavailable. Check the pairing, filters and Everyplace server version."
 export const fleetTool = {
   name: "get_my_limitations",
   description: "Read private limitation counts from computers in this pairing’s workspace. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
@@ -57,7 +58,7 @@ export async function fleetLimitations(config, checkPairing, query) {
     const response = await fetch(url, {
       headers: { authorization: `Bearer ${config.token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
     })
-    if (response.ok) data = await response.json()
+    if (response.ok) data = await response.json().catch(() => undefined)
   } catch {
     throw new Error("Could not reach Everyplace for fleet limitations.")
   }
@@ -67,6 +68,6 @@ export async function fleetLimitations(config, checkPairing, query) {
       || !count(coverage?.expectedMachines) || !count(coverage.reportingMachines) || !count(coverage.completeDays)
       || !Array.isArray(rows) || !rows.every(fleetRow) || !Array.isArray(praise) || !praise.every(fleetRow)
       || !(nextPage === null || validFilter("page", nextPage)))
-    throw new Error("Fleet limitations unavailable. Check the pairing and Everyplace server version.")
+    throw new Error(fleetUnavailable)
   return { machines, coverage, rows, praise, nextPage }
 }
