@@ -57,11 +57,17 @@ async function codexQuota(proxy, file, row, allowResets) {
   if (usable.length) return JSON.stringify([file.auth_index, file.id_token?.chatgpt_account_id, row.week, row.credits, credits.applicable_available_count, usable])
 }
 
-async function claudeQuota(proxy, file) {
-  const [usage, profile] = await Promise.all([
-    providerQuota(proxy, file, "usage"),
-    providerQuota(proxy, file, "profile").catch(() => null),
-  ])
+const planTtl = 6 * 3600_000
+const claudePlans = new Map([["default_claude_max_20x", "max20"], ["default_claude_max_5x", "max5"], ["default_claude_pro", "pro"]])
+
+async function claudeQuota(proxy, file, cached) {
+  const needPlan = !cached?.planCheckedAt || Date.now() - cached.planCheckedAt >= planTtl
+  const [usage, profile] = needPlan
+    ? await Promise.all([
+      providerQuota(proxy, file, "usage"),
+      providerQuota(proxy, file, "profile").catch(() => null),
+    ])
+    : [await providerQuota(proxy, file, "usage"), null]
   const models = new Map()
   for (const limit of usage.limits ?? []) {
     const model = limit.scope?.model
@@ -69,13 +75,18 @@ async function claudeQuota(proxy, file) {
     const window = quota(limit.percent, limit.resets_at)
     if (limit.kind === "weekly_scoped" && name && label.test(name) && window) models.set(name, { name, ...window })
   }
-  const org = profile?.organization
-  const plans = new Map([["default_claude_max_20x", "max20"], ["default_claude_max_5x", "max5"], ["default_claude_pro", "pro"]])
+  const now = Date.now()
+  let plan = cached?.plan ?? null
+  let planCheckedAt = cached?.planCheckedAt ?? 0
+  if (needPlan && profile) {
+    const org = profile.organization
+    plan = org?.seat_tier === "team_standard" ? "team" : claudePlans.get(org?.rate_limit_tier) ?? null
+    planCheckedAt = now
+  }
   return {
     session: quota(usage.five_hour?.utilization, usage.five_hour?.resets_at),
     week: quota(usage.seven_day?.utilization, usage.seven_day?.resets_at),
-    plan: org?.seat_tier === "team_standard" ? "team" : plans.get(org?.rate_limit_tier) ?? null,
-    checkedAt: Date.now(), models: [...models.values()].slice(0, 16),
+    plan, planCheckedAt, checkedAt: now, models: [...models.values()].slice(0, 16),
   }
 }
 
@@ -148,8 +159,9 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
         }
       } else {
         if (!cached || cached.retryAt || Date.now() - cached.checkedAt >= 900_000)
-          cache.set(file.auth_index, await claudeQuota(proxy, file))
-        Object.assign(row, cache.get(file.auth_index))
+          cache.set(file.auth_index, await claudeQuota(proxy, file, cached))
+        const { session, week, plan, checkedAt, models } = cache.get(file.auth_index)
+        Object.assign(row, { session, week, plan, checkedAt, models })
       }
       if (!row.session && !row.week && !row.models.length && row.state === "ready") row.state = "untracked"
     } catch (error) {

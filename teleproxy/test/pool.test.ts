@@ -9,7 +9,8 @@ import { createServer, request } from "node:http"
 import type { AddressInfo } from "node:net"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
-import { Pool } from "../src/pool.ts"
+import { keepAliveFetch, parseRequestBody, Pool } from "../src/pool.ts"
+import { chatReply } from "../src/chat.ts"
 import { fresh, login } from "../src/accounts.ts"
 import { observeWebSocketTurnState } from "../src/continuations.ts"
 
@@ -873,4 +874,289 @@ test("a failed chat retry stays handled while the 429 response drains", async t 
   await assert.rejects(pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(), body,
     AbortSignal.timeout(5000)), { name: "TruncatedStreamError" })
   assert.equal(calls, 2)
+})
+
+test("parseRequestBody scans top-level fields without full decode and matches JSON.parse error semantics", async () => {
+  const complex = Buffer.from(JSON.stringify({
+    nested: { model: "wrong", text: 'escaped \\"quote\\" and slash \\\\', arr: [{ previous_response_id: "nope" }] },
+    model: "first-model",
+    prompt_cache_key: "cache-1",
+    previous_response_id: "resp_1",
+  }))
+  const ok = parseRequestBody(complex, false)
+  assert.ok(!(ok instanceof Response))
+  assert.deepEqual(ok.payload, { model: "first-model", prompt_cache_key: "cache-1", previous_response_id: "resp_1" })
+
+  // Unicode-escaped keys and duplicate keys (last-wins)
+  const escapedAndDup = Buffer.from(
+    '{"model":123,"\\u006dodel":"final-model","prompt_cache_key":"old","\\u0070rompt_cache_key":"new","previous_response_id":99,"\\u0070revious_response_id":"resp_2","escaped":"a\\\\\\"b\\\\"}',
+  )
+  const parsed = parseRequestBody(escapedAndDup, false)
+  assert.ok(!(parsed instanceof Response))
+  assert.deepEqual(parsed.payload, { model: "final-model", prompt_cache_key: "new", previous_response_id: "resp_2" })
+
+  // Null previous_response_id is valid and clears an earlier string
+  const nullPrev = parseRequestBody(Buffer.from('{"model":"ok","previous_response_id":"resp_1","previous_response_id":null}'), false)
+  assert.ok(!(nullPrev instanceof Response))
+  assert.deepEqual(nullPrev.payload, { model: "ok", prompt_cache_key: undefined, previous_response_id: undefined })
+
+  // Invalid JSON cases
+  for (const raw of ["{invalid", '{"model":"x",}', '{"model":"x"} trailing', '{"model":"x","a":[1,2}}', ""]) {
+    const res = parseRequestBody(Buffer.from(raw), false)
+    assert.ok(res instanceof Response, raw)
+    assert.equal(res.status, 400)
+    assert.equal((await res.json()).error.message, "Invalid JSON")
+  }
+
+  // Missing or non-string model / non-object JSON
+  for (const raw of ["{}", "[]", "null", "123", '{"model":42}', '{"model":"a","model":null}']) {
+    const res = parseRequestBody(Buffer.from(raw), false)
+    assert.ok(res instanceof Response, raw)
+    assert.equal(res.status, 400)
+    assert.equal((await res.json()).error.message, "A model is required")
+  }
+
+  // Invalid previous_response_id
+  for (const raw of ['{"model":"x","previous_response_id":123}', '{"model":"x","previous_response_id":{}}']) {
+    const res = parseRequestBody(Buffer.from(raw), false)
+    assert.ok(res instanceof Response, raw)
+    assert.equal(res.status, 400)
+    assert.equal((await res.json()).error.message, "Invalid previous response ID")
+  }
+})
+
+test("Pool holds account.busy for active SSE streams and releases on close, cancel, or abort", async t => {
+  let closeStream!: () => void
+  const pool = new Pool(fixture(t), {}, async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from('data: {"type":"response.created","response":{"id":"r1"}}\n\n'))
+        closeStream = () => controller.close()
+      },
+    })
+    return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+  })
+  const send = (signal: AbortSignal) => pool.request("/v1/responses", new URLSearchParams(), new Headers(),
+    Buffer.from(JSON.stringify({ model: "test" })), signal)
+
+  // Held until stream completes
+  const first = await send(AbortSignal.timeout(5000))
+  assert.equal(pool.accounts.reduce((sum, a) => sum + a.busy, 0), 1)
+  closeStream()
+  await first.text()
+  assert.equal(pool.accounts.reduce((sum, a) => sum + a.busy, 0), 0)
+
+  // Released on cancel
+  const second = await send(AbortSignal.timeout(5000))
+  assert.equal(pool.accounts.reduce((sum, a) => sum + a.busy, 0), 1)
+  await second.body?.cancel()
+  assert.equal(pool.accounts.reduce((sum, a) => sum + a.busy, 0), 0)
+
+  // Released on signal abort
+  const ac = new AbortController()
+  const third = await send(ac.signal)
+  assert.equal(pool.accounts.reduce((sum, a) => sum + a.busy, 0), 1)
+  ac.abort()
+  assert.equal(pool.accounts.reduce((sum, a) => sum + a.busy, 0), 0)
+  await third.body?.cancel()
+  assert.equal(pool.accounts.reduce((sum, a) => sum + a.busy, 0), 0)
+})
+
+test("Pool.quota coalesces concurrent usage calls and retains Codex plan and resetCredits", async t => {
+  let calls = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const payload = {
+    plan_type: "promax",
+    rate_limit_reset_credits: { available_count: 3, applicable_available_count: 2 },
+    rate_limit: {
+      primary_window: { used_percent: 25, limit_window_seconds: 18000, reset_at: Math.floor(Date.now() / 1000) + 3600 },
+    },
+  }
+  const pool = new Pool(fixture(t), {}, async () => {
+    calls++
+    if (calls === 1) await gate
+    return Response.json(payload)
+  })
+  const account = pool.accounts[0] as typeof pool.accounts[0] & {
+    plan?: "pro" | "promax" | "plus"
+    resetCredits?: { available: number, applicable: number }
+  }
+  const pending = Promise.all([pool.quota(account), pool.quota(account), pool.quota(account)])
+  release()
+  const results = await pending
+  assert.equal(calls, 1)
+  assert.equal(results.length, 3)
+  assert.equal(account.plan, "promax")
+  assert.deepEqual(account.resetCredits, { available: 3, applicable: 2 })
+
+  // Next call after completion starts a fresh fetch
+  await pool.quota(account)
+  assert.equal(calls, 2)
+})
+
+test("high HTTP turn-state volume never evicts live WebSocket session affinity", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner] = pool.accounts
+  const headers = new Headers({ session_id: "ws-protected" })
+  pool.acceptWebSocket(headers, undefined, owner)
+  for (let i = 0; i < 4200; i++) pool.bindTurnState(`turn-${i}`, pool.accounts[1])
+  assert.equal(await pool.select({}, headers), owner)
+})
+
+test("chatReply handles streaming/non-streaming tool calls, usage, and truncation", async () => {
+  const response = { id: "resp_1", created_at: 42, model: "gpt-5" }
+  const callItem = { type: "function_call", call_id: "call_9", name: "search", arguments: "" }
+  const events = [
+    { type: "response.created", response },
+    { type: "response.output_text.delta", delta: "hi " },
+    { type: "response.output_item.added", output_index: 1, item: callItem },
+    { type: "response.function_call_arguments.delta", output_index: 1, delta: '{"q":"ok"}' },
+    { type: "response.completed", response: {
+      ...response,
+      output: [
+        { type: "message", content: [{ type: "output_text", text: "hi " }] },
+        { ...callItem, arguments: '{"q":"ok"}' },
+      ],
+      usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+    } },
+  ]
+  const raw = events.map(e => `event: ${e.type}\r\ndata: ${JSON.stringify(e)}\r\n\r\n`).join("")
+  const chunked = () => {
+    const bytes = Buffer.from(raw)
+    let offset = 0
+    return new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= bytes.length) return controller.close()
+        const end = Math.min(offset + 29, bytes.length)
+        controller.enqueue(bytes.subarray(offset, end))
+        offset = end
+      },
+    }), { headers: { "content-type": "text/event-stream" } })
+  }
+
+  // Streaming with include_usage
+  const streamed = await chatReply(chunked(), true, true)
+  const text = await streamed.text()
+  assert.ok(text.endsWith("data: [DONE]\n\n"))
+  const frames = text.trim().split("\n\n").slice(0, -1).map(block => JSON.parse(block.slice(6)))
+  assert.equal(frames[0].choices[0].delta.role, "assistant")
+  assert.equal(frames[1].choices[0].delta.content, "hi ")
+  assert.equal(frames[2].choices[0].delta.tool_calls[0].id, "call_9")
+  assert.equal(frames[3].choices[0].delta.tool_calls[0].function.arguments, '{"q":"ok"}')
+  assert.equal(frames[4].choices[0].finish_reason, "tool_calls")
+  assert.deepEqual(frames[5].usage, { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 })
+
+  // Non-streaming skips deltas and extracts completion
+  const buffered = await (await chatReply(chunked(), false, false)).json()
+  assert.equal(buffered.choices[0].message.content, "hi ")
+  assert.equal(buffered.choices[0].message.tool_calls[0].function.arguments, '{"q":"ok"}')
+  assert.equal(buffered.choices[0].finish_reason, "tool_calls")
+  assert.equal(buffered.usage.total_tokens, 15)
+
+  // Streaming truncation throws TruncatedStreamError
+  const truncatedStream = await chatReply(new Response('data: {"type":"response.created","response":{"id":"r","created_at":1,"model":"m"}}\n\n', {
+    headers: { "content-type": "text/event-stream" },
+  }), true, false)
+  await assert.rejects(truncatedStream.text(), { name: "TruncatedStreamError" })
+
+  // Non-streaming truncation throws TruncatedStreamError
+  await assert.rejects(chatReply(new Response('data: {"type":"response.output_text.delta","delta":"partial"}\n\n', {
+    headers: { "content-type": "text/event-stream" },
+  }), false, false), { name: "TruncatedStreamError" })
+
+  // Non-streaming response.failed throws Missing completion (not TruncatedStreamError)
+  await assert.rejects(chatReply(new Response('data: {"type":"response.failed","response":{"error":{"message":"boom"}}}\n\n', {
+    headers: { "content-type": "text/event-stream" },
+  }), false, false), /Missing completion/)
+})
+
+test("streaming passthrough tracks bytes, enforces 413 on Content-Length and chunked overflow, and reuses keep-alive sockets", async t => {
+  let upstreamConnections = 0
+  let upstreamHits = 0
+  const upstream = createServer(async (req, res) => {
+    upstreamHits++
+    let size = 0
+    try {
+      for await (const chunk of req as AsyncIterable<Buffer>) size += chunk.byteLength
+    } catch {
+      return
+    }
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ received: size }))
+  })
+  upstream.on("connection", () => { upstreamConnections++ })
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
+
+  const metrics: Array<{ endpoint: string, bytes: number, failed: boolean }> = []
+  const clientToken = "k".repeat(48)
+  const config = loadConfig({
+    TELEPROXY_PORT: "0",
+    TELEPROXY_CLIENT_TOKEN: clientToken,
+    TELEPROXY_UPSTREAM_URL: upstreamUrl,
+    TELEPROXY_UPSTREAM_KEY: "u".repeat(48),
+  })
+  const server = createTeleproxy(config, () => {}, event => metrics.push({ endpoint: event.endpoint, bytes: event.bytes, failed: event.failed }))
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const proxyUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+  // Sequential POSTs reuse keep-alive upstream socket and record exact streamed bytes
+  const body = JSON.stringify({ model: "test", input: "x".repeat(4096) })
+  for (let i = 0; i < 2; i++) {
+    const res = await keepAliveFetch(proxyUrl + "/v1/responses", {
+      method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json" },
+      body,
+    })
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { received: Buffer.byteLength(body) })
+  }
+  assert.equal(upstreamHits, 2)
+  assert.equal(upstreamConnections, 1)
+  assert.equal(metrics.length, 2)
+  assert.equal(metrics[0].bytes, Buffer.byteLength(body))
+  assert.equal(metrics[0].failed, false)
+
+  // Oversized Content-Length rejected with 413 before reaching upstream
+  const tooBigHeader = await new Promise<number>((resolve, reject) => {
+    const req = request(proxyUrl + "/v1/responses", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${clientToken}`,
+        "content-type": "application/json",
+        "content-length": String(32 * 1024 * 1024 + 1),
+      },
+    }, res => { res.resume(); resolve(res.statusCode ?? 0) })
+    req.on("error", reject)
+    req.flushHeaders()
+  })
+  assert.equal(tooBigHeader, 413)
+  assert.equal(upstreamHits, 2)
+
+  // Chunked overflow > 32 MiB aborts streaming passthrough with 413
+  const chunk = Buffer.alloc(1024 * 1024, 0x61)
+  const chunkedStatus = await new Promise<number>((resolve, reject) => {
+    const req = request(proxyUrl + "/v1/responses", {
+      method: "POST",
+      headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json", "transfer-encoding": "chunked" },
+    }, res => { res.resume(); resolve(res.statusCode ?? 0) })
+    req.on("error", () => {})
+    void (async () => {
+      try {
+        for (let i = 0; i < 33; i++) {
+          if (req.destroyed) break
+          if (!req.write(chunk)) await once(req, "drain")
+        }
+        if (!req.destroyed) req.end()
+      } catch (error) {
+        if (!req.destroyed) reject(error)
+      }
+    })()
+  })
+  assert.equal(chunkedStatus, 413)
 })

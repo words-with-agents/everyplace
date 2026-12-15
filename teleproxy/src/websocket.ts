@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto"
-import { request as httpRequest, type IncomingMessage } from "node:http"
-import { request as httpsRequest } from "node:https"
+import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from "node:http"
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https"
+import { Socket } from "node:net"
 import { Readable, type Duplex } from "node:stream"
 import { discardLimitResponse, observeWebSocketTurnState, turnStateHeader, type OnLimit } from "./continuations.ts"
 
 const websocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+const wsHttpAgent = new HttpAgent({ keepAlive: false, maxSockets: Infinity })
+const wsHttpsAgent = new HttpsAgent({ keepAlive: false, maxSockets: Infinity, maxCachedSessions: 100 })
 
 /** Forward a single RFC 6455 handshake and pipe frames unchanged, including close and control frames. */
 export function upgradeResponses(
@@ -19,9 +22,10 @@ export function upgradeResponses(
   if (req.headers.upgrade?.toLowerCase() !== "websocket" || req.headers["sec-websocket-version"] !== "13"
     || typeof key !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(key)) return finish(400)
 
-  const request = target.protocol === "https:" ? httpsRequest : httpRequest
+  const isHttps = target.protocol === "https:"
+  const request = isHttps ? httpsRequest : httpRequest
   const upstream = request(target, {
-    agent: false,
+    agent: isHttps ? wsHttpsAgent : wsHttpAgent,
     headers: {
       ...Object.fromEntries(headers),
       connection: "Upgrade",
@@ -71,18 +75,23 @@ export function upgradeResponses(
     peer.on("error", () => peer.destroy())
     peer.once("close", () => client.end())
     client.once("close", () => peer.destroy())
+    if (client instanceof Socket) client.setKeepAlive(true, 30_000)
+    peer.setKeepAlive?.(true, 30_000)
     const turnState = response.headers[turnStateHeader]
     const forwarded = typeof turnState === "string" ? turnState : undefined
     options.onOpen?.(forwarded)
-    client.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded ? `${turnStateHeader}: ${forwarded}\r\n` : ""}\r\n`)
+    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded ? `${turnStateHeader}: ${forwarded}\r\n` : ""}\r\n`
     const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState, options.onLimit)
     if (peerHead.length) {
       observe?.(peerHead)
-      client.write(peerHead)
+      const headBuf = Buffer.from(handshake)
+      client.write(Buffer.concat([headBuf, peerHead], headBuf.length + peerHead.length))
+    } else {
+      client.write(handshake)
     }
     if (head.length) peer.write(head)
-    if (observe) peer.on("data", observe)
     client.pipe(peer).pipe(client)
+    if (observe) peer.on("data", observe)
     settle(101)
   })
   upstream.end()
