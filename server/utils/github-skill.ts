@@ -29,9 +29,17 @@ export async function githubSkill(db: Db, userId: string, workspaceId: string, i
   const github = await skillGithubProvider(token)
   const ref = repoRef(github, repo)
   const root = `/repos/${repo}`
-  const { data: repository, headers } = await github.request<{
+  const fetchRepo = () => github.request<{
     default_branch: string; permissions?: { push?: boolean }; private: boolean
-  }>("GET", root).catch(githubError)
+  }>("GET", root)
+  const fetchBranch = (name: string) => github.request<{ commit: { sha: string } }>(
+    "GET", `${root}/branches/${encodeURIComponent(name)}`,
+  )
+  const [repoResult, branchResult] = source.ref
+    ? await Promise.allSettled([fetchRepo(), fetchBranch(source.ref)])
+    : [await fetchRepo().then(value => ({ status: "fulfilled" as const, value }), reason => ({ status: "rejected" as const, reason })), null]
+  if (repoResult.status === "rejected") githubError(repoResult.reason)
+  const { data: repository, headers } = repoResult.value
   const scopes = headers.get("x-oauth-scopes")?.split(/,\s*/) ?? []
   const authorized = scopes.includes("repo") || (!repository.private && scopes.includes("public_repo"))
   const access = repository.permissions?.push !== true ? "read" : authorized ? "write" : "authorize"
@@ -41,9 +49,8 @@ export async function githubSkill(db: Db, userId: string, workspaceId: string, i
   if (push && push.branch !== branch) throw new HTTPError({ status: 409, message: "The origin branch changed. Compare again." })
 
   // Only branches are writable. Pin the file read and both publication paths to the same commit.
-  const { data: origin } = await github.request<{ commit: { sha: string } }>(
-    "GET", `${root}/branches/${encodeURIComponent(branch)}`,
-  ).catch(githubError)
+  if (branchResult?.status === "rejected") githubError(branchResult.reason)
+  const { data: origin } = branchResult ? branchResult.value : await fetchBranch(branch).catch(githubError)
   const sha = origin.commit.sha
   if (push && push.sha !== sha) throw new HTTPError({ status: 409, message: "GitHub changed. Compare again before publishing." })
   const { data: file } = await github.request<{

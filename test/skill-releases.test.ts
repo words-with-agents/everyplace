@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import type { DatabaseSync, SQLInputValue } from "node:sqlite"
+import { drizzle } from "drizzle-orm/d1"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
 import { initializeWorkspaces, saveItem, getWorkspace, setTargetDefault, setSkillTarget } from "../server/utils/everyplace.ts"
@@ -22,6 +24,36 @@ async function setup() {
   const guest = await account("luis")
   return { db, owner, guest, account }
 }
+
+test("D1 batch rows preserve installed, upstream and public skill versions and the grant role", async () => {
+  const { db, owner, guest } = await setup()
+  const { library } = owner
+  const { itemId } = await library.run({ action: "publish", ...folder("one") })
+  await library.run({ action: "share", itemId, email: "luis@example.org", role: "read" })
+  const [invitation] = (await guest.library.list()).invitations
+  assert.ok(invitation)
+  await guest.library.run({ action: "accept", invitationId: invitation.id, version: 1 })
+  await library.run({ action: "publish", itemId, version: 1, ...folder("two") })
+  await library.run({ action: "visibility", itemId, version: 2, public: true })
+  await library.run({ action: "publish", itemId, version: 2, ...folder("three") })
+
+  // Feed SQLite object rows through Drizzle's D1 batch mapper.
+  const sqlite = (db as typeof db & { $client: DatabaseSync }).$client
+  const d1 = drizzle({
+    prepare(query: string) {
+      return { bind: (...params: SQLInputValue[]) => () => sqlite.prepare(query).all(...params) }
+    },
+    async batch(statements: (() => unknown[])[]) {
+      return statements.map(run => ({ results: run() }))
+    },
+  } as unknown as Parameters<typeof drizzle>[0])
+  const reader = await skillLibrary(d1, "luis", guest.id, { email: "luis@example.org", emailVerified: true })
+  const [skill] = (await reader.list()).skills
+  assert.equal(skill?.version, 1)
+  assert.equal(skill?.latest, 3)
+  assert.equal(skill?.publicVersion, 2)
+  assert.equal(skill?.role, "read")
+})
 
 test("a folder has immutable revisions and stale writers cannot overwrite it through either editor", async () => {
   const { db, owner } = await setup()

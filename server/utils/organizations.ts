@@ -6,7 +6,7 @@ import { HTTPError } from "h3"
 import type { OrganizationAction, OrganizationRole } from "../../shared/organizations.ts"
 import { invitation, member, organization, user } from "../databases/default/auth.ts"
 import { everyplaceItems as items, everyplaceWorkspaces, organizationTokens as tokens } from "../databases/default/everyplace.ts"
-import { type Db, isUniqueViolation, newId, sha256 } from "./everyplace.ts"
+import { type Db, batchQueries, isUniqueViolation, newId, sha256 } from "./everyplace.ts"
 
 const forbidden = () => new HTTPError({ status: 403, message: "You cannot perform this organization action." })
 const unavailable = () => new HTTPError({ status: 404, message: "Organization, member or invitation unavailable." })
@@ -25,16 +25,24 @@ async function revoke(db: Db, workspaceId: string, tokenId: string) {
 
 const pendingInvitations = () => and(eq(invitation.status, "pending"), gt(invitation.expiresAt, new Date()))
 
+function userOrganizationsQuery(db: Db, userId: string) {
+  return db.select({ slug: organization.slug, role: member.role }).from(member)
+    .innerJoin(organization, eq(organization.id, member.organizationId)).where(eq(member.userId, userId)).orderBy(organization.slug)
+}
+
+function userInvitationsQuery(db: Db, email: string, pending = pendingInvitations()) {
+  return db.select({ id: invitation.id, slug: organization.slug, role: invitation.role, from: user.email })
+    .from(invitation).innerJoin(organization, eq(organization.id, invitation.organizationId))
+    .innerJoin(user, eq(user.id, invitation.inviterId)).where(and(pending, eq(invitation.email, email)))
+}
+
 export async function organizationDirectory(db: Db, userId: string, verifiedEmail: string | null) {
   if (!verifiedEmail) return { organizations: [], invitations: [] }
   const email = verifiedEmail.toLowerCase()
-  const [organizations, invitations] = await Promise.all([
-    db.select({ slug: organization.slug, role: member.role }).from(member)
-      .innerJoin(organization, eq(organization.id, member.organizationId)).where(eq(member.userId, userId)).orderBy(organization.slug),
-    db.select({ id: invitation.id, slug: organization.slug, role: invitation.role, from: user.email })
-      .from(invitation).innerJoin(organization, eq(organization.id, invitation.organizationId))
-      .innerJoin(user, eq(user.id, invitation.inviterId)).where(and(pendingInvitations(), eq(invitation.email, email))),
-  ])
+  const [organizations, invitations] = await batchQueries(db, [
+    () => userOrganizationsQuery(db, userId),
+    () => userInvitationsQuery(db, email),
+  ] as const)
   return { organizations, invitations }
 }
 
@@ -50,15 +58,24 @@ export async function createOrganization(db: Db, userId: string, slug: string) {
   }
 }
 
-export async function organizationRequest(db: Db, userId: string, workspaceId: string, input: OrganizationAction) {
-  const [owner] = await db.select({
-    workspaceId: everyplaceWorkspaces.id,
-    email: user.email,
-    emailVerified: user.emailVerified,
-  }).from(everyplaceWorkspaces)
-    .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
-    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-  if (!owner) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+export async function organizationRequest(
+  db: Db, userId: string, workspaceId: string, input: OrganizationAction,
+  verifiedUser?: { email: string; emailVerified: boolean },
+) {
+  let owner: { email: string | null; emailVerified: boolean | null }
+  if (verifiedUser) {
+    owner = verifiedUser
+  } else {
+    const [row] = await db.select({
+      workspaceId: everyplaceWorkspaces.id,
+      email: user.email,
+      emailVerified: user.emailVerified,
+    }).from(everyplaceWorkspaces)
+      .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+      .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+    if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+    owner = row
+  }
   if (!owner.email || !owner.emailVerified) throw new HTTPError({ status: 403, message: "Verify your email to use organizations." })
   const email = owner.email.toLowerCase()
   const pending = pendingInvitations()
@@ -66,12 +83,13 @@ export async function organizationRequest(db: Db, userId: string, workspaceId: s
   try {
     switch (input.action) {
       case "list": {
-        const [directory, cliTokens] = await Promise.all([
-          organizationDirectory(db, userId, email),
-          db.select({ id: tokens.id, createdAt: tokens.createdAt }).from(tokens)
+        const [organizations, invitations, cliTokens] = await batchQueries(db, [
+          () => userOrganizationsQuery(db, userId),
+          () => userInvitationsQuery(db, email, pending),
+          () => db.select({ id: tokens.id, createdAt: tokens.createdAt }).from(tokens)
             .where(and(eq(tokens.workspaceId, workspaceId), isNull(tokens.itemIds))),
-        ])
-        return { ...directory, cliTokens }
+        ] as const)
+        return { organizations, invitations, cliTokens }
       }
       case "create": return createOrganization(db, userId, input.slug)
       case "accept": {
@@ -99,14 +117,16 @@ export async function organizationRequest(db: Db, userId: string, workspaceId: s
     const canAssign = (role: string) => self.role === "owner" || (canManage && role === "member")
     switch (input.action) {
       case "members": {
-        const [members, invitations, agents] = await Promise.all([
-          db.select({ id: member.id, email: user.email, role: member.role }).from(member)
-            .innerJoin(user, eq(user.id, member.userId)).where(inOrg).orderBy(user.email),
-          canManage ? db.select({ id: invitation.id, email: invitation.email, role: invitation.role })
-            .from(invitation).where(invited) : Promise.resolve([]),
-          canManage ? db.select({ id: tokens.id, name: tokens.name, itemIds: tokens.itemIds })
-            .from(tokens).where(eq(tokens.workspaceId, orgId)) : Promise.resolve([]),
-        ])
+        const membersQuery = () => db.select({ id: member.id, email: user.email, role: member.role }).from(member)
+          .innerJoin(user, eq(user.id, member.userId)).where(inOrg).orderBy(user.email)
+        if (!canManage) return { selfId: self.id, members: await membersQuery(), invitations: [], tokens: [] }
+        const [members, invitations, agents] = await batchQueries(db, [
+          membersQuery,
+          () => db.select({ id: invitation.id, email: invitation.email, role: invitation.role })
+            .from(invitation).where(invited),
+          () => db.select({ id: tokens.id, name: tokens.name, itemIds: tokens.itemIds })
+            .from(tokens).where(eq(tokens.workspaceId, orgId)),
+        ] as const)
         return { selfId: self.id, members, invitations, tokens: agents }
       }
       case "invite": {

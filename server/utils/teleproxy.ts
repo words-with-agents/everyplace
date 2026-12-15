@@ -2,7 +2,7 @@ import { and, eq, exists, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { ResetBody, TeleproxyReport, type ProxyReport } from "../../shared/teleproxy.ts"
-import { everyplaceWorkspaces, teleproxyReports as reports } from "../databases/default/everyplace.ts"
+import { everyplaceWorkspaces, teleproxyReaders, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
 import type { Db } from "./everyplace.ts"
 
@@ -30,6 +30,20 @@ export async function readTeleproxy(db: Db, userId: string, workspaceId: string,
   if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
   if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
   return row.report ?? null
+}
+
+export async function readTeleproxyWithReader(db: Db, userId: string, workspaceId: string, users: string) {
+  const [row] = await db.select({
+    workspaceId: everyplaceWorkspaces.id,
+    report: reports,
+    readerWorkspaceId: teleproxyReaders.workspaceId,
+  }).from(everyplaceWorkspaces)
+    .leftJoin(reports, eq(reports.machineId, everyplaceWorkspaces.primaryMachineId))
+    .leftJoin(teleproxyReaders, eq(teleproxyReaders.workspaceId, everyplaceWorkspaces.id))
+    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+  if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
+  return { report: row.report ?? null, hasReader: Boolean(row.readerWorkspaceId) }
 }
 
 export async function queueReset(db: Db, userId: string, workspaceId: string, users: string, body: v.InferOutput<typeof ResetBody>) {

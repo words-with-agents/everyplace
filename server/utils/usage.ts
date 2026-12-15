@@ -3,7 +3,7 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import type { UsageBody, UsageQuery } from "./everyplace-schemas.ts"
-import { batchQueries, ownWorkspace, type Db } from "./everyplace.ts"
+import { batchQueries, ownWorkspace, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 
 const USAGE_DAYS = 90
 const DAY_MS = 86_400_000
@@ -59,10 +59,11 @@ function snapshots(db: Db, { id, machineId, day }: Query, now: number, days: num
 }
 
 export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now()) {
-  const [, days] = await Promise.all([
-    ownWorkspace(db, userId, workspaceId),
-    snapshots(db, { id: workspaceId }, now, USAGE_DAYS),
-  ])
+  const [owned, days] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => snapshots(db, { id: workspaceId }, now, USAGE_DAYS),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
 }
 

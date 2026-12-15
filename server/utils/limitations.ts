@@ -5,8 +5,8 @@ import type { InferOutput } from "valibot"
 import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
-import { directLimitations as reports, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
-import { batchQueries, machineFromToken, ownWorkspace, type Db } from "./everyplace.ts"
+import { directLimitations as reports, everyplaceMachines, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
+import { batchQueries, machineFromToken, ownWorkspace, ownWorkspaceQuery, type Db } from "./everyplace.ts"
 import { checkUsageAccess, usageWindow } from "./usage.ts"
 import { saveDays, workspaceDays } from "./workflows.ts"
 
@@ -39,18 +39,29 @@ export async function fleetLimitations(db: Db, userId: string, id: string, query
   return fleetCounts(db, id, query, now)
 }
 
+function dayQuery(db: Db, table: typeof everyplaceLimitations | typeof everyplaceWorkflows, id: string, from: string, to: string) {
+  return db.select({
+    machineId: everyplaceMachines.id, machineName: everyplaceMachines.name, day: table.day, rows: table.rows, updatedAt: table.updatedAt,
+  }).from(everyplaceMachines)
+    .leftJoin(table, and(eq(table.machineId, everyplaceMachines.id), between(table.day, from, to)))
+    .where(and(eq(everyplaceMachines.workspaceId, id), eq(everyplaceMachines.skillsOnly, false)))
+}
+
 export async function workspaceLimitations(db: Db, userId: string, query: InferOutput<typeof LimitationQuery>, now = Date.now()) {
   const { id, includeDetails } = query
-  await ownWorkspace(db, userId, id)
   const { from, to } = workflowWindow(query.days, now)
-  const [snapshots, workflows, direct] = await Promise.all([
-    workspaceDays(db, everyplaceLimitations, id, from, to),
-    workspaceDays(db, everyplaceWorkflows, id, from, to),
-    db.select({
+  const [owned, rawSnapshots, rawWorkflows, direct] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, id),
+    () => dayQuery(db, everyplaceLimitations, id, from, to),
+    () => dayQuery(db, everyplaceWorkflows, id, from, to),
+    () => db.select({
       at: reports.at,
       report: includeDetails ? reports.report : sql`json_remove(${reports.report}, '$.summary', '$.details')`.mapWith(reports.report),
     }).from(reports).where(and(eq(reports.workspaceId, id), between(reports.at, Date.parse(from), now))),
-  ])
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  const snapshots = rawSnapshots.map(s => ({ ...s, complete: s.day !== null }))
+  const workflows = rawWorkflows.map(s => ({ ...s, complete: s.day !== null }))
   const expected = new Set(snapshots.map(s => s.machineId)).size
   return limitationReport(snapshots, workflows, query, expected, now, direct.map(({ at, report }) => ({ ...report, at })))
 }

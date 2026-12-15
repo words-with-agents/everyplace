@@ -1,10 +1,10 @@
 import { defineHandler, getValidatedRouterParams } from "h3"
 import { db } from "vite-hub/database"
 import { OrganizationReleaseParams } from "../../../../../../utils/organization-actions"
-import { readAgentRelease } from "../../../../../../utils/skill-access"
+import { readAgentRelease, releaseResponse } from "../../../../../../utils/skill-access"
 
 export default defineHandler(async event => {
   const { slug, name, version } = await getValidatedRouterParams(event, OrganizationReleaseParams)
   const release = await readAgentRelease(db, event.req.headers.get("authorization"), { slug, name }, version)
-  return { organization: slug, ...release }
+  return releaseResponse(event, release.digest, { organization: slug, ...release })
 })

@@ -8,17 +8,21 @@ import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-c
 import { user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
-import { type Db, newId, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
+import { type Db, batchQueries, newId, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
 const forbidden = () => new HTTPError({ status: 403, message: "You do not have permission for this skill action." })
 
-export async function skillRelease(db: Db, itemId: string, version: number) {
-  const [release] = await db.select({
+function skillReleaseQuery(db: Db, itemId: string, version: number) {
+  return db.select({
     itemId: releases.itemId, version: releases.version, name: releases.name, body: releases.body,
     files: releases.files, digest: releases.digest, createdAt: releases.createdAt,
   }).from(releases).where(and(eq(releases.itemId, itemId), eq(releases.version, version)))
+}
+
+export async function skillRelease(db: Db, itemId: string, version: number) {
+  const [release] = await skillReleaseQuery(db, itemId, version)
   if (!release) throw missing()
   return release
 }
@@ -74,37 +78,42 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
 
   type Access = Awaited<ReturnType<typeof resolve>>
 
-  async function summary({ item, original, role }: Access): Promise<SkillSummary> {
-    const [visible] = await db.select({ version: publicSkills.version }).from(publicSkills).where(eq(publicSkills.itemId, original.id))
-    return { itemId: item.id, name: item.name, version: item.version, latest: original.version,
-      following: item.following, role, public: Boolean(visible), publicVersion: visible?.version }
-  }
-
   async function show(itemId: string, version?: number, privateSession = false): Promise<SkillDetails> {
     const access = await resolve(itemId)
     const { original, item } = access
     const visible = !personal || access.role === "owner"
-    const [versions, release, recipients, pending, overview, events] = await Promise.all([
-      db.select({ version: releases.version, createdAt: releases.createdAt, digest: releases.digest,
-        ...(visible && { publisher: releases.publisher }) })
-        .from(releases).where(eq(releases.itemId, original.id)).orderBy(desc(releases.version)),
-      original.digest
-        ? releaseAt(original.id, version ?? item.version)
-        : Promise.resolve({ version: item.version, name: item.name, body: item.body, files: {}, digest: "", createdAt: item.updatedAt }),
-      access.role === "owner"
-        ? db.select({ id: grants.id, email: grants.email, role: grants.role,
-            accepted: sql<boolean>`${items.id} is not null`.mapWith(Boolean) }).from(grants)
-            .leftJoin(items, eq(items.grantId, grants.id)).where(eq(grants.itemId, original.id))
-        : Promise.resolve([]),
-      access.role === "owner" || access.role === "publish"
-        ? db.select().from(proposals).where(eq(proposals.itemId, original.id))
-        : Promise.resolve([]),
-      summary(access),
-      visible && original.digest
-        ? db.select({ version: skillActivity.version, event: skillActivity.event }).from(skillActivity)
-            .where(eq(skillActivity.itemId, original.id)).orderBy(skillActivity.id)
-        : Promise.resolve([]),
-    ])
+    const batch: (() => unknown)[] = []
+    function enqueue<T>(enabled: boolean, query: () => PromiseLike<T>, fallback: T) {
+      const index = enabled ? batch.push(query) - 1 : -1
+      return (results: unknown[]) => index >= 0 ? results[index] as T : fallback
+    }
+    const readVersions = enqueue(true, () => db.select({ version: releases.version, createdAt: releases.createdAt, digest: releases.digest,
+      ...(visible && { publisher: releases.publisher }) })
+      .from(releases).where(eq(releases.itemId, original.id)).orderBy(desc(releases.version)), [])
+    const readPublic = enqueue(true, () => db.select({ version: publicSkills.version }).from(publicSkills)
+      .where(eq(publicSkills.itemId, original.id)), [])
+    const readRelease = enqueue(Boolean(original.digest), () => skillReleaseQuery(db, original.id, version ?? item.version), [])
+    const readGrants = enqueue(access.role === "owner", () => db.select({ id: grants.id, email: grants.email, role: grants.role,
+      accepted: sql<boolean>`${items.id} is not null`.mapWith(Boolean) }).from(grants)
+      .leftJoin(items, eq(items.grantId, grants.id)).where(eq(grants.itemId, original.id)), [])
+    const readProposals = enqueue(access.role === "owner" || access.role === "publish",
+      () => db.select().from(proposals).where(eq(proposals.itemId, original.id)), [])
+    const readEvents = enqueue(Boolean(visible && original.digest), () => db.select({ version: skillActivity.version, event: skillActivity.event })
+      .from(skillActivity).where(eq(skillActivity.itemId, original.id)).orderBy(skillActivity.id), [])
+
+    const results = await batchQueries(db, batch)
+    const versions = readVersions(results)
+    const [publicRow] = readPublic(results)
+    const release = original.digest
+      ? readRelease(results)[0] ?? (() => { throw missing() })()
+      : { version: item.version, name: item.name, body: item.body, files: {}, digest: "", createdAt: item.updatedAt }
+    const recipients = readGrants(results)
+    const pending = readProposals(results)
+    const events = readEvents(results)
+    const overview: SkillSummary = {
+      itemId: item.id, name: item.name, version: item.version, latest: original.version,
+      following: item.following, role: access.role, public: Boolean(publicRow), publicVersion: publicRow?.version,
+    }
     const authors = new Map<number, Action>()
     for (const { version, event } of events) {
       if (event.action === "skill.proposed") continue
@@ -158,26 +167,36 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
 
   async function list(): Promise<SkillLibrary> {
     const source = alias(items, "source")
-    const [rows, invitations, machines, tokens] = await Promise.all([
-      db.select({
-        itemId: items.id, name: items.name, version: items.version, following: items.following,
-        ...(!personal && { digest: items.digest }), upstream: source.version, role: grants.role, visible: publicSkills.version,
-      }).from(items)
-        .leftJoin(grants, eq(grants.id, items.grantId)).leftJoin(source, eq(source.id, grants.itemId))
-        .leftJoin(publicSkills, eq(publicSkills.itemId, sql`coalesce(${source.id}, ${items.id})`))
-        .where(local).orderBy(items.name),
-      personal && person.emailVerified ? db.select({
-        id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
-      }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
-        .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
-        .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
-        .leftJoin(items, eq(items.grantId, grants.id))
-        .where(and(eq(grants.email, email), isNull(grants.memberId), isNull(items.id))) : Promise.resolve([]),
-      db.select({ id: everyplaceMachines.id, name: everyplaceMachines.name }).from(everyplaceMachines)
-        .where(eq(everyplaceMachines.workspaceId, workspaceId)),
-      db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: skillTokens.createdAt })
-        .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId)),
-    ])
+    const skillsQuery = () => db.select({
+      itemId: items.id, name: items.name, version: items.version, following: items.following,
+      ...(!personal && { digest: items.digest }),
+      upstream: source.version.as("upstream"), role: grants.role, visible: publicSkills.version.as("visible"),
+    }).from(items)
+      .leftJoin(grants, eq(grants.id, items.grantId)).leftJoin(source, eq(source.id, grants.itemId))
+      .leftJoin(publicSkills, eq(publicSkills.itemId, sql`coalesce(${source.id}, ${items.id})`))
+      .where(local).orderBy(items.name)
+    const machinesQuery = () => db.select({ id: everyplaceMachines.id, name: everyplaceMachines.name }).from(everyplaceMachines)
+      .where(eq(everyplaceMachines.workspaceId, workspaceId))
+    const tokensQuery = () => db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: skillTokens.createdAt })
+      .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId))
+    let rows, machines, tokens
+    let invitations: SkillLibrary["invitations"] = []
+    if (personal && person.emailVerified) {
+      [rows, invitations, machines, tokens] = await batchQueries(db, [
+        skillsQuery,
+        () => db.select({
+          id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
+        }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
+          .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
+          .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+          .leftJoin(items, eq(items.grantId, grants.id))
+          .where(and(eq(grants.email, email), isNull(grants.memberId), isNull(items.id))),
+        machinesQuery,
+        tokensQuery,
+      ] as const)
+    } else {
+      [rows, machines, tokens] = await batchQueries(db, [skillsQuery, machinesQuery, tokensQuery] as const)
+    }
     return { invitations, machines, tokens, skills: rows.map(({ upstream, visible, role, ...row }) => ({
       ...row, role: role ?? localRole, latest: upstream ?? row.version, public: Boolean(visible), publicVersion: visible ?? undefined,
     })) }
@@ -354,6 +373,6 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
   return { run, show, list, request, resolve, releaseAt, proposalBase }
 }
 
-export async function skillRequest(db: Db, userId: string, workspaceId: string, input: SkillAction) {
-  return (await skillLibrary(db, userId, workspaceId)).request(input)
+export async function skillRequest(db: Db, userId: string, workspaceId: string, input: SkillAction, verifiedUser?: { email: string; emailVerified: boolean }) {
+  return (await skillLibrary(db, userId, workspaceId, verifiedUser)).request(input)
 }

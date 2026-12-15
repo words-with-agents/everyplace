@@ -4,7 +4,7 @@ import * as v from "valibot"
 import { user } from "../databases/default/auth.ts"
 import { everyplaceWorkspaces as spaces, teleproxyReaders as readers, teleproxyReports as reports } from "../databases/default/everyplace.ts"
 import { canUseTeleproxy } from "./access.ts"
-import { ownWorkspace, sha256, type Db } from "./everyplace.ts"
+import { etagMatches, ownWorkspace, sha256, type Db } from "./everyplace.ts"
 
 export const ReaderAction = v.strictObject({ action: v.picklist(["create", "revoke"]) })
 
@@ -34,4 +34,15 @@ export async function teleproxySummary(db: Db, authorization: string | null, use
     .where(eq(readers.tokenHash, await sha256(token)))
   if (!row || !canUseTeleproxy(row.owner.id, users) || !member(row.owner)) throw unauthorized()
   return { updatedAt: row.updatedAt, accounts: (row.accounts ?? []).map(({ eligible: _eligible, ...account }) => account) }
+}
+
+export async function teleproxySummaryResponse(db: Db, request: Request, users: string, member: (person: { email: string; emailVerified: boolean }) => boolean) {
+  const summary = await teleproxySummary(db, request.headers.get("authorization"), users, member)
+  const body = JSON.stringify(summary)
+  const etag = `W/"${await sha256(body)}"`
+  const cacheControl = "private, no-store"
+  if (etagMatches(request.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers: { "cache-control": cacheControl, etag } })
+  }
+  return new Response(body, { status: 200, headers: { "content-type": "application/json", "cache-control": cacheControl, etag } })
 }

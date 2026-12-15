@@ -4,7 +4,7 @@ import type { InferOutput } from "valibot"
 import type { ComputerSession } from "../../shared/computer-activity.ts"
 import { computerSessions as sessions, everyplaceMachines } from "../databases/default/everyplace.ts"
 import type { ActivityBody, AnswerBody } from "./everyplace-schemas.ts"
-import { type Db, batchQueries, deviceTokenHash, ownWorkspace } from "./everyplace.ts"
+import { type Db, batchQueries, deviceTokenHash, ownWorkspace, ownWorkspaceQuery } from "./everyplace.ts"
 
 const RETENTION = 30 * 86_400_000
 const STALE_AFTER = 120_000
@@ -63,13 +63,14 @@ export async function saveActivity(db: Db, machineId: string, body: InferOutput<
 }
 
 export async function workspaceActivity(db: Db, userId: string, workspaceId: string, now = Date.now()) {
-  const [, rows] = await Promise.all([
-    ownWorkspace(db, userId, workspaceId),
-    db.select({ session: sessions }).from(sessions)
+  const [owned, rows] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => db.select({ session: sessions }).from(sessions)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, sessions.machineId))
       .where(and(eq(everyplaceMachines.workspaceId, workspaceId), currentEpoch, gte(sessions.updatedAt, now - RETENTION)))
       .orderBy(desc(sessions.updatedAt)),
-  ])
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
   return {
     sessions: rows.map(({ session: { machineId, id, updatedAt, details, answer } }): ComputerSession => {
       const { question, status, ...metadata } = details

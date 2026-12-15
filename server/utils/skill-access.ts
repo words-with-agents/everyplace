@@ -3,10 +3,10 @@ import { HTTPError, getRouterParam, type H3Event } from "h3"
 import { useServerEnv } from "vite-hub/env"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { organization, user } from "../databases/default/auth.ts"
-import { everyplaceItems, everyplaceWorkspaces, organizationTokens, skillTokens } from "../databases/default/everyplace.ts"
-import { type Db, sha256 } from "./everyplace.ts"
+import { everyplaceItems, everyplaceWorkspaces, organizationTokens, skillGrants, skillTokens } from "../databases/default/everyplace.ts"
+import { type Db, batchQueries, etagMatches, sha256 } from "./everyplace.ts"
 import { isMember } from "./access.ts"
-import { skillLibrary, skillRelease } from "./skill-library.ts"
+import { skillRelease } from "./skill-library.ts"
 
 const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid skill token for this workspace or skill." })
 
@@ -35,36 +35,34 @@ export async function authorizedOrganizationToken(db: Db, event: H3Event, input:
   return token
 }
 
-async function agentTokenByHash(db: Db, hash: string, ref: string | { slug: string; name: string }) {
+function agentTokenByHashQuery(db: Db, hash: string, ref: string | { slug: string; name: string }) {
   const match = typeof ref === "string" ? eq(everyplaceItems.id, ref)
     : and(eq(organization.slug, ref.slug), eq(everyplaceItems.name, ref.name))
-  const [token] = await db.select({ itemId: everyplaceItems.id, itemIds: organizationTokens.itemIds }).from(organizationTokens)
+  return db.select({ itemId: everyplaceItems.id, itemIds: organizationTokens.itemIds }).from(organizationTokens)
     .innerJoin(organization, eq(organization.id, organizationTokens.workspaceId))
     .innerJoin(everyplaceItems, eq(everyplaceItems.workspaceId, organization.id))
     .where(and(eq(organizationTokens.tokenHash, hash), eq(everyplaceItems.kind, "skill"), match))
-  return token
 }
 
 export async function readAgentRelease(db: Db, authorization: string | null, ref: string | { slug: string; name: string }, version: number) {
   if (!ref || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const token = await agentTokenByHash(db, await bearerHash(authorization), ref)
+  const [token] = await agentTokenByHashQuery(db, await bearerHash(authorization), ref)
   if (!token?.itemIds?.includes(token.itemId)) throw unauthorized()
   return skillRelease(db, token.itemId, version)
 }
 
-async function personalTokenByHash(db: Db, hash: string) {
-  const [token] = await db.select({
+function personalTokenByHashQuery(db: Db, hash: string) {
+  return db.select({
     workspaceId: skillTokens.workspaceId, itemId: skillTokens.itemId, userId: user.id,
     email: user.email, emailVerified: user.emailVerified,
   }).from(skillTokens)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, skillTokens.workspaceId))
     .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
     .where(eq(skillTokens.tokenHash, hash))
-  return token
 }
 
 export async function skillToken(db: Db, authorization: string | null) {
-  const token = await personalTokenByHash(db, await bearerHash(authorization))
+  const [token] = await personalTokenByHashQuery(db, await bearerHash(authorization))
   if (!token) throw unauthorized()
   return token
 }
@@ -77,9 +75,15 @@ export async function authorizedSkillToken(db: Db, event: H3Event) {
 
 export async function readRelease(db: Db, token: Awaited<ReturnType<typeof skillToken>>, itemId: string, version: number) {
   if (!itemId || token.itemId !== itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
-  const library = await skillLibrary(db, token.userId, token.workspaceId, { email: token.email, emailVerified: token.emailVerified })
-  const { original } = await library.resolve(itemId)
-  const release = await library.releaseAt(original.id, version)
+  const [row] = await db.select({
+    id: everyplaceItems.id,
+    grantId: everyplaceItems.grantId,
+    originalId: skillGrants.itemId,
+  }).from(everyplaceItems)
+    .leftJoin(skillGrants, eq(skillGrants.id, everyplaceItems.grantId))
+    .where(and(eq(everyplaceItems.workspaceId, token.workspaceId), eq(everyplaceItems.kind, "skill"), eq(everyplaceItems.id, itemId)))
+  if (!row || (row.grantId && !row.originalId)) throw new HTTPError({ status: 404, message: "Skill or release unavailable." })
+  const release = await skillRelease(db, row.originalId ?? row.id, version)
   return { ...release, itemId }
 }
 
@@ -88,14 +92,26 @@ export async function requestedRelease(db: Db, event: H3Event) {
   const version = Number(getRouterParam(event, "version"))
   if (!itemId || !Number.isSafeInteger(version) || version < 1) throw unauthorized()
   const hash = await bearerHash(event.req.headers.get("authorization"))
-  const [token, agentToken] = await Promise.all([
-    personalTokenByHash(db, hash),
-    agentTokenByHash(db, hash, itemId),
-  ])
+  const [tokens, agentTokens] = await batchQueries(db, [
+    () => personalTokenByHashQuery(db, hash),
+    () => agentTokenByHashQuery(db, hash, itemId),
+  ] as const)
+  const token = tokens[0]
   if (token) {
     if (!isMember(token, useServerEnv(event))) throw unauthorized()
     return readRelease(db, token, itemId, version)
   }
+  const agentToken = agentTokens[0]
   if (!agentToken?.itemIds?.includes(agentToken.itemId)) throw unauthorized()
   return skillRelease(db, agentToken.itemId, version)
+}
+
+export function releaseResponse<T>(event: H3Event, digest: string, body: T) {
+  const etag = `"${digest}"`
+  event.res.headers.set("cache-control", "private, no-store")
+  event.res.headers.set("etag", etag)
+  if (etagMatches(event.req.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers: { "cache-control": "private, no-store", etag } })
+  }
+  return body
 }

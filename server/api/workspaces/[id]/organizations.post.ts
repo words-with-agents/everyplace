@@ -13,7 +13,7 @@ export default defineValidatedHandler({
     const input = await event.req.json()
     if (event.req.headers.has("authorization")) {
       const person = await authorizedOrganizationToken(db, event, input, id)
-      return organizationRequest(db, person.userId, id, input)
+      return organizationRequest(db, person.userId, id, input, { email: person.email, emailVerified: person.emailVerified })
     }
     const user = await requireUser(event)
     return organizationRequest(db, user.id, id, input)

@@ -3,25 +3,39 @@ import { alias } from "drizzle-orm/sqlite-core"
 import { HTTPError } from "h3"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { member, organization } from "../databases/default/auth.ts"
-import { everyplaceItems as items, skillGrants as grants } from "../databases/default/everyplace.ts"
+import { everyplaceItems as items, skillGrants as grants, skillReleases as releases } from "../databases/default/everyplace.ts"
 import { type Db, batchQueries, newId } from "./everyplace.ts"
-import { skillRelease } from "./skill-library.ts"
 
 export async function installOrganizationSkill(db: Db, workspaceId: string, self: { id: string; orgId: string },
   input: Extract<OrganizationAction, { action: "install" }>) {
-  const [original] = await db.select({ id: items.id, version: items.version }).from(items)
+  const [original] = await db.select({
+    id: items.id,
+    release: {
+      name: releases.name, version: releases.version, body: releases.body,
+      files: releases.files, digest: releases.digest,
+    },
+  }).from(items)
+    .leftJoin(releases, and(
+      eq(releases.itemId, items.id),
+      eq(releases.version, input.version !== undefined ? input.version : items.version),
+    ))
     .where(and(eq(items.workspaceId, self.orgId), eq(items.kind, "skill"), eq(items.name, input.name)))
   if (!original) throw new HTTPError({ status: 404, message: "Skill unavailable." })
-  const { name, version, body, files, digest } = await skillRelease(db, original.id, input.version ?? original.version)
+  if (!original.release) throw new HTTPError({ status: 404, message: "Skill or release unavailable." })
+  const { name, version, body, files, digest } = original.release
   // Personal shares key the recipient by email. A member can install once per workspace.
   const recipient = and(eq(grants.itemId, original.id), eq(grants.email, workspaceId), eq(grants.memberId, self.id))
-  await db.insert(grants).values({ id: newId("gr_"), memberId: self.id, itemId: original.id, email: workspaceId, role: "propose" })
+  const [insertedGrant] = await db.insert(grants)
+    .values({ id: newId("gr_"), memberId: self.id, itemId: original.id, email: workspaceId, role: "propose" })
     .onConflictDoNothing()
-  const [grant] = await db.select({ id: grants.id }).from(grants).where(recipient)
+    .returning({ id: grants.id })
+  const grant = insertedGrant ?? (await db.select({ id: grants.id }).from(grants).where(recipient))[0]
   if (!grant) throw new HTTPError({ status: 404, message: "Membership unavailable." })
-  await db.insert(items).values({ id: newId("it_"), workspaceId, kind: "skill", optIn: true, source: "org:" + input.slug,
-    grantId: grant.id, name, version, body, files, digest, updatedAt: Date.now() }).onConflictDoNothing({ target: items.grantId })
-  const [installed] = await db.select({ itemId: items.id, version: items.version }).from(items).where(eq(items.grantId, grant.id))
+  const [insertedItem] = await db.insert(items).values({
+    id: newId("it_"), workspaceId, kind: "skill", optIn: true, source: "org:" + input.slug,
+    grantId: grant.id, name, version, body, files, digest, updatedAt: Date.now(),
+  }).onConflictDoNothing({ target: items.grantId }).returning({ itemId: items.id, version: items.version })
+  const installed = insertedItem ?? (await db.select({ itemId: items.id, version: items.version }).from(items).where(eq(items.grantId, grant.id)))[0]
   if (installed?.version !== version) throw new HTTPError({ status: 409, message: "Already installed. Use skills update or choose a version in Versions." })
   return { ok: true, ...installed }
 }
