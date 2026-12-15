@@ -44,7 +44,6 @@ overrides:
   '@vite-hub/workspace': https://pkg.pr.new/vite-hub/vitehub/@vite-hub/workspace@bb4f9af4bafd03d323faa82d71a10e8aa53f013c
   '@vite-hub/content>comark-ui': 0.15.3
   better-auth: 1.7.30
-  'is-mcp-ok@0.3.1': https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@bac3020
 
 importers:
 
@@ -180,8 +179,8 @@ importers:
         specifier: 0.2.0
         version: 0.2.0(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2))
       is-mcp-ok:
-        specifier: https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@bac3020
-        version: https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@bac3020(vue@3.5.46(typescript@6.0.3))
+        specifier: 0.3.2
+        version: 0.3.2(vue@3.5.46(typescript@6.0.3))
       jose:
         specifier: 6.3.1
         version: 6.3.1
@@ -4541,9 +4540,8 @@ packages:
     engines: {node: '>=22.12.0'}
     hasBin: true
 
-  is-mcp-ok@https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@bac3020:
-    resolution: {integrity: sha512-NUjihWqSGKS6kaC2bI+9dFYURW1yyfHbwCAgIvWtT9+y0Kxx0TwDUK5/OyPahtzu2frwYgrIrn8uicPMeq72rw==, tarball: https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@bac3020}
-    version: 0.3.1
+  is-mcp-ok@0.3.2:
+    resolution: {integrity: sha512-UqgAscLAnaznkjPESjaiy8NG5cGNUC97+jnMzYv9uaVypBrBcg85MzGZJFv0D30gP0bUFRj7da5CG3T15QhV6Q==}
     engines: {node: '>=22.12.0'}
     hasBin: true
     peerDependencies:
@@ -10083,7 +10081,7 @@ snapshots:
 
   is-mcp-ok@0.2.0: {}
 
-  is-mcp-ok@https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@bac3020(vue@3.5.46(typescript@6.0.3)):
+  is-mcp-ok@0.3.2(vue@3.5.46(typescript@6.0.3)):
     optionalDependencies:
       vue: 3.5.46(typescript@6.0.3)
 
