@@ -13,7 +13,7 @@ The app reads [the workspace summary](../docs/reference.md#read-only-teleproxy-a
 
 ### Use a local collector
 
-If you already collect quotas privately, write the same JSON as the [summary endpoint](../docs/reference.md#read-only-teleproxy-api) to `local-summary.json` in the app’s user data directory (`~/Library/Application Support/Everyplace` on macOS, `%APPDATA%\Everyplace` on Windows). Replace it atomically, restrict access to your user and keep credentials out of the report. With no saved workspace, the app reads this file on launch and refreshes it locally. A saved workspace takes precedence.
+If you already collect quotas privately, write the same JSON as the [summary endpoint](../docs/reference.md#read-only-teleproxy-api) to `local-summary.json` in the app’s user data directory (`~/Library/Application Support/@everyplace/desktop` on macOS, `%APPDATA%\@everyplace\desktop` on Windows). Replace it atomically, restrict access to your user and keep credentials out of the report. With no saved workspace, the app reads this file on launch and refreshes it locally. A saved workspace takes precedence.
 
 ## Read the numbers
 

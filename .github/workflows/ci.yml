@@ -150,8 +150,11 @@ jobs:
             "${files[@]}" SHA256SUMS
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EVERYPLACE_AUTO_DEPLOY == 'true'
-    needs: [check, teleproxy]
+    needs: [check, teleproxy, release-version, release]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EVERYPLACE_AUTO_DEPLOY == 'true' &&
+      !cancelled() && needs.check.result == 'success' && needs.teleproxy.result == 'success' &&
+      needs.release-version.result == 'success' && (needs.release-version.outputs.version == '' || needs.release.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
