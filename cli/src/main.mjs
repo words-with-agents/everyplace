@@ -7,15 +7,7 @@ import { createInterface } from "node:readline/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
-import { hostProblem } from "fleethosts"
-import { syncModels } from "./models.mjs"
 import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
-import { hash, manifestFile, pairingKey, writeFile } from "./files.mjs"
-import { agentFiles, managedBlocks } from "./agent-files.mjs"
-import { apply, checkInstallation, describe, detach, restoreAdopted, skillCounts } from "./apply.mjs"
-import { describeImport, importSidecars, localSkills } from "./sidecars.mjs"
-import { machineSetup } from "./setup.mjs"
-import { applySyncRevision } from "./sync-revision.mjs"
 
 const UNPAIRED = ".unpaired"
 const HELP = `everyplace: your Everyplace skills, scripts, instructions and connections on this computer
@@ -193,6 +185,12 @@ async function machineState(home, jobs, env) {
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
+  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { machineSetup }, { applySyncRevision }] = await Promise.all([
+    import("./files.mjs"),
+    import("./agent-files.mjs"),
+    import("./setup.mjs"),
+    import("./sync-revision.mjs"),
+  ])
   const state = { ...await machineState(home, jobs, env), modelSettings: true, setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
@@ -220,9 +218,9 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   if (!result) return -1
   const { revision, conflict, settings, modelReport, digest, quiet } = result
   if (quiet) return revision
-  const doctor = res.doctorId ? { id: res.doctorId, changed: checkInstallation(store) } : undefined
+  const doctor = res.doctorId ? { id: res.doctorId, changed: (await import("./apply.mjs")).checkInstallation(store) } : undefined
   const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
-  const doctorFiles = doctor ? { settings, skills: localSkills(where, config, "check") } : undefined
+  const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
   const doctorDisk = doctor && !res.skillsOnly ? await diskCheck(home, env) : undefined
   const after = changedAgentFiles(false)
   await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
@@ -234,7 +232,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
 async function applySyncResponse({ config, where, res, log, adopt }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const modelReport = res.modelRules && syncModels(where, res.modelRules)
+  const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules)
   const digest = JSON.stringify(modelReport)
   if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
   if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
@@ -242,6 +240,10 @@ async function applySyncResponse({ config, where, res, log, adopt }) {
   if (modelReport?.incompatibleModels?.length) log(`Selected settings not supported by: ${modelReport.incompatibleModels.join(", ")}`)
   let conflict
   if (res.items) {
+    const [{ localSkills }, { apply, describe }] = await Promise.all([
+      import("./sidecars.mjs"),
+      import("./apply.mjs"),
+    ])
     localSkills(where, config, "repair")
     if (config.privateFrom) {
       const { fetchPrivateFiles } = await import("./private-files.mjs")
@@ -253,8 +255,7 @@ async function applySyncResponse({ config, where, res, log, adopt }) {
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
-  const { syncSettings } = await import("./settings.mjs")
-  const settings = res.skillsOnly ? "off" : syncSettings(where, config, res.items ? "sync" : "check")
+  const settings = res.skillsOnly ? "off" : (await import("./settings.mjs")).syncSettings(where, config, res.items ? "sync" : "check")
   if (settings === "conflict") {
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
     if (res.items) conflict = true
@@ -262,7 +263,7 @@ async function applySyncResponse({ config, where, res, log, adopt }) {
   return { revision: conflict ? -1 : res.revision, conflict, settings, modelReport, digest }
 }
 
-function sharingClient(where, config, kind) {
+function sharingClient(where, config, kind, { hash, pairingKey, writeFile }) {
   const file = join(where.data, kind + ".json")
   const pairing = pairingKey(config)
   const epochFile = attempt => join(where.data, `${kind}-epoch-${hash(attempt)}.json`)
@@ -517,11 +518,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "gateway" && (values.allow || values.prompt || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
     throw new Error("--allow, --prompt, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
-  const isSkillsOnly = () => skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly
-  const checkPairing = (config, full = false) => {
-    const current = readConfig(where.config)
-    if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
-    if (full && (!config || isSkillsOnly())) throw new Error("This operation requires a full pairing.")
+  const makePairingChecks = ({ manifestFile, pairingKey }) => {
+    const isSkillsOnly = () => skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly
+    const checkPairing = (config, full = false) => {
+      const current = readConfig(where.config)
+      if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
+      if (full && (!config || isSkillsOnly())) throw new Error("This operation requires a full pairing.")
+    }
+    return { isSkillsOnly, checkPairing }
   }
   const controls = ["sync", "pause", "withdraw", "status"].filter(key => values[key])
   if (controls.length && (command !== "limitations" || controls.length !== 1 || positionals.length !== 1
@@ -530,7 +534,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command === "limitations" && values.fleet) {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["fleet", "days", "machine", "limitation-server", "tool", "min-reports", "impact", "page", "workspace", "server", "json"].includes(key)))
       throw new Error("Check the fleet filters. Details are only available locally.")
-    const { fleetLimitations } = await import("./usage/fleet-limitations.mjs")
+    const [{ fleetLimitations }, files] = await Promise.all([import("./usage/fleet-limitations.mjs"), import("./files.mjs")])
+    const { checkPairing } = makePairingChecks(files)
     const config = readConfig(where.config)
     checkDestination(config, values)
     log(JSON.stringify(await fleetLimitations(config, full => checkPairing(config, full), {
@@ -580,8 +585,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
     !["workflow-project", "workflow-source", "workflow-tool", "share-workflows", "clear-workflows", "share-limitations", "clear-limitations", "limitation-tool", "workspace", "server", "page", "json"].includes(key))))
     throw new Error("Check the workflow selectors and destination.")
   let workflows
+  let isSkillsOnly
   if (command === "workflows" || controls.length || command === "sync" || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"] || values["fleet-limitations"]) {
-    const { workflowClient } = await import("./usage/workflows.mjs")
+    const [{ workflowClient }, files] = await Promise.all([import("./usage/workflows.mjs"), import("./files.mjs")])
+    let checkPairing
+    ;({ isSkillsOnly, checkPairing } = makePairingChecks(files))
     const config = readConfig(where.config)
     if (command !== "sync") checkDestination(config, values)
     if (values["fleet-limitations"]) checkPairing(config, true)
@@ -620,7 +628,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return sendPrivateFiles(where, readConfig(where.config), values.workspace, input, output)
   }
   const privateFrom = values["private-from"]
-  if (privateFrom !== undefined && (!(command === "sync" || command === "pair" && !values.tailscale) || hostProblem(privateFrom)))
+  if (privateFrom !== undefined && (!(command === "sync" || command === "pair" && !values.tailscale) || (await import("fleethosts")).hostProblem(privateFrom)))
     throw new Error("Use pair or sync --private-from <trusted SSH host>.")
 
   if (command === "pair") {
@@ -694,12 +702,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 401)) throw error
     }
-    const { forgetLimitations } = await import("./usage/workflows.mjs")
+    const [{ forgetLimitations }, { pairingKey }, { detach, restoreAdopted }, { syncSettings }] = await Promise.all([
+      import("./usage/workflows.mjs"),
+      import("./files.mjs"),
+      import("./apply.mjs"),
+      import("./settings.mjs"),
+    ])
     const current = readConfig(where.config)
     if (!current || pairingKey(current) !== pairingKey(config)) throw new Error("Pairing changed. Disconnect stopped.")
     if (existsSync(where.store)) {
       const backup = join(where.data, "backup-" + crypto.randomUUID())
-      if (syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
+      if ((await import("./models.mjs")).syncModels(where, {}).status !== "off") log("Check the local Codex model catalog before removing it.")
       detach(where.store, where.home, where.agentEnv)
       renameSync(where.store, backup)
       log(`Files kept in ${backup}`)
@@ -711,7 +724,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     restoreAdopted(where.adopted, log)
     if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
-    const { syncSettings } = await import("./settings.mjs")
     syncSettings(where, config, "disable")
     forgetLimitations(where, config, () => unlinkSync(where.config))
     if (where.staleMarker && existsSync(where.staleMarker)) {
@@ -739,6 +751,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Use sidecars protect, check or export <new directory>.")
     const config = readConfig(where.config)
     if (!config) throw new Error("Pair this computer first.")
+    const { localSkills } = await import("./sidecars.mjs")
     const report = localSkills(where, config, arg, exporting ? resolve(positionals[2]) : undefined, log)
     if (!report) throw new Error("Run sync before checking local skill files.")
     log(JSON.stringify(report))
@@ -763,16 +776,17 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log("Not paired. Run: everyplace pair")
       return 1
     }
+    const [files, { skillCounts }] = await Promise.all([import("./files.mjs"), import("./apply.mjs")])
     log(`Workspace ${config.workspaceName} on ${config.server}`)
     if (config.machineId) log(`Computer ${config.machineId}`)
-    const manifest = readConfig(manifestFile(where.store))
+    const manifest = readConfig(files.manifestFile(where.store))
     if (manifest) log(`Last sync: ${manifest.skillsOnly ? "skills only" : "full workspace"}`)
     log(`Files in ${where.store}`)
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
-    log(`Job sharing: ${sharingClient(where, config, "jobs").enabled() ? "on" : "off"}`)
-    log(`Activity sharing: ${sharingClient(where, config, "activity").enabled() ? "on" : "off"}`)
+    log(`Job sharing: ${sharingClient(where, config, "jobs", files).enabled() ? "on" : "off"}`)
+    log(`Activity sharing: ${sharingClient(where, config, "activity", files).enabled() ? "on" : "off"}`)
     return 0
   }
 
@@ -804,8 +818,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace ask <question> --choice <option> --choice <option> [--timeout <seconds>].")
     const config = readConfig(where.config)
     if (!config) throw new Error("Pair this computer before asking a question.")
-    const { ask } = await import("./share-activity.mjs")
-    return ask(arg, values, sharingClient(where, config, "activity").reporter().send, log)
+    const [{ ask }, files] = await Promise.all([import("./share-activity.mjs"), import("./files.mjs")])
+    return ask(arg, values, sharingClient(where, config, "activity", files).reporter().send, log)
   }
 
   if (command === "sync") {
@@ -831,13 +845,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const adopt = (values["adopt-links-from"] ?? []).map(dir => resolve(dir))
     if (values["refresh-sidecars"] && !values["sidecars-from"]) throw new Error("Choose a trusted folder with --sidecars-from.")
     if (values["sidecars-from"]) {
+      const { describeImport, importSidecars } = await import("./sidecars.mjs")
       const report = importSidecars({ from: resolve(values["sidecars-from"]), dir: where.sidecars, home: where.home, store: where.store, refresh: values["refresh-sidecars"], adopt })
       for (const line of describeImport(report, where.sidecars)) log(line)
     }
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
-    const activity = sharingClient(where, config, "activity")
-    const jobs = sharingClient(where, config, "jobs")
+    const files = await import("./files.mjs")
+    const activity = sharingClient(where, config, "activity", files)
+    const jobs = sharingClient(where, config, "jobs", files)
     const consentOnly = (enable || disable || shareJobs || clearJobs) && Object.keys(values).every(key =>
       ["share-activity", "no-share-activity", "share-jobs", "no-share-jobs", "workspace", "server"].includes(key))
     if (shareJobs) await jobs.enable()
@@ -852,7 +868,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let nextRecovery = Date.now() + 30 * 60_000
     while (true) {
       if (Date.now() >= nextRecovery) {
-        if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", pairingKey(config)))) since = -1
+        if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", files.pairingKey(config)))) since = -1
         nextRecovery = Date.now() + 30 * 60_000
       }
       try {
