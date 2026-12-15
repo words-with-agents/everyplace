@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useElementVisibility, useMounted } from "@vueuse/core"
-import { computed, ref, shallowRef, useTemplateRef } from "vue"
+import { computed, ref, useTemplateRef } from "vue"
 import { useClock } from "../../composables/useClock"
 import Sky from "./Sky.vue"
 import Walkthrough from "./Walkthrough.vue"
@@ -13,11 +13,6 @@ const night = computed(() => {
   return choice.value ?? (mounted.value && (hour < 7 || hour >= 17))
 })
 const routesEntered = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"), { once: true })
-const workspaces = [
-  { name: "Work", skill: "Review a PR", instruction: "Run tests first", connection: "GitHub", access: "Read only" },
-  { name: "Personal", skill: "Plan a trip", instruction: "Use kilometers", connection: "Calendar", access: "Read and publish" },
-] as const
-const workspace = shallowRef<(typeof workspaces)[number]>(workspaces[0])
 const sources = [
   "M310 0C310 24 478 12 478 100", "M690 0C690 24 522 12 522 100",
   "M130 50C130 85 420 72 440 100", "M870 50C870 85 580 72 560 100",
@@ -74,12 +69,6 @@ useHead({
         <nav>
           <a href="#how-it-works">How it works</a>
           <a href="/docs">Docs</a>
-          <button type="button" :aria-label="night ? 'Switch to light mode' : 'Switch to dark mode'" @click="choice = !night">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path v-if="night" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
-              <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
-            </svg>
-          </button>
         </nav>
       </header>
       <div class="intro">
@@ -98,22 +87,22 @@ useHead({
               <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.incoming[index]" />
             </g>
           </svg>
-          <ul :aria-label="workspace.name + ' workspace example'" aria-live="polite" aria-atomic="true">
+          <ul aria-label="Your Everyplace setup">
             <li>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 22H6a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3h14v16H6a2 2 0 0 0 0 4M18 18v4M8 7h7m-7 4h4" /></svg>
-              <span>Skills<small>{{ workspace.skill }}</small></span>
+              Skills
             </li>
             <li>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H5v20h14V7zm0 0v6h5M9 12h6m-6 4h4" /></svg>
-              <span>Instructions<small>{{ workspace.instruction }}</small></span>
+              Instructions
             </li>
             <li>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5a2.5 2.5 0 1 1 5 0h4a1 1 0 0 1 1 1v4a2.5 2.5 0 1 1 0 5v4a1 1 0 0 1-1 1h-4a2.5 2.5 0 1 0-5 0H5a1 1 0 0 1-1-1v-4a2.5 2.5 0 1 0 0-5V6a1 1 0 0 1 1-1z" /></svg>
-              <span>Connections<small>{{ workspace.connection }}</small></span>
+              Connections
             </li>
             <li>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
-              <span>Agent settings<small>{{ workspace.access }}</small></span>
+              Agent settings
             </li>
           </ul>
         </div>
@@ -123,13 +112,9 @@ useHead({
             <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.outgoing[index]" />
           </g>
         </svg>
-        <div class="workspace" role="group" aria-label="Example workspace">
-          <span class="coin" aria-hidden="true"><i class="everyplace-mark" /></span>
-          <span class="workspace-label">Example workspace</span>
-          <button v-for="example in workspaces" :key="example.name" type="button"
-            :aria-pressed="workspace === example" @click="workspace = example">
-            {{ example.name }}
-          </button>
+        <div class="workspace" role="group" aria-label="Workspace preview">
+          <button type="button" :aria-pressed="!night" @click="choice = false">Work</button>
+          <button type="button" :aria-pressed="night" @click="choice = true">Personal</button>
         </div>
         <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
           <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'Other agents' }" alt="" width="26" height="26">{{ name }}</li>
@@ -176,17 +161,15 @@ useHead({
 .landing { color: var(--ink); background: var(--canvas); }
 .landing.dark { --mono: invert(1); }
 header,.wrap,footer { width: min(100% - 40px, 72rem); margin: auto; }
-.hero { position: relative; isolation: isolate; text-align: center; color: white; padding-bottom: 280px; }
+.hero { position: relative; isolation: isolate; text-align: center; color: white; padding-bottom: 232px; }
 .hero .everyplace-mark { background: currentColor; }
 .hero :focus-visible { outline-color: white; }
 .intro { margin: clamp(40px, 5vw, 88px) auto 0; padding: 0 20px; }
-header,nav,.brand,.pill,.workspace,.sources li { display: flex; align-items: center; }
+header,nav,.brand,.pill,.sources li { display: flex; align-items: center; }
 header { justify-content: space-between; padding-top: 24px; }
 .brand { gap: 8px; font-size: var(--text-xl); letter-spacing: -.04em; }
 .brand .everyplace-mark { width: 24px; height: 24px; }
 nav { gap: 24px; font-size: var(--text-sm); font-weight: 500; }
-nav button { display: grid; place-items: center; width: 44px; height: 44px; margin: -7px -12px -7px 0; border-radius: 50%; }
-nav button:hover { background: #ffffff24; }
 footer nav a:hover,summary:hover { color: var(--accent-ink); }
 nav a:hover,summary:hover { text-decoration: underline; text-underline-offset: 4px; }
 h1,h2,.walk :deep(h2) { font-family: Horizon, serif; font-weight: 500; line-height: 1.1; letter-spacing: -.04em; }
@@ -200,30 +183,26 @@ p { color: var(--quiet); margin-top: 8px; }
 .pill { display: inline-flex; gap: 12px; padding: 12px 20px; font-weight: 550; border-radius: 999px; background: var(--ink); color: var(--canvas); }
 .pill:hover { background: var(--accent-ink); }
 .wrap { text-align: center; }
-.routes { --height: 176px; position: relative; max-width: 56rem; margin: calc(-1 * var(--height)) auto 0; }
+.routes { --height: 144px; position: relative; max-width: 56rem; margin: calc(-1 * var(--height)) auto 0; }
 .sources { height: var(--height); position: relative; }
 .branches,.routes > svg { width: 100%; height: 100%; stroke: var(--quiet); fill: none; }
 .routes > svg { height: 80px; }
 .branches { stroke: var(--ink); filter: drop-shadow(0 1px 1px var(--canvas)); }
 .sources li { position: absolute; translate: -50% -50%; gap: 8px; padding: 8px 12px; font-weight: 500; font-size: var(--text-sm); text-align: left; color: white; background: #101f2eed; border: 1px solid #ffffff52; border-radius: 12px; white-space: nowrap; }
-.sources small { display: block; font-size: var(--text-xs); color: #d3e1ee; }
 .sources svg:not(.branches) { width: 16px; height: 16px; stroke: #ffba91; stroke-width: 2; stroke-linejoin: round; fill: none; }
 .sources li:nth-child(1) { left: 31%; top: 0; }
 .sources li:nth-child(2) { left: 69%; top: 0; }
 .sources li:nth-child(3) { left: 13%; top: 50%; }
 .sources li:nth-child(4) { left: 87%; top: 50%; }
-.workspace { position: absolute; width: max-content; left: 50%; top: var(--height); translate: -50% -50%; padding: 4px; gap: 4px; font-size: var(--text-sm); font-weight: 500; white-space: nowrap; background: var(--surface); border-radius: 999px; }
-.workspace-label { color: var(--quiet); margin: 0 12px 0 4px; }
+.workspace { display: grid; grid-template-columns: repeat(2, 1fr); position: absolute; width: max-content; left: 50%; top: var(--height); translate: -50% -50%; padding: 4px; gap: 4px; font-size: var(--text-sm); font-weight: 500; white-space: nowrap; background: var(--surface); border-radius: 999px; }
 .workspace button { min-height: 44px; padding: 0 16px; border-radius: 999px; }
-.workspace button:hover { color: var(--accent-ink); }
+@media (hover: hover) and (pointer: fine) {
+  .workspace button:hover { color: var(--accent-ink); }
+}
 .workspace button[aria-pressed="true"] { background: var(--ink); color: var(--canvas); }
-.coin { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--ink); }
-.coin i { width: 24px; height: 24px; background: var(--canvas); }
 .pulse { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .pulse { display: block; vector-effect: non-scaling-stroke; stroke: var(--accent-ink); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out both; }
-  .coin { transition: transform .6s; }
-  .dark .coin { transform: rotateY(360deg); }
 }
 @keyframes travel { from { stroke-dashoffset: 5; } to { stroke-dashoffset: -105; } }
 .agents { display: grid; grid-template-columns: repeat(5,1fr); font-size: var(--text-sm); font-weight: 500; }
@@ -251,17 +230,15 @@ footer b { margin-right: auto; }
 }
 @media (max-width: 46rem) {
   .cards,.features,.faq { grid-template-columns: 1fr; }
-  .hero { padding-bottom: 256px; }
+  .hero { padding-bottom: 204px; }
   header { padding: 16px 0 8px; }
   .intro p { margin: 12px auto 16px; max-width: 40ch; }
   .brand { font-size: var(--text-lg); }
   nav { gap: 12px; }
-  .sources li { font-size: var(--text-xs); gap: 4px; padding: 8px; }
+  .routes { --height: 128px; }
+  .sources li { font-size: var(--text-xs); gap: 4px; padding: 8px clamp(4px, 10vw - 28px, 8px); }
   .sources li:nth-child(3) { left: 0; translate: 0 -50%; }
   .sources li:nth-child(4) { left: auto; right: 0; translate: 0 -50%; }
-  .workspace { font-size: var(--text-xs); }
-  .workspace-label { max-width: 10ch; white-space: normal; line-height: 1.2; margin: 0 4px; }
-  .workspace button { padding: 0 10px; }
   .routes > svg { height: 56px; }
   .agents { font-size: var(--text-xs); }
   .agents img { margin: 8px auto 4px; width: 24px; height: 24px; }
@@ -271,11 +248,5 @@ footer b { margin-right: auto; }
   footer nav { flex-wrap: wrap; column-gap: 8px; }
   footer b { flex-basis: 100%; }
   footer > div { height: 160px; }
-}
-@media (max-width: 23rem) {
-  .sources svg:not(.branches) { display: none; }
-}
-@media (max-width: 22rem) {
-  header .everyplace-mark { display: none; }
 }
 </style>
