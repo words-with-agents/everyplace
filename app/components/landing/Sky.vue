@@ -74,7 +74,7 @@ watch(() => props.night, (night, _, onCleanup) => {
 .stars span { opacity: 0; height: 1px; width: 50px; background: var(--ink); }
 .orbit { z-index: 1; clip-path: polygon(0 0,100% 0,100% 42%,84% 42%,81% 41.5%,78% 50%,72% 54%,0 54%); }
 .disc { width: clamp(30px,3.8vw,60px); aspect-ratio: 1; border-radius: 50%; position: absolute; left: 75%; top: 18%; translate: -50% -50%; }
-.sun { background: var(--canvas); }
+.sun { background: #fffcd9; box-shadow: 0 0 12px #ffefad, 0 0 56px 16px #ffda7f80; }
 .moon { background: url('/horizon/phases.webp') 0 0 / 700% 400%; }
 .flock { position: absolute; left: 15%; top: 23%; width: 12%; height: 60px; }
 .flock svg { width: clamp(10px,1.3vw,20px); fill: #ffffffb3; }
