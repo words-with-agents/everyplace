@@ -52,6 +52,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace bundles --help                                    manage private skill folders on this computer
   everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
+  everyplace triage [--json | --guide]                         check local migration settings or read the guide
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex profile
   everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
@@ -326,6 +327,10 @@ async function uploadReports(where, config, usageDays, activity) {
 }
 
 export async function main(argv, { env = process.env, log = console.log, input = process.stdin, output = process.stdout, service: serviceDeps = {} } = {}) {
+  if (argv[0] === "triage") {
+    const { triage } = await import("./triage.mjs")
+    return triage(argv.slice(1), paths(env), env, log)
+  }
   if (argv[0] === "stripe-access") {
     const { stripeAccess } = await import("./stripe-access.mjs")
     return stripeAccess(argv.slice(1), { log })

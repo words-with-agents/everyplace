@@ -411,3 +411,102 @@ test("an old manager's manifest cannot offer an adopted skill for import again",
   const replacement = JSON.parse(local.text).skills.find((s: { name: string }) => s.name === "synced")
   assert.ok(!replacement.problems.includes("already synced by Everyplace"))
 })
+
+test("triage detects legacy consumers without printing config values or changing files", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-triage-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home }
+  write(join(home, ".config", "everyplace", "teleproxy.env"), [
+    'TELEPROXY_UPSTREAM_URL="http://127.0.0.1:18317"',
+    "TELEPROXY_MESSAGES_PORT=18317",
+    `TELEPROXY_CLIENT_TOKEN=${SECRETS[4]}`,
+  ].join("\n"))
+  const settings = join(home, ".claude", "settings.json")
+  const original = JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "http://localhost:18317", ANTHROPIC_AUTH_TOKEN: SECRETS[1] },
+    hooks: { SessionStart: [{ hooks: [{ command: "fleetrc sync" }] }] },
+  })
+  write(settings, original)
+  write(join(home, ".codex", "config.toml"), [
+    'model_provider = "studio"',
+    'model_providers.studio.base_url = "http://127.0.0.1:8319/v1"',
+    'model_providers.studio.model_catalog_url = "http://localhost:8317/v1/models"',
+    `mcp_servers.private.command = "/home/${SECRETS[7]}/executor"`,
+  ].join("\n"))
+  const lines: string[] = []
+  assert.equal(await main(["triage", "--json"], { env, log: (s: string) => lines.push(s) }), 2)
+  const report = JSON.parse(lines.join("\n"))
+  assert.equal(report.routes.codex, "loopback-8319")
+  assert.equal(report.routes.claude, "loopback-18317")
+  assert.equal(report.routes.catalog, "loopback-8317")
+  assert.equal(report.routes.service, "loopback-18317")
+  assert.equal(report.mcp.codex.executor, 1)
+  for (const id of ["codex-catalog", "claude-gateway", "fleetrc", "messages", "executor"])
+    assert.ok(report.review.some((item: { id: string }) => item.id === id), id)
+  for (const value of [...SECRETS, home, "http://", "studio"]) assert.ok(!lines.join("").includes(value))
+  assert.equal(readFileSync(settings, "utf8"), original)
+  assert.deepEqual(readdirSync(home).sort(), [".claude", ".codex", ".config"])
+})
+
+test("triage keeps working on unreadable input and never prints parser errors", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-triage-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, TELEPROXY_UPSTREAM_URL: "http://localhost:8317", EVERYPLACE_POOL_KEY_FILE: "private" }
+  write(join(home, ".claude", "settings.json"), `{ "${SECRETS[1]}":`)
+  write(join(home, ".codex", "config.toml"), `model_provider = "${SECRETS[2]}`)
+  write(join(home, ".codex", "hooks.json"), '{"hooks":{"SessionStart":[{"hooks":[{"command":"fleetrc sync"}]}]}}')
+  const lines: string[] = []
+  assert.equal(await main(["triage"], { env, log: (s: string) => lines.push(s) }), 2)
+  const text = lines.join("\n")
+  for (const id of ["codex-config", "claude-settings", "fleetrc", "quota", "upstream"]) assert.ok(text.includes(`[${id}]`))
+  for (const value of [...SECRETS, home, "http://"]) assert.ok(!text.includes(value))
+})
+
+test("triage follows the selected Codex profile and keeps the guide available offline", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-triage-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, TELEPROXY_POOL_DIR: join(home, "pool") }
+  write(join(home, ".codex", "config.toml"), [
+    'model_provider = "old"', 'profile = "active"', 'profiles.active.model_provider = "new"',
+    'model_providers.old.base_url = "http://localhost:8317/v1"',
+    'model_providers.new.base_url = "http://localhost:8319/v1"',
+    'model_providers.new.model_catalog_url = "http://localhost:8319/v1/models"',
+  ].join("\n"))
+  const lines: string[] = []
+  const run = (...args: string[]) => main(["triage", ...args], { env, log: (s: string) => lines.push(s) })
+  assert.equal(await run("--json"), 0)
+  assert.deepEqual(JSON.parse(lines.pop()!).routes, { claude: "default", codex: "loopback-8319", catalog: "loopback-8319", upstream: "default", service: "default" })
+  assert.equal(await run("--guide"), 0)
+  assert.match(lines.pop()!, /everyplace triage --json/)
+  await assert.rejects(run("--json", "--guide"), /everyplace triage/)
+  await assert.rejects(run("--apply"), /Unknown option/)
+  assert.equal(existsSync(env.TELEPROXY_POOL_DIR), false)
+})
+
+test("Doctor counts Executor only in the selected Claude profile", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-doctor-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const profile = join(home, "profile")
+  write(join(profile, ".claude.json"), JSON.stringify({ mcpServers: { tool: { command: "executor" } } }))
+  assert.deepEqual(doctorMcp(home, { CLAUDE_CONFIG_DIR: profile }).claude, { configured: 1, executor: 1 })
+  assert.deepEqual(doctorMcp(home).claude, { configured: 0, executor: 0 })
+})
+
+for (const source of ["shell", "service"]) {
+  test(`triage flags a Codex standby in the ${source} even with a new primary`, async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "everyplace-triage-"))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const settings = {
+      TELEPROXY_UPSTREAM_URL: "http://localhost:8319",
+      TELEPROXY_CODEX_FALLBACK_PORT: "18317",
+      TELEPROXY_CODEX_FALLBACK_KEY_FILE: join(home, SECRETS[0]),
+    }
+    const env = { EVERYPLACE_TEST_HOME: home }
+    if (source === "shell") Object.assign(env, settings)
+    else write(join(home, ".config", "everyplace", "teleproxy.env"), Object.entries(settings).map(([key, value]) => key + "=" + value).join("\n"))
+    const lines: string[] = []
+    assert.equal(await main(["triage", "--json"], { env, log: (s: string) => lines.push(s) }), 2)
+    assert.equal(JSON.parse(lines[0]).review[0].id, "codex-fallback")
+    assert.ok(!lines[0].includes(SECRETS[0]))
+  })
+}

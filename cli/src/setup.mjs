@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { readToml } from "skillrc/io"
 import { locations } from "./agent-files.mjs"
 import { skillCounts } from "./apply.mjs"
 
@@ -33,34 +34,34 @@ function claudeBaseUrl(file, env) {
 
 /** Reads the selected provider and its base URL override from Codex's config.toml. */
 export function codexBaseUrl(toml) {
-  const unquote = (text) => text.replace(/["']/g, "")
-  let section = ""
-  let provider = "openai"
-  let openaiBaseUrl
-  const urls = new Map()
-  for (const line of toml.split("\n")) {
-    const header = line.match(/^\s*\[([^\]]+)\]/)
-    if (header) {
-      section = unquote(header[1].trim())
-      continue
-    }
-    const pair = line.match(/^\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/)
-    if (!pair) continue
-    const value = pair[2] ?? pair[3]
-    if (section === "" && pair[1] === "model_provider") provider = value
-    else if (section === "" && pair[1] === "openai_base_url") openaiBaseUrl = value
-    else if (section.startsWith("model_providers.") && pair[1] === "base_url") urls.set(section.slice("model_providers.".length), value)
+  try {
+    return codexRoutes(readToml(toml)).base
+  } catch {
+    return undefined
   }
-  return provider === "openai" ? openaiBaseUrl : urls.get(provider)
+}
+
+export function codexRoutes(config) {
+  const profile = config.profile && config.profiles?.[config.profile]
+  const provider = profile?.model_provider ?? config.model_provider ?? "openai"
+  const selected = config.model_providers?.[provider]
+  return {
+    base: provider === "openai" ? config.openai_base_url : selected?.base_url,
+    custom: provider !== "openai",
+    catalog: selected?.model_catalog_url,
+  }
+}
+
+export function installedSkills(store, home, claudeHome, codex) {
+  return Object.fromEntries(skillCounts(store, home, { installedOnly: true, claudeHome, codexSkillDirs: codex.skills.also }).map(({ agent, mine, elsewhere }) => [agent, { everyplace: mine, elsewhere }]))
 }
 
 /** Skill counts per agent folder and model routing categories, sent with each sync. */
 export function machineSetup(store, home, env) {
   const claudeHome = locations("claude", home, env).home
   const codex = locations("codex", home, env)
-  const skills = Object.fromEntries(skillCounts(store, home, { installedOnly: true, claudeHome, codexSkillDirs: codex.skills.also }).map(({ agent, mine, elsewhere }) => [agent, { everyplace: mine, elsewhere }]))
   return {
-    skills,
+    skills: installedSkills(store, home, claudeHome, codex),
     routing: {
       claude: routeOf(claudeBaseUrl(join(claudeHome, "settings.json"), env)),
       codex: routeOf(codexBaseUrl(readText(codex.mcp.files[0]))),

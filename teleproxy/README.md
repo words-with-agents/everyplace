@@ -2,6 +2,8 @@
 
 Manage Claude Code profiles and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to local or remote upstreams. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
 
+Moving from CLIProxyAPI? Follow the [migration guide](../cli/MIGRATION.md) to check existing clients and test a rollback before switching.
+
 ## Install
 
 Use Node.js 24 and pnpm 11. From the `teleproxy` directory, run the following commands.

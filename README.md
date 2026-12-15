@@ -2,7 +2,7 @@
 
 Everyplace keeps your skills, instructions and MCP connections together. Try a skill in ChatGPT or Claude, then sync it to Codex or Claude Code on your computers.
 
-[Open Everyplace](https://everyplace.dev/dashboard) · [Read the guide](https://everyplace.dev/docs) · [Import existing skills](docs/skill-migration.md)
+[Open Everyplace](https://everyplace.dev/dashboard) · [Read the guide](https://everyplace.dev/docs) · [Import existing skills](docs/skill-migration.md) · [Move from CLIProxyAPI and fleetrc](cli/MIGRATION.md)
 
 ## Try a skill in chat
 

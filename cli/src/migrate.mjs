@@ -111,7 +111,7 @@ export function doctorMcp(home, env = {}) {
     }
   }
   return {
-    claude: count(problems => claudeServers(home, null, problems)),
+    claude: count(problems => claudeServers(home, null, problems, env)),
     codex: count(problems => codexServers(locations("codex", home, env).mcp.files[0], problems)),
     antigravity: count(problems => antigravityServers(home, String, problems)),
   }
@@ -164,11 +164,11 @@ function readSkill(path, name, at, state) {
   if (at.sensitive.length) at.problems.push("has a file that may hold a secret")
 }
 
-/** User and per-project servers from `~/.claude.json`. */
-function claudeServers(home, show, problems) {
-  const file = join(home, ".claude.json")
+/** User and per-project servers from the selected Claude configuration. */
+function claudeServers(home, show, problems, env) {
+  const file = locations("claude", home, env).mcp.files[0]
   const { root, error } = readConfigFile(file, "json")
-  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push("~/.claude.json could not be read")
+  if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push(show ? `${show(file)} could not be read` : "Claude MCP configuration could not be read")
   if (!root) return []
   const scopes = [["user", root.mcpServers]]
   if (show) for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
