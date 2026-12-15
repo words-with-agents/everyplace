@@ -14,8 +14,8 @@ const night = computed(() => {
 })
 const routesEntered = useElementVisibility(useTemplateRef<HTMLDivElement>("routes"), { once: true })
 const sources = [
-  "M310 0C310 52 500 44 500 100", "M690 0C690 58 500 38 500 100",
-  "M130 42C130 85 436 72 500 100", "M870 42C870 89 580 66 500 100",
+  "M310 0C310 24 478 12 478 100", "M690 0C690 24 522 12 522 100",
+  "M130 50C130 85 420 72 440 100", "M870 50C870 85 580 72 560 100",
 ]
 const agents = [
   ["Claude Code", "claude.svg", "M500 0C412 50 100 8 100 100"],
@@ -63,17 +63,12 @@ useHead({
 <template>
   <main class="landing" :class="night ? 'dark' : 'light'">
     <div class="hero">
+      <Sky :night="night" />
       <header>
         <b class="brand"><span class="everyplace-mark" />Everyplace</b>
         <nav>
           <a href="#how-it-works">How it works</a>
           <a href="/docs">Docs</a>
-          <button type="button" :aria-label="night ? 'Switch to light mode' : 'Switch to dark mode'" @click="choice = !night">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path v-if="night" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
-              <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
-            </svg>
-          </button>
         </nav>
       </header>
       <div class="intro">
@@ -81,7 +76,6 @@ useHead({
         <p>Keep skills, instructions and app connections in sync across agents and computers.</p>
         <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
       </div>
-      <Sky :night="night" />
     </div>
 
     <div class="wrap">
@@ -118,9 +112,9 @@ useHead({
             <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.outgoing[index]" />
           </g>
         </svg>
-        <div class="workspace">
-          <span class="coin" aria-hidden="true"><i class="everyplace-mark" /></span>
-          Your Everyplace workspace
+        <div class="workspace" role="group" aria-label="Workspace preview">
+          <button type="button" :aria-pressed="!night" @click="choice = false">Work</button>
+          <button type="button" :aria-pressed="night" @click="choice = true">Personal</button>
         </div>
         <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
           <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'Other agents' }" alt="" width="26" height="26">{{ name }}</li>
@@ -166,43 +160,49 @@ useHead({
 @font-face { font-family: Horizon; src: url('/horizon/fraunces.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
 .landing { color: var(--ink); background: var(--canvas); }
 .landing.dark { --mono: invert(1); }
-.hero,.wrap,footer { width: min(100% - 40px, 72rem); margin: auto; }
-.hero { display: grid; align-items: center; grid-template-columns: 2fr 3fr; gap: 32px 48px; }
-header,nav,.brand,.pill,.workspace,.sources li { display: flex; align-items: center; }
-header { grid-column: 1 / -1; justify-content: space-between; padding-top: 24px; }
+header,.wrap,footer { width: min(100% - 40px, 72rem); margin: auto; }
+.hero { position: relative; isolation: isolate; text-align: center; color: white; padding-bottom: 232px; }
+.hero .everyplace-mark { background: currentColor; }
+.hero :focus-visible { outline-color: white; }
+.intro { margin: clamp(40px, 5vw, 88px) auto 0; padding: 0 20px; }
+header,nav,.brand,.pill,.sources li { display: flex; align-items: center; }
+header { justify-content: space-between; padding-top: 24px; }
 .brand { gap: 8px; font-size: var(--text-xl); letter-spacing: -.04em; }
 .brand .everyplace-mark { width: 24px; height: 24px; }
 nav { gap: 24px; font-size: var(--text-sm); font-weight: 500; }
-nav button { display: grid; place-items: center; width: 44px; height: 44px; margin: -7px -12px -7px 0; border-radius: 50%; }
-nav button:hover { background: var(--surface); }
-nav a:hover,summary:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 4px; }
+footer nav a:hover,summary:hover { color: var(--accent-ink); }
+nav a:hover,summary:hover { text-decoration: underline; text-underline-offset: 4px; }
 h1,h2,.walk :deep(h2) { font-family: Horizon, serif; font-weight: 500; line-height: 1.1; letter-spacing: -.04em; }
 h1 { font-size: var(--text-7xl); line-height: 1; }
 h2,.walk :deep(h2) { font-size: var(--text-4xl); }
 h3 { font-weight: 600; font-size: var(--text-lg); letter-spacing: -.02em; }
 p { color: var(--quiet); margin-top: 8px; }
-.intro p { margin: 24px 0; font-size: var(--text-lg); max-width: 36ch; }
+.intro p { color: inherit; margin: 20px auto 24px; font-size: var(--text-lg); max-width: 44ch; text-wrap: balance; }
+.intro .pill { background: white; color: #172b26; }
+.intro .pill:hover { background: #e8eeeb; }
 .pill { display: inline-flex; gap: 12px; padding: 12px 20px; font-weight: 550; border-radius: 999px; background: var(--ink); color: var(--canvas); }
 .pill:hover { background: var(--accent-ink); }
 .wrap { text-align: center; }
-.routes { --height: 128px; position: relative; max-width: 56rem; margin: 64px auto 0; }
+.routes { --height: 144px; position: relative; max-width: 56rem; margin: calc(-1 * var(--height)) auto 0; }
 .sources { height: var(--height); position: relative; }
 .branches,.routes > svg { width: 100%; height: 100%; stroke: var(--quiet); fill: none; }
 .routes > svg { height: 80px; }
-.sources li { position: absolute; translate: -50% -50%; gap: 8px; padding: 8px 12px; font-weight: 500; font-size: var(--text-sm); background: var(--surface); border-radius: 8px; white-space: nowrap; }
-.sources svg:not(.branches) { width: 16px; height: 16px; stroke: var(--accent-ink); stroke-width: 2; stroke-linejoin: round; fill: none; }
+.branches { stroke: var(--ink); filter: drop-shadow(0 1px 1px var(--canvas)); }
+.sources li { position: absolute; translate: -50% -50%; gap: 8px; padding: 8px 12px; font-weight: 500; font-size: var(--text-sm); text-align: left; color: white; background: #101f2eed; border: 1px solid #ffffff52; border-radius: 12px; white-space: nowrap; }
+.sources svg:not(.branches) { width: 16px; height: 16px; stroke: #ffba91; stroke-width: 2; stroke-linejoin: round; fill: none; }
 .sources li:nth-child(1) { left: 31%; top: 0; }
 .sources li:nth-child(2) { left: 69%; top: 0; }
-.sources li:nth-child(3) { left: 13%; top: 42%; }
-.sources li:nth-child(4) { left: 87%; top: 42%; }
-.workspace { position: absolute; left: 50%; top: var(--height); translate: -50% -50%; padding-right: 20px; gap: 12px; font-size: var(--text-sm); font-weight: 500; white-space: nowrap; background: var(--surface); border-radius: 999px; }
-.coin { display: grid; position: relative; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--ink); }
-.coin i { width: 32px; height: 32px; background: var(--canvas); }
+.sources li:nth-child(3) { left: 13%; top: 50%; }
+.sources li:nth-child(4) { left: 87%; top: 50%; }
+.workspace { display: grid; grid-template-columns: repeat(2, 1fr); position: absolute; width: max-content; left: 50%; top: var(--height); translate: -50% -50%; padding: 4px; gap: 4px; font-size: var(--text-sm); font-weight: 500; white-space: nowrap; background: var(--surface); border-radius: 999px; }
+.workspace button { min-height: 44px; padding: 0 16px; border-radius: 999px; }
+@media (hover: hover) and (pointer: fine) {
+  .workspace button:hover { color: var(--accent-ink); }
+}
+.workspace button[aria-pressed="true"] { background: var(--ink); color: var(--canvas); }
 .pulse { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .pulse { display: block; vector-effect: non-scaling-stroke; stroke: var(--accent-ink); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 5 110; animation: travel ease-in-out both; }
-  .coin { transition: transform .6s; }
-  .dark .coin { transform: rotateY(360deg); }
 }
 @keyframes travel { from { stroke-dashoffset: 5; } to { stroke-dashoffset: -105; } }
 .agents { display: grid; grid-template-columns: repeat(5,1fr); font-size: var(--text-sm); font-weight: 500; }
@@ -222,25 +222,23 @@ footer > div { display: grid; place-items: center; height: 240px; border-radius:
 footer nav { padding: 32px 0; }
 footer b { margin-right: auto; }
 @media (max-width: 60rem) {
-  .hero { gap: 24px; }
   h1 { font-size: var(--text-5xl); }
   h2,.walk :deep(h2) { font-size: var(--text-3xl); }
-  .intro p { font-size: var(--text-base); margin: 16px 0; }
+  .intro p { font-size: var(--text-base); margin: 16px auto; }
   .cards,.features,.faq { gap: 24px; }
   .cards img { width: 80px; }
 }
 @media (max-width: 46rem) {
-  .hero,.cards,.features,.faq { grid-template-columns: 1fr; }
-  .hero { text-align: center; gap: 16px; }
+  .cards,.features,.faq { grid-template-columns: 1fr; }
+  .hero { padding-bottom: 204px; }
   header { padding: 16px 0 8px; }
   .intro p { margin: 12px auto 16px; max-width: 40ch; }
   .brand { font-size: var(--text-lg); }
   nav { gap: 12px; }
-  .routes { --height: 104px; margin-top: 48px; }
-  .sources li { font-size: var(--text-xs); gap: 4px; padding: 8px; }
+  .routes { --height: 128px; }
+  .sources li { font-size: var(--text-xs); gap: 4px; padding: 8px clamp(4px, 10vw - 28px, 8px); }
   .sources li:nth-child(3) { left: 0; translate: 0 -50%; }
   .sources li:nth-child(4) { left: auto; right: 0; translate: 0 -50%; }
-  .workspace { font-size: var(--text-xs); }
   .routes > svg { height: 56px; }
   .agents { font-size: var(--text-xs); }
   .agents img { margin: 8px auto 4px; width: 24px; height: 24px; }
@@ -250,8 +248,5 @@ footer b { margin-right: auto; }
   footer nav { flex-wrap: wrap; column-gap: 8px; }
   footer b { flex-basis: 100%; }
   footer > div { height: 160px; }
-}
-@media (max-width: 22rem) {
-  header .everyplace-mark { display: none; }
 }
 </style>
