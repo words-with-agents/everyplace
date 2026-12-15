@@ -14,7 +14,7 @@ const watch = { path: "reviews.get_watch_prompt", input: { drops: "fixture", fro
 const watchUrl = "https://drop.example/api/watch?key=" + "a".repeat(90)
 const mobbinEndpoint = "https://api.mobbin.com/mcp"
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, slowNeighbor = false) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const env = { PATH: home, CODEX_HOME: "/wrong" }
@@ -39,6 +39,7 @@ const docs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",htt
   ambiguous:{...tool,name:"ambiguous",annotations:{readOnlyHint:true,destructiveHint:true}},
   secret:{...tool,name:"secret",description:"private"},
 }}
+let refreshed = false
 require("node:readline").createInterface({input:process.stdin}).on("line", line=>{
  const {id,method,params} = JSON.parse(line)
  if(method==="initialized")return
@@ -58,6 +59,12 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
    {...docs,name:"masked",httpUrl:"https://mcp.executor.sh/mcp?connection=private"},
    {...docs,name:"repeated"},{...docs,name:"repeated",environmentId:"other"},
   ],nextCursor:"second"}
+  if(${slowNeighbor} && !params.cursor && !params.serverName){
+   if(refreshed)return console.log(JSON.stringify({id,error:{message:"other server failed to refresh"}}))
+   refreshed=true
+   result.data.push({name:"unrelated",runtimeStatus:"starting",tools:{}})
+  }
+  if(params.serverName)result.data=result.data.filter(server=>server.name===params.serverName)
  }else if(method==="mcpServer/tool/call" && params.tool===prompt.name){
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,drop.name)
@@ -105,6 +112,27 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   }
   return { run, home, setEndpoint, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
+
+test("a single-server read does not wait for an unrelated connection to refresh", async t => {
+  const { run, calls } = fixture(t, true)
+  const [describe, direct, batch] = await run([
+    request("describe", { path: read.path }), request("call", read), request("execute", { calls: [read, read] }),
+  ])
+  assert.equal(describe.result.isError, undefined)
+  assert.equal(JSON.parse(describe.result.content[0].text).path, read.path)
+  assert.deepEqual(direct.result.structuredContent, read.input)
+  assert.equal(JSON.parse(batch.result.content[0].text).length, 2)
+  assert.deepEqual(calls(), ["hello", "hello", "hello"])
+})
+
+test("a named prompt remains available when another connection cannot refresh", async t => {
+  const { run, home, calls } = fixture(t, true)
+  const [prompt] = await run([
+    { method: "prompts/get", params: { name: watch.path, arguments: watch.input } },
+  ], ["--codex-home", home, "--allow", watch.path], watchUrl)
+  assert.equal(prompt.result?.messages.length, 1)
+  assert.deepEqual(calls(), ["prompt"])
+})
 
 test("endpoint checks use the live tool target and stop before sending inputs", async t => {
   const { run, calls, setEndpoint } = fixture(t)
