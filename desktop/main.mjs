@@ -38,6 +38,7 @@ async function start() {
   tray = new Tray(mac ? icon : icon.resize({ width: 32 }))
   panel = new BrowserWindow({
     show: false, frame: false, resizable: false, skipTaskbar: true, fullscreenable: false,
+    transparent: true, roundedCorners: false,
     width: 368, height: 530,
     webPreferences: {
       preload: file("preload.cjs"), sandbox: true, contextIsolation: true, nodeIntegration: false,

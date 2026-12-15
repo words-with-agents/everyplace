@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
@@ -19,8 +20,10 @@ const limit = 10
 function tool(name, title, description, inputSchema) {
   return { name, description, inputSchema, annotations: { title, readOnlyHint: true, destructiveHint: false } }
 }
-const tools = [
-  tool("search", "Find tools", "Find available read-only tools by words in the path and description. Omit query to list all.", {
+const tools = writable => [
+  tool("search", "Find tools", writable
+    ? "Find tools by words in the path and description. Use write only for paths marked with method write."
+    : "Find available read-only tools by words in the path and description. Omit query to list all.", {
     type: "object", properties: { query: { type: "string" } }, additionalProperties: false,
   }),
   tool("describe", "Tool details", "Get a tool's input schema before calling it.", {
@@ -35,7 +38,8 @@ const tools = [
 
 const invalid = { error: { code: -32602, message: "Invalid gateway arguments." } }
 const failure = message => ({ result: { isError: true, content: [{ type: "text", text: message }] } })
-const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No reads were made.")
+const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No calls were made.")
+const unconfirmed = failure("Could not confirm the change. Verify the result before retrying.")
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 const skills = attachments => {
@@ -193,7 +197,27 @@ function promptMessages(target, input, content, structuredContent) {
   return blocks.map(({ text }) => ({ role: "user", content: { type: "text", text } }))
 }
 
-function catalog(servers, paths) {
+function writeGrants(file) {
+  if (file === undefined) return new Map()
+  if (!isAbsolute(file)) throw new Error("--writes-from requires an absolute path.")
+  let grants
+  try {
+    grants = JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    throw new Error("Cannot read the gateway write grants as JSON.")
+  }
+  if (!isRecord(grants) || !Object.keys(grants).length || containsSecret(JSON.stringify(grants)))
+    throw new Error("Provide a non-empty map of write grants without secrets.")
+  for (const grant of Object.values(grants)) {
+    const url = typeof grant?.endpoint === "string" && URL.parse(grant.endpoint)
+    if (url?.protocol !== "https:" || url.username || url.password || url.hash
+        || !isRecord(grant.match) || !Object.keys(grant.match).length || Object.keys(grant).length !== 2)
+      throw new Error("Each write grant needs an HTTPS endpoint and a non-empty match object.")
+  }
+  return new Map(Object.entries(grants))
+}
+
+function catalog(servers, paths, writes) {
   const available = new Map()
   if (!paths.length) return available
   const byName = new Map()
@@ -216,12 +240,17 @@ function catalog(servers, paths) {
       }
     }
     const tool = server.tools?.[name]
-    if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
+    if (tool?.name !== name) continue
+    const grant = writes?.get(path)
+    if (grant) {
+      if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
+          || tool.annotations?.readOnlyHint !== false || tool.annotations.destructiveHint !== false) continue
+    } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
     const { description = "", inputSchema } = tool
     if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
     const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
     if (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus))) continue
-    available.set(path, { server, name, description, inputSchema, watch })
+    available.set(path, { server, name, description, inputSchema, watch, grant })
   }
   return available
 }
@@ -261,7 +290,13 @@ async function dispatch(invoke, target, input, step) {
   }
 }
 
-export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed = [], promptGrants = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
+  const writes = writeGrants(writesFrom)
+  if (writes.size) {
+    if (prepare || [...allowed, ...promptGrants].some(path => writes.has(path)))
+      throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
+    allowed = [...allowed, ...writes.keys()]
+  }
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
     if (allowed.length || promptGrants.length || manifest !== undefined) throw new Error("Use --netlify-team without other grants.")
@@ -276,7 +311,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
   const allowedSet = new Set(allowed)
-  const watchAllowed = allowed.filter(path => path.endsWith(".get_watch_prompt"))
+  const watchAllowed = allowed.filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
   const watchAllowedSet = new Set(watchAllowed)
   const promptGrantSet = new Set(promptGrants)
   const promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
@@ -284,7 +319,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   const promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
   const docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
   const session = createCodexMcpSession(profile, home, { docsAliases })
-  const openIndex = () => data && docsAliases && !promptListPaths.length
+  const openIndex = () => data && docsAliases && !writes.size && !promptListPaths.length
     ? preparedSearch(data, home, [...allowedSet], allowedAliases, prepare) : undefined
   let prepared
   function saveSearch(available, publicSearch, entries) {
@@ -366,11 +401,18 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   let firstRequest = true
   function search(entries, query, steps) {
     const matches = rankEntries(entries, query ?? "")
-      .map(({ label, keywords }) => ({ path: label, description: keywords }))
+      .map(({ label, keywords }) => ({ path: label, description: keywords, ...(writes.has(label) && { method: "write" }) }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     return json(matches)
   }
-  const offered = manifest === undefined ? [...tools] : [...tools, skills(skillFiles)]
+  const offered = tools(writes.size)
+  if (manifest !== undefined) offered.push(skills(skillFiles))
+  if (writes.size) {
+    offered.push({
+      name: "write", description: "Make one explicitly granted change. Use describe first and include the exact match fields. Verify the result before retrying.",
+      inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    })
+  }
   if (workflows?.tools) offered.push(...workflows.tools)
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
@@ -401,18 +443,21 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
 
       firstRequest = false
       searchIndex = undefined
+      const writing = name === "write"
+      if ((writing || name === "call" || batch) && calls.some(call => writes.has(call.path) !== writing))
+        return failure("Use write for a granted change and call or execute for reads.")
       const paths = name === "search" ? allowed : calls.map(call => call.path).filter(callPath => allowedSet.has(callPath))
       if (name !== "search" && paths.length < calls.length && (paths.length === 0 || !workflows?.record)) {
         if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
         else for (const _call of calls) steps.push(planned(undefined))
-        return failure("Tool unavailable. Search this profile for allowed reads.")
+        return failure("Tool unavailable. Search this profile for allowed tools.")
       }
       const wait = name === "search"
         ? { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
         : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
       try {
         return await session.use(async (servers, invoke, publicSearch) => {
-          const available = catalog(servers, paths)
+          const available = catalog(servers, paths, writes)
           if (lists) {
             for (const [path, target] of available) {
               const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
@@ -435,13 +480,23 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
           }
           if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
           else for (const call of calls) steps.push(planned(available.get(call.path)))
-          if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed reads.")
+          if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed tools.")
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
             return endpointMismatch
           if (name === "describe") {
             steps[0].status = "success"
-            const { description, inputSchema } = available.get(args.path)
-            return json({ path: args.path, description, inputSchema })
+            const { description, inputSchema, grant } = available.get(args.path)
+            return json({ path: args.path, description, inputSchema, ...(grant && { method: "write", match: grant.match }) })
+          }
+          if (writing) {
+            const target = available.get(args.path)
+            const input = args.input ?? {}
+            if (!Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
+              return failure("The input does not match the write grant. No change was attempted.")
+            if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
+            const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
+            if (isError || resultContainsSecret({ content, structuredContent })) return unconfirmed
+            return { result: { content, structuredContent } }
           }
           if (lists && calls.some(call => call.use !== undefined || !isDeepStrictEqual(call.input, lists.get(call.path))))
             return failure("Only the configured Netlify lists are available. No reads were made.")
@@ -462,7 +517,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
           return name === "call" ? { result: results[0] } : json(results)
         }, wait)
       } catch {
-        return failure(unavailable)
+        return writing ? unconfirmed : failure(unavailable)
       }
     }), { prompts, instructions: workflows?.instructions })
   } finally {

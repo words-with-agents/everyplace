@@ -42,6 +42,8 @@ const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope"
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
+  save:{...tool,name:"save",annotations:{readOnlyHint:false,destructiveHint:false}},
+  remove:{...tool,name:"remove",annotations:{readOnlyHint:false,destructiveHint:true}},
   missing:{...tool,name:"missing",annotations:undefined},
   ambiguous:{...tool,name:"ambiguous",annotations:{readOnlyHint:true,destructiveHint:true}},
   secret:{...tool,name:"secret",description:"private"},
@@ -68,7 +70,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(!params.cursor)require("node:fs").appendFileSync("checks","1")
   if(!params.cursor)require("node:fs").appendFileSync("targets",(params.serverName ?? "*")+"\\n")
   const httpUrl = require("node:fs").readFileSync("docs-url", "utf8") || undefined
-  const docs = {...baseDocs,authStatus:"unsupported",httpUrl,httpOrigin:httpUrl && new URL(httpUrl).origin}
+  const docs = {...baseDocs,authStatus:process.env.DOCS_AUTH || "unsupported",httpUrl,httpOrigin:httpUrl && new URL(httpUrl).origin}
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
    {...docs,name:"local",httpOrigin:null,httpUrl:null},
@@ -98,7 +100,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,"my-docs")
   assert.equal(params.environmentId,"scope")
-  assert.ok(["get-page","read_drop"].includes(params.tool))
+  assert.ok(["get-page","read_drop","save"].includes(params.tool))
   assert.ok(!Object.hasOwn(params.arguments,"expectedEndpoint"))
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
@@ -132,6 +134,43 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const checks = () => readFileSync(join(home, "checks"), "utf8").length
   return { run, home, env, setEndpoint, starts, checks, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
+
+test("write grants pin the endpoint and input and never run as reads or prompts", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  const flags = ["--codex-home", home, "--writes-from", file, "--allow", read.path]
+  const path = "my-docs.save"
+  const match = { project: "demo", operation: "draft.save" }
+  const input = { ...match, page: "hello" }
+  const grant = { endpoint: mobbinEndpoint, match }
+  writeFileSync(file, JSON.stringify({ [path]: grant, "my-docs.remove": grant, "my-docs.write": grant }))
+  const [tools, search, describe, saved, ...denied] = await run([
+    { method: "tools/list" }, request("search"), request("describe", { path }), request("write", { path, input }),
+    request("call", { path, input }), request("execute", { calls: [read, { path, input }] }), request("write", read),
+    request("write", { path, input: { ...input, project: "other" } }),
+    request("write", { path, input: { ...input, operation: "publish" } }),
+    request("write", { path, input: { page: "hello" } }),
+    request("write", { path, input: { ...input, token: "private-value" } }),
+    request("write", { path: "my-docs.remove", input }), request("write", { path: "my-docs.write", input }),
+    request("write", { path, input: { ...input, page: "json-text" } }),
+    request("write", { path, input: { ...input, page: "down" } }),
+  ], flags)
+  assert.equal(tools.result.tools.find((tool: { name: string }) => tool.name === "write").annotations.readOnlyHint, false)
+  const results = JSON.parse(search.result.content[0].text)
+  assert.deepEqual(results.map((entry: { path: string }) => entry.path).sort(), [read.path, path])
+  assert.equal(results.find((entry: { path: string }) => entry.path === path).method, "write")
+  assert.deepEqual(JSON.parse(describe.result.content[0].text).match, match)
+  assert.equal(saved.result.structuredContent.page, "hello")
+  assert.ok(denied.every(reply => reply.result.isError))
+  await assert.rejects(run([], [...flags, "--prompt", path]), /separate/)
+  await assert.rejects(run([], [...flags, "--allow", path]), /separate/)
+  setEndpoint(mobbinEndpoint + "/changed")
+  const [changed] = await run([request("write", { path, input })], flags)
+  assert.equal(changed.result.isError, true)
+  assert.deepEqual(calls(), ["hello", "json-text", "down"])
+})
 
 test("a single-server read does not wait for an unrelated connection to refresh", async t => {
   const { run, calls } = fixture(t, true)

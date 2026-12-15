@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { entryRoute } from "./utils/entry-route"
+import { entryRoute, staticPublicRoute } from "./utils/entry-route"
 import type Workspace from "./components/Workspace.vue"
 
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
@@ -8,7 +8,12 @@ const url = useRequestURL()
 const path = url.pathname
 const router = useRouter()
 const $auth = useAuthClient()
-const { data: session, refresh } = await useEveryplaceSession()
+const staticPublic = staticPublicRoute(url)
+if (staticPublic === "missing-asset") throw createError({ statusCode: 404, statusMessage: "Not Found" })
+if (import.meta.server && !staticPublic) useResponseHeader("cache-control").value = "private, no-store"
+const { data: session, refresh } = staticPublic
+  ? { data: ref(null), refresh: async () => {} }
+  : await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
 const providers = computed(() => session.value?.providers ?? null)
 
@@ -44,8 +49,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
 <template>
   <UiApp v-if="entry !== 'redirect'">
     <LazyLandingHome v-if="entry === 'landing'" />
-    <LazyEveryplaceGuide v-else-if="entry === 'privacy' || entry === 'terms'" :page="entry" />
-    <LazyEveryplaceGuide v-else-if="path === '/docs'" />
+    <LazyEveryplaceGuide v-else-if="entry === 'docs' || entry === 'privacy' || entry === 'terms'" :page="entry" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
       <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = $event ?? 'Account'" @logout="logout" />

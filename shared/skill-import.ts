@@ -1,7 +1,6 @@
 // Reads skills out of downloaded archives and index files. Runs unchanged in the Worker (npm and GitHub
 // imports) and in the browser (skill indexes). Downloads and gzip output stop at their byte limits
 // before nanotar sees the archive.
-import { parseTar } from "nanotar"
 import { skillFields } from "./skill-fields.ts"
 
 export interface ImportedSkill {
@@ -128,6 +127,7 @@ export async function untar(data: Uint8Array, keep: (path: string) => boolean) {
   // nanotar reads `data.buffer` from offset 0, so it needs a view that owns its whole buffer.
   const own = tar.byteOffset === 0 && tar.byteLength === tar.buffer.byteLength ? tar : tar.slice()
   try {
+    const { parseTar } = await import("nanotar")
     return parseTar(own, { filter: (file) => file.type === "file" && keep(file.name) })
   } catch {
     throw new ImportError("That archive isn't a tar file Everyplace can read.", 422)

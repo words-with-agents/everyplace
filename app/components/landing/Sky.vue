@@ -2,11 +2,13 @@
 import { ref, watch } from "vue"
 
 const props = defineProps<{ night: boolean }>()
+const showNight = ref(props.night)
 const turns = ref(0)
 const phase = ref(19)
 const meteor = ref<HTMLElement>()
 
 watch(() => props.night, (night, _, onCleanup) => {
+  if (night) showNight.value = true
   turns.value++
   if (!night) return
   phase.value = (phase.value + 1) % 28
@@ -34,14 +36,14 @@ watch(() => props.night, (night, _, onCleanup) => {
   <div class="sky" :class="{ night }" :style="{ '--ep-turn': turns }" aria-hidden="true">
     <div class="valley">
       <img src="/horizon/park.webp" alt="" fetchpriority="high" width="1536" height="1024">
-      <img src="/horizon/dusk.webp" alt="" fetchpriority="low" width="1536" height="1024" class="dusk">
-      <img src="/horizon/night.webp" alt="" fetchpriority="low" width="1536" height="1024" class="after-dark">
+      <img v-if="showNight" src="/horizon/dusk.webp" alt="" fetchpriority="low" decoding="async" width="1536" height="1024" class="dusk">
+      <img v-if="showNight" src="/horizon/night.webp" alt="" fetchpriority="low" decoding="async" width="1536" height="1024" class="after-dark">
       <div class="orbit">
         <div class="disc sun" />
-        <div class="disc moon" :style="{ backgroundPosition: (phase % 7) * 100 / 6 + '% ' + Math.floor(phase / 7) * 100 / 3 + '%' }" />
+        <div v-if="showNight" class="disc moon" :style="{ backgroundPosition: (phase % 7) * 100 / 6 + '% ' + Math.floor(phase / 7) * 100 / 3 + '%' }" />
       </div>
     </div>
-    <div class="stars">
+    <div v-if="showNight" class="stars">
       <i v-for="i in 91" :key="i" :style="{ left: 12 + (i * 43.82) % 76 + '%', top: (i * i * 7.61) % 95 + '%', opacity: .25 + (i % 6) / 9 }" />
       <span ref="meteor" />
     </div>
@@ -59,8 +61,10 @@ watch(() => props.night, (night, _, onCleanup) => {
   inherits: true;
   initial-value: 0;
 }
-.valley,.valley img,.orbit,.stars { position: absolute; inset: 0; width: 100%; height: 100%; }
-.sky { position: relative; overflow: hidden; aspect-ratio: 3 / 2; border-radius: 16px; }
+.sky,.valley,.valley img,.orbit,.stars { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sky { z-index: -1; overflow: hidden; background: #193958; mask-image: linear-gradient(black 80%,transparent); }
+.valley img { object-fit: cover; }
+.valley::after { content: ''; position: absolute; inset: 0; background: linear-gradient(#071c32b3, transparent 80%), radial-gradient(ellipse at 50% 40%, #071c3280, transparent 65%); }
 .dusk,.after-dark,.stars,.moon { opacity: 0; }
 .night .dusk,.night .after-dark,.night .stars,.night .moon { opacity: 1; }
 .night .sun,.night .flock { opacity: 0; }
@@ -68,12 +72,12 @@ watch(() => props.night, (night, _, onCleanup) => {
 .stars i,.stars span,.flock svg { position: absolute; }
 .stars i { width: 2px; height: 2px; border-radius: 50%; background: var(--ink); }
 .stars span { opacity: 0; height: 1px; width: 50px; background: var(--ink); }
-.orbit { clip-path: polygon(0 0,100% 0,100% 42%,84% 42%,81% 41.5%,78% 50%,72% 54%,0 54%); }
+.orbit { z-index: 1; clip-path: polygon(0 0,100% 0,100% 42%,84% 42%,81% 41.5%,78% 50%,72% 54%,0 54%); }
 .disc { width: clamp(30px,3.8vw,60px); aspect-ratio: 1; border-radius: 50%; position: absolute; left: 75%; top: 18%; translate: -50% -50%; }
 .sun { background: var(--canvas); }
 .moon { background: url('/horizon/phases.webp') 0 0 / 700% 400%; }
 .flock { position: absolute; left: 15%; top: 23%; width: 12%; height: 60px; }
-.flock svg { width: clamp(10px,1.3vw,20px); fill: var(--ink); }
+.flock svg { width: clamp(10px,1.3vw,20px); fill: #ffffffb3; }
 @media (prefers-reduced-motion: no-preference) {
   .sky { transition: --ep-turn 3.6s cubic-bezier(.36,0,.54,1); }
   .dusk,.night .after-dark { transition: opacity 1.9s 1.45s ease-in-out; }
@@ -99,8 +103,7 @@ watch(() => props.night, (night, _, onCleanup) => {
 @keyframes beat { 0%,35%,100% { transform: scaleY(1); } 16%,50% { transform: scaleY(-.6); } }
 @keyframes drift { to { transform: scale(1.08); } }
 @media (max-width: 46rem) {
-  .sky { aspect-ratio: 16 / 9; }
-  .valley img { object-fit: cover; }
+  .valley { width: 150%; left: -25%; }
   .flock { top: 9%; left: 5%; width: 22%; }
   .disc { margin-top: -4%; width: 24px; }
 }
