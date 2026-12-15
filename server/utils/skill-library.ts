@@ -169,7 +169,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const source = alias(items, "source")
     const skillsQuery = () => db.select({
       itemId: items.id, name: items.name, version: items.version, following: items.following,
-      ...(!personal && { digest: items.digest }), upstream: source.version, role: grants.role, visible: publicSkills.version,
+      ...(!personal && { digest: items.digest }),
+      upstream: source.version.as("upstream"), role: grants.role, visible: publicSkills.version.as("visible"),
     }).from(items)
       .leftJoin(grants, eq(grants.id, items.grantId)).leftJoin(source, eq(source.id, grants.itemId))
       .leftJoin(publicSkills, eq(publicSkills.itemId, sql`coalesce(${source.id}, ${items.id})`))
