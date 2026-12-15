@@ -3,7 +3,7 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { computerJobs as jobs, everyplaceMachines } from "../databases/default/everyplace.ts"
 import type { JobsBody } from "./everyplace-schemas.ts"
-import { type Db, ownWorkspace } from "./everyplace.ts"
+import { type Db, batchQueries, ownWorkspaceQuery } from "./everyplace.ts"
 
 export async function saveJobs(db: Db, machineId: string, body: InferOutput<typeof JobsBody>, now = Date.now()) {
   const paired = eq(jobs.machineId, machineId)
@@ -29,12 +29,13 @@ export async function saveJobs(db: Db, machineId: string, body: InferOutput<type
 }
 
 export async function workspaceJobs(db: Db, userId: string, workspaceId: string, now = Date.now()) {
-  const [, rows] = await Promise.all([
-    ownWorkspace(db, userId, workspaceId),
-    db.select({ jobs }).from(jobs)
+  const [owned, rows] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => db.select({ jobs }).from(jobs)
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, jobs.machineId))
       .where(and(eq(everyplaceMachines.workspaceId, workspaceId), gt(jobs.reportedAt, now - 7 * 86_400_000))),
-  ])
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
   return rows.flatMap(({ jobs: { machineId, reportedAt, report } }) =>
     report && reportedAt ? [{ machineId, reportedAt, ...report }] : [])
 }

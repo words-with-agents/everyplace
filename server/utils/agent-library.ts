@@ -10,6 +10,10 @@ import { searchSkills } from "../../shared/skill-search.ts"
 import { ItemBody } from "./everyplace-schemas.ts"
 
 type Access = typeof spaces.$inferSelect.agentAccess
+type PreloadedAgent = {
+  workspaces?: readonly { id: string; access: Access }[]
+  user?: { email: string; emailVerified: boolean }
+}
 
 export async function setAgentAccess(db: Db, userId: string, id: string, access: Access) {
   const [updated] = await db.update(spaces).set({ agentAccess: access })
@@ -25,18 +29,24 @@ export function listAgentAccess(db: Db, userId: string) {
     .from(spaces).where(eq(spaces.userId, userId)).orderBy(asc(spaces.createdAt), asc(spaces.name))
 }
 
-export function agentLibrary(db: Db, userId: string, client?: string) {
+export function agentLibrary(db: Db, userId: string, client?: string, preloaded?: PreloadedAgent) {
   const writer = (agent: Agent = {}) => ({ agent, client })
   const visible = and(eq(spaces.userId, userId), ne(spaces.agentAccess, "off"))
   const summary = { id: items.id, kind: items.kind, name: items.name, version: items.version }
   const inSpace = (id: string) => and(visible, eq(spaces.id, id))
   async function requirePublishing(id: string) {
+    if (preloaded?.workspaces) {
+      const space = preloaded.workspaces.find(w => w.id === id)
+      if (space?.access === "publish") return
+      if (!space) await ownWorkspace(db, userId, id)
+      throw new HTTPError({ status: 403, message: "Nothing changed. Ask the workspace owner to choose Read and publish under Agent access in Everyplace." })
+    }
     const workspace = await ownWorkspace(db, userId, id)
     if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Nothing changed. Ask the workspace owner to choose Read and publish under Agent access in Everyplace." })
   }
   async function proposalLibrary(id: string, agent?: Agent) {
     await requirePublishing(id)
-    return skillLibrary(db, userId, id, undefined, writer(agent))
+    return skillLibrary(db, userId, id, preloaded?.user, writer(agent))
   }
   return {
     workspaces: (includeUsage = false) => db.select({
@@ -66,7 +76,7 @@ export function agentLibrary(db: Db, userId: string, client?: string) {
     },
     async setIcon(id: string, machineId: string, icon: Machine["icon"]) {
       await requirePublishing(id)
-      return updateMachine(db, userId, id, machineId, { icon })
+      return updateMachine(db, userId, id, machineId, { icon }, true)
     },
     async computers(id: string) {
       const rows = await db.select({
@@ -93,13 +103,13 @@ export function agentLibrary(db: Db, userId: string, client?: string) {
         source = skill.source
       }
       if (files) {
-        const library = await skillLibrary(db, userId, id, undefined, writer(agent))
+        const library = await skillLibrary(db, userId, id, preloaded?.user, writer(agent))
         const { itemId } = await library.request({ action: "publish", name, body, files, ...edit })
         return { id: itemId, name, version: edit ? edit.version + 1 : 1 }
       }
       const input = v.parse(ItemBody, { kind: "skill", name, body, id: edit?.itemId, version: edit?.version })
       if (edit) input.source = source
-      const saved = await saveItem(db, userId, id, input, writer(agent))
+      const saved = await saveItem(db, userId, id, input, writer(agent), true)
       return { id: saved.id, name: saved.name, version: saved.version }
     },
   }

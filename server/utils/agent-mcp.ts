@@ -130,13 +130,17 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
   }
 
   const userId = caller.user.id
-  const library = agentLibrary(db, userId, caller.clientName)
-  function publish(args: v.InferOutput<typeof create> | v.InferOutput<typeof edit>) {
-    const edit = "itemId" in args ? { itemId: args.itemId, version: args.version } : undefined
-    return library.publish(args.id, args.name, args.body, edit, args.files, args.agent)
-  }
+  const base = agentLibrary(db, userId, caller.clientName)
+  const verifiedUser = typeof caller.user.email === "string" && typeof caller.user.emailVerified === "boolean"
+    ? { email: caller.user.email, emailVerified: caller.user.emailVerified }
+    : undefined
   return defineHandler(async event => {
-    const workspaces = await library.workspaces(true)
+    const workspaces = await base.workspaces(true)
+    const library = agentLibrary(db, userId, caller.clientName, { workspaces, user: verifiedUser })
+    function publish(args: v.InferOutput<typeof create> | v.InferOutput<typeof edit>) {
+      const edit = "itemId" in args ? { itemId: args.itemId, version: args.version } : undefined
+      return library.publish(args.id, args.name, args.body, edit, args.files, args.agent)
+    }
     const canPublish = workspaces.some(space => space.access === "publish")
     const canReport = workspaces.some(space => space.access === "publish" && space.usage)
     function readWorkspace(id?: string) {
@@ -256,7 +260,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
                 if (!space) await ownWorkspace(db, userId, id)
                 throw new HTTPError({ status: 403, message: "Publish access required." })
               }
-              return requestDoctor(db, userId, id)
+              return requestDoctor(db, userId, id, undefined, true)
             },
           }),
           tool("get_skill_proposal_base", "Read the source for a proposal", {
