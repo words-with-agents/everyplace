@@ -5,7 +5,7 @@ import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
-import { workspaceLimitations } from "../server/utils/limitations.ts"
+import { saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { getWorkspace, listWorkspaces, claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
@@ -61,13 +61,13 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   }
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
-    "create_skill", "get_doctor", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
+    "create_skill", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
     "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_computer_icon", "set_workspace_logo", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  for (const name of ["get_doctor", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
+  for (const name of ["get_doctor", "get_my_limitations", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
   for (const name of ["create_skill", "update_skill", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
@@ -610,4 +610,44 @@ test("limitation reports are private writes and revoking either grant blocks the
   await setAgentAccess(db, "owner", second.id, "off")
   assert.equal(await listed(), undefined)
   assert.doesNotMatch(await instructions(), /report_limitation/)
+})
+
+test("fleet limitations need workspace usage access on discovery and on every page", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const work = await createWorkspace(db, "owner", "Work")
+  const other = await createWorkspace(db, "other", "Other")
+  const rpc = client(db)
+  const name = "get_my_limitations"
+  const listed = async () => (await rpc("tools/list")).tools.find((t: { name: string }) => t.name === name)
+  const call = (args = {}) => rpc("tools/call", { name, arguments: args })
+  await setAgentAccess(db, "owner", id, "read")
+  assert.equal(await listed(), undefined)
+  await assert.rejects(call({ id }), /Tool not found/)
+  await setAgentUsageAccess(db, "owner", id, true)
+  assert.equal((await listed()).annotations.readOnlyHint, true)
+  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const updatedAt = Date.now()
+  const rows = Array.from({ length: 21 }, (_, i) => ({
+    server: "docs", tool: "read_" + i, feedback_type: "issue" as const, reports: i + 1, completed: i, blocked: 0,
+  }))
+  await saveLimitations(db, machineId, { day: new Date(updatedAt).toISOString().slice(0, 10), updatedAt, limitations: { version: 1, rows } })
+  const first = JSON.parse((await call()).content[0].text)
+  assert.equal(first.id, id)
+  assert.equal(first.nextPage, 2)
+  assert.equal(first.rows.length, 20)
+  assert.equal(JSON.parse((await call({ id, page: first.nextPage })).content[0].text).rows.length, 1)
+  const filtered = await call({ id, machineId, server: "docs", tool: "read_1", impact: "completed", minReports: 2, days: 7 })
+  assert.equal(JSON.parse(filtered.content[0].text).rows[0].reports, 2)
+  await setAgentAccess(db, "owner", work.id, "read")
+  await setAgentAccess(db, "other", other.id, "read")
+  await setAgentUsageAccess(db, "other", other.id, true)
+  for (const args of [{}, { page: 2 }, { id: work.id }, { id: other.id }, { id, includeDetails: true }, { id, minReports: 0 }, { id, impact: "all" }])
+    assert.equal((await call(args)).isError, true)
+  await setAgentUsageAccess(db, "owner", work.id, true)
+  await setAgentUsageAccess(db, "owner", id, false)
+  assert.equal((await call({ id, page: first.nextPage })).isError, true)
+  await setAgentAccess(db, "owner", work.id, "off")
+  assert.equal(await listed(), undefined)
+  await assert.rejects(call({ id }), /Tool not found/)
 })

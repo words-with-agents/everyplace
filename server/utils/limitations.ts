@@ -4,14 +4,39 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
-import type { Contribution, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
+import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
 import { directLimitations as reports, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
-import { ownWorkspace, type Db } from "./everyplace.ts"
-import { usageWindow } from "./usage.ts"
+import { machineFromToken, ownWorkspace, type Db } from "./everyplace.ts"
+import { checkUsageAccess, usageWindow } from "./usage.ts"
 import { saveDays, workspaceDays } from "./workflows.ts"
 
 export function saveLimitations(db: Db, machineId: string, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
   return saveDays(db, everyplaceLimitations, machineId, body, body.limitations.rows, now)
+}
+
+type Filters = InferOutput<typeof FleetFilters>
+
+// A left join includes computers that have never shared. An empty snapshot counts as reporting.
+async function fleetCounts(db: Db, id: string, query: Filters, now: number) {
+  const { from, to } = workflowWindow(query.days, now)
+  const snapshots = await workspaceDays(db, everyplaceLimitations, id, from, to)
+  const computers = new Map(snapshots.map(s => [s.machineId, { id: s.machineId, name: s.machineName, reporting: s.complete }]))
+  const { machineId } = query
+  if (machineId && !computers.has(machineId)) throw new HTTPError({ status: 400, message: "Choose a computer with full access to this workspace." })
+  const selected = machineId ? snapshots.filter(s => s.machineId === machineId) : snapshots
+  const { coverage, rows, praise, nextPage } = limitationReport(selected, [], query, machineId ? 1 : computers.size, now)
+  return { machines: [...computers.values()], coverage, rows, praise, nextPage }
+}
+
+export async function deviceLimitations(db: Db, authorization: string | null, query: Filters, now = Date.now()) {
+  const machine = await machineFromToken(db, authorization)
+  if (machine.skillsOnly) throw new HTTPError({ status: 403, message: "This computer syncs skills only." })
+  return fleetCounts(db, machine.workspaceId, query, now)
+}
+
+export async function fleetLimitations(db: Db, userId: string, id: string, query: Filters, surface: "console" | "oauth", now = Date.now()) {
+  await checkUsageAccess(db, userId, id, surface)
+  return fleetCounts(db, id, query, now)
 }
 
 export async function workspaceLimitations(db: Db, userId: string, query: InferOutput<typeof LimitationQuery>, now = Date.now()) {

@@ -38,12 +38,17 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace decisions [--workspace <id> --server <url>]         count deferred decisions locally in the paired workspace
   everyplace limitations [--days 1|7|30] [--limitation-server <name>] [--page N] [--include-details] [--workspace <id> --server <url>]  review local reports
+  everyplace limitations --fleet [--days 1|7|30] [--machine <id>] [--limitation-server <name>] [--tool <name>] [--min-reports N] [--impact blocked|completed|unknown] [--page N]
+  everyplace limitations --sync [--limitation-tool <server.tool>]   enable automatic counts for this pairing and replace the list of approved names
+  everyplace limitations --status                              show automatic sharing and approved names
+  everyplace limitations --pause                               stop automatic sharing and keep shared counts
+  everyplace limitations --withdraw                            stop sharing and retract counts, keeping local history
   everyplace workflows [--page N]                             show local workflows for the last seven UTC days
   everyplace workflows --workflow-project <dir> --workflow-source <t3|claude|codex> --workflow-tool <server.tool> [--share-workflows]
   everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
   everyplace workflows --share-limitations [--limitation-tool <server.tool>]   share limitation counts and selected tool names
   everyplace workflows --clear-limitations [--share-limitations]   clear private reports and optionally retract shared counts
-  everyplace mcp [--share-usage] [--workflows] [--decisions] [--report-limitations]   serve local usage over stdio (read only by default)
+  everyplace mcp [--share-usage] [--workflows] [--decisions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway --codex-home <dir> (--allow <server.tool> | --prompt <server.tool>)... [--skills-from <manifest> [--skill-files]] serve selected reads over stdio
@@ -65,7 +70,9 @@ via --sidecars-from or private SSH transfers (--private-from). Use it only with 
 Gateway --collect-workflows records selected reads locally. Use --workflows with gateway or mcp to grant
 get_workflows and get_tool_friction access to the current pairing's totals. Add --report-limitations
 to let agents report problems locally. Use everyplace limitations to review reports on this computer.
-Only --share-limitations sends counts for these reports. Repeat --limitation-tool for each name to include.
+Use --fleet-limitations on mcp or gateway to grant get_my_limitations access to paired fleet counts.
+Use workflows --share-limitations once or limitations --sync to send counts when reporting and on each sync.
+Repeat --limitation-tool for each name to include. Report text stays on this computer.
 Repeat --workflow-project, --workflow-source and --workflow-tool on workflows or sync to select history.
 Only --share-workflows uploads daily workflow counts and names to the paired workspace.
 
@@ -404,6 +411,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
       decisions: { type: "boolean" },
       workflows: { type: "boolean" },
       "report-limitations": { type: "boolean" },
+      "fleet-limitations": { type: "boolean" },
+      fleet: { type: "boolean" },
+      sync: { type: "boolean" },
+      pause: { type: "boolean" },
+      withdraw: { type: "boolean" },
+      status: { type: "boolean" },
+      tool: { type: "string" },
+      "min-reports": { type: "string" },
+      impact: { type: "string" },
       days: { type: "string" },
       "limitation-server": { type: "string" },
       "include-details": { type: "boolean" },
@@ -499,7 +515,30 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "gateway" && (values.allow || values.prompt || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
     throw new Error("--allow, --prompt, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
-  if (command === "limitations") {
+  const isSkillsOnly = () => skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly
+  const checkPairing = (config, full = false) => {
+    const current = readConfig(where.config)
+    if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
+    if (full && (!config || isSkillsOnly())) throw new Error("This operation requires a full pairing.")
+  }
+  const controls = ["sync", "pause", "withdraw", "status"].filter(key => values[key])
+  if (controls.length && (command !== "limitations" || controls.length !== 1 || positionals.length !== 1
+      || Object.keys(values).some(key => ![...controls, "workspace", "server", "json"].includes(key) && !(values.sync && key === "limitation-tool"))))
+    throw new Error("Use limitations with one of --sync, --pause, --withdraw or --status. Only --sync accepts --limitation-tool.")
+  if (command === "limitations" && values.fleet) {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["fleet", "days", "machine", "limitation-server", "tool", "min-reports", "impact", "page", "workspace", "server", "json"].includes(key)))
+      throw new Error("Check the fleet filters. Details are only available locally.")
+    const { fleetLimitations } = await import("./usage/fleet-limitations.mjs")
+    const config = readConfig(where.config)
+    checkDestination(config, values)
+    log(JSON.stringify(await fleetLimitations(config, full => checkPairing(config, full), {
+      days: Number(values.days ?? 7), page: Number(values.page ?? 1), machineId: values.machine,
+      server: values["limitation-server"], tool: values.tool, impact: values.impact,
+      minReports: values["min-reports"] === undefined ? undefined : Number(values["min-reports"]),
+    })))
+    return 0
+  }
+  if (command === "limitations" && !controls.length) {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["days", "limitation-server", "include-details", "page", "workspace", "server", "json"].includes(key)))
       throw new Error("Check the limitation filters and destination.")
     const { localLimitations } = await import("./usage/workflows.mjs")
@@ -511,6 +550,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     })))
     return 0
   }
+  if (values.fleet || values.tool !== undefined || values.impact !== undefined || values["min-reports"] !== undefined)
+    throw new Error("Use fleet filters with limitations --fleet.")
   if (values.days !== undefined || values["limitation-server"] !== undefined || values["include-details"])
     throw new Error("Use --days, --limitation-server and --include-details with limitations.")
   if (command === "decisions") {
@@ -523,11 +564,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return 0
   }
   if (values.decisions && command !== "mcp" && command !== "gateway") throw new Error("Use --decisions with mcp or gateway.")
-  if ((values.workflows || values["report-limitations"]) && command !== "mcp" && command !== "gateway")
-    throw new Error("Use --workflows or --report-limitations with mcp or gateway.")
+  if ((values.workflows || values["report-limitations"] || values["fleet-limitations"]) && command !== "mcp" && command !== "gateway")
+    throw new Error("Use --workflows, --report-limitations or --fleet-limitations with mcp or gateway.")
   if ((values["share-limitations"] || values["clear-limitations"]) && command !== "workflows")
     throw new Error("Use --share-limitations or --clear-limitations with workflows.")
-  if (values["limitation-tool"] && !values["share-limitations"]) throw new Error("Use --limitation-tool with --share-limitations.")
+  if (values["limitation-tool"] && !values["share-limitations"] && !values.sync) throw new Error("Use --limitation-tool with --share-limitations.")
   if (values["collect-workflows"] && command !== "gateway") throw new Error("Use --collect-workflows with gateway.")
   const history = values["workflow-source"] || values["workflow-project"] || values["workflow-tool"]
   if (values["clear-workflows"] && (command !== "workflows" || history)) throw new Error("Use --clear-workflows with workflows and no history selectors.")
@@ -537,24 +578,23 @@ export async function main(argv, { env = process.env, log = console.log, input =
     !["workflow-project", "workflow-source", "workflow-tool", "share-workflows", "clear-workflows", "share-limitations", "clear-limitations", "limitation-tool", "workspace", "server", "page", "json"].includes(key))))
     throw new Error("Check the workflow selectors and destination.")
   let workflows
-  if (command === "workflows" || scan || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"]) {
+  if (command === "workflows" || controls.length || command === "sync" || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"] || values["fleet-limitations"]) {
     const { workflowClient } = await import("./usage/workflows.mjs")
     const config = readConfig(where.config)
     if (command !== "sync") checkDestination(config, values)
-    workflows = workflowClient(where, config, values, () => {
-      const current = readConfig(where.config)
-      if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
-    }, (pairing, body) => {
-      if (skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly) throw new Error("Workflow sharing requires a full pairing.")
-      return post(pairing.server, body.limitations ? "/api/device/limitations" : "/api/device/workflows", body, pairing.token, "error")
+    if (values["fleet-limitations"]) checkPairing(config, true)
+    workflows = workflowClient(where, config, values, full => checkPairing(config, full), (pairing, body) => {
+      checkPairing(config, true)
+      return post(pairing.server, body.limitations ? "/api/device/limitations" : "/api/device/workflows", body, pairing.token, "error",
+        body.limitations ? AbortSignal.timeout(10_000) : undefined)
     })
-    if (command === "workflows") {
-      log(JSON.stringify(await workflows.refresh()))
+    if (command === "workflows" || controls.length) {
+      log(JSON.stringify(controls.length ? await workflows.configureLimitations() : await workflows.refresh()))
       return 0
     }
   }
   if (command === "gateway") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations"].includes(key))) {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
@@ -842,7 +882,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
           log("Couldn't share usage or activity. Run the same command again to retry.")
           reportFailed = true
         }
-        if (workflows) {
+        if (!consentOnly && !isSkillsOnly()) {
+          try {
+            await workflows.syncLimitations()
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) throw new ApiError(401, "Pairing changed. Sync stopped.")
+            log("Could not sync limitation counts. Check the connection and full pairing.")
+            reportFailed = true
+          }
+        }
+        if (scan) {
           try {
             await workflows.refresh()
           } catch (error) {

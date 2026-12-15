@@ -30,7 +30,7 @@ export function saveWorkflows(db: Db, machineId: string, body: InferOutput<typeo
 
 export async function workspaceDays(db: Db, table: Days, id: string, from: string, to: string) {
   const snapshots = await db.select({
-    machineId: machines.id, day: table.day, rows: table.rows, updatedAt: table.updatedAt,
+    machineId: machines.id, machineName: machines.name, day: table.day, rows: table.rows, updatedAt: table.updatedAt,
   }).from(machines)
     .leftJoin(table, and(eq(table.machineId, machines.id), between(table.day, from, to)))
     .where(and(eq(machines.workspaceId, id), eq(machines.skillsOnly, false)))

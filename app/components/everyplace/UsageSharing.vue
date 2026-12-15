@@ -51,7 +51,7 @@ async function changeAccess() {
     <section class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-default p-3 text-sm">
       <div class="space-y-1">
         <h2 class="text-lg font-semibold">Connector access to usage</h2>
-        <p class="text-muted">Lets every connector you authorized read the last 30 days of shared totals, including tool and server names. It doesn't start uploading from your computers.</p>
+        <p class="text-muted">Lets every connector you authorized read the last 30 days of shared totals, including limitation counts and shared tool and server names. It doesn't start uploading from your computers.</p>
         <p v-if="workspace.agentAccess === 'off'" class="text-muted">Agent access is off for this library. Turn it on in Library settings first.</p>
       </div>
       <UiButton variant="outline" :label="allowed ? 'Revoke usage access' : 'Allow usage access'" :loading="savingAccess" :disabled="savingAccess || (!allowed && workspace.agentAccess === 'off')" @click="changeAccess" />

@@ -74,7 +74,7 @@ const isPraise = row => row.feedback_type === "praise"
 const chronological = (a, b) => a.day.localeCompare(b.day)
 
 export function limitationReport(snapshots, workflows, query = {}, expectedMachines = 1, now = Date.now(), direct = []) {
-  const { includeDetails = false, server, page } = query
+  const { includeDetails = false, server, tool, minReports = 1, impact, page } = query
   if (typeof includeDetails !== "boolean") throw new Error("Use a boolean for includeDetails.")
   const { coverage, selected } = workflowScope(snapshots, query, expectedMachines, now)
   // Reports submitted directly to a workspace don't count as reporting computers.
@@ -85,7 +85,7 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
   const groups = new Map()
   for (const { day, rows } of selected) {
     for (const row of rows) {
-      if (server && row.server !== server) continue
+      if ((server && row.server !== server) || (tool && row.tool !== tool)) continue
       const key = limitationKey(row)
       const group = groups.get(key) ?? {
         server: row.server, tool: row.tool, feedback_type: row.feedback_type, daily: new Map(),
@@ -100,13 +100,13 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
       groups.set(key, group)
     }
   }
-  const ranked = [...groups.values()].sort((a, b) => Number(isPraise(a)) - Number(isPraise(b))
+  const ranked = [...groups.values()].filter(row => {
+    row.unknown = row.reports - row.completed - row.blocked
+    return row.reports >= minReports && (!impact || row[impact] > 0)
+  }).sort((a, b) => Number(isPraise(a)) - Number(isPraise(b))
     || b.blocked - a.blocked || b.reports - a.reports || limitationKey(a).localeCompare(limitationKey(b)))
   const { rows, nextPage } = workflowPage(ranked, page)
-  for (const row of rows) {
-    row.unknown = row.reports - row.completed - row.blocked
-    row.daily = [...row.daily.values()].sort(chronological)
-  }
+  for (const row of rows) row.daily = [...row.daily.values()].sort(chronological)
   if (includeDetails) {
     const visible = new Set(rows)
     for (const { reports = [] } of selected) {

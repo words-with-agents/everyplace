@@ -1,0 +1,261 @@
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough, Readable } from "node:stream"
+import { setImmediate } from "node:timers/promises"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+
+const pairing = { workspaceId: "ws_demo", machineId: "mc_a", token: "fake", server: "https://example.test" }
+const fleet = {
+  machines: [{ id: "mc_a", name: "First", reporting: true }, { id: "mc_b", name: "Other", reporting: false }],
+  coverage: { from: "2026-12-15", to: "2026-12-15", expectedMachines: 1, reportingMachines: 1, completeDays: 1, cutoff: 1 },
+  rows: [{
+    server: "drop", tool: "send", tool_name: "drop.send", feedback_type: "issue", reports: 2, completed: 0, blocked: 2, unknown: 0,
+    daily: [{ day: "2026-12-15", reports: 2, completed: 0, blocked: 2 }],
+  }], praise: [], nextPage: null,
+}
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "fleet-reports-"))
+  t.after(() => rmSync(home, { force: true, recursive: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const pair = (token = pairing.token) => writeFileSync(join(home, "config.json"), JSON.stringify({ ...pairing, token }))
+  const skillsOnly = () => {
+    mkdirSync(join(home, "workspace"), { recursive: true })
+    writeFileSync(join(home, "workspace/.everyplace-manifest.json"), '{"skillsOnly":true}')
+  }
+  const run = async (...flags: string[]) => {
+    let output = ""
+    await main(["limitations", ...flags], { env, log: (line: string) => output = line })
+    return JSON.parse(output)
+  }
+  const rpc = async (command: string[], ...requests: object[]) => {
+    const input = Readable.from(requests.map((req, id) => JSON.stringify({ jsonrpc: "2.0", id, ...req }) + "\n"))
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    await main(command, { env, input, output })
+    return text.trim().split("\n").map(line => JSON.parse(line))
+  }
+  const sync = () => main(["sync"], { env, log() {} })
+  const report = async (tool_name = "drop.publish") => {
+    const [reply] = await rpc(["mcp", "--report-limitations"], { method: "tools/call", params: {
+      name: "report_limitation", arguments: { tool_name, feedback_type: "issue", task_completed: false, summary: "private-goal", details: "private-details" },
+    } })
+    assert.equal(reply.result.content[0].text, "Report saved locally.")
+    await setImmediate()
+  }
+  return { home, pair, run, rpc, skillsOnly, sync, report }
+}
+
+test("fleet reads use only the saved full pairing and reject invalid filters before sending", async t => {
+  const { pair, run, skillsOnly } = fixture(t)
+  const fetch = t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.origin + url.pathname, "https://example.test/api/device/limitations")
+    assert.equal(init.redirect, "error")
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fake")
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      days: "1", page: "2", machineId: "mc_a", server: "drop", tool: "send", minReports: "2", impact: "blocked",
+    })
+    return Response.json(fleet)
+  })
+  await assert.rejects(run("--fleet"), /full pairing/)
+  pair()
+  for (const flags of [["--include-details"], ["--days", "3"], ["--machine", "ws_a"], ["--page", "0"],
+    ["--tool", "a.b"], ["--min-reports", "0"], ["--impact", "other"], ["--workspace", "ws_other", "--server", pairing.server]])
+    await assert.rejects(run("--fleet", ...flags))
+  assert.deepEqual(await run("--fleet", "--days", "1", "--machine", "mc_a", "--limitation-server", "drop",
+    "--tool", "send", "--page", "2", "--min-reports", "2", "--impact", "blocked"), fleet)
+  skillsOnly()
+  await assert.rejects(run("--fleet"), /full pairing/)
+  assert.equal(fetch.mock.callCount(), 1)
+})
+
+test("both local transports require an independent read grant and deny admin and workspace overrides", async t => {
+  const { home, pair, rpc } = fixture(t)
+  pair()
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(fleet))
+  const call = (args = {}, name = "get_my_limitations") => ({ method: "tools/call", params: { name, arguments: args } })
+  for (const command of [["mcp"], ["gateway", "--codex-home", home, "--allow", "docs.read"]]) {
+    const [off, denied] = await rpc([...command, "--report-limitations", "--workflows"], { method: "tools/list" }, call())
+    assert.doesNotMatch(JSON.stringify(off), /get_my_limitations/)
+    assert.equal(denied.error.code, -32602)
+    const [on, read, wrong, details, invalid, admin] = await rpc([...command, "--fleet-limitations"],
+      { method: "tools/list" }, call({ days: 7 }), call({ id: "ws_other" }), call({ includeDetails: true }),
+      call({ days: "7" }), call({}, "get_limitations"))
+    assert.match(JSON.stringify(on), /get_my_limitations/)
+    assert.doesNotMatch(JSON.stringify(on), /get_limitations|report_limitation/)
+    assert.deepEqual(JSON.parse(read.result.content[0].text), fleet)
+    assert.equal(invalid.result.isError, true)
+    for (const response of [wrong, details, admin]) assert.equal(response.error.code, -32602)
+  }
+  assert.equal(fetch.mock.callCount(), 2)
+})
+
+test("reads discard private error bodies, old responses and results after a pairing change", async t => {
+  const { pair, run } = fixture(t)
+  pair()
+  const responses = [
+    Response.json({ message: "private-message" }, { status: 403 }),
+    new Response("<html>private-message</html>"),
+    Response.json({ ...fleet, rows: [{ ...fleet.rows[0], examples: ["private-message"] }] }),
+  ]
+  t.mock.method(globalThis, "fetch", async () => {
+    if (responses.length) return responses.shift()!
+    pair("new")
+    return Response.json(fleet)
+  })
+  for (let i = 0; i < 3; i++) await assert.rejects(run("--fleet"), (error: Error) => {
+    assert.doesNotMatch(error.message, /private-message|example.test|fake/)
+    return true
+  })
+  await assert.rejects(run("--fleet"), /Pairing changed/)
+})
+
+test("HTML from an older server gives sanitized fleet advice in the CLI and MCP", async t => {
+  const { pair, run, rpc } = fixture(t)
+  pair()
+  t.mock.method(globalThis, "fetch", async () => new Response("<html>private-message</html>"))
+  await assert.rejects(run("--fleet"), /server version/)
+  const [reply] = await rpc(["mcp", "--fleet-limitations"], { method: "tools/call", params: { name: "get_my_limitations" } })
+  assert.equal(reply.result.isError, true)
+  assert.match(reply.result.content[0].text, /server version/)
+  assert.doesNotMatch(JSON.stringify(reply), /workflow files|private-message|example.test|fake/)
+})
+
+type Upload = { day: string, updatedAt: number, limitations: { rows: { server: string | null, tool: string | null, reports: number }[] } }
+
+function uploads(t: TestContext, send: () => Promise<Response> = async () => Response.json({ stored: true })): Upload[] {
+  const sent: Upload[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (url.pathname === "/api/device/sync") return Response.json({ revision: 1 })
+    assert.equal(url.href, "https://example.test/api/device/limitations")
+    assert.equal(init.redirect, "error")
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fake")
+    assert.doesNotMatch(String(init.body), /private-|summary|details|task_completed|other-name/)
+    sent.push(JSON.parse(String(init.body)))
+    return send()
+  })
+  return sent
+}
+
+const disabled = { sync: false, tools: [], withdrawalPending: false }
+const grant = ["--sync", "--limitation-tool", "drop.publish"]
+
+test("only explicit pairing consent backfills reports, shares exact names and records observed zero days", async t => {
+  const { pair, report, run, sync, skillsOnly } = fixture(t)
+  const sent = uploads(t)
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T12:00Z") })
+  await assert.rejects(run("--sync"), /Pair this computer/)
+  pair()
+  await assert.rejects(run("--pause", "--sync"))
+  await assert.rejects(run("--sync", "--limitation-tool", "drop.*"))
+  await assert.rejects(run("--sync", "--workspace", "ws_wrong", "--server", pairing.server))
+  await report()
+  await report("other-name.send")
+  assert.equal(await sync(), 0)
+  assert.deepEqual(await run("--status"), disabled)
+  assert.deepEqual(sent, [])
+  assert.deepEqual(await run(...grant), { sync: true, tools: ["drop.publish"], withdrawalPending: false })
+  assert.deepEqual(sent[0]!.limitations.rows.map(r => [r.server, r.tool, r.reports]), [["drop", "publish", 1], [null, null, 1]])
+  await sync()
+  assert.equal(sent.length, 1)
+  t.mock.timers.tick(2 * 86_400_000)
+  assert.equal(await sync(), 0)
+  assert.equal(sent[1]!.day, "2026-12-03")
+  assert.deepEqual(sent[1]!.limitations.rows, [])
+  await run("--sync")
+  assert.equal(sent[2]!.day, "2026-12-01")
+  assert.deepEqual(sent[2]!.limitations.rows, [{ server: null, tool: null, feedback_type: "issue", reports: 2, completed: 0, blocked: 2 }])
+  await report()
+  assert.equal(sent[3]!.limitations.rows[0]!.tool, null)
+  pair("other")
+  await report()
+  assert.deepEqual(await run("--status"), disabled)
+  pair()
+  skillsOnly()
+  await assert.rejects(run("--sync"), /full pairing/)
+  await report()
+  assert.deepEqual(await run("--pause"), disabled)
+  await report()
+  assert.equal(sent.length, 4)
+})
+
+test("a persisted skills-only downgrade skips automatic counts and allows ordinary sync", async t => {
+  const { pair, run, skillsOnly, report, sync } = fixture(t)
+  pair()
+  const sent = uploads(t)
+  await run("--sync")
+  skillsOnly()
+  await report()
+  assert.equal(await sync(), 0)
+  assert.equal(sent.length, 1)
+})
+
+test("offline withdrawal retries on ordinary sync and preserves local history and unshared days", async t => {
+  const { pair, run, report, sync } = fixture(t)
+  pair()
+  let online = false
+  const sent = uploads(t, async () => online ? Response.json({ stored: true }) : Response.json({ message: "private-error" }, { status: 500 }))
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T12:00Z") })
+  await report()
+  await assert.rejects(run(...grant), /sharing is enabled.*everyplace limitations --pause/)
+  assert.equal((await run("--status")).sync, true)
+  online = true
+  assert.equal(await sync(), 0)
+  assert.equal(sent[1]!.limitations.rows[0]!.reports, 1)
+  assert.deepEqual(await run("--pause"), disabled)
+  t.mock.timers.tick(86_400_000)
+  await report()
+  await sync()
+  assert.equal(sent.length, 2)
+  online = false
+  await assert.rejects(run("--withdraw"), /Withdrawal is pending/)
+  assert.deepEqual(await run("--status"), { ...disabled, withdrawalPending: true })
+  online = true
+  assert.equal(await sync(), 0)
+  assert.deepEqual(await run("--status"), disabled)
+  assert.equal(sent.length, 4)
+  assert.deepEqual(sent.slice(-2).map(s => [s.day, s.limitations.rows]), [["2026-12-01", []], ["2026-12-01", []]])
+  const local = await run("--include-details")
+  assert.equal(local.rows[0].reports, 2)
+  assert.equal(local.rows[0].examples[0].summary, "private-goal")
+})
+
+test("the MCP reply does not wait for upload and withdrawal outruns a delayed acknowledgement", async t => {
+  const { pair, run, report, sync } = fixture(t)
+  pair()
+  const pending = Promise.withResolvers<Response>()
+  const sent = uploads(t, async () => sent.length === 2 ? pending.promise : Response.json({ stored: true }))
+  await run(...grant)
+  await report()
+  assert.equal(sent.length, 2)
+  assert.deepEqual(await run("--withdraw"), disabled)
+  assert.ok(sent[2]!.updatedAt > sent[1]!.updatedAt)
+  assert.deepEqual(sent[2]!.limitations.rows, [])
+  pending.resolve(Response.json({ stored: true }))
+  await setImmediate()
+  await sync()
+  assert.equal(sent.length, 3)
+})
+
+test("an older multi-day upload stops sending approved names when the grant is replaced", async t => {
+  const { pair, run, report } = fixture(t)
+  pair()
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T12:00Z") })
+  await report()
+  t.mock.timers.tick(86_400_000)
+  await report()
+  const pending = Promise.withResolvers<Response>()
+  const sent = uploads(t, async () => sent.length === 1 ? pending.promise : Response.json({ stored: true }))
+  const old = run(...grant)
+  await setImmediate()
+  assert.equal(sent.length, 1)
+  await run("--sync")
+  pending.resolve(Response.json({ stored: true }))
+  await assert.rejects(old, /Could not sync limitation counts/)
+  assert.deepEqual(sent.map(s => s.limitations.rows[0]!.tool), ["publish", null, null])
+})

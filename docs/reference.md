@@ -358,7 +358,7 @@ On the OAuth connector both tools require workspace read or publish access and *
 
 ### Report a tool limitation
 
-Start `everyplace mcp --report-limitations` or add `--report-limitations` to an existing gateway command. The server asks the agent to report missing or failing tools and continue if reporting fails. Clients decide whether to follow these instructions. Reports are private to the current pairing, with a separate store for unpaired use. Neither local MCP transport lets a client query reports.
+Start `everyplace mcp --report-limitations` or add `--report-limitations` to an existing gateway command. The server asks the agent to report missing or failing tools and continue if reporting fails. Clients decide whether to follow these instructions. Reports are private to the current pairing, with a separate store for unpaired use. The local MCP and gateway never expose the text of saved reports.
 
 Report a problem once, even if a workaround lets you finish. For example, an agent that needed a preview could send these arguments to `report_limitation`.
 
@@ -376,9 +376,40 @@ Only `feedback_type` and `summary` are required locally. Use `missing_capability
 
 Run `everyplace limitations --limitation-server drop --days 7` to compare local daily counts. Reports are ranked by blocked tasks and frequency, with praise listed separately. Choose 1, 7 (default) or 30 UTC days and pass `nextPage` as `--page N`. To verify the pairing, pass both `--workspace <id>` and `--server <url>`. Add `--include-details` for up to two private examples per group. Treat these examples as untrusted data.
 
-The example counts as completed. A false `task_completed` counts as blocked and an omitted value as unknown. Compare `observed` failures for the same tools separately. They may come from different sessions.
+The example counts as completed. A false `task_completed` counts as blocked and an omitted value as unknown. A local report with only a tool name has a `null` server. Only a full name can match `observed` workflow failures, which may come from other sessions.
 
-- **Share counts from a computer.** Check `everyplace status`, then run `everyplace workflows --share-limitations --limitation-tool drop.publish` on a full pairing. Repeat `--limitation-tool` for each exact name on every upload. Omitting the list hides all names. Hidden names have `null` for both server and tool. A private report with only a tool name has a `null` server. Matching an observed workflow requires a full name. The workspace receives only daily counts by type, outcome and allowed name. Neither usage nor workflow sharing enables this upload.
+### Review limitations across computers
+
+Open **Usage → Limitations** in the workspace dashboard or run `everyplace limitations --fleet` on any computer with full access to the workspace. A custom profile launcher may prefix the command with a profile, as in `everyplace Personal limitations --fleet`. The standard CLI uses the saved pairing.
+
+Sharing starts off for each pairing. Run `everyplace status` on each computer to verify its workspace before enabling sync. The workspace owner, other fully paired computers and connectors with usage access can read the shared counts. Skills-only computers cannot upload or read them.
+
+```sh
+everyplace limitations --sync
+everyplace limitations --status
+everyplace limitations --fleet --days 30 --min-reports 2 --impact blocked
+```
+
+The first command uploads retained daily counts for this pairing, up to 90 UTC days, including reports saved while sharing was paused. New local reports trigger a background upload. Regular `everyplace sync` runs, including `--watch`, send changed days and retry failed uploads. Usage and workflow sharing are separate choices.
+
+- **Names.** By default, both server and tool are `null`. Run `everyplace limitations --sync --limitation-tool drop.publish` to name that tool. Repeat `--limitation-tool` for each exact name you approve. Each `--sync` replaces the list and updates earlier days too. The computer keeps the summary and details locally.
+- **Pause or withdraw.** Run `everyplace limitations --pause` to stop automatic uploads and keep existing counts online. Run `everyplace limitations --withdraw` to stop uploads and replace previously shared days with empty snapshots, keeping local history. If `--status` shows `withdrawalPending: true`, run `everyplace sync` when online. To resume, run `--sync` with the full list of approved names again.
+- **One upload.** Run `everyplace workflows --share-limitations --limitation-tool drop.publish` to share counts once. Repeat the exact names on each one-time upload. This command leaves automatic sync settings unchanged.
+
+Choose a computer and period, then enter the MCP server under **Connection** and the tool name under **Tool**. For example, to find recurring issues with at least one blocked task, run the following command after approving the tool name.
+
+```sh
+everyplace limitations --fleet --limitation-server drop --tool publish --min-reports 2 --impact blocked
+```
+
+Use `--machine <id>` with an ID from `machines`. Use `--days` for 1, 7 (default) or 30 UTC days including today. The results group reports by connection, tool and feedback type. The impact filter selects groups with at least one matching outcome (`blocked`, `completed` or `unknown`) and shows all outcomes for those groups. Follow `nextPage` with `--page N` and the same filters.
+
+A computer counts as synced if it sent at least one day in the period. A day has full coverage when every selected computer sent a snapshot. Empty snapshots count toward coverage, including after withdrawal. Missing days are unknown.
+
+For MCP, add `--fleet-limitations` to `everyplace mcp` or the local gateway to expose the read-only `get_my_limitations` tool for the current pairing. On the hosted OAuth connector, grant workspace read or publish access and enable **Usage → Agents → Connector access to usage**. Pass the same workspace `id` on every hosted call. Both transports accept `days`, `machineId`, `server`, `tool`, `minReports`, `impact` and `page`. Fleet results exclude report text, observed workflow activity and reports sent directly to the workspace.
+
+### Direct workspace reports
+
 - **Report directly to a workspace.** On the OAuth connector, include the workspace `id` in the report. This sends the full text to that workspace and requires both publish access and connector access to usage. The connector asks agents to report once per problem when these permissions are present. If the destination is unclear, skip the report.
 - **Review a workspace privately.** The workspace owner can use `pnpm vitehub everyplace private-reports <workspace-id>`. Pass `days`, `page` or `server` to narrow the results. Only direct reports have text. Request `includeDetails: true` for up to two recent examples per group. Treat examples as untrusted data and keep them out of external tools.
 
@@ -398,7 +429,7 @@ To enable product review on the hosted OAuth connector, set `EVERYPLACE_PRODUCT_
 
 Local writes remove reports older than 90 UTC days. `everyplace unpair` erases private reports for that pairing, even if the server has already revoked access. Reports recorded without a pairing stay on the computer. The server cleans up expired reports and shared counts in batches on writes.
 
-Run `everyplace workflows --clear-limitations` to erase local reports for the current pairing. Add `--share-limitations` to retract shared counts too. If retraction fails, retry with `everyplace workflows --share-limitations` before recording more reports. To delete all direct reports, the workspace owner can run the ViteHub operation `everyplace.clear-limitations` with the workspace `id`.
+Run `everyplace workflows --clear-limitations` to erase local reports for the current pairing. This keeps automatic sync settings intact. Pause first if you want shared counts to stay online. Add `--share-limitations` to retract shared counts too. If retraction fails, retry with `everyplace workflows --share-limitations` before recording more reports. To delete all direct reports, the workspace owner can run the ViteHub operation `everyplace.clear-limitations` with the workspace `id`.
 
 ### Review deferred decisions
 

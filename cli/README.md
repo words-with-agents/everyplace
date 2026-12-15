@@ -62,7 +62,7 @@ The CLI stores local evidence for the last 90 UTC days. It uses hashed keys, too
 
 Run `everyplace mcp --report-limitations` or add `--report-limitations` to an existing gateway command. The server asks the agent to call `report_limitation` once per problem, even after a workaround, and to continue if reporting fails. The agent decides when to call the tool. Omit secrets and personal or customer data.
 
-Everyplace saves reports privately on this computer for the current pairing. Neither local MCP transport exposes a tool to read them. Here is a report for a missing preview.
+Everyplace saves reports privately on this computer for the current pairing. The local MCP and gateway keep report text private. Here is a report for a missing preview.
 
 ```json
 {
@@ -78,5 +78,25 @@ Run `everyplace limitations --limitation-server drop --days 7` to rank local pro
 
 The example counts as completed. Omit `task_completed` if the outcome is unknown. The `observed` section shows workflow counts for the same tools, which may come from other sessions.
 
-- To share daily counts, check `everyplace status` and run `everyplace workflows --share-limitations --limitation-tool drop.publish` on a fully paired computer. Repeat `--limitation-tool` for each name on every upload. The workspace receives `null` for both server and tool when the name is hidden. Report text stays local.
-- The CLI removes reports older than 90 UTC days on write. `everyplace unpair` erases private reports for that pairing, even if the server has already revoked access. To erase reports while keeping the pairing, run `everyplace workflows --clear-limitations`. Add `--share-limitations` to retract shared counts too. If the upload fails, retry with `everyplace workflows --share-limitations` before recording more reports.
+## Review limitations across computers
+
+On each fully paired computer, check the workspace with `everyplace status`. Sharing is off by default. To share daily counts and reveal only the name `drop.publish`, run these commands.
+
+```sh
+everyplace limitations --sync --limitation-tool drop.publish
+everyplace limitations --status
+```
+
+This uploads up to 90 UTC days of saved counts for this pairing and sends changes after new reports and during `everyplace sync`. Sync retries failed uploads. Each `--sync` replaces the approved names, including for previous days. Repeat `--limitation-tool` for each exact name or omit it to hide all names. Summaries and details stay local. For one upload, use `everyplace workflows --share-limitations` with the names you approve for that upload.
+
+Open **Usage → Limitations** or run the following command on any fully paired computer in the workspace. A custom profile launcher may use `everyplace Personal limitations --fleet` for the Personal pairing.
+
+```sh
+everyplace limitations --fleet --days 30 --limitation-server drop --tool publish --min-reports 2 --impact blocked
+```
+
+This finds groups with two or more reports and at least one blocked task. Other outcomes are `completed` and `unknown`. Use `--machine <id>` with an ID from `machines` to check one computer. Missing days have unknown coverage. An empty daily snapshot counts as synced.
+
+- Add `--fleet-limitations` to `everyplace mcp` or the local gateway to expose `get_my_limitations` for this pairing. On the hosted connector, this tool requires workspace read or publish access and connector access to usage. Only product admins can use `get_limitations`. Fleet counts never enter product feedback.
+- Use `everyplace limitations --pause` to stop automatic uploads. Use `everyplace limitations --withdraw` to also replace shared days with empty snapshots and keep local reports. If withdrawal is pending, run `everyplace sync` when online. Resume with `--sync` and all approved names.
+- Local writes remove reports older than 90 UTC days. `everyplace unpair` erases private reports for that pairing, even after revocation. To erase local reports while paired, run `everyplace workflows --clear-limitations`. Pause first to keep existing counts online or add `--share-limitations` to retract them immediately. If retraction fails, retry with `everyplace workflows --share-limitations` before recording more reports.
