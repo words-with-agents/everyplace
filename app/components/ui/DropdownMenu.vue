@@ -54,6 +54,7 @@ function select(item: Item) {
           </component>
         </template>
       </MenuGroup>
+      <slot name="footer" />
     </MenuContent>
   </Menu>
 </template>

@@ -5,10 +5,10 @@ const props = defineProps<{ app: ConnectionInventoryApp; saved: boolean; compact
 const states = {
   direct: { label: "Direct read verified", color: "success" },
   executor: { label: "Via Executor", color: "neutral" },
-  pending: { label: "Pending setup", color: "neutral" },
+  pending: { label: "Pending setup", color: "warning" },
   attention: { label: "Action needed", color: "warning" },
 } as const
-const status = computed(() => states[props.app.status])
+const status = computed(() => !props.saved && props.app.status !== "attention" ? states.pending : states[props.app.status])
 const accountLabels = new Map([
   ["saved", "Saved in Executor"],
   ["reconnect", "Sign in again"],
@@ -21,7 +21,7 @@ const accountLabels = new Map([
 </script>
 
 <template>
-  <UiBadge :label="status.label" :color="status.color" :variant="app.status === 'pending' ? 'outline' : 'subtle'" size="sm" class="rounded-full" :class="compact && 'max-w-full wrap-anywhere whitespace-normal'" />
+  <UiBadge :label="status.label" :color="status.color" :icon="status.color === 'warning' ? 'i-lucide-triangle-alert' : undefined" size="sm" class="rounded-full" :class="compact && 'max-w-full wrap-anywhere whitespace-normal'" />
   <div v-if="!compact" class="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-muted">
     <details v-if="app.accounts.length > 1">
       <summary class="cursor-pointer">{{ app.accounts.length }} accounts</summary>
