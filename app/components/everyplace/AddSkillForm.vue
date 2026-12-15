@@ -4,11 +4,9 @@ import CopyPrompt from "./CopyPrompt.vue"
 // Four ways in: write a task in your own words, paste a SKILL.md, upload files, or import from npm, GitHub or a skill
 // index. Imports show a preview first, with the skills that would replace one of the same name marked.
 import { useFileDialog } from "@vueuse/core"
-import { stringify } from "yaml"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { skillFields } from "../../../shared/skill-fields"
 import { skillName, skillSlug } from "../../../shared/skill-import"
-import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
@@ -82,11 +80,13 @@ async function lookUp() {
   }
   loading.value = true
   failure.value = ""
+  let importer: typeof import("../../utils/skill-import") | undefined
   try {
-    candidates.value = (await importSkills(source)).map((skill) => ({ ...skill, selected: true }))
+    importer = await import("../../utils/skill-import")
+    candidates.value = (await importer.importSkills(source)).map((skill) => ({ ...skill, selected: true }))
     if (!candidates.value.length) failure.value = "No skills found there. Check the package or path."
   } catch (error) {
-    failure.value = importFailure(error)
+    failure.value = importer?.importFailure(error) ?? "Couldn't load the skill importer. Try again."
   } finally {
     loading.value = false
   }
@@ -112,6 +112,7 @@ function submit() {
   if (!saving.value && !loading.value && !action.value.disabled) return action.value.run()
 }
 async function save() {
+  const stringifyYaml = way.value === "write" ? (await import("yaml")).stringify : undefined
   const batch =
     way.value === "write"
       ? [
@@ -120,7 +121,7 @@ async function save() {
             source: "",
             body: [
               "---",
-              stringify({
+              stringifyYaml!({
                 name: writeName.value,
                 description: when.value.trim() || `Use this to ${title.value.trim().toLowerCase()}`,
               }).trimEnd(),

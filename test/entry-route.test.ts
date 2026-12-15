@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { signInTarget } from "../shared/workspace-routes.ts"
-import { entryRoute } from "../app/utils/entry-route.ts"
+import { entryRoute, staticPublicRoute } from "../app/utils/entry-route.ts"
 
 const url = (path: string) => new URL(path, "https://everyplace.example")
 
@@ -29,8 +29,8 @@ test("privacy and terms stay public even with a session or app query", () => {
   }
 })
 
-test("the dashboard, docs, OAuth and workspace links bypass the public root", () => {
-  for (const path of ["/dashboard", "/docs", "/oauth?state=123", "/skills/new", "/connections?workspace=work", "/?pair=1", "/?account=1", "/?auth_error=1", "/?changelog=1", "/?workspace=work", "/?item=checkout", "/?view=skills"]) {
+test("the dashboard, OAuth and workspace links bypass the public root", () => {
+  for (const path of ["/dashboard", "/oauth?state=123", "/skills/new", "/connections?workspace=work", "/?pair=1", "/?account=1", "/?auth_error=1", "/?changelog=1", "/?workspace=work", "/?item=checkout", "/?view=skills"]) {
     assert.equal(entryRoute(url(path), true), "app", path)
     assert.equal(entryRoute(url(path), false), "app", path)
   }
@@ -55,4 +55,24 @@ test("the web chats guide links to the dashboard instead of the public homepage"
   const guide = readFileSync(new URL("../docs/guide.md", import.meta.url), "utf8")
   const target = guide.match(/## Web chats\s+1\..*?\[[^\]]+\]\(([^)]+)\)/)?.[1]
   assert.equal(target, "/dashboard")
+})
+
+test("static public routes skip session checks while root and app routes still check", () => {
+  for (const page of ["docs", "privacy", "terms", "landing"]) {
+    for (const suffix of ["", "/", "/?account=1"]) {
+      const request = url("/" + page + suffix)
+      assert.equal(staticPublicRoute(request), page)
+      assert.equal(entryRoute(request, true), page)
+    }
+  }
+  for (const path of ["/", "/?utm_source=guide", "/dashboard", "/oauth", "/skills", "/privacy/other"]) {
+    assert.equal(staticPublicRoute(url(path)), undefined, path)
+  }
+})
+
+test("public asset misses never enter signed-in workspace rendering", () => {
+  for (const path of ["/guide", "/guide/missing.webp", "/horizon/missing.webp", "/guides/migrate-from-executor/missing", "/everyplace-cli/missing.tgz", "/executor-logos-99.webp", "/executor-catalog.json/"]) {
+    assert.equal(staticPublicRoute(url(path)), "missing-asset", path)
+    assert.equal(entryRoute(url(path), true), "missing-asset", path)
+  }
 })

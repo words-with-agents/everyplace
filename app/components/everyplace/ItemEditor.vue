@@ -6,7 +6,6 @@ import { useEventListener, useTimeAgo } from "@vueuse/core"
 import { InlineEdit } from "vite-hub/ui"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
-import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
@@ -230,13 +229,15 @@ const upstreamState = ref<"idle" | "checking" | "same" | "changed" | "missing" |
 const upstreamError = ref("")
 async function checkSource() {
   upstreamState.value = "checking"
+  let importer: typeof import("../../utils/skill-import") | undefined
   try {
-    const skills = await importSkills(source.value)
+    importer = await import("../../utils/skill-import")
+    const skills = await importer.importSkills(source.value)
     const match = skills.find((skill) => skill.name === props.item.name) ?? (skills.length === 1 ? skills[0] : undefined)
     upstream.value = match ?? null
     upstreamState.value = !match ? "missing" : match.body.trim() === props.item.body.trim() ? "same" : "changed"
   } catch (error) {
-    upstreamError.value = importFailure(error)
+    upstreamError.value = importer?.importFailure(error) ?? "Couldn't load the skill importer. Try again."
     upstreamState.value = "failed"
   }
 }
