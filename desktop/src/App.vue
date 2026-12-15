@@ -87,7 +87,7 @@ function tick() {
   else confirming.value = false
 }
 watch([setup, field, busy], ([isSetup, invalid, pending], [wasSetup]) => {
-  if (pending) return
+  if (pending && isSetup) return
   if (invalid) document.getElementById(invalid)?.focus()
   else if (isSetup && document.activeElement === document.body && !matchMedia("(pointer: coarse)").matches)
     document.getElementById("key")?.focus()

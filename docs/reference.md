@@ -336,6 +336,8 @@ To stop new exchanges, approve `everyplace.revoke-actions-access` with `id`, `ma
 
 ### Read-only Teleproxy API
 
+When upgrading for Claude reset types, update the workspace server and all desktop readers before upgrading the reporting CLI. Older servers reject the entire report if any account includes `creditKind`, and older desktop readers reject the entire summary, including other providers.
+
 Create a key in **Teleproxy settings → Read-only API**. One key per workspace follows the selected primary. Store it privately and use HTTPS. Revoking the key stops access immediately. Send `GET /api/teleproxy/v1/summary` with `Authorization: Bearer <read key>`. Invalid or revoked keys return 401. The key cannot request resets or report data.
 
 The response is `{ updatedAt, accounts }`. Before the first report or without a primary it is `{ "updatedAt": null, "accounts": [] }`. Timestamps are Unix milliseconds. Check `updatedAt` and each account’s `checkedAt` for stale data.

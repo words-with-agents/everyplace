@@ -2,6 +2,10 @@
 
 Click the quota totals in the macOS menu bar or the Everyplace icon in the Windows notification area. Expand a provider to see each account’s five-hour and weekly limits, local renewal times, model limits and saved resets for Codex and Claude. Claude shows the reset type and next expiry when reported. “At least” means some accounts have no reset reading. A missing reading does not count as zero. Each macOS row pairs the Codex, Claude Code or Antigravity logo with its total. When no totals are available, the Everyplace icon opens the panel. A dash means no current reading. Hover over the icon on either platform for named totals.
 
+Hover over a countdown or choose **Show local times** below the accounts to see exact dates and times. Choose **Show countdowns** to switch back.
+
+Upgrade the workspace server and all desktop readers before the reporting CLI. Older versions reject the full report or summary when the CLI includes a Claude reset type.
+
 ## Connect a workspace
 
 1. On the primary server, [share Teleproxy reports](../docs/reference.md#teleproxy) with `everyplace teleproxy share --watch`.
