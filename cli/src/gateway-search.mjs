@@ -42,6 +42,7 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
     if (!key) return
 
     function save(entries) {
+      if (!prepare && !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return
       if (!privateEntry(dir).isDirectory()) throw new Error("Expected a private search directory.")
       if (key !== revision(data, home, paths, aliases)) throw new Error("Gateway profile changed during discovery.")
       if (!entries) return rmSync(file, { force: true })

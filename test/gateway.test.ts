@@ -9,6 +9,8 @@ import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
+import { preparedSearch } from "../cli/src/gateway-search.mjs"
+// @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
 import { serveTools } from "../cli/src/mcp-stdio.mjs"
@@ -226,6 +228,19 @@ test("a prepared first search starts no Codex process and never supplies a schem
   assert.deepEqual(search.result, all.result)
   for (const reply of [describe, call, batch, again]) assert.equal(reply.result.isError, true)
   assert.deepEqual(calls(), [])
+})
+
+test("a running gateway does not restore a removed search index", t => {
+  const { env, home, index } = publicProfile(t)
+  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
+  const entries = [{ label: read.path, keywords: "Read a document" }]
+  open(true).save(entries)
+  const running = open(false)
+  assert.deepEqual(running.entries, entries)
+  const file = index()
+  rmSync(file)
+  running.save(entries)
+  assert.equal(existsSync(file), false)
 })
 
 test("prepared descriptions require unchanged grants, profile files and server entry points", async t => {
