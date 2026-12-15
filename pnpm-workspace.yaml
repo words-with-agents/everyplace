@@ -50,6 +50,8 @@ overrides:
   "@vite-hub/content>comark-ui": 0.15.3
   # Keep ViteHub auth and the app on one Better Auth type surface.
   better-auth: 1.7.30
+  # Use the logo from https://github.com/words-with-agents/is-mcp-ok/pull/58 until it ships on npm.
+  "is-mcp-ok@0.3.1": https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@bac3020
 allowBuilds:
   "@mongodb-js/zstd": false
   "@swc/core": false
