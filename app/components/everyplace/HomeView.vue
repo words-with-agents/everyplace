@@ -14,6 +14,8 @@ import JobMap from "./JobMap.vue"
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const emit = defineEmits<{ go: [view: View]; refresh: [] }>()
 
+if (import.meta.server) prioritizeText(injectHead())
+
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const now = useClock(15_000)
 const machines = useScopedMachines(() => props.workspace)
