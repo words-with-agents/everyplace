@@ -10,6 +10,12 @@ export function stale(account, now, updatedAt = now) {
   return now - updatedAt > 600_000 || now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
 }
 
+// Codex can be unavailable for new turns while still reporting fresh limits.
+export function hasReading(account) {
+  return account.state === "ready" || (account.provider === "codex" && account.state === "unavailable"
+    && (account.week != null || account.session != null || account.credits != null))
+}
+
 function current(limit, now) {
   return limit && (limit.renews === null || limit.renews > now)
 }
@@ -32,7 +38,7 @@ export function groups(snapshot, now) {
     let left = null, capacity = 0, renews = null, tickets = null
     let partial = false, missingTickets = false
     for (const a of accounts) {
-      const fresh = a.state === "ready" && !stale(a, now, snapshot.updatedAt)
+      const fresh = hasReading(a) && !stale(a, now, snapshot.updatedAt)
       if (provider === "codex") {
         if (fresh && a.credits != null) tickets = (tickets ?? 0) + ticketsLeft(a, now)
         else missingTickets = true
@@ -75,7 +81,7 @@ export function alerts(previous, next, now) {
     if (!old || stale(a, now, next.updatedAt) || stale(old, previous.updatedAt)) continue
     const body = providers[a.provider].name + " · " + a.name
     if (a.state === "signin" && old.state !== "signin") notices.push({ title: "Sign in again", body })
-    if (a.state !== "ready" || old.state !== "ready") continue
+    if (!hasReading(a) || !hasReading(old)) continue
 
     const before = lowLimits(old, previous.updatedAt)
     const after = lowLimits(a, now)

@@ -74,3 +74,21 @@ test("an old report invalidates even the longer-lived Claude readings", () => {
   assert.equal(groups(snapshot, later)[0].left, null)
   assert.deepEqual(alerts(snapshot, { ...snapshot, accounts: [{ ...snapshot.accounts[0], state: "signin" }] }, later), [])
 })
+
+test("a Codex cooldown keeps fresh usage, tickets and low/recovered transitions", () => {
+  const ok = report(account)
+  const cooldown = change({ state: "unavailable", session: limit(0), credits: 3 })
+  const [group] = groups(cooldown, now)
+  assert.deepEqual([group.left, group.capacity, group.tickets], [70, 100, 3])
+  assert.equal(group.accounts[0].state, "unavailable")
+  assert.equal(alerts(ok, cooldown, now)[0].title, "Quota low")
+  assert.equal(alerts(cooldown, ok, now)[0].title, "Quota recovered")
+  assert.deepEqual(alerts(cooldown, cooldown, now), [])
+  const missing = change({ state: "unavailable", week: null, session: null, credits: null })
+  assert.deepEqual(alerts(cooldown, missing, now), [])
+  assert.deepEqual(alerts(missing, cooldown, now), [])
+  for (const [snapshot, at] of [[cooldown, now + 420_000], [missing, now]]) {
+    const [unknown] = groups(snapshot, at)
+    assert.deepEqual([unknown.left, unknown.tickets], [null, null])
+  }
+})
