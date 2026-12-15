@@ -47,8 +47,8 @@ watch(open, (isOpen) => {
 
 const passkeys = computed(() => data.value?.passkeys ?? [])
 const linked = computed(() => [
-  { id: "github" as const, label: "GitHub", icon: "i-simple-icons-github", available: Boolean(providers?.github) },
-  { id: "google" as const, label: "Google", icon: "i-simple-icons-google", available: Boolean(providers?.google) },
+  { id: "github" as const, label: "GitHub", available: Boolean(providers?.github) },
+  { id: "google" as const, label: "Google", available: Boolean(providers?.google) },
 ].map((provider) => ({ ...provider, connected: Boolean(data.value?.providerIds.has(provider.id)) })))
 // The last way in can't be removed, or the account would lock itself out.
 const waysIn = computed(() => passkeys.value.length + linked.value.filter((provider) => provider.connected).length)
@@ -162,7 +162,7 @@ const added = (date?: string | Date | null) =>
           <h3 class="text-sm font-semibold text-highlighted">Connected accounts</h3>
           <ul class="mt-4 space-y-4">
             <li v-for="provider in linked" :key="provider.id" class="flex items-center gap-3">
-              <UiIcon :name="provider.icon" class="shrink-0" />
+              <AccountProviderIcon :provider="provider.id" />
               <span class="flex-1 text-sm text-highlighted">{{ provider.label }}</span>
               <UiBadge v-if="provider.connected" size="sm" variant="subtle" class="rounded-full" icon="i-lucide-check" label="Connected" />
               <UiBadge v-else-if="!provider.available" size="sm" variant="outline" class="rounded-full" label="Not set up" />

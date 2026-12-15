@@ -20,8 +20,8 @@ const mounted = useMounted()
 const webauthn = computed(() => mounted.value && "PublicKeyCredential" in window)
 
 const social = computed(() => [
-  { id: "github" as const, label: "Continue with GitHub", icon: "i-simple-icons-github", on: Boolean(providers?.github) },
-  { id: "google" as const, label: "Continue with Google", icon: "i-simple-icons-google", on: Boolean(providers?.google) },
+  { id: "github" as const, label: "Continue with GitHub", on: Boolean(providers?.github) },
+  { id: "google" as const, label: "Continue with Google", on: Boolean(providers?.google) },
 ])
 
 async function run(kind: Pending, action: () => Promise<{ error?: { code?: string; message?: string } | null } | undefined>, fallback: string) {
@@ -75,11 +75,11 @@ const signUp = () =>
           size="lg"
           variant="outline"
           class="rounded-full"
-          :icon="provider.icon"
           :disabled="!provider.on || (pending !== null && pending !== provider.id)"
           :loading="pending === provider.id"
           @click="withProvider(provider.id)"
         >
+          <AccountProviderIcon v-if="pending !== provider.id" :provider="provider.id" />
           {{ provider.label }}
           <UiBadge v-if="!provider.on" size="sm" variant="subtle" class="rounded-full">Not set up</UiBadge>
         </UiButton>
