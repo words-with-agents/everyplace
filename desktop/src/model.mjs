@@ -45,7 +45,7 @@ export function groups(snapshot, now) {
     let partial = false, missingTickets = false
     for (const a of accounts) {
       const fresh = hasReading(a) && !stale(a, now, snapshot.updatedAt)
-      if (provider === "codex") {
+      if (provider === "codex" || provider === "claude") {
         if (fresh && a.credits != null) tickets = (tickets ?? 0) + ticketsLeft(a, now)
         else missingTickets = true
       }

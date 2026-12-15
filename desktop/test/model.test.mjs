@@ -68,6 +68,15 @@ test("elapsed tickets drop out while the count remains useful without expiry dat
   assert.equal(codex.missingTickets, false)
 })
 
+test("Claude counts only fresh saved resets and distinguishes missing readings from zero", () => {
+  const claude = { ...account, provider: "claude", plan: "max20", creditExpiries: [now, now + 100] }
+  const [partial] = groups(report(claude, { ...claude, id: "b", credits: null }, { ...claude, id: "c", checkedAt: now - 1_300_000 }), now)
+  assert.deepEqual([partial.tickets, partial.missingTickets], [1, true])
+  const [expired] = groups(report(claude), now + 100)
+  assert.deepEqual([expired.tickets, expired.missingTickets], [0, false])
+  assert.equal(groups(report({ ...claude, credits: null }), now)[0].tickets, null)
+})
+
 test("an old report invalidates even the longer-lived Claude readings", () => {
   const snapshot = change({ provider: "claude", plan: "max20" })
   const later = now + 660_000

@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
+import { claudeResets } from "./claude-resets.mjs"
 import { localProxy, nativePool } from "./pool.mjs"
 
 const label = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u
@@ -59,7 +60,7 @@ async function codexQuota(proxy, file, row, allowResets) {
 
 async function claudeQuota(proxy, file) {
   const [usage, profile] = await Promise.all([
-    providerQuota(proxy, file, "usage"),
+    providerQuota(proxy, file, "usage?cedar_ember=1&skip_spend=1"),
     providerQuota(proxy, file, "profile").catch(() => null),
   ])
   const models = new Map()
@@ -72,6 +73,7 @@ async function claudeQuota(proxy, file) {
   const org = profile?.organization
   const plans = new Map([["default_claude_max_20x", "max20"], ["default_claude_max_5x", "max5"], ["default_claude_pro", "pro"]])
   return {
+    ...claudeResets(usage.cedar_ember),
     session: quota(usage.five_hour?.utilization, usage.five_hour?.resets_at),
     week: quota(usage.seven_day?.utilization, usage.seven_day?.resets_at),
     plan: org?.seat_tier === "team_standard" ? "team" : plans.get(org?.rate_limit_tier) ?? null,

@@ -10,6 +10,7 @@ const maskImage = `url("${logos[props.group.provider]}")`
 const plans = { plus: "Plus", pro: "Pro", promax: "Pro Max", max5: "Max 5×", max20: "Max 20×", team: "Team" }
 const states = { signin: "Sign in again", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
 const ag = props.group.provider === "antigravity"
+const claude = props.group.provider === "claude"
 const codex = props.group.provider === "codex"
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 const rows = computed(() => props.group.accounts.map(a => {
@@ -59,7 +60,7 @@ async function reveal({ currentTarget }) {
         <span v-if="group.partial && group.provider !== 'anthropic'" class="caution">Partial</span>
         <span v-if="group.renews" class="end">{{ ag ? 'Lowest group resets' : 'Next weekly reset' }} in {{ remainingTime(group.renews, now) }}</span>
       </span>
-      <span v-if="codex" class="line meta"><Ticket />{{ ticketLabel }}</span>
+      <span v-if="codex || claude" class="line meta"><Ticket />{{ ticketLabel }}</span>
       <span v-if="blocked.length" class="caution">
         {{ blocked.length }} {{ blocked.length === 1 ? 'account at its' : 'accounts at their' }} 5-hour limit
         <template v-if="blocked.length === 1 && blocked[0].session.renews"> · Renews in {{ remainingTime(blocked[0].session.renews, now) }}</template>
@@ -80,7 +81,14 @@ async function reveal({ currentTarget }) {
               <strong :class="{ caution: limit.left <= 10 }">{{ percent(limit.left) }}</strong>
             </template>
           </div>
-          <template v-if="codex">
+          <p v-if="claude && a.tickets != null" class="line meta">
+            <Ticket /> {{ a.tickets && a.creditKind ? a.creditKind + ' resets' : 'Saved resets' }}
+            <span v-if="a.expiries.length" class="end" :title="date.format(a.expiries[0])">
+              {{ a.tickets === 1 ? 'Expires' : 'Next expiry' }} in {{ remainingTime(a.expiries[0], now) }}
+            </span>
+            <strong :class="{ end: !a.expiries.length }">{{ a.tickets }}</strong>
+          </p>
+          <template v-else-if="codex">
             <p class="line meta"><Ticket /> Saved resets <strong class="end">{{ a.tickets ?? 'Unknown' }}</strong></p>
             <p v-for="(time, index) in a.expiries" :key="index" class="line">
               Ticket {{ index + 1 }} expires in <span class="end" :title="date.format(time)">{{ remainingTime(time, now) }}</span>

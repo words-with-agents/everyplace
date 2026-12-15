@@ -1,6 +1,6 @@
 # Everyplace Desktop
 
-Click the quota totals in the macOS menu bar or the Everyplace icon in the Windows notification area. Expand a provider to see each account’s five-hour and weekly limits, local renewal times, model limits and saved Codex reset tickets. Each macOS row pairs the Codex, Claude Code or Antigravity logo with its total. When no totals are available, the Everyplace icon opens the panel. A dash means no current reading. Hover over the icon on either platform for named totals.
+Click the quota totals in the macOS menu bar or the Everyplace icon in the Windows notification area. Expand a provider to see each account’s five-hour and weekly limits, local renewal times, model limits and saved resets for Codex and Claude. Claude shows the reset type and next expiry when reported. “At least” means some accounts have no reset reading. A missing reading does not count as zero. Each macOS row pairs the Codex, Claude Code or Antigravity logo with its total. When no totals are available, the Everyplace icon opens the panel. A dash means no current reading. Hover over the icon on either platform for named totals.
 
 ## Connect a workspace
 
