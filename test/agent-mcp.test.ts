@@ -98,6 +98,29 @@ test("MCP infers only the caller's single enabled workspace and only for reads",
   assert.equal((await call("list_connections")).content[0].text, "[]")
 })
 
+test("skill search matches descriptions only in the selected workspace and keeps bodies out of the results", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const work = await createWorkspace(db, "owner", "Work")
+  await setAgentAccess(db, "owner", id, "read")
+  const body = "\uFEFF---\r\nname: weekly\r\ndescription: Summarize decisions\r\n---\r\nPrivate notes"
+  const weekly = await saveItem(db, "owner", id, { kind: "skill", name: "weekly", body })
+  await saveItem(db, "owner", work.id, { kind: "skill", name: "weekly", body })
+  const note = await saveItem(db, "owner", id, { kind: "instruction", name: "style", body })
+  const rpc = client(db)
+  async function search(query?: string) {
+    const reply = await rpc("tools/call", { name: "search_skills", arguments: { query } })
+    return JSON.parse(reply.content[0].text)
+  }
+  const skill = { id: weekly.id, name: "weekly", kind: "skill", version: 1 }
+  const instruction = { id: note.id, name: "style", kind: "instruction", version: 1 }
+  assert.deepEqual(await search(), [instruction, skill])
+  assert.deepEqual(await search("decisions WEEK"), [{ ...skill, description: "Summarize decisions" }])
+  assert.deepEqual(await search("summarize"), [{ ...skill, description: "Summarize decisions" }])
+  assert.deepEqual(await search("style"), [instruction])
+  assert.deepEqual(await search("private"), [])
+})
+
 test("implicit reads keep item and usage permissions", async () => {
   const db = testDb()
   const { id } = await createWorkspace(db, "owner", "Personal")
@@ -444,7 +467,8 @@ test("an agent updates its own skill folder and checks the computers with Doctor
   const { token } = await claimPairing(db, (await createPairing(db, "owner", personal.id)).code, "Laptop")
   const machine = () => machineFromToken(db, `Bearer ${token}`)
   const sync = async () => (await deviceSync(db, await machine(), { since: -1, applied: -1, skillTargets: true, skillFiles: true })).items
-  assert.deepEqual((await call("search_skills", { id: personal.id, query: "check" })).data, [{ id: itemId, kind: "skill", name: "checkout", version: 1 }])
+  assert.deepEqual((await call("search_skills", { id: personal.id, query: "check" })).data,
+    [{ id: itemId, kind: "skill", name: "checkout", version: 1, description: "Check orders" }])
 
   // Edit the folder from get_skill: change a reference, add one, drop the script, and pass the current version.
   const current = (await call("get_skill", { id: personal.id, itemId })).data

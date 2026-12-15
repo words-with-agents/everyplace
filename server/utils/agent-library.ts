@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, ne } from "drizzle-orm"
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { everyplaceItems as items, everyplaceMachines as machines, everyplaceWorkspaces as spaces } from "../databases/default/everyplace.ts"
 import { type Db, type Machine, ownWorkspace, saveItem, updateMachine, updateWorkspace } from "./everyplace.ts"
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
+import { searchSkills } from "../../shared/skill-search.ts"
 import { ItemBody } from "./everyplace-schemas.ts"
 
 type Access = typeof spaces.$inferSelect.agentAccess
@@ -40,10 +41,17 @@ export function agentLibrary(db: Db, userId: string) {
       id: spaces.id, name: spaces.name, access: spaces.agentAccess,
       ...includeUsage && { usage: spaces.agentUsageAccess },
     }).from(spaces).where(visible),
-    list: (id: string, kind: "content" | "connections") => db.select(summary)
-      .from(items).innerJoin(spaces, eq(spaces.id, items.workspaceId))
-      .where(and(inSpace(id), kind === "connections" ? eq(items.kind, "connection") : inArray(items.kind, ["skill", "instruction"])))
-      .orderBy(items.name),
+    async list(id: string, kind: "content" | "connections", query?: string) {
+      const filter = and(inSpace(id), kind === "connections" ? eq(items.kind, "connection") : inArray(items.kind, ["skill", "instruction"]))
+      const join = eq(spaces.id, items.workspaceId)
+      if (kind === "content" && query?.trim()) {
+        // Fetch through the closing --- and its line ending, leaving long instructions in the database.
+        const body = sql<string>`case when ${items.kind} = 'skill' then substr(${items.body}, 1, instr(${items.body}, char(10) || '---') + 5) else '' end`
+        const rows = await db.select({ ...summary, body }).from(items).innerJoin(spaces, join).where(filter).orderBy(items.name)
+        return searchSkills(rows, query)
+      }
+      return db.select(summary).from(items).innerJoin(spaces, join).where(filter).orderBy(items.name)
+    },
     async read(id: string, itemId: string) {
       const [item] = await db.select({ ...summary, body: items.body, files: items.files }).from(items)
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))

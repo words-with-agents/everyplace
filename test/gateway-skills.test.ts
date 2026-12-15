@@ -41,6 +41,29 @@ const skill = {
   "skills/deploy/scripts/check.sh": "#!/bin/sh\ntouch ran\n",
 }
 
+test("skill search ranks names and descriptions without searching the instructions or attachments", t => {
+  const { root, manifest } = store(t, {
+    ...skill,
+    "skills/check/SKILL.md": "---\nname: check\ndescription: >-\n  Deploy and\n  review changes\n---\nPrivate notes",
+    "skills/release/SKILL.md": "---\nname: release\ndescription: Build guides\n---\n",
+    "skills/layout/SKILL.md": "---\nname: layout\ndescription: Review UI and @example/tools.\n---\n",
+    "skills/draft/SKILL.md": "---\ndescription: [unfinished\n---\nDeploy",
+    "skills/filtered/SKILL.md": "---\nname: filtered\ndescription: \"Deploy token\\x3dexample-value\"\n---\n",
+    "skills/stale/SKILL.md": "---\nname: stale\ndescription: Deploy\n---\n",
+  })
+  writeFileSync(join(root, "skills/stale/SKILL.md"), "changed")
+  const search = (query: string) => parsed(profileSkills(manifest, { query }, { attachments: true }))
+  const check = { name: "check", description: "Deploy and review changes" }
+  assert.deepEqual(search("DEPLOY"), [{ name: "deploy" }, check])
+  assert.deepEqual(search(" review   CHECK "), [check])
+  assert.deepEqual(search("draft"), [{ name: "draft" }])
+  assert.deepEqual(search("ui"), [{ name: "layout", description: "Review UI and @example/tools." }])
+  assert.deepEqual(search("@example/tools"), search("ui"))
+  for (const query of ["private", "steps", "ship", "stale", "filtered"]) assert.deepEqual(search(query), [])
+  for (const args of [{ query: 1 }, { query: " " }, { query: "check", name: "check" }])
+    assert.equal(profileSkills(manifest, args).error?.code, -32602)
+})
+
 test("an opted-in read lists the files of one revision and returns each as text", t => {
   const { manifest } = store(t, skill)
   const opened = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
@@ -185,12 +208,14 @@ test("the gateway serves files only with --skill-files and never runs them", asy
   const call = (args: object) => ({ method: "tools/call", params: { name: "skills", arguments: args } })
   const [plain, plainRead, refused] = await run([], [{ method: "tools/list" }, call({ name: "deploy" }), call({ name: "deploy", file: "SKILL.md", revision: "a".repeat(64) })])
   const schema = plain.result.tools.find((tool: { name: string }) => tool.name === "skills").inputSchema
-  assert.deepEqual(Object.keys(schema.properties), ["name"])
+  assert.deepEqual(Object.keys(schema.properties), ["name", "query"])
+  const [matches] = await run([], [call({ query: "deploy" })])
+  assert.deepEqual(parsed(matches), [{ name: "deploy" }])
   assert.deepEqual(parsed(plainRead), { name: "deploy", body: skill["skills/deploy/SKILL.md"] })
   assert.ok(failed(refused))
 
   const [listed, opened] = await run(["--skill-files"], [{ method: "tools/list" }, call({ name: "deploy" })])
-  assert.deepEqual(Object.keys(listed.result.tools.find((tool: { name: string }) => tool.name === "skills").inputSchema.properties), ["name", "file", "revision"])
+  assert.deepEqual(Object.keys(listed.result.tools.find((tool: { name: string }) => tool.name === "skills").inputSchema.properties), ["name", "query", "file", "revision"])
   const { revision } = parsed(opened)
   const [script] = await run(["--skill-files"], [call({ name: "deploy", file: "scripts/check.sh", revision })])
   assert.equal(parsed(script).content, skill["skills/deploy/scripts/check.sh"])

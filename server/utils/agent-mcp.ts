@@ -136,9 +136,9 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
           handler: () => workspaces.map(({ id, name, access }) => ({ id, name, access })),
         }),
         tool("search_skills", "Find skills and instructions", {
-          description: "Find skills and instructions by name in a workspace. Omit query to list them.",
+          description: "Find skills by name and description, or instructions by name. Omit query to list them. Use get_skill with the result's id as itemId to read it.",
           annotations: read, input: schemaFor(v.object({ ...readParams.entries, query: v.optional(v.string()) })),
-          handler: async ({ id, query }) => (await library.list(await readWorkspace(id), "content")).filter(item => item.name.toLowerCase().includes(query?.toLowerCase() ?? "")),
+          handler: async ({ id, query }) => library.list(await readWorkspace(id), "content", query),
         }),
         tool("get_skill", "Read a skill or instruction", {
           description: "Read an installed skill or instruction by itemId, with its supporting files as a path-to-text map. For proposals, use get_skill_proposal_base instead.",

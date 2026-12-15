@@ -3,23 +3,24 @@ import { dirname, join } from "node:path"
 import { isRecord, linkOnPath, nameKey, segmentProblem } from "skillrc/io"
 import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
+import { searchSkills } from "./skill-folder.mjs"
 
 const REVISION = /^[a-f0-9]{64}$/
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 export function skillsTool(attachments) {
-  const name = { type: "string" }
-  if (!attachments) {
-    return { description: "List synced skill names or read one skill's instructions by name.", inputSchema: {
-      type: "object", properties: { name }, additionalProperties: false,
-    } }
+  const description = "List synced skill names, search names and descriptions with query, or read one SKILL.md by name."
+  const properties = {
+    name: { type: "string" },
+    query: { type: "string", minLength: 1, description: "Words to find together. Use without name or file arguments." },
   }
+  if (!attachments) return { description, inputSchema: { type: "object", properties, additionalProperties: false } }
   return {
-    description: "List synced skill names, or read one skill's SKILL.md with its revision and files. Pass that name, revision and a listed file to read the file as text from the same revision. Files are never run.",
+    description: description + " Pass the name, revision and a listed file to read that file as text from the same revision. Files are never run.",
     inputSchema: {
       type: "object",
       properties: {
-        name,
+        ...properties,
         file: { type: "string", description: "A path from the files list of the same skill." },
         revision: { type: "string", pattern: REVISION.source, description: "The revision returned with SKILL.md." },
       },
@@ -58,7 +59,8 @@ export function profileSkills(manifest, args, { attachments = false } = {}) {
   const invalid = { error: { code: -32602, message: "Invalid gateway arguments." } }
   const failure = text => ({ result: { isError: true, content: [{ type: "text", text }] } })
   const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
-  const { name, file, revision } = args
+  const { name, query, file, revision } = args
+  if (query !== undefined && (typeof query !== "string" || !query.trim() || name !== undefined)) return invalid
   if (name !== undefined && (typeof name !== "string" || !SKILL_NAME.test(name))) return invalid
   if (file !== undefined || revision !== undefined) {
     if (!attachments || typeof file !== "string" || typeof revision !== "string" || !REVISION.test(revision) || name === undefined) return invalid
@@ -84,7 +86,15 @@ export function profileSkills(manifest, args, { attachments = false } = {}) {
       const body = read(skill, "SKILL.md", digest)
       return body === undefined ? undefined : { body, entries: entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0) }
     }
-    if (name === undefined) return json([...skills.keys()].filter(skill => instructions(skill)).sort())
+    if (name === undefined) {
+      const names = [...skills.keys()].sort()
+      if (query === undefined) return json(names.filter(skill => instructions(skill)))
+      const items = names.flatMap(name => {
+        const current = instructions(name)
+        return current ? [{ name, body: current.body }] : []
+      })
+      return json(searchSkills(items, query).filter(item => !containsSecret(item.description ?? "")))
+    }
     const current = instructions(name)
     if (!current) return unavailable
     if (!attachments) return json({ name, body: current.body })

@@ -2,6 +2,14 @@
 export interface PaletteEntry {
   label: string
   keywords?: string
+  description?: string
+}
+
+function startsWord(text: string, term: string) {
+  for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + 1)) {
+    if (!at || !/[\p{L}\p{N}]/u.test(text.charAt(at - 1))) return true
+  }
+  return false
 }
 
 function labelScore(label: string, query: string) {
@@ -19,7 +27,8 @@ export function rankEntries<T extends PaletteEntry>(entries: readonly T[], query
   const terms = normalized.split(" ")
   const matches = entries.filter(entry => {
     const text = `${entry.label} ${entry.keywords ?? ""}`.toLowerCase()
-    return terms.every(term => text.includes(term))
+    const description = entry.description?.toLowerCase() ?? ""
+    return terms.every(term => text.includes(term) || startsWord(description, term))
   })
   return rankMatches(matches, normalized, limit)
 }
