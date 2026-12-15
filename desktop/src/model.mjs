@@ -6,8 +6,8 @@ const providers = {
   anthropic: { name: "Anthropic API" },
 }
 
-export function stale(account, now) {
-  return now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
+export function stale(account, now, updatedAt = now) {
+  return now - updatedAt > 600_000 || now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
 }
 
 function current(limit, now) {
@@ -32,7 +32,7 @@ export function groups(snapshot, now) {
     let left = null, capacity = 0, renews = null, tickets = null
     let partial = false, missingTickets = false
     for (const a of accounts) {
-      const fresh = a.state === "ready" && !stale(a, now)
+      const fresh = a.state === "ready" && !stale(a, now, snapshot.updatedAt)
       if (provider === "codex") {
         if (fresh && a.credits != null) tickets = (tickets ?? 0) + ticketsLeft(a, now)
         else missingTickets = true
@@ -68,12 +68,11 @@ function lowLimits(account, now) {
 }
 
 export function alerts(previous, next, now) {
-  if (previous?.status !== "ready" || next.status !== "ready" || next.server !== previous.server
-    || now - next.updatedAt > 600_000) return []
+  if (previous?.status !== "ready" || next.status !== "ready" || next.server !== previous.server) return []
   const notices = []
   for (const a of next.accounts) {
     const old = previous.accounts.find(row => row.provider === a.provider && row.id === a.id)
-    if (!old || stale(a, now) || stale(old, previous.updatedAt)) continue
+    if (!old || stale(a, now, next.updatedAt) || stale(old, previous.updatedAt)) continue
     const body = providers[a.provider].name + " · " + a.name
     if (a.state === "signin" && old.state !== "signin") notices.push({ title: "Sign in again", body })
     if (a.state !== "ready" || old.state !== "ready") continue

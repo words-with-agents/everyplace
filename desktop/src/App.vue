@@ -1,0 +1,130 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue"
+import { ArrowUpRight, CircleAlert, RefreshCw, Settings2, X } from "@lucide/vue"
+import mark from "../../public/favicon.svg"
+import { HOSTED_ORIGIN } from "../../cli/src/origin.mjs"
+import { groups } from "./model.mjs"
+import Provider from "./Provider.vue"
+
+const api = window.quota
+const report = shallowRef()
+const now = ref(Date.now())
+const server = ref(HOSTED_ORIGIN)
+const key = ref("")
+const settings = ref(false)
+const busy = ref(false)
+const warning = ref("")
+const setup = computed(() => ["disconnected", "unauthorized"].includes(report.value?.status))
+const providers = computed(() => groups(report.value, now.value))
+const connected = computed(() => report.value && !setup.value && report.value.status !== "loading")
+const age = computed(() => Math.max(0, Math.floor((now.value - report.value.updatedAt) / 60_000)))
+
+function receive(state) {
+  if (state.status === "loading" && report.value) return
+  now.value = Date.now()
+  report.value = state
+  warning.value = state.error
+  if (setup.value) settings.value = false
+  else key.value = ""
+}
+
+async function run(operation) {
+  busy.value = true
+  warning.value = ""
+  try {
+    receive(await operation())
+  } catch {
+    warning.value = "Couldn’t update the connection. Try again."
+  } finally {
+    busy.value = false
+  }
+}
+
+async function open() {
+  try {
+    await api.openEveryplace(setup.value ? server.value : report.value.server)
+  } catch {
+    warning.value = "Couldn’t open Everyplace. Check the HTTPS address."
+  }
+}
+
+function tick() {
+  if (!document.hidden) now.value = Date.now()
+}
+watch(setup, value => {
+  document.querySelector(value ? 'input[type="password"]' : 'summary, .icon')?.focus()
+}, { flush: "post" })
+const unsubscribe = api.onChange(receive)
+const timer = setInterval(tick, 10_000)
+document.addEventListener("visibilitychange", tick)
+onMounted(async () => {
+  await run(api.get)
+  if (report.value?.server) server.value = report.value.server
+})
+onUnmounted(() => {
+  unsubscribe()
+  clearInterval(timer)
+  document.removeEventListener("visibilitychange", tick)
+})
+</script>
+
+<template>
+  <header>
+    <h1><img :src="mark" alt="" width="21" height="21">Everyplace<small v-if="connected">Quota left</small></h1>
+    <template v-if="connected">
+      <button v-if="!settings" class="icon" aria-label="Refresh quotas" :disabled="busy" @click="run(api.refresh)">
+        <RefreshCw :class="{ spinning: busy }" />
+      </button>
+      <button class="icon" :aria-label="settings ? 'Close settings' : 'Settings'" :aria-pressed="settings" @click="settings = !settings">
+        <X v-if="settings" /><Settings2 v-else />
+      </button>
+    </template>
+  </header>
+
+  <main>
+    <p v-if="warning" class="notice" role="alert"><CircleAlert />{{ warning }}</p>
+    <div v-if="!report || report.status === 'loading'" class="page" role="status">
+      <p v-if="busy || report">Loading quotas…</p>
+      <button v-else @click="run(api.get)">Try again</button>
+    </div>
+
+    <form v-else-if="setup" class="page" @submit.prevent="run(() => api.connect(server, key))">
+      <h2>Connect your workspace</h2>
+      <label>Everyplace address
+        <input v-model.trim="server" type="url" required spellcheck="false" :disabled="busy" @input="key = ''">
+      </label>
+      <p>Sign in and choose a workspace. Under Teleproxy settings, copy the key from Read-only API.</p>
+      <button type="button" class="link" @click="open">Open Teleproxy <ArrowUpRight /></button>
+      <label>Read-only key
+        <input v-model.trim="key" :aria-invalid="report.status === 'unauthorized'" type="password" placeholder="epq_…" required autocomplete="off" :disabled="busy">
+      </label>
+      <button type="submit" class="primary" :disabled="!key || busy">{{ busy ? 'Connecting…' : 'Connect' }}</button>
+    </form>
+
+    <section v-else-if="settings" class="page">
+      <h2>Connection</h2>
+      <p>{{ report.server }}</p>
+      <p>Disconnecting removes the saved key from this computer. Other devices keep their access.</p>
+      <button class="outline" :disabled="busy" @click="run(api.disconnect)">Disconnect</button>
+    </section>
+
+    <template v-else-if="providers.length">
+      <Provider v-for="group in providers" :key="group.provider" :group="group" :now="now" :updated-at="report.updatedAt" />
+    </template>
+    <section v-else-if="report.status === 'error'" class="page">
+      <h2>Waiting for quotas</h2>
+      <button class="outline" :disabled="busy" @click="run(api.refresh)">{{ busy ? 'Refreshing…' : 'Try again' }}</button>
+    </section>
+    <section v-else class="page">
+      <h2>{{ report.updatedAt ? 'No accounts reported' : 'Waiting for quotas' }}</h2>
+      <p>Choose a primary server and turn on account reporting in Teleproxy settings.</p>
+    </section>
+  </main>
+
+  <footer v-if="connected">
+    <span v-if="report.updatedAt" role="status" :class="{ caution: age > 10 }">
+      {{ busy ? 'Refreshing…' : age > 10 ? 'Out of date · ' + age + 'm' : age ? 'Updated ' + age + 'm ago' : 'Updated just now' }}
+    </span>
+    <button class="link" @click="open">Open Everyplace <ArrowUpRight /></button>
+  </footer>
+</template>

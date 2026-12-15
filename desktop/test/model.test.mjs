@@ -67,3 +67,10 @@ test("elapsed tickets drop out while the count remains useful without expiry dat
   assert.equal(codex.tickets, 3)
   assert.equal(codex.missingTickets, false)
 })
+
+test("an old report invalidates even the longer-lived Claude readings", () => {
+  const snapshot = change({ provider: "claude", plan: "max20" })
+  const later = now + 660_000
+  assert.equal(groups(snapshot, later)[0].left, null)
+  assert.deepEqual(alerts(snapshot, { ...snapshot, accounts: [{ ...snapshot.accounts[0], state: "signin" }] }, later), [])
+})
