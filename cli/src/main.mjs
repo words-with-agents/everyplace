@@ -8,7 +8,6 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { hostProblem } from "fleethosts"
-import { syncSettings } from "./settings.mjs"
 import { syncModels } from "./models.mjs"
 import { HOSTED_ORIGIN, pairingOrigin } from "./origin.mjs"
 import { hash, manifestFile, pairingKey, writeFile } from "./files.mjs"
@@ -51,6 +50,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace mcp [--share-usage] [--workflows] [--decisions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
+  everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
   everyplace gateway --codex-home <dir> (--allow <server.tool> | --prompt <server.tool>)... [--skills-from <manifest> [--skill-files]] serve selected reads over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the workspace, this computer's id and where files go
@@ -253,6 +253,7 @@ async function applySyncResponse({ config, where, res, log, adopt }) {
     for (const line of describe(report, store, home)) log(line)
     conflict = report.kept.length > 0 || report.skipped.length > 0 || report.conflicts.length > 0
   }
+  const { syncSettings } = await import("./settings.mjs")
   const settings = res.skillsOnly ? "off" : syncSettings(where, config, res.items ? "sync" : "check")
   if (settings === "conflict") {
     log("Agent settings differ. Review agent-settings.json and the enrolled preferences on this computer.")
@@ -595,11 +596,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
   }
   if (command === "gateway") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations"].includes(key))) {
+    const prepare = positionals.length === 2 && positionals[1] === "prepare"
+    if ((!prepare && positionals.length !== 1) || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, workflows, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    return serveGateway({ env, workflows, prepare, data: where.data, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {
@@ -709,6 +711,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     restoreAdopted(where.adopted, log)
     if (where.legacy) mkdirSync(join(where.data, UNPAIRED), { recursive: true, mode: 0o700 })
+    const { syncSettings } = await import("./settings.mjs")
     syncSettings(where, config, "disable")
     forgetLimitations(where, config, () => unlinkSync(where.config))
     if (where.staleMarker && existsSync(where.staleMarker)) {
@@ -748,6 +751,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Use settings enable <profile>, check, apply or disable.")
     const config = readConfig(where.config)
     if (!config) throw new Error("Pair this computer first.")
+    const { syncSettings } = await import("./settings.mjs")
     const status = syncSettings(where, config, arg, positionals[2])
     log("Agent settings: " + status)
     return status === "synced" || arg === "disable" && status === "off" ? 0 : 2

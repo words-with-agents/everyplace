@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
 import { containsSecret } from "./redaction.mjs"
-import { LANDINGFOLIO_MCP } from "./shared.mjs"
+import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 
 const REQUEST_TIMEOUT_MS = 45_000
 const STARTUP_WAIT_MS = 5_000
@@ -22,12 +22,12 @@ class CodexError extends Error {
   }
 }
 
-function fileStamp(path) {
+export function fileStamp(path) {
   const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
   return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : ""
 }
 
-function configStamp(home) {
+export function configStamp(home) {
   return ["config.toml", "auth.json", ".credentials.json"].map(file => fileStamp(join(home, file))).join("|")
 }
 
@@ -42,7 +42,7 @@ function usesFileCredentials(home) {
 
 // Codex probes public HTTP endpoints for OAuth metadata on every status request.
 // Only skip that work on a catalog thread when none of its servers needs stored OAuth.
-const publicDocs = "https://vitehub.dev/mcp"
+export const publicDocs = "https://vitehub.dev/mcp"
 function publicCatalog(config, aliases) {
   const servers = config?.mcp_servers
   if (!servers || config.mcp_oauth_credentials_store !== "auto") return
@@ -50,6 +50,7 @@ function publicCatalog(config, aliases) {
   for (const [name, server] of Object.entries(servers)) {
     if (server.enabled === false) continue
     if (server.auth || server.oauth || server.oauth_resource || server.scopes) return
+    if (server.required && !aliases.has(name)) return
     if (server.command && !server.url) {
       endpoints.set(name, null)
       continue
@@ -154,8 +155,16 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     await request("initialize", { clientInfo: { name: "everyplace", version: "1.0" }, capabilities: { experimentalApi: true } }, deadline)
     send({ method: "initialized", params: {} })
     if (docsAliases) endpoints = publicCatalog((await request("config/read", { cwd }, deadline)).config, docsAliases)
+    let config
+    if (search && endpoints) {
+      config = { mcp_oauth_credentials_store: "disabled", "features.shell_snapshot": false }
+      for (const [name, url] of endpoints) {
+        if (url === LANDINGFOLIO_MCP && !docsAliases.has(name) && /^[a-z0-9_-]+$/i.test(name))
+          config[`mcp_servers.${name}.enabled`] = false
+      }
+    }
     ;({ thread } = await request("thread/start", {
-      config: search && endpoints ? { mcp_oauth_credentials_store: "disabled" } : undefined,
+      config,
       ephemeral: true, cwd, approvalPolicy: "never", sandbox: "read-only",
     }, deadline))
   } catch (error) {
@@ -181,7 +190,11 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   }
 
   async function listServers({ waitFor, waitForSet, deadline: reqDeadline }) {
-    let servers = await snapshot(waitFor, reqDeadline)
+    // An unfiltered status request waits on authentication for servers outside the grants.
+    const list = search && endpoints && waitForSet && waitForSet.size < endpoints.size && waitForSet.size <= 8
+      ? async deadline => (await Promise.all([...waitForSet].map(alias => snapshot(alias, deadline)))).flat()
+      : deadline => snapshot(waitFor, deadline)
+    let servers = await list(reqDeadline)
     const pendingServers = () => servers.some(server => server.runtimeStatus === "starting" && (
       waitFor !== undefined ? server.name === waitFor
         : waitForSet !== undefined ? waitForSet.has(server.name)
@@ -197,7 +210,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
       await delay(waitMs)
       if (performance.now() >= startupDeadline) break
       try {
-        servers = await snapshot(waitFor, startupDeadline)
+        servers = await list(startupDeadline)
       } catch (error) {
         if (error?.code === "CODEX_TIMEOUT" && performance.now() < reqDeadline) break
         throw error
@@ -212,6 +225,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
   return {
     get dead() { return dead },
+    publicSearch: Boolean(search && endpoints),
     canServe: nextSearch => !endpoints || search === nextSearch,
     listServers,
     callTool,
@@ -297,7 +311,7 @@ export function createCodexMcpSession(env, cwd, {
           if (server.authStatus === "bearerToken" || server.authStatus === "unsupported") current.reusable.add(server.name)
         }
       }
-      if (search) return await callback(servers)
+      if (search) return await callback(servers, undefined, conn.publicSearch)
       return await callback(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
     } catch (error) {
       if (conn.dead || error?.code === "CODEX_TIMEOUT" || error?.code === "CODEX_TRANSPORT") {
