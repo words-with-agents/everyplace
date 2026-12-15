@@ -45,8 +45,7 @@ async function reveal({ currentTarget }) {
     <summary>
       <span class="line title">
         <span class="symbol" :style="{ maskImage }" />
-        {{ group.name }}
-        <ChevronRight class="chevron" />
+        <span class="line name">{{ group.name }}<ChevronRight class="chevron" /></span>
         <span class="total">
           <template v-if="group.left !== null">
             {{ percent(group.left) }} <small>/ {{ percent(group.capacity) }}</small>
@@ -82,7 +81,7 @@ async function reveal({ currentTarget }) {
             </template>
           </div>
           <template v-if="codex">
-            <p class="line"><Ticket /> Saved resets <strong class="end">{{ a.tickets ?? 'Unknown' }}</strong></p>
+            <p class="line meta"><Ticket /> Saved resets <strong class="end">{{ a.tickets ?? 'Unknown' }}</strong></p>
             <p v-for="(time, index) in a.expiries" :key="index" class="line">
               Ticket {{ index + 1 }} expires in <span class="end" :title="date.format(time)">{{ remainingTime(time, now) }}</span>
             </p>

@@ -60,6 +60,12 @@ async function run(operation) {
   }
 }
 
+async function retry(operation, { currentTarget, detail }) {
+  await run(operation)
+  if (detail === 0 && !currentTarget.isConnected && document.activeElement === document.body)
+    document.querySelector(".icon")?.focus()
+}
+
 async function open() {
   try {
     await api.openEveryplace(setup.value ? server.value : report.value.server)
@@ -121,7 +127,7 @@ onUnmounted(() => {
 
   <main>
     <div v-if="loading" class="page">
-      <button v-if="warning" class="outline" @click="run(api.get)">Try again</button>
+      <button v-if="warning" class="outline" @click="retry(api.get, $event)">Try again</button>
     </div>
     <form v-else-if="setup" class="page" @input="clearError" @submit.prevent="run(() => api.connect(server, key))">
       <h2>Connect your workspace</h2>
@@ -161,7 +167,7 @@ onUnmounted(() => {
     </template>
     <section v-else-if="report.status === 'error'" class="page">
       <h2>Waiting for quotas</h2>
-      <button class="outline" :disabled="busy" @click="run(api.refresh)">{{ busy ? 'Refreshing…' : 'Try again' }}</button>
+      <button class="outline" :aria-disabled="busy" @click="retry(api.refresh, $event)">{{ busy ? 'Refreshing…' : 'Try again' }}</button>
     </section>
     <section v-else class="page">
       <h2>{{ report.updatedAt ? 'No accounts reported' : 'Waiting for quotas' }}</h2>
