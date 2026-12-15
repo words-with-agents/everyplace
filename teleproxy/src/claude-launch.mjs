@@ -139,17 +139,29 @@ export function runClaude(home, args, env, registration = undefined) {
 
 export const hash = (type, id) => createHash("sha256").update(type + "\0" + id).digest("hex")
 
-async function route(dir, selection) {
-  const response = await new Promise((resolve, reject) => {
-    const req = request({ socketPath: join(dir, "control.sock"), path: "/claude", method: "POST",
-      signal: AbortSignal.timeout(5000) }, resolve)
-    req.once("error", () => reject(new Error("Start the native Teleproxy service for automatic Claude rotation")))
-    req.end(JSON.stringify(selection))
-  })
-  let body = ""
-  for await (const chunk of response) body += chunk
+async function route(dir, selection, timeoutMs = 5000) {
+  const signal = AbortSignal.timeout(timeoutMs)
+  let response, body = ""
+  try {
+    response = await new Promise((resolve, reject) => {
+      const req = request({ socketPath: join(dir, "control.sock"), path: "/claude", method: "POST", signal }, resolve)
+      req.once("error", reject)
+      req.end(JSON.stringify(selection))
+    })
+    for await (const chunk of response) body += chunk
+  } catch (error) {
+    if (signal.aborted) {
+      const action = selection.event ? "record a Claude event" : "select a Claude profile"
+      throw new Error(`Timed out after ${timeoutMs / 1000}s waiting for Teleproxy to ${action}`)
+    }
+    if (error.code === "ENOENT" || error.code === "ECONNREFUSED")
+      throw new Error(`Teleproxy control socket unavailable (${error.code}). Start the native Teleproxy service for automatic Claude rotation`)
+    throw new Error(`Teleproxy control socket failed (${error.code})`)
+  }
   if (response.statusCode !== 200) throw new Error("Teleproxy refused Claude rotation")
-  return JSON.parse(body)
+  const result = parseFrame(body)
+  if (!result) throw new Error("Invalid Teleproxy response for Claude rotation")
+  return result
 }
 
 const directoryKey = (cwd, headless) => hash(headless ? "cwd:all" : "cwd:interactive", cwd)
@@ -486,7 +498,8 @@ export async function runPoolClaude(dir, args, env) {
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
   }
-  let result = await route(dir, selection)
+  // The service may already have recorded the selection when a reply is slow.
+  let result = await route(dir, selection, 20_000)
   if (result.error === "session_limited" && selection.resume && handoff) {
     const next = await route(dir, { ...selection, handoff: true, probe: true })
     if (next.error) result = next
@@ -527,8 +540,12 @@ export async function runPoolClaude(dir, args, env) {
 }
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
-  if (basename(import.meta.filename) === "auto.mjs") process.exitCode = await runPoolClaude(dirname(import.meta.dirname), process.argv.slice(2), process.env)
-  else if (process.argv[2] === "--teleproxy-hook") await observe(import.meta.dirname)
+  if (basename(import.meta.filename) === "auto.mjs") {
+    process.exitCode = await runPoolClaude(dirname(import.meta.dirname), process.argv.slice(2), process.env).catch(error => {
+      console.error(error.message)
+      return 1
+    })
+  } else if (process.argv[2] === "--teleproxy-hook") await observe(import.meta.dirname)
   else if (process.argv[2] === "--teleproxy-status-line") statusLine(import.meta.dirname)
   else runClaude(import.meta.dirname, process.argv.slice(2), process.env)
 }
