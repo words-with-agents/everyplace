@@ -106,6 +106,24 @@ test("the CLI verifies the active project around one bounded read and only print
   })
 })
 
+test("the CLI keeps the read-only URL for identity checks and counts", async () => {
+  const readonly = `${url}?readonly=true`
+  const registrations = [{ ...configured, transport: { ...configured.transport, url: readonly } }]
+  const servers = [{ ...live, httpUrl: readonly }]
+  for (const operation of [check, run]) {
+    const result = await operation({ registrations, servers })
+    assert.equal(result.status, 0)
+    assert.deepEqual(result.runs[1], ["connect", result.env, process.cwd(), {
+      overrides: ["-c", `mcp_servers.posthog.url="${readonly}"`], waitFor: "posthog",
+    }])
+    for (const server of [live, { ...live, httpUrl: url }]) {
+      const mismatch = await operation({ registrations, servers: [server] })
+      assert.equal(mismatch.status, 1)
+      assert.deepEqual(mismatch.calls, [])
+    }
+  }
+})
+
 test("the CLI discovers and waits only for the selected PostHog server", async context => {
   for (const starting of [false, true]) {
     await context.test(starting ? "PostHog starts on refresh" : "PostHog is already connected", async subtest => {
@@ -166,6 +184,7 @@ if (process.argv.slice(2).join(" ") === "mcp list --json") {
 
 test("the CLI never calls exec for missing, duplicate, or unverified registrations", async () => {
   for (const registrations of [[], [configured, configured], ...[
+    `${url}?readonly=false`, `${url}?readonly=true&connection=one`,
     "https://other.invalid/mcp", "https://mcp.posthog.com/not-mcp", `${url}?connection=one`, "https://mcp.executor.sh/mcp",
   ].map(url => [{ ...configured, transport: { ...configured.transport, url } }])]) {
     const result = await run({ registrations })
@@ -195,6 +214,14 @@ test("the CLI withholds the query on an unverified project and withholds counts 
   assert.equal(after.status, 1)
   assert.deepEqual(after.calls, [exec(projectGet), exec(pageviews), exec(projectGet)])
   assert.deepEqual(after.out, { ok: false, reason: "Could not reverify the active PostHog project; counts discarded." })
+})
+
+test("the CLI distinguishes a denied Trends query from malformed counts without printing provider errors", async () => {
+  const denied = { isError: true, content: [{ type: "text", text: "Permission denied: missing scope phc_private" }] }
+  const result = await run({ replies: [text(project), denied, text(project)] })
+  assert.equal(result.status, 1)
+  assert.match(result.out.reason, /permission/i)
+  assert.deepEqual(result.calls, [exec(projectGet), exec(pageviews), exec(projectGet)])
 })
 
 test("the CLI rejects invalid input and never prints unrecognized provider responses", async () => {

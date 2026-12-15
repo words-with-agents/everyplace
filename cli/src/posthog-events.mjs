@@ -80,16 +80,18 @@ function countSeries(result, series) {
   return counts
 }
 
-function pinnedRegistration(configured) {
-  return configured.length === 1 && configured[0].enabled === true && configured[0].transport?.type === "streamable_http"
-    && configured[0].transport.url === endpoint
+function pinnedEndpoint(configured) {
+  const [server] = configured
+  if (configured.length !== 1 || server.enabled !== true || server.transport?.type !== "streamable_http") return null
+  const { url } = server.transport
+  return url === endpoint || url === `${endpoint}?readonly=true` ? url : null
 }
 
 // Returns null for a usable runtime, "signed-out" when Codex reports no PostHog login, and "unsafe" otherwise.
-function runtimeProblem(matches) {
+function runtimeProblem(matches, url) {
   const [live] = matches
   if (matches.length !== 1 || live.pluginId != null || live.httpOrigin !== origin
-      || (live.httpUrl != null && live.httpUrl !== endpoint)) return "unsafe"
+      || (live.httpUrl ?? endpoint) !== url) return "unsafe"
   if (live.authStatus === "notLoggedIn") return "signed-out"
   if (live.runtimeStatus !== "connected" || live.authStatus !== "oAuth" || live.toolsError
       || !Object.hasOwn(live.tools ?? {}, "exec")) return "unsafe"
@@ -98,11 +100,12 @@ function runtimeProblem(matches) {
 
 async function withPinnedRuntime(env, cwd, server, { list, connect }, onRegistration, use) {
   const configured = (await list(env, cwd)).filter(row => row.name === server)
-  if (!pinnedRegistration(configured)) return onRegistration
-  const overrides = ["-c", `mcp_servers.${server}.url=${JSON.stringify(endpoint)}`]
+  const url = pinnedEndpoint(configured)
+  if (!url) return onRegistration
+  const overrides = ["-c", `mcp_servers.${server}.url=${JSON.stringify(url)}`]
   return connect(env, cwd, (servers, invoke) => {
     const matches = servers.filter(row => row.name === server)
-    return use(matches, runtimeProblem(matches), invoke)
+    return use(matches, runtimeProblem(matches, url), invoke)
   }, { overrides, waitFor: server })
 }
 
@@ -120,6 +123,9 @@ async function readEvents(env, cwd, server, id, name, input, deps) {
           command: `call --json query-trends ${JSON.stringify(query)}`, context: input.context,
         })
         if (!await activeProject()) return fail("Could not reverify the active PostHog project; counts discarded.")
+        if (result?.isError && /permission|scope/i.test(result.content?.[0]?.text)) {
+          return fail("PostHog rejected query-trends. Check the query permissions for this connection.")
+        }
         const counts = countSeries(jsonResult(result), query.series)
         if (!counts) return fail("PostHog did not return recognizable Trends counts.")
         return { ok: true, project: { id: Number(id), name }, days, interval: query.interval, filterTestAccounts: query.filterTestAccounts, counts }
