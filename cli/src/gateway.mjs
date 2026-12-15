@@ -2,10 +2,11 @@ import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
 import { createCodexMcpSession, isExecutorUrl } from "./connections.mjs"
+import { preparedSearch } from "./gateway-search.mjs"
 import { plannedInput, use, validUse } from "./gateway-plan.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
-import { rankEntries } from "./shared.mjs"
+import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
 const expectedEndpoint = { type: "string", format: "uri", description: "Require an exact match to the live connection's full HTTP(S) endpoint." }
@@ -37,7 +38,7 @@ const failure = message => ({ result: { isError: true, content: [{ type: "text",
 const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No reads were made.")
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
-const skills = (skillsTool, attachments) => {
+const skills = attachments => {
   const { description, inputSchema } = skillsTool(attachments)
   return tool("skills", "Profile skills", description, inputSchema)
 }
@@ -224,6 +225,8 @@ function catalog(servers, paths) {
   return available
 }
 
+const searchEntries = available => Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
+
 const waitTarget = aliases => aliases.size === 1 ? { waitFor: [...aliases][0] } : { waitForSet: aliases }
 
 // Netlify groups lists with operations that expose environment variables and forms.
@@ -257,7 +260,7 @@ async function dispatch(invoke, target, input, step) {
   }
 }
 
-export async function serveGateway({ env, workflows, home, netlifyTeam, allowed = [], promptGrants = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed = [], promptGrants = [], manifest, skillFiles = false, input, output }) {
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
     if (allowed.length || promptGrants.length || manifest !== undefined) throw new Error("Use --netlify-team without other grants.")
@@ -278,9 +281,30 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
   const promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
   const allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
   const promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
-  const skillsModule = manifest === undefined ? null : await import("./gateway-skills.mjs")
   const docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
   const session = createCodexMcpSession(profile, home, { docsAliases })
+  const openIndex = () => data && docsAliases && !promptListPaths.length
+    ? preparedSearch(data, home, [...allowedSet], allowedAliases, prepare) : undefined
+  let prepared
+  function saveSearch(available, publicSearch, entries) {
+    const complete = publicSearch && available.size === allowedSet.size && [...available.values()].every(target =>
+      target.server.authStatus === "unsupported" && typeof target.description === "string")
+    prepared.save(complete ? entries : undefined)
+    return complete
+  }
+  if (prepare) {
+    try {
+      prepared = openIndex()
+      const saved = prepared && await session.use((servers, _, publicSearch) => {
+        const available = catalog(servers, allowed)
+        return saveSearch(available, publicSearch, searchEntries(available))
+      }, { ...waitTarget(allowedAliases), search: true })
+      if (!saved) throw new Error("Cannot prepare search. Check all grants and use public docs with optional local Node servers.")
+      return 0
+    } finally {
+      await session.close()
+    }
+  }
   // MCP prompts are served from tool calls: Drop's watch tool under --allow, any other tool only under --prompt.
   const prompted = async (read, path) => {
     const paths = path === undefined
@@ -330,14 +354,16 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
       return { result: { description: target.description, messages } }
     }, name)),
   } : undefined
+  const index = entries => ({ entries, expires: Date.now() + 30_000 })
   let searchIndex
+  let firstRequest = true
   function search(entries, query, steps) {
     const matches = rankEntries(entries, query ?? "")
       .map(({ label, keywords }) => ({ path: label, description: keywords }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     return json(matches)
   }
-  const offered = skillsModule ? [...tools, skills(skillsModule.skillsTool, skillFiles)] : [...tools]
+  const offered = manifest === undefined ? [...tools] : [...tools, skills(skillFiles)]
   if (workflows?.tools) offered.push(...workflows.tools)
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
@@ -349,22 +375,31 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
   try {
     await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
       if (workflows?.tools?.some(tool => tool.name === name)) return workflows.call(name, args)
-      if (name === "skills") return skillsModule.profileSkills(manifest, args, { attachments: skillFiles })
+      if (name === "skills") {
+        const { profileSkills } = await import("./gateway-skills.mjs")
+        return profileSkills(manifest, args, { attachments: skillFiles })
+      }
       const batch = name === "execute"
       const calls = batch ? args.calls : [args]
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
         if (!allowed.length) return search([], args.query, steps)
+        if (firstRequest) {
+          firstRequest = false
+          prepared = openIndex()
+          if (prepared?.entries) searchIndex = index(prepared.entries)
+        }
         if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps)
       } else if (!Array.isArray(calls) || !calls.length || calls.length > limit || !calls.every((call, position) => validCall(call, position, batch))) return invalid
 
+      firstRequest = false
       searchIndex = undefined
       const paths = name === "search" ? allowed : calls.map(call => call.path).filter(callPath => allowedSet.has(callPath))
       const wait = name === "search"
         ? { ...waitTarget(allowedAliases), search: true }
         : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
       try {
-        return await session.use(async (servers, invoke) => {
+        return await session.use(async (servers, invoke, publicSearch) => {
           const available = catalog(servers, paths)
           if (lists) {
             for (const [path, target] of available) {
@@ -375,8 +410,15 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
             }
           }
           if (name === "search") {
-            const entries = Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
-            if (entries.length === allowedSet.size) searchIndex = { entries, expires: Date.now() + 30_000 }
+            const entries = searchEntries(available)
+            if (entries.length === allowedSet.size) searchIndex = index(entries)
+            if (prepared) {
+              try {
+                saveSearch(available, publicSearch, entries)
+              } catch {
+                process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
+              }
+            }
             return search(entries, args.query, steps)
           }
           if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })

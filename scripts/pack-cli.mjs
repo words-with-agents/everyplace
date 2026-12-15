@@ -39,6 +39,7 @@ try {
     { entry: "usage/workflow-library.mjs", external: [] },
     { entry: "teleproxy-commands.mjs", external: ["./claude-launch.mjs"] },
     { entry: "shared.mjs", external: ["yaml"] },
+    { entry: "gateway-data.mjs", external: [] },
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
     { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
   ]
