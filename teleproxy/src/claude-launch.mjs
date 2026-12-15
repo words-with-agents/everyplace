@@ -86,6 +86,7 @@ export function quota(home, now) {
     const { session, week, checked, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
     const active = {}
+    /** @type {Record<string, number>} */
     const observed = {}
     for (const [name, value] of Object.entries(models ?? {})) {
       const current = activeQuotaWindow(value?.left, value?.renews, now)
