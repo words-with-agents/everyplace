@@ -9,11 +9,11 @@ import { main } from "../cli/src/main.mjs"
 
 const id = (n: number) => n.toString(16).padStart(64, "0")
 const at = Date.now() - 10_000
-const row = (decision: number, event: number, stage: string) => ({
-  decision: id(decision), event: id(event), stage, at: at + event,
+const row = (decision: number, event: number, stage: string, receipt?: number) => ({
+  decision: id(decision), event: id(event), stage, at: at + event, ...(receipt === undefined ? {} : { receipt: id(receipt) }),
 })
 const empty = {
-  delivered: 0, answered: 0, resumed: 0, resolved: 0, rescued: 0, duplicate: 0, missing_context: 0,
+  delivered: 0, answered: 0, resumed: 0, resolved: 0, superseded: 0, rescued: 0, duplicate: 0, missing_context: 0,
   awaitingAnswer: 0, awaitingResumption: 0,
 }
 
@@ -49,21 +49,21 @@ function fixture(t: TestContext) {
   return { pair, server, report, mcp, append, file }
 }
 
-test("decisions count stages once per round and order delayed responses by observation time", async t => {
+test("decisions count stages once per round and match delayed responses by receipt", async t => {
   const { pair, report, append } = fixture(t)
   pair("studio")
   assert.deepEqual(await report(), empty)
-  append(row(1, 1, "delivered"), row(1, 2, "answered"), row(1, 3, "resumed"), row(1, 4, "resolved"),
+  append(row(1, 1, "delivered"), row(1, 2, "answered", 41), row(1, 3, "resumed", 41), row(1, 4, "resolved"),
     row(2, 5, "delivered"), row(2, 6, "rescued"), row(2, 7, "duplicate"), row(2, 8, "missing_context"),
-    row(3, 9, "delivered"), row(3, 12, "answered"), row(3, 11, "resumed"), row(3, 10, "answered"))
+    row(3, 9, "delivered"), row(3, 12, "answered", 43), row(3, 11, "resumed", 42), row(3, 10, "answered", 42))
   const expected = {
-    delivered: 3, answered: 2, resumed: 2, resolved: 1, rescued: 1, duplicate: 1, missing_context: 1,
+    delivered: 3, answered: 2, resumed: 2, resolved: 1, superseded: 0, rescued: 1, duplicate: 1, missing_context: 1,
     awaitingAnswer: 1, awaitingResumption: 1,
   }
   assert.deepEqual(await report("--json"), expected)
-  append(row(1, 1, "delivered"), row(3, 12, "answered"), row(3, 12, "resolved"))
+  append(row(1, 1, "delivered"), row(3, 12, "answered", 43), row(3, 12, "resolved"))
   assert.deepEqual(await report(), expected)
-  append(row(3, 13, "resumed"), row(2, 14, "resolved"))
+  append(row(3, 13, "resumed", 43), row(2, 14, "resolved"))
   assert.deepEqual(await report(), { ...expected, resolved: 2, awaitingAnswer: 0, awaitingResumption: 0 })
 })
 
@@ -88,4 +88,31 @@ test("only explicit local reads in the paired workspace see counts and never rec
   assert.deepEqual(await report(), empty)
   assert.deepEqual(await mcp(["mcp", "--decisions"]), empty)
   assert.equal(fetch.mock.callCount(), 0)
+})
+
+test("resuming one answer cannot clear another even at the same instant", async t => {
+  const { pair, report, append, mcp } = fixture(t)
+  pair("studio")
+  append(row(1, 1, "answered", 101), row(1, 2, "answered", 102), row(1, 3, "resumed", 101))
+  assert.equal((await report()).awaitingResumption, 1)
+  append(...[row(2, 4, "resumed", 101), row(2, 5, "answered", 101), row(2, 6, "answered", 102)]
+    .map(r => ({ ...r, at })))
+  assert.equal((await report()).awaitingResumption, 2)
+  append(row(1, 7, "resumed", 102))
+  assert.equal((await mcp(["mcp", "--decisions"])).awaitingResumption, 1)
+  append(row(2, 8, "resumed", 102))
+  assert.equal((await report()).awaitingResumption, 0)
+})
+
+test("replaced rounds and individual revisions retire without counting as verified resolutions", async t => {
+  const { pair, report, append } = fixture(t)
+  pair("studio")
+  append(row(1, 1, "delivered"), row(1, 2, "superseded"),
+    row(2, 3, "superseded"), row(2, 4, "answered", 201),
+    row(3, 5, "answered", 301), row(3, 6, "answered", 302), row(3, 7, "superseded", 301),
+    row(4, 8, "delivered"), row(4, 9, "answered"), row(4, 10, "resolved", 401))
+  const expected = { ...empty, delivered: 2, answered: 2, superseded: 2, awaitingAnswer: 1, awaitingResumption: 1 }
+  assert.deepEqual(await report(), expected)
+  append(row(3, 11, "resumed", 302))
+  assert.deepEqual(await report(), { ...expected, resumed: 1, awaitingResumption: 0 })
 })

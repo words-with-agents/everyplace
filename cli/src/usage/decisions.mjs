@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { regularFile } from "../files.mjs"
 import { readNew } from "./read.mjs"
 
-const stages = ["delivered", "answered", "resumed", "resolved", "rescued", "duplicate", "missing_context"]
+const stages = ["delivered", "answered", "resumed", "resolved", "superseded", "rescued", "duplicate", "missing_context"]
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
 
 export const decisionTool = {
@@ -27,23 +27,27 @@ export function decisionReport(data, workspaceId) {
     } catch {
       return
     }
-    if (!row || Object.keys(row).length !== 4) return
-    const { decision, event, stage, at } = row
+    if (!row) return
+    const { decision, event, stage, at, receipt } = row
+    const withReceipt = stage === "answered" || stage === "resumed" || (stage === "superseded" && receipt !== undefined)
+    if (Object.keys(row).length !== (withReceipt ? 5 : 4) || (withReceipt && !digest(receipt))) return
     if (!digest(decision) || !digest(event) || !stages.includes(stage) || !Number.isSafeInteger(at) || at < 0 || seen.has(event)) return
     seen.add(event)
-    const round = rounds.get(decision) ?? {}
-    round[stage] = Math.max(at, round[stage] ?? 0)
+    const round = rounds.get(decision) ?? { stages: new Set(), answers: new Set(), retired: new Set() }
+    if (stage === "answered") round.answers.add(receipt)
+    else if (withReceipt) round.retired.add(receipt)
+    if (stage !== "superseded" || !withReceipt) round.stages.add(stage)
     rounds.set(decision, round)
   })
 
   const counts = Object.fromEntries(stages.map(stage => [stage, 0]))
   let awaitingAnswer = 0
   let awaitingResumption = 0
-  for (const round of rounds.values()) {
-    for (const stage of Object.keys(round)) counts[stage]++
-    if (round.resolved !== undefined) continue
-    if (round.delivered !== undefined && round.answered === undefined) awaitingAnswer++
-    if (round.answered > (round.resumed ?? -1)) awaitingResumption++
+  for (const { stages, answers, retired } of rounds.values()) {
+    for (const stage of stages) counts[stage]++
+    if (stages.has("resolved") || stages.has("superseded")) continue
+    if (stages.has("delivered") && !answers.size) awaitingAnswer++
+    if (!answers.isSubsetOf(retired)) awaitingResumption++
   }
   return { ...counts, awaitingAnswer, awaitingResumption }
 }

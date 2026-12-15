@@ -360,18 +360,19 @@ On the OAuth connector both tools require workspace read or publish access and *
 
 Run `everyplace status` to confirm the paired workspace, then `everyplace decisions` for JSON counts on this computer. To check the destination programmatically, pass both `--workspace <id>` and `--server <url>`. The command reads the entire local decision log for that workspace. A missing log yields zero counts.
 
-Each decision round counts once per observed stage. `awaitingAnswer` counts delivered rounds with no answer or closure. `awaitingResumption` counts unresolved rounds where the latest answer is newer than the latest resumption, or no resumption exists. These measures depend on the producer recording the outcome.
+Each decision round counts once per observed stage. Among open rounds, `awaitingAnswer` counts delivered rounds without an answer. `awaitingResumption` counts rounds with at least one answer that still needs a matching resumption. An edited answer can replace an earlier revision. Replacing a whole question removes the old round from both pending counts and records it as `superseded`. Only verified results count as `resolved`.
 
 Add `--decisions` to `everyplace mcp` or the local gateway to expose the read-only `get_decisions` tool. It takes no arguments and returns the same counts. Usage and workflow sharing exclude this log. A connected client may forward the counts to its model provider.
 
-A local adapter can append one newline-terminated JSON object per event to `usage/<workspaceId>/decisions.jsonl` in the Everyplace data directory. Keep the file private and use separate data directories for different servers. Use exactly these four fields.
+A local adapter can append one newline-terminated JSON object per event to `usage/<workspaceId>/decisions.jsonl` in the Everyplace data directory. Keep the file private and use separate data directories for different servers. Use only these fields.
 
 | Field | Value |
 | --- | --- |
 | `decision` | Opaque SHA-256 digest in lowercase hex, stable for one question round |
 | `event` | Unique lowercase SHA-256 digest per observation, reused on retry |
-| `stage` | `delivered`, `answered`, `resumed`, `resolved`, `rescued`, `duplicate` or `missing_context` |
+| `stage` | `delivered`, `answered`, `resumed`, `resolved`, `superseded`, `rescued`, `duplicate` or `missing_context` |
 | `at` | Observation time in Unix milliseconds |
+| `receipt` | Lowercase SHA-256 digest per answer revision. Required on `answered` and its matching `resumed`. Include on `superseded` to retire just that revision. Omit otherwise. |
 
 Record delivery after confirming the item, resumption when the responsible agent accepts the answer and resolution after checking the result. A rescue means a scan recovered a missed item. A duplicate means an attempted duplicate was detected. Use `missing_context` when the reader had to ask for more information. The reader skips invalid records and counts only the first valid occurrence of an event ID. A partial line waits for its newline.
 
