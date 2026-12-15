@@ -482,3 +482,31 @@ test("triage follows the selected Codex profile and keeps the guide available of
   await assert.rejects(run("--apply"), /Unknown option/)
   assert.equal(existsSync(env.TELEPROXY_POOL_DIR), false)
 })
+
+test("Doctor counts Executor only in the selected Claude profile", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-doctor-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const profile = join(home, "profile")
+  write(join(profile, ".claude.json"), JSON.stringify({ mcpServers: { tool: { command: "executor" } } }))
+  assert.deepEqual(doctorMcp(home, { CLAUDE_CONFIG_DIR: profile }).claude, { configured: 1, executor: 1 })
+  assert.deepEqual(doctorMcp(home).claude, { configured: 0, executor: 0 })
+})
+
+for (const source of ["shell", "service"]) {
+  test(`triage flags a Codex standby in the ${source} even with a new primary`, async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "everyplace-triage-"))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const settings = {
+      TELEPROXY_UPSTREAM_URL: "http://localhost:8319",
+      TELEPROXY_CODEX_FALLBACK_PORT: "18317",
+      TELEPROXY_CODEX_FALLBACK_KEY_FILE: join(home, SECRETS[0]),
+    }
+    const env = { EVERYPLACE_TEST_HOME: home }
+    if (source === "shell") Object.assign(env, settings)
+    else write(join(home, ".config", "everyplace", "teleproxy.env"), Object.entries(settings).map(([key, value]) => key + "=" + value).join("\n"))
+    const lines: string[] = []
+    assert.equal(await main(["triage", "--json"], { env, log: (s: string) => lines.push(s) }), 2)
+    assert.equal(JSON.parse(lines[0]).review[0].id, "codex-fallback")
+    assert.ok(!lines[0].includes(SECRETS[0]))
+  })
+}

@@ -62,6 +62,8 @@ function inspect({ home, store, agentEnv }, env) {
   if (legacy(routes.codex)) flag("codex-provider", "Test the selected Codex provider against the new Responses endpoint.")
   if (legacy(routes.catalog)) flag("codex-catalog", "Move model_catalog_url and check the model list in a fresh client.")
   if (legacy(routes.upstream) || legacy(routes.service)) flag("upstream", "Check where the upstream or its SSH tunnel terminates.")
+  if ([env, service].some(source => source?.TELEPROXY_CODEX_FALLBACK_PORT || source?.TELEPROXY_CODEX_FALLBACK_KEY_FILE))
+    flag("codex-fallback", "Verify the Codex standby independently before retiring the old tunnel.")
   if ([env, service].some(source => source?.TELEPROXY_MESSAGES_PORT || source?.TELEPROXY_MESSAGES_KEY_FILE))
     flag("messages", "Verify the separate Messages upstream before removing its tunnel.")
   if (!env.TELEPROXY_POOL_DIR && ["EVERYPLACE", "LOADOUT"].some(prefix => env[prefix + "_TELEPROXY_KEY_FILE"] || env[prefix + "_POOL_KEY_FILE"]))
