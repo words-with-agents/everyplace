@@ -24,5 +24,6 @@
   "20261214142840_instruction_targets": "0022_instruction_targets.sql",
   "20261214192354_skills_only": "0023_skills_only.sql",
   "20261214192820_computer_jobs": "0024_computer_jobs.sql",
-  "20261215075423_teleproxy_actions": "0025_teleproxy_actions.sql"
+  "20261215075423_teleproxy_actions": "0025_teleproxy_actions.sql",
+  "20261215075424_workflow_days": "0026_workflow_days.sql"
 }

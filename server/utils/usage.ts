@@ -16,12 +16,18 @@ function usageWindow(now: number, days = USAGE_DAYS) {
   return { first: utcDay(now - (days - 1) * DAY_MS), today: utcDay(now) }
 }
 
-export async function saveUsage(db: Db, machineId: string, body: InferOutput<typeof UsageBody>, now = Date.now()) {
+export function checkUsageDates(days: string[], updatedAt: number, now: number) {
   const { first, today } = usageWindow(now)
-  if (body.day < first || body.day > today) throw new HTTPError({ status: 422, message: `Send only the last ${USAGE_DAYS} UTC days.` })
-  if (body.updatedAt < Date.parse(body.day) || body.updatedAt > now + CLOCK_SKEW_MS) {
-    throw new HTTPError({ status: 422, message: "updatedAt is before that day or in the future." })
+  for (const day of days) {
+    if (day < first || day > today) throw new HTTPError({ status: 422, message: `Send only the last ${USAGE_DAYS} UTC days.` })
+    if (updatedAt < Date.parse(day) || updatedAt > now + CLOCK_SKEW_MS)
+      throw new HTTPError({ status: 422, message: "updatedAt is before that day or in the future." })
   }
+  return first
+}
+
+export async function saveUsage(db: Db, machineId: string, body: InferOutput<typeof UsageBody>, now = Date.now()) {
+  const first = checkUsageDates([body.day], body.updatedAt, now)
   const stored = await db.insert(everyplaceUsage)
     .values({ machineId, day: body.day, updatedAt: body.updatedAt, rows: body.rows })
     .onConflictDoUpdate({
@@ -63,11 +69,15 @@ export async function setAgentUsageAccess(db: Db, userId: string, id: string, en
   return updated
 }
 
-// Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.
-export async function usagePage(db: Db, userId: string, query: Query, surface: "console" | "oauth", now = Date.now()) {
-  const workspace = await ownWorkspace(db, userId, query.id)
+export async function checkUsageAccess(db: Db, userId: string, id: string, surface: "console" | "oauth") {
+  const workspace = await ownWorkspace(db, userId, id)
   if (surface === "oauth" && (workspace.agentAccess === "off" || !workspace.agentUsageAccess))
     throw new HTTPError({ status: 404, message: "No workspace with that id." })
+}
+
+// Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.
+export async function usagePage(db: Db, userId: string, query: Query, surface: "console" | "oauth", now = Date.now()) {
+  await checkUsageAccess(db, userId, query.id, surface)
   const page = query.page ?? 1
   const [snapshot, next] = await snapshots(db, query, now, 30).limit(2).offset(page - 1)
   return { snapshot: snapshot ?? null, nextPage: next ? page + 1 : null }

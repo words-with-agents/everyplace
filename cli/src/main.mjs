@@ -36,7 +36,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
                                                                keep sync --watch running in the background (systemd or launchd)
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
-  everyplace mcp [--share-usage]                               serve local usage over stdio (read only by default)
+  everyplace workflows [--page N]                             show local workflows for the last seven UTC days
+  everyplace workflows --workflow-project <dir> --workflow-source <t3|claude|codex> --workflow-tool <server.tool> [--share-workflows]
+  everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
+  everyplace mcp [--share-usage] [--workflows]                  serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway --codex-home <dir> (--allow <server.tool> | --prompt <server.tool>)... [--skills-from <manifest> [--skill-files]] serve selected reads over stdio
@@ -53,6 +56,11 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
 
 Gateway --skill-files shares eligible synced files with this local MCP client, including files installed
 via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.
+
+Gateway --collect-workflows records selected reads locally. Use --workflows with gateway or mcp to grant
+get_workflows and get_tool_friction access to the current pairing's totals. Repeat --workflow-project,
+--workflow-source and --workflow-tool on workflows or sync to select history. Only --share-workflows
+uploads daily workflow counts and names to the paired workspace.
 
 Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
@@ -99,6 +107,13 @@ const readConfig = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "
 function writeConfig(file, config) {
   mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
   writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+}
+
+function checkDestination(config, { workspace, server }) {
+  if (workspace === undefined && server === undefined) return
+  if (!workspace || !server) throw new Error("Use both --workspace and --server to check the pairing.")
+  if (config?.workspaceId !== workspace || pairingOrigin(config.server) !== pairingOrigin(server))
+    throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
 }
 
 export class ApiError extends Error {
@@ -375,6 +390,13 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "no-share-activity": { type: "boolean" },
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
+      workflows: { type: "boolean" },
+      "collect-workflows": { type: "boolean" },
+      "clear-workflows": { type: "boolean" },
+      "share-workflows": { type: "boolean" },
+      "workflow-source": { type: "string", multiple: true },
+      "workflow-project": { type: "string", multiple: true },
+      "workflow-tool": { type: "string", multiple: true },
       "usage-days": { type: "string" },
       "share-agent-files": { type: "boolean" },
       "allow-resets": { type: "boolean" },
@@ -458,12 +480,38 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "gateway" && (values.allow || values.prompt || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
     throw new Error("--allow, --prompt, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
+  if (values.workflows && command !== "mcp" && command !== "gateway") throw new Error("Use --workflows with mcp or gateway.")
+  if (values["collect-workflows"] && command !== "gateway") throw new Error("Use --collect-workflows with gateway.")
+  const history = values["workflow-source"] || values["workflow-project"] || values["workflow-tool"]
+  if (values["clear-workflows"] && (command !== "workflows" || history)) throw new Error("Use --clear-workflows with workflows and no history selectors.")
+  const scan = history || values["share-workflows"]
+  if (scan && command !== "workflows" && command !== "sync") throw new Error("Select or share workflow history with workflows or sync.")
+  if (command === "workflows" && (positionals.length !== 1 || Object.keys(values).some(key =>
+    !["workflow-project", "workflow-source", "workflow-tool", "share-workflows", "clear-workflows", "workspace", "server", "page", "json"].includes(key))))
+    throw new Error("Check the workflow selectors and destination.")
+  let workflows
+  if (command === "workflows" || scan || values.workflows || values["collect-workflows"]) {
+    const { workflowClient } = await import("./usage/workflows.mjs")
+    const config = readConfig(where.config)
+    if (command !== "sync") checkDestination(config, values)
+    workflows = workflowClient(where, config, values, () => {
+      const current = readConfig(where.config)
+      if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
+    }, (pairing, body) => {
+      if (skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly) throw new Error("Workflow sharing requires a full pairing.")
+      return post(pairing.server, "/api/device/workflows", body, pairing.token, "error")
+    })
+    if (command === "workflows") {
+      log(JSON.stringify(await workflows.refresh()))
+      return 0
+    }
+  }
   if (command === "gateway") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files"].includes(key))) {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files", "workflows", "collect-workflows"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    return serveGateway({ env, workflows, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {
@@ -517,7 +565,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const { serveUsage } = await import("./usage/mcp.mjs")
     const config = values["share-usage"] ? readConfig(where.config) : null
     if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    await serveUsage(input, output, where, config ? () => uploadReports(where, config, 30) : undefined, values["teleproxy-usage"])
+    await serveUsage(input, output, where, config ? () => uploadReports(where, config, 30) : undefined, values["teleproxy-usage"], workflows)
     return 0
   }
 
@@ -673,18 +721,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const enable = values["share-activity"]
     const disable = values["no-share-activity"]
     if (enable && disable) throw new Error("Choose whether to enable or disable activity sharing.")
-    const expectedWorkspace = values.workspace
-    const expectedServer = values.server
-    const bound = expectedWorkspace !== undefined || expectedServer !== undefined
-    if (bound && (!expectedWorkspace || !expectedServer))
-      throw new Error("Use both --workspace and --server to check the pairing.")
     const config = readConfig(where.config)
+    checkDestination(config, values)
     if (!config) {
       log("Not paired. Run: everyplace pair")
       return 1
     }
-    if (bound && (config.workspaceId !== expectedWorkspace || pairingOrigin(config.server) !== pairingOrigin(expectedServer)))
-      throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
     if (skillsOnly) {
       const result = await post(config.server, "/api/device/skills-only", {}, config.token)
       if (!result.skillsOnly) throw new Error("Server did not confirm skills-only sync.")
@@ -749,6 +791,15 @@ export async function main(argv, { env = process.env, log = console.log, input =
           if (error instanceof ApiError && error.status === 401) throw error
           log("Couldn't share usage or activity. Run the same command again to retry.")
           reportFailed = true
+        }
+        if (workflows) {
+          try {
+            await workflows.refresh()
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) throw error
+            log("Could not update workflows. Check the selected projects, sources and full pairing.")
+            reportFailed = true
+          }
         }
         if (!values.watch && reportFailed) return 1
       } catch (error) {

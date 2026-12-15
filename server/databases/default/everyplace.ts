@@ -3,6 +3,7 @@ import type { ComputerIcon, ComputerSession } from "../../../shared/computer-act
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
+import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
 import type { AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds } from "../../../shared/agents.ts"
@@ -144,6 +145,17 @@ export const everyplaceUsage = sqliteTable(
     rows: text("rows", { mode: "json" }).notNull().$type<InferOutput<typeof UsageBody>["rows"]>(),
   },
   (table) => [primaryKey({ columns: [table.machineId, table.day] }), index("loadout_usage_day_idx").on(table.day)],
+)
+
+export const everyplaceWorkflows = sqliteTable(
+  "workflow_days",
+  {
+    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    rows: text("rows", { mode: "json" }).notNull().$type<WorkflowRow[]>(),
+  },
+  table => [primaryKey({ columns: [table.machineId, table.day] }), index("workflow_days_day_idx").on(table.day)],
 )
 
 export const computerSessions = sqliteTable(

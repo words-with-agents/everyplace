@@ -51,10 +51,12 @@ const share = {
 }
 
 // A local client can neither select a filesystem path nor choose the upload destination.
-export async function serveUsage(input, output, where, upload, includeTeleproxy) {
+export async function serveUsage(input, output, where, upload, includeTeleproxy, workflows) {
   const tools = upload ? [getUsage, share] : [getUsage]
   if (includeTeleproxy) tools.push(teleproxy)
+  if (workflows) tools.push(...workflows.tools)
   return serveTools(input, output, "everyplace-usage", tools, async (tool, args) => {
+    if (workflows?.tools.includes(tool)) return workflows.read(tool.name, args)
     try {
       let value
       if (tool === teleproxy) {

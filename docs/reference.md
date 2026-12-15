@@ -341,6 +341,21 @@ If a saved watcher command still points to a versioned `/loadout-cli/` archive, 
 - For local history, configure a trusted MCP client with command `everyplace` and arguments `["mcp"]` over stdio. The `get_local_usage` tool accepts `from`, `to` and `page`, using the same dates and pagination as the CLI. The client can see the returned details and may send them to its model provider. Only starting the server with `everyplace mcp --share-usage` enables `share_usage`, which uploads changed summaries once per call to the existing pairing.
 - For shared totals, use `pnpm vitehub everyplace usage <workspace-id>` or the ViteHub MCP read operation `everyplace.usage`. On the Everyplace OAuth connector, `get_usage` requires read or publish access and a separate, default-off opt-in under **Usage → Connector access to usage**. All three take `id`, optional `machineId`, `day` and `page`. Each page holds one computer's daily snapshot. On the connector, resolve the workspace once with `list_workspaces` and pass the same `id` on every page. Pass `nextPage` as `page` until it is null. Hosted tools cannot read local events or enable sharing.
 
+### Review workflow outcomes
+
+Run `everyplace workflows --workflow-project /path/to/project --workflow-source t3 --workflow-tool docs.publish` to analyze one registered tool in one project. Substitute the exact working directory and tool name from your configuration. Sources are `t3`, `claude` and `codex`. Repeat the selectors to include more projects, sources or tools. The gateway can record its own steps with `--collect-workflows`. Local storage is separate for each pairing. Only choose projects and tools that belong in that workspace.
+
+Add `--workflows` to the local MCP or gateway command to expose two read-only tools. Any connected client may forward the results to its model provider.
+
+- `get_workflows` groups runs by source, intent, actor, server and tool. An intent is an estimate. A run can appear under more than one tool and several sources can observe the same action. Avoid summing their run counts. A pending upload does not confirm delivery.
+- `get_tool_friction` ranks tools by runs with failures and includes daily counts. A recovered run had a later success of the same tool. The agent may have worked on a different document. Missing outcomes, omitted steps and empty searches have separate counters.
+
+Both tools accept `days` (1, 7 or 30 UTC days including today, default 7), an exact `server` name and `page`. Follow `nextPage` until null. Coverage counts full pairings, computers with at least one reported day and days reported by every expected computer. The cutoff is the earliest of the reporting computers’ latest revisions. A missing day is unknown. A complete empty day retracts earlier counts.
+
+To share, check `everyplace status` and add `--share-workflows` to the collection command on a fully paired computer. Repeat all selected sources, projects and tools when refreshing. The workspace receives up to 512 groups per day, with tool and server names, labels and counts. Names may reveal internal services. No prompts, arguments, results, errors in free text or session IDs are included. The server accepts the last 90 UTC days and cleans up old days in batches on upload. Sharing stops when you omit the flag. Unpairing deletes that computer’s shared history.
+
+On the OAuth connector both tools require workspace read or publish access and **Usage → Connector access to usage**. Pass the same workspace `id` on every page. Skills-only computers are excluded.
+
 ### Local proxy input
 
 An adapter at the tool executor on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Everyplace data directory. Run the CLI there. This is a local input contract. The writer is separate. An inference request or a proposed tool call does not confirm execution. Emit only completed calls observed by the executor. Use private files, rotate them on the producer and never include request bodies or credentials.

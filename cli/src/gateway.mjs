@@ -187,7 +187,26 @@ function netlifyLists(scope) {
   ])
 }
 
-export async function serveGateway({ env, home, netlifyTeam, allowed = [], promptGrants = [], manifest, skillFiles = false, input, output }) {
+// Only resolved catalog entries can supply a name. An unavailable path stays anonymous.
+const planned = target => ({ server: target?.server.name ?? "unknown", tool: target?.name ?? "unknown", status: "skipped" })
+
+async function dispatch(invoke, target, input, step) {
+  const start = Date.now()
+  try {
+    const result = await invoke(target.server, target.name, input)
+    step.status = result.isError ? "failure" : "success"
+    if (result.isError) step.errorClass = "tool"
+    return result
+  } catch (error) {
+    step.status = "failure"
+    step.errorClass = "transport"
+    throw error
+  } finally {
+    step.durationMs = Date.now() - start
+  }
+}
+
+export async function serveGateway({ env, workflows, home, netlifyTeam, allowed = [], promptGrants = [], manifest, skillFiles = false, input, output }) {
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
     if (allowed.length || promptGrants.length || manifest !== undefined) throw new Error("Use --netlify-team without other grants.")
@@ -218,23 +237,37 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
       return promptFailure(unavailable)
     }
   }
+  const observe = read => async (...args) => {
+    const steps = []
+    const at = Date.now()
+    const reply = await read(steps, ...args)
+    if (steps.length && workflows?.record) {
+      for (const step of steps) step.clientStatus = reply.error || reply.result.isError ? "failure" : "success"
+      workflows.record(at, steps)
+    }
+    return reply
+  }
   const prompts = promptGrants.length || allowed.some(path => path.endsWith(".get_watch_prompt")) ? {
     list: () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } })),
-    get: (name, args) => prompted(async (listed, invoke) => {
+    get: observe((steps, name, args) => prompted(async (listed, invoke) => {
       const entry = listed.get(name)
       if (!entry) return promptError("Prompt unavailable. List this profile's prompts.")
       const { target, prompt: { arguments: fields } } = entry
       if (Object.keys(args).some(key => !fields.some(field => field.name === key))
           || Object.values(args).some(value => value.length > MAX_ARGUMENT)
           || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
-      const { content, structuredContent, isError } = await invoke(target.server, target.name, args)
+      steps.push(planned(target))
+      const { content, structuredContent, isError } = await dispatch(invoke, target, args, steps[0])
       if (isError) return promptFailure("The prompt read failed.")
       const messages = promptMessages(target, args, content, structuredContent)
       if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
       return { result: { description: target.description, messages } }
-    }, name),
+    }, name)),
   } : undefined
-  await serveTools(input, output, "everyplace-gateway", manifest ? [...tools, skills(skillFiles)] : tools, async ({ name }, args) => {
+  const offered = manifest ? [...tools, skills(skillFiles)] : [...tools]
+  if (workflows?.tools) offered.push(...workflows.tools)
+  await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
+    if (workflows?.tools?.some(tool => tool.name === name)) return workflows.read(name, args)
     if (name === "skills") return profileSkills(manifest, args, { attachments: skillFiles })
     const batch = name === "execute"
     const calls = batch ? args.calls : [args]
@@ -257,13 +290,18 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
         }
         if (name === "search") {
           const query = args.query?.toLowerCase() ?? ""
-          return json(Array.from(available, ([path, { description }]) => ({ path, description }))
-            .filter(({ path, description }) => (path + " " + description).toLowerCase().includes(query)))
+          const matches = Array.from(available, ([path, { description }]) => ({ path, description }))
+            .filter(({ path, description }) => (path + " " + description).toLowerCase().includes(query))
+          steps.push({ server: "everyplace", tool: name, status: matches.length ? "success" : "empty" })
+          return json(matches)
         }
+        if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
+        else for (const call of calls) steps.push(planned(available.get(call.path)))
         if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed reads.")
         if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
           return endpointMismatch
         if (name === "describe") {
+          steps[0].status = "success"
           const { description, inputSchema } = available.get(args.path)
           return json({ path: args.path, description, inputSchema })
         }
@@ -276,7 +314,7 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
           const target = available.get(call.path)
           const input = plannedInput(call, results)
           if (!input) return failure(`Read ${results.length + 1} could not use the selected value. No further calls were made.`)
-          const { content, structuredContent, isError } = await invoke(target.server, target.name, input)
+          const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[results.length])
           if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
           if (target.watch) return watchResult(target.server.httpOrigin, content)
           const result = readResult(target, input, content, structuredContent)
@@ -291,6 +329,6 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
     } catch {
       return failure(unavailable)
     }
-  }, prompts)
+  }), prompts)
   return 0
 }
