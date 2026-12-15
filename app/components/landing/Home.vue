@@ -113,8 +113,19 @@ useHead({
           </g>
         </svg>
         <div class="workspace" role="group" aria-label="Workspace preview">
-          <button type="button" :aria-pressed="!night" @click="choice = false">Work</button>
-          <button type="button" :aria-pressed="night" @click="choice = true">Personal</button>
+          <button type="button" :aria-pressed="!night" @click="choice = false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+            </svg>
+            Work
+          </button>
+          <button type="button" :aria-pressed="night" @click="choice = true">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" />
+            </svg>
+            Personal
+          </button>
         </div>
         <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
           <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'Other agents' }" alt="" width="26" height="26">{{ name }}</li>
@@ -195,7 +206,8 @@ p { color: var(--quiet); margin-top: 8px; }
 .sources li:nth-child(3) { left: 13%; top: 50%; }
 .sources li:nth-child(4) { left: 87%; top: 50%; }
 .workspace { display: grid; grid-template-columns: repeat(2, 1fr); position: absolute; width: max-content; left: 50%; top: var(--height); translate: -50% -50%; padding: 4px; gap: 4px; font-size: var(--text-sm); font-weight: 500; white-space: nowrap; background: var(--surface); border-radius: 999px; }
-.workspace button { min-height: 44px; padding: 0 16px; border-radius: 999px; }
+.workspace button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 999px; }
+.workspace svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 @media (hover: hover) and (pointer: fine) {
   .workspace button:hover { color: var(--accent-ink); }
 }
