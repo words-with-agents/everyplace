@@ -8,6 +8,7 @@ export function provideComputerScope(workspace: Ref<WorkspaceDetail | null>) {
   watch(workspace, current => {
     if (!current?.machines.some(machine => machine.id === id.value)) id.value = ""
   })
+  return id
 }
 
 export function useComputerScope() {
