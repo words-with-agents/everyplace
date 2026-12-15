@@ -229,14 +229,15 @@ const upstreamState = ref<"idle" | "checking" | "same" | "changed" | "missing" |
 const upstreamError = ref("")
 async function checkSource() {
   upstreamState.value = "checking"
-  const { importFailure, importSkills } = await import("../../utils/skill-import")
+  let importer: typeof import("../../utils/skill-import") | undefined
   try {
-    const skills = await importSkills(source.value)
+    importer = await import("../../utils/skill-import")
+    const skills = await importer.importSkills(source.value)
     const match = skills.find((skill) => skill.name === props.item.name) ?? (skills.length === 1 ? skills[0] : undefined)
     upstream.value = match ?? null
     upstreamState.value = !match ? "missing" : match.body.trim() === props.item.body.trim() ? "same" : "changed"
   } catch (error) {
-    upstreamError.value = importFailure(error)
+    upstreamError.value = importer?.importFailure(error) ?? "Couldn't load the skill importer. Try again."
     upstreamState.value = "failed"
   }
 }

@@ -80,12 +80,13 @@ async function lookUp() {
   }
   loading.value = true
   failure.value = ""
-  const { importFailure, importSkills } = await import("../../utils/skill-import")
+  let importer: typeof import("../../utils/skill-import") | undefined
   try {
-    candidates.value = (await importSkills(source)).map((skill) => ({ ...skill, selected: true }))
+    importer = await import("../../utils/skill-import")
+    candidates.value = (await importer.importSkills(source)).map((skill) => ({ ...skill, selected: true }))
     if (!candidates.value.length) failure.value = "No skills found there. Check the package or path."
   } catch (error) {
-    failure.value = importFailure(error)
+    failure.value = importer?.importFailure(error) ?? "Couldn't load the skill importer. Try again."
   } finally {
     loading.value = false
   }

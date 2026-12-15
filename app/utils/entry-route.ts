@@ -1,17 +1,18 @@
 const appKeys = ["auth_error", "account", "changelog", "pair", "view", "workspace", "item"]
 
-export function isStaticPublicRoute(url: URL) {
-  const { pathname } = url
-  return pathname === "/docs"
-    || pathname === "/privacy" || pathname === "/privacy/"
-    || pathname === "/terms" || pathname === "/terms/"
-    || pathname === "/landing" || pathname === "/landing/"
+const publicPages = ["docs", "privacy", "terms", "landing"] as const
+const assetRoots = ["/horizon", "/guide", "/guides/migrate-from-executor", "/everyplace-cli"]
+
+export function staticPublicRoute(url: URL) {
+  const path = url.pathname.replace(/\/$/, "")
+  if (assetRoots.some(root => path === root || path.startsWith(root + "/"))
+    || path === "/executor-catalog.json" || /^\/executor-logos-[^/]*\.webp$/.test(path)) return "missing-asset"
+  return publicPages.find(page => path === "/" + page)
 }
 
 export function entryRoute(url: URL, signedIn: boolean) {
-  if (url.pathname === "/privacy" || url.pathname === "/privacy/") return "privacy"
-  if (url.pathname === "/terms" || url.pathname === "/terms/") return "terms"
-  if (url.pathname === "/landing" || url.pathname === "/landing/") return "landing"
+  const page = staticPublicRoute(url)
+  if (page) return page
   if (url.pathname !== "/" || appKeys.some(key => url.searchParams.has(key))) return "app"
   return signedIn ? "redirect" : "landing"
 }
