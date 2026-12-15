@@ -18,9 +18,8 @@ export type { View } from "../../shared/workspace-routes"
 
 <script setup lang="ts">
 import type { OrganizationList } from "../../shared/organizations"
-import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "@vite-hub/ui/primitive-rail"
-import "@vite-hub/ui/styles/primitive-rail.css"
-import { createReusableTemplate, useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "vite-hub/ui/primitive-rail"
+import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery } from "@vueuse/core"
 import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
@@ -33,7 +32,6 @@ import Changelog from "./everyplace/Changelog.vue"
 import CommandPalette, { type PaletteTarget } from "./everyplace/CommandPalette.vue"
 import OrganizationDialog from "./everyplace/OrganizationDialog.vue"
 import OrganizationView from "./everyplace/OrganizationView.vue"
-import UpdateReady from "./everyplace/UpdateReady.vue"
 import HomeView from "./everyplace/HomeView.vue"
 import SkillsView from "./everyplace/SkillsView.vue"
 import ItemsView from "./everyplace/ItemsView.vue"
@@ -71,7 +69,8 @@ function markRead() {
 }
 onMounted(markRead)
 watch(changelogOpen, markRead)
-const versionButton = ref<HTMLButtonElement>()
+const updateReady = useState<boolean>("everyplace-update-ready")
+const confirmUpdate = ref(false)
 
 const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
   requestFetch<Omit<OrganizationList, "cliTokens"> & { workspaces: { id: string; name: string; logo: string | null; personal: boolean }[] }>("/api/workspaces"),
@@ -137,14 +136,8 @@ const computers = computed(() => view.value === "computers" && !!workspace.value
 const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 64rem)", { ssrWidth: 1280 })
 const explorer = computed(() => ["skills", "connections", "scripts", "instructions"].includes(view.value))
 const sidebarOpen = ref(false)
-const sidebar = ref<HTMLElement>()
 const openMenu = ref<{ $el: HTMLElement }>()
-watch(desktop, () => { sidebarOpen.value = false })
-watch(sidebarOpen, async (open) => {
-  await nextTick()
-  if (open) sidebar.value?.querySelector<HTMLButtonElement>("nav button")?.focus()
-  else if (!desktop.value) openMenu.value?.$el.focus()
-})
+
 function href(next: View) {
   return router.resolve(workspaceDestination(route, next, workspaceId.value)).href
 }
@@ -207,14 +200,14 @@ const privateGroups = computed(() => organization.value ? [] : [sections.value, 
 const activeSection = computed(() => view.value === "add-skill" ? "skills" : view.value)
 
 const searchOpen = ref(false)
-const desktopSearch = ref<{ $el: HTMLElement }>()
+const railSearch = ref<{ $el: HTMLElement }>()
 let searchOpener: HTMLElement | null = null
 let searchFromSidebar = false
 const mac = ref(true)
 onMounted(() => { mac.value = /Mac|iPhone|iPad/.test(navigator.userAgent) })
 useEventListener("keydown", (event: KeyboardEvent) => {
   if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
-  if (event.isComposing || (!searchOpen.value && document.querySelector('[role="dialog"]'))) return
+  if (event.isComposing || (!searchOpen.value && document.querySelector('[role="dialog"]:not(:has(.everyplace-rail))'))) return
   event.preventDefault()
   if (searchOpen.value) searchOpen.value = false
   else openSearch()
@@ -233,7 +226,7 @@ function restoreSearchFocus() {
     opener.focus({ preventScroll: true })
     if (document.activeElement === opener) return
   }
-  const trigger = desktop.value ? desktopSearch.value : openMenu.value
+  const trigger = desktop.value ? railSearch.value : openMenu.value
   trigger?.$el.focus({ preventScroll: true })
 }
 watch([view, workspaceId, itemTargetKey], () => {
@@ -257,11 +250,6 @@ watch([view, workspaceId], () => { teleproxyActivity.value = false })
 function shortcut(view: View, label: string, icon: string, action?: () => void) {
   return { view, label, icon, onSelect: () => action ? visit(view, action) : go(view) }
 }
-const [ActivityTemplate, ActivityShortcuts] = createReusableTemplate()
-const [SwitcherTemplate, WorkspaceSwitcher] = createReusableTemplate()
-const [LogoTemplate, WorkspaceLogo] = createReusableTemplate()
-const [WorkspaceNameTemplate, WorkspaceName] = createReusableTemplate()
-const [ProfileTemplate, ProfileLabel] = createReusableTemplate()
 const activity = computed(() => organization.value ? [] : [
   shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
   ...(workspace.value?.machines.length ? [shortcut("computers", "Sessions", "i-lucide-history", () => computersView.value?.showSessions())] : []),
@@ -412,64 +400,43 @@ const accountMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
-    <SwitcherTemplate>
-      <UiDropdownMenu :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
-        <template #default="{ trigger }">
-          <PrimitiveRailItem v-if="desktop" v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch workspace or organization, ${title}`">
-            <UiIcon v-if="organization" name="i-lucide-building-2" />
-            <WorkspaceLogo v-else />
-            <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
-            <template #label>
-              <span class="flex items-center gap-2 ps-2"><WorkspaceName /></span>
-            </template>
-          </PrimitiveRailItem>
-          <button v-else v-bind="trigger" type="button" class="everyplace-nav min-h-11 min-w-0 flex-1" :aria-label="`Switch workspace or organization, ${title}`">
-            <UiIcon v-if="organization" name="i-lucide-building-2" />
-            <WorkspaceLogo v-else />
-            <WorkspaceName />
-            <span v-if="invitations.length" class="size-2 shrink-0 rounded-full bg-action" aria-label="Pending invitations" />
-          </button>
-        </template>
-        <template #footer>
-          <ComputerMenu v-if="workspace?.machines.length" :workspace="workspace" :desktop="desktop" />
-        </template>
-      </UiDropdownMenu>
-    </SwitcherTemplate>
-    <LogoTemplate>
-      <UiAvatar v-if="current?.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg" />
-      <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
-        <UiIcon :name="current?.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
-      </span>
-    </LogoTemplate>
-    <WorkspaceNameTemplate>
-      <span class="min-w-0 flex-1">
-        <span class="block truncate font-semibold text-default">{{ title }}</span>
-        <span v-if="selectedComputer" class="block truncate text-xs text-muted">{{ selectedComputer.name }}</span>
-      </span>
-      <UiIcon name="i-lucide-chevrons-up-down" class="shrink-0 text-muted" />
-    </WorkspaceNameTemplate>
-    <ProfileTemplate>
-      <span class="min-w-0 flex-1">
-        <span class="block truncate font-medium text-default">{{ user.name }}</span>
-        <span class="block truncate text-xs text-muted">{{ user.email }}</span>
-      </span>
-      <UiIcon name="i-lucide-ellipsis" class="shrink-0 text-muted" />
-    </ProfileTemplate>
-    <ActivityTemplate>
-      <div v-if="activity.length" class="flex justify-around border-t border-default pt-2">
-        <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
-          <UiButton v-bind="trigger" class="size-11" variant="ghost" :icon="link.icon" :aria-label="link.label"
-            :aria-current="link.view === 'usage' && view === 'usage' ? 'page' : undefined" @click="link.onSelect()" />
-        </UiTooltip>
-      </div>
-    </ActivityTemplate>
-    <PrimitiveRail v-if="desktop" label="Main" :class="computers ? 'max-[661px]:hidden' : 'max-lg:hidden'">
+    <PrimitiveRail
+      v-model:open="sidebarOpen"
+      :drawer="!desktop"
+      :label="desktop ? 'Main' : 'Everyplace'"
+      close-label="Close sidebar"
+      class="everyplace-rail"
+      :class="desktop && (computers ? 'max-[661px]:hidden' : 'max-lg:hidden')"
+    >
       <template #header>
-        <WorkspaceSwitcher v-if="current" />
+        <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+          <template #default="{ trigger }">
+            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch workspace or organization, ${title}`">
+              <UiIcon v-if="organization" name="i-lucide-building-2" />
+              <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg" />
+              <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
+                <UiIcon :name="current.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
+              </span>
+              <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
+              <template #label>
+                <span class="flex items-center gap-2 ps-2">
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate font-semibold text-default">{{ title }}</span>
+                    <span v-if="selectedComputer" class="block truncate text-xs text-muted">{{ selectedComputer.name }}</span>
+                  </span>
+                  <UiIcon name="i-lucide-chevrons-up-down" class="shrink-0 text-muted" />
+                </span>
+              </template>
+            </PrimitiveRailItem>
+          </template>
+          <template #footer>
+            <ComputerMenu v-if="workspace?.machines.length" :workspace="workspace" :desktop="desktop" />
+          </template>
+        </UiDropdownMenu>
       </template>
-      <PrimitiveRailItem ref="desktopSearch" label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
+      <PrimitiveRailItem ref="railSearch" label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
         <UiIcon name="i-lucide-search" />
-        <template #label><span class="flex items-center">Search<kbd class="everyplace-kbd">{{ mac ? "⌘K" : "Ctrl K" }}</kbd></span></template>
+        <template #label><span class="flex items-center">Search<kbd class="everyplace-kbd pointer-coarse:hidden">{{ mac ? "⌘K" : "Ctrl K" }}</kbd></span></template>
       </PrimitiveRailItem>
       <PrimitiveRailGroup v-if="organization">
         <PrimitiveRailItem v-for="link in organizationLinks" :key="link.label" :current="link.label === section" :label="link.label" @click="link.onSelect()">
@@ -479,125 +446,49 @@ const accountMenu = computed(() => [
       <PrimitiveRailGroup v-for="(group, index) in privateGroups" :key="index">
         <PrimitiveRailItem v-for="link in group" :key="link.view" :current="activeSection === link.view" :label="link.label">
           <UiIcon :name="link.icon" />
+          <template v-if="!desktop && link.count" #label>
+            <span class="flex items-center gap-2">{{ link.label }}<span class="everyplace-count">{{ link.count }}</span></span>
+          </template>
           <template #render="{ props: attrs, children }">
             <a v-bind="attrs" :href="href(link.view)" @click.exact.prevent="go(link.view)"><component :is="() => children" /></a>
           </template>
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
       <template #footer="{ expanded }">
-        <ActivityShortcuts v-if="expanded" />
-        <UpdateReady rail />
+        <div v-if="expanded && activity.length" class="flex gap-0.5 border-t border-default pt-2">
+          <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
+            <UiButton v-bind="trigger" class="size-(--vh-primitive-rail-item)" variant="ghost" :icon="link.icon" :aria-label="link.label"
+              :aria-current="link.view === 'usage' && view === 'usage' ? 'page' : undefined" @click="link.onSelect()" />
+          </UiTooltip>
+        </div>
+        <PrimitiveRailItem v-if="!desktop" :label="changelog.label" aria-haspopup="dialog" @click="changelog.onSelect">
+          <UiIcon :name="changelog.icon" />
+          <span v-if="unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
+        </PrimitiveRailItem>
+        <PrimitiveRailItem v-if="updateReady" label="Update ready" aria-haspopup="dialog" @click="confirmUpdate = true">
+          <UiIcon name="i-mingcute-refresh-2-line" />
+        </PrimitiveRailItem>
         <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
           <template #default="{ trigger }">
             <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="`Profile and settings, ${user.name}`">
               <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" class="ring-1 ring-default" />
-              <template #label><span class="flex items-center gap-2 ps-2"><ProfileLabel /></span></template>
-              <span v-if="unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
+              <template #label>
+                <span class="flex items-center gap-2 ps-2">
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate font-medium text-default">{{ user.name }}</span>
+                    <span class="block truncate text-xs text-muted">{{ user.email }}</span>
+                  </span>
+                  <UiIcon name="i-lucide-ellipsis" class="shrink-0 text-muted" />
+                </span>
+              </template>
+              <span v-if="desktop && unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
             </PrimitiveRailItem>
           </template>
         </UiDropdownMenu>
       </template>
     </PrimitiveRail>
-    <div
-      v-if="sidebarOpen"
-      class="fixed inset-0 z-30 bg-inverted/30 dark:bg-default/75"
-      aria-hidden="true"
-      @click="sidebarOpen = false"
-    />
-    <aside
-      v-if="!desktop"
-      id="everyplace-sidebar"
-      class="everyplace-sidebar fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-default bg-muted transition-transform duration-200"
-      :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
-      ref="sidebar"
-      :inert="!sidebarOpen"
-      aria-label="Sidebar"
-      @keydown.esc="sidebarOpen = false"
-    >
-      <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
-        <span aria-hidden="true" class="everyplace-mark size-5" />
-        <span class="text-lg font-semibold tracking-[-0.05em]">Everyplace</span>
-        <UiTooltip v-slot="{ trigger }" text="What's new">
-          <button v-bind="trigger"
-            ref="versionButton"
-            type="button"
-            class="group rounded-md font-mono text-xs text-muted hover:text-highlighted"
-            :aria-label="`What's new in Everyplace v${latestRelease.version}`"
-            aria-haspopup="dialog"
-            @click="changelogOpen = true"
-          >
-            <span class="rounded-md bg-elevated px-1.5 py-0.5 group-hover:bg-accented">v{{ latestRelease.version }}</span>
-          </button>
-        </UiTooltip>
-        <UiButton
-          class="-mr-3 ml-auto min-h-11 min-w-11"
-          icon="i-mingcute-close-line"
-          variant="ghost"
-          size="sm"
-          aria-label="Close sidebar"
-          @click="sidebarOpen = false"
-        />
-      </div>
 
-      <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
-        <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
-          <WorkspaceSwitcher />
-        </div>
-        <button type="button" class="everyplace-nav mb-1 min-h-11" aria-label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
-          <UiIcon name="i-lucide-search" /> <span>Search</span>
-          <kbd class="everyplace-kbd pointer-coarse:hidden">{{ mac ? "⌘K" : "Ctrl K" }}</kbd>
-        </button>
-        <template v-if="organization">
-          <button v-for="link in organizationLinks" :key="link.label" type="button" class="everyplace-nav min-h-11"
-            :aria-current="link.label === section ? 'page' : undefined" @click="link.onSelect()">
-            <UiIcon :name="link.icon" /> {{ link.label }}
-          </button>
-        </template>
-        <template v-for="(group, index) in privateGroups" :key="index">
-          <p v-if="index" class="everyplace-section">Library</p>
-          <a
-            v-for="link in group" :key="link.view" :href="href(link.view)" :title="link.label"
-            class="everyplace-nav" :aria-current="activeSection === link.view ? 'page' : undefined"
-            @click.exact.prevent="go(link.view)"
-          >
-            <UiIcon :name="link.icon" /> <span>{{ link.label }}</span>
-            <span v-if="link.count" class="everyplace-count">{{ link.count }}</span>
-          </a>
-        </template>
-
-        <ActivityShortcuts class="mt-auto" />
-      </nav>
-
-      <div class="shrink-0 px-3 pb-3">
-        <button
-          v-if="unread"
-          type="button"
-          class="everyplace-nav mb-1"
-          aria-haspopup="dialog"
-          :title="latestRelease.title"
-          @click="versionButton?.focus(); changelogOpen = true"
-        >
-          <UiIcon name="i-mingcute-gift-line" />
-          <span>What's new</span>
-          <span class="ml-auto size-1.5 rounded-full bg-action" aria-hidden="true" />
-        </button>
-        <UpdateReady />
-        <div class="flex items-center gap-1">
-          <UiDropdownMenu v-slot="{ trigger }" :items="accountMenu" :content="{ align: 'start', side: 'top' }">
-            <button v-bind="trigger"
-              type="button"
-              :aria-label="`Profile and settings, ${user.name}`"
-              class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented active:bg-accented"
-            >
-              <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" aria-hidden="true" />
-              <ProfileLabel />
-            </button>
-          </UiDropdownMenu>
-        </div>
-      </div>
-    </aside>
-
-    <main ref="main" tabindex="-1" :inert="sidebarOpen" class="min-w-0 flex-1 overflow-y-auto">
+    <main ref="main" tabindex="-1" class="min-w-0 flex-1 overflow-y-auto">
       <ComputersView
         v-if="computers && workspace" ref="computersView" :key="workspace.id" :workspace="workspace" :refresh="refresh"
         :machine-id="typeof route.query.item === 'string' ? route.query.item : undefined"
@@ -606,7 +497,7 @@ const accountMenu = computed(() => [
       >
         <UiButton
           ref="openMenu" class="-ml-3 min-h-11 min-w-11" icon="i-lucide-panel-left" variant="ghost"
-          aria-label="Open sidebar" aria-controls="everyplace-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
+          aria-label="Open sidebar" aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
         />
       </ComputersView>
       <div
@@ -622,7 +513,7 @@ const accountMenu = computed(() => [
             icon="i-mingcute-layout-leftbar-open-line"
             variant="ghost"
             aria-label="Open sidebar"
-            aria-controls="everyplace-sidebar"
+            aria-haspopup="dialog"
             :aria-expanded="sidebarOpen"
             @click="sidebarOpen = true"
           />
@@ -705,6 +596,20 @@ const accountMenu = computed(() => [
 
     <WorkspaceSettings v-if="editingWorkspace && current" :key="current.id" :workspace="current" :agent-access="workspace?.agentAccess" @close="editingWorkspace = false" @saved="workspaceSaved" @access="refresh()" />
     <Changelog v-model:open="changelogOpen" />
+    <span class="sr-only" role="status">{{ updateReady ? "A new version of Everyplace is available." : "" }}</span>
+    <UiModal
+      v-if="updateReady"
+      v-model:open="confirmUpdate"
+      title="Reload Everyplace?"
+      description="Save your edits first. Reloading will discard any unsaved changes."
+    >
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UiButton variant="ghost" label="Later" @click="confirmUpdate = false" />
+          <UiButton label="Reload" @click="reloadNuxtApp()" />
+        </div>
+      </template>
+    </UiModal>
     <CommandPalette
       v-model:open="searchOpen" :workspace="workspace" :pages="organization ? [] : searchPages" :actions="searchActions" :rows="rows" :catalog="catalog" :catalog-status="catalogStatus"
       @select="openTarget" @load-catalog="loadCatalog()" @restore-focus="restoreSearchFocus"

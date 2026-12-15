@@ -10,12 +10,24 @@
   touch-action: manipulation;
 }
 
-.everyplace .vh-primitive-rail {
+.everyplace-rail {
   --vh-ui-bg-accented: var(--canvas);
   --vh-ui-bg-elevated: var(--canvas);
   --vh-ui-highlighted: var(--accent-ink);
 }
-.everyplace .vh-primitive-rail__label { font-size: var(--text-sm); }
+.everyplace-rail .vh-primitive-rail__label { font-size: var(--text-sm); }
+
+@media (height < 25rem) {
+  .vh-primitive-rail__drawer .everyplace-rail .vh-primitive-rail__surface {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .vh-primitive-rail__drawer .everyplace-rail .vh-primitive-rail__body {
+    flex-shrink: 0;
+    overflow: visible;
+    overscroll-behavior: auto;
+  }
+}
 
 .everyplace-nav {
   display: flex;
@@ -83,15 +95,6 @@
   border-radius: 0.25rem;
   font-family: "Geist Mono Variable", ui-monospace, monospace;
   font-size: var(--text-xs);
-  color: var(--ui-text-dimmed);
-}
-.everyplace-section {
-  margin: 1.25rem 0 0.375rem;
-  padding: 0 0.75rem;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--ui-text-dimmed);
 }
 
