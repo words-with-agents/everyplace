@@ -52,7 +52,7 @@ interface RotationStore {
   ino: number
   db: DatabaseSync
   closed: boolean
-  idleTimer: NodeJS.Timeout
+  idleTimer?: NodeJS.Timeout
   bind: StatementSync
   limit: StatementSync
   remember: StatementSync
@@ -242,7 +242,7 @@ function transcriptPathSync(home: string, key: string) {
 function closeStoreInstance(store: RotationStore) {
   if (store.closed) return
   store.closed = true
-  clearTimeout(store.idleTimer)
+  if (store.idleTimer) clearTimeout(store.idleTimer)
   if (stores.get(store.dir) === store) stores.delete(store.dir)
   store.db.close()
 }
@@ -261,28 +261,38 @@ function createStore(dir: string): RotationStore {
       CREATE TABLE IF NOT EXISTS continuations (directory TEXT PRIMARY KEY, session TEXT);
       CREATE TABLE IF NOT EXISTS handoffs (session TEXT PRIMARY KEY, profile TEXT);`)
     const ino = lstatSync(path).ino
+    const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
+    const limit = db.prepare(`INSERT INTO cooldowns VALUES (?, ?, ?)
+      ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
+      WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
+    const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
+    const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
+    const owner = db.prepare("SELECT profile FROM owners WHERE key = ?")
+    const handoff = db.prepare("SELECT profile FROM handoffs WHERE session = ?")
+    const states = db.prepare(`SELECT profile, turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile)
+      UNION ALL SELECT profile, NULL, cooldown FROM cooldowns WHERE profile NOT IN (SELECT profile FROM selections)`)
+    const recordHandoff = db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)")
+    const recordSelection = db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections")
+    const idleStmt = db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
+      UNION ALL SELECT 1 FROM cooldowns WHERE profile = ? AND cooldown > ?`)
     const store: RotationStore = {
       dir,
       path,
       ino,
       db,
       closed: false,
-      idleTimer: setTimeout(() => closeStoreInstance(store), STORE_IDLE_MS),
-      bind: db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)"),
-      limit: db.prepare(`INSERT INTO cooldowns VALUES (?, ?, ?)
-        ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
-        WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`),
-      remember: db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)"),
-      continuation: db.prepare("SELECT session FROM continuations WHERE directory = ?"),
-      owner: db.prepare("SELECT profile FROM owners WHERE key = ?"),
-      handoff: db.prepare("SELECT profile FROM handoffs WHERE session = ?"),
-      states: db.prepare(`SELECT profile, turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile)
-        UNION ALL SELECT profile, NULL, cooldown FROM cooldowns WHERE profile NOT IN (SELECT profile FROM selections)`),
-      recordHandoff: db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)"),
-      recordSelection: db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections"),
-      idleStmt: db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
-        UNION ALL SELECT 1 FROM cooldowns WHERE profile = ? AND cooldown > ?`),
+      bind,
+      limit,
+      remember,
+      continuation,
+      owner,
+      handoff,
+      states,
+      recordHandoff,
+      recordSelection,
+      idleStmt,
     }
+    store.idleTimer = setTimeout(() => closeStoreInstance(store), STORE_IDLE_MS)
     store.idleTimer.unref()
     return store
   } catch (error) {
@@ -296,7 +306,7 @@ function openStore(dir: string): RotationStore {
   if (existing && !existing.closed) {
     const stat = lstatSync(existing.path, { throwIfNoEntry: false })
     if (stat?.ino === existing.ino) {
-      existing.idleTimer.refresh()
+      existing.idleTimer?.refresh()
       return existing
     }
     closeStoreInstance(existing)
@@ -319,11 +329,12 @@ export function closeClaudeRotation(dir: string) {
   }
 }
 
-function runInTransaction(db: DatabaseSync, fn: () => void) {
+function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec("BEGIN IMMEDIATE")
   try {
-    fn()
+    const result = fn()
     db.exec("COMMIT")
+    return result
   } catch (error) {
     try { db.exec("ROLLBACK") } catch {}
     throw error
@@ -403,7 +414,7 @@ function planSelection(
   return { needsTranscript, sourceHome: source?.home, session: session || undefined, selected, probe: Boolean(probe) }
 }
 
-function commitSelection(
+function writeSelection(
   store: RotationStore,
   plan: Exclude<SelectionPlan, { done: ClaudeSelectionResult }>,
   now: number,
@@ -411,16 +422,23 @@ function commitSelection(
 ): ClaudeSelectionResult {
   if (plan.needsTranscript && !transcript) return { error: "session_limited" }
   if (plan.probe) return { registration: plan.selected.registration, transcript }
-  if (plan.needsTranscript || plan.session) {
-    runInTransaction(store.db, () => {
-      if (plan.needsTranscript) store.recordHandoff.run(plan.session!, plan.selected.registration)
-      store.recordSelection.run(plan.selected.registration, now)
-      if (plan.session) store.bind.run(plan.session, plan.selected.registration)
-    })
-  } else {
-    store.recordSelection.run(plan.selected.registration, now)
-  }
+  if (plan.needsTranscript) store.recordHandoff.run(plan.session!, plan.selected.registration)
+  store.recordSelection.run(plan.selected.registration, now)
+  if (plan.session) store.bind.run(plan.session, plan.selected.registration)
   return { name: plan.selected.name, registration: plan.selected.registration, transcript }
+}
+
+function commitSelection(
+  store: RotationStore,
+  plan: Exclude<SelectionPlan, { done: ClaudeSelectionResult }>,
+  now: number,
+  transcript: string | undefined,
+): ClaudeSelectionResult {
+  if ((plan.needsTranscript && !transcript) || plan.probe) return writeSelection(store, plan, now, transcript)
+  if (plan.needsTranscript || plan.session) {
+    return runInTransaction(store.db, () => writeSelection(store, plan, now, transcript))
+  }
+  return writeSelection(store, plan, now, transcript)
 }
 
 export function selectClaude(dir: string, router: Router, input: ClaudeSelection): ClaudeSelectionResult {
@@ -441,14 +459,28 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   if (input.probe && !input.resume) return { name: profiles[0]?.name }
   const now = Date.now()
   const store = openStore(dir)
-  const plan = planSelection(store, router, profiles, input, now)
-  if ("done" in plan) return plan.done
-  const transcript = plan.needsTranscript ? await transcriptPathAsync(plan.sourceHome!, plan.session!) : undefined
-  if (!store.closed) return commitSelection(store, plan, now, transcript)
-  const ephemeral = createStore(dir)
+  const initial = planSelection(store, router, profiles, input, now)
+  if ("done" in initial) return initial.done
+  if (!initial.needsTranscript) return commitSelection(store, initial, now, undefined)
+  const transcript = await transcriptPathAsync(initial.sourceHome!, initial.session!)
+  if (!transcript) return { error: "session_limited" }
+  const ephemeral = store.closed ? createStore(dir) : undefined
+  const target = ephemeral ?? store
   try {
-    return commitSelection(ephemeral, plan, now, transcript)
+    const freshProfiles = claudeProfiles(dir)
+    const freshNow = Date.now()
+    const commitFresh = (): ClaudeSelectionResult => {
+      const rechecked = planSelection(target, router, freshProfiles, input, freshNow)
+      if ("done" in rechecked) return rechecked.done
+      if (!rechecked.needsTranscript) return writeSelection(target, rechecked, freshNow, undefined)
+      if (rechecked.session !== initial.session || rechecked.sourceHome !== initial.sourceHome) {
+        return { error: "session_limited" }
+      }
+      return writeSelection(target, rechecked, freshNow, transcript)
+    }
+    if (input.probe) return commitFresh()
+    return runInTransaction(target.db, commitFresh)
   } finally {
-    closeStoreInstance(ephemeral)
+    if (ephemeral) closeStoreInstance(ephemeral)
   }
 }

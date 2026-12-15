@@ -324,3 +324,76 @@ exit 0
   // claude --version was spawned only once across two handoffs with the same PATH.
   assert.equal(readFileSync(versionCalls, "utf8").trim().split("\n").length, 1)
 })
+
+test("selectClaudeAsync revalidates handoff target after awaiting transcript lookup", async t => {
+  // Case 1: only fallback profile becomes cooldown-limited while transcriptPathAsync is in flight.
+  {
+    const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+    const router = new Router()
+    const profiles = claudeProfiles(dir)
+    const alpha = profiles.find(p => p.name === "alpha")!
+    const beta = profiles.find(p => p.name === "beta")!
+
+    const id = randomUUID()
+    const key = hash("session", id)
+    const folder = join(root, "alpha", "projects", "p")
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    writeFileSync(join(folder, `${id}.jsonl`), "history\n", { mode: 0o600 })
+
+    selectClaude(dir, router, { event: "started", registration: alpha.registration, key, directory: hash("cwd:all", "/tmp") })
+    selectClaude(dir, router, { event: "limited", registration: alpha.registration })
+
+    const pending = selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
+    // Synchronously mark beta limited while selectClaudeAsync awaits async transcript lookup.
+    selectClaude(dir, router, { event: "limited", registration: beta.registration })
+    const result = await pending
+    assert.equal(result.error, "session_limited")
+
+    const reader = new DatabaseSync(join(dir, "claude-rotation.db"), { readOnly: true })
+    t.after(() => reader.close())
+    assert.equal(reader.prepare("SELECT profile FROM handoffs WHERE session = ?").get(key), undefined)
+  }
+
+  // Case 2: preferred fallback (beta) becomes limited mid-await, so commit re-picks gamma.
+  {
+    const { dir, root } = claudeFixture(t, ["alpha", "beta", "gamma"])
+    const now = Date.now()
+    writeFileSync(join(root, "beta", "everyplace-quota.json"), JSON.stringify({ checked: now - 1000, week: { left: 50, renews: now + 3600_000 } }), { mode: 0o600 })
+    writeFileSync(join(root, "gamma", "everyplace-quota.json"), JSON.stringify({ checked: now - 1000, week: { left: 50, renews: now + 7200_000 } }), { mode: 0o600 })
+
+    const router = new Router()
+    const profiles = claudeProfiles(dir)
+    const alpha = profiles.find(p => p.name === "alpha")!
+    const beta = profiles.find(p => p.name === "beta")!
+    const gamma = profiles.find(p => p.name === "gamma")!
+
+    const id = randomUUID()
+    const key = hash("session", id)
+    const folder = join(root, "alpha", "projects", "p")
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const transcript = join(folder, `${id}.jsonl`)
+    writeFileSync(transcript, "history\n", { mode: 0o600 })
+
+    selectClaude(dir, router, { event: "started", registration: alpha.registration, key, directory: hash("cwd:all", "/tmp") })
+    selectClaude(dir, router, { event: "limited", registration: alpha.registration })
+
+    const pending = selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
+    selectClaude(dir, router, { event: "limited", registration: beta.registration })
+    const result = await pending
+    assert.equal(result.name, "gamma")
+    assert.equal(result.registration, gamma.registration)
+    assert.equal(result.transcript, transcript)
+  }
+})
+
+test("failed rotation store initialization does not schedule a dangling idle timer", t => {
+  const { dir } = claudeFixture(t, ["alpha"])
+  const dbPath = join(dir, "claude-rotation.db")
+  const seed = new DatabaseSync(dbPath)
+  seed.exec("CREATE TABLE selections (wrong_col TEXT)")
+  seed.close()
+
+  const scheduled = t.mock.method(globalThis, "setTimeout")
+  assert.throws(() => selectClaude(dir, new Router(), { model: "sonnet" }))
+  assert.equal(scheduled.mock.callCount(), 0)
+})
