@@ -366,6 +366,20 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
   assert.deepEqual((await call("get_skill", { id, itemId: plain.data.id })).data.files, {})
 })
 
+test("sharing a body-only MCP skill preserves the writer and private session", async () => {
+  const { db, id } = await folderSpace()
+  const thread = "t3-thread://v2/env/plain"
+  const agent = { harness: "Codex", session: { thread } }
+  const created = await client(db)("tools/call", { name: "create_skill", arguments: { id, name: "checkout", body: folder("one").body, agent } })
+  const { id: itemId } = JSON.parse(created.content[0].text)
+  const owner = await skillLibrary(db, "owner", id)
+  await owner.run({ action: "share", itemId, email: "guest@example.org", role: "read" })
+  const { history } = await owner.show(itemId, 1, true)
+  assert.equal(history[0]?.byline, "Codex (owner@example.org)")
+  assert.equal(history[0]?.agent?.session?.thread, thread)
+  assert.doesNotMatch(JSON.stringify(await owner.show(itemId)), /t3-thread/)
+})
+
 test("MCP describes folder files as a path-to-text map", async () => {
   const { db } = await folderSpace()
   const { tools } = await client(db)("tools/list")
@@ -421,13 +435,21 @@ test("MCP updates shared skills only through proposals, even with a publish gran
   const proposal = original.proposals[0]!
   assert.equal(proposal.byline, "Codex (guest@example.org)")
   assert.doesNotMatch(JSON.stringify(await owner.show(itemId, 1, true)), /t3-thread/)
+  await owner.run({ action: "propose", itemId, version: 1, ...folder("alternative") })
+  const alternative = (await owner.show(itemId)).proposals.find(row => row.id !== proposal.id)!
   await owner.run({ action: "review", itemId, proposalId: proposal.id, approve: true })
+  await owner.run({ action: "review", itemId, proposalId: alternative.id, approve: false })
+  assert.deepEqual((await owner.show(itemId)).proposals, [])
   const rows = await db.select().from(schema.skillActivity).orderBy(schema.skillActivity.id)
   assert.deepEqual(rows.map(({ event }) => [event.action, event.principal.id]), [
-    ["skill.created", "owner"], ["skill.proposed", "guest"], ["skill.approved", "owner"],
+    ["skill.created", "owner"], ["skill.proposed", "guest"], ["skill.proposed", "owner"], ["skill.approved", "owner"],
   ])
   assert.equal(rows[1]?.event.subject, proposal.id)
-  assert.equal(rows[2]?.event.agent, undefined)
+  const approval = rows[3]!
+  assert.equal(approval.version, 2)
+  assert.equal(approval.event.agent, undefined)
+  const accepted = rows.find(({ event }) => event.action === "skill.proposed" && event.subject === approval.event.subject)
+  assert.equal(accepted?.event.principal.id, "guest")
   const shared = await guest.show(installed, 2, true)
   assert.doesNotMatch(JSON.stringify(shared.history), /owner@example.org|t3-thread/)
   assert.equal(shared.from, "owner@example.org")

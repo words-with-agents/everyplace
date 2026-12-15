@@ -105,7 +105,13 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
             .where(eq(skillActivity.itemId, original.id)).orderBy(skillActivity.id)
         : Promise.resolve([]),
     ])
-    const authors = new Map(events.filter(row => row.event.action !== "skill.proposed").map(row => [row.version, row.event]))
+    const authors = new Map<number, Action>()
+    for (const { version, event } of events) {
+      if (event.action === "skill.proposed") continue
+      // Sharing an existing revision only supplies attribution for legacy skills.
+      if (event.action === "skill.published" && authors.has(version)) continue
+      authors.set(version, event)
+    }
     const history = versions.map(row => {
       const event = authors.get(row.version)
       if (!event || !row.publisher) return row
@@ -135,7 +141,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     return { itemId, version: original.version, name: original.name, body: original.body, files: original.files ?? {} }
   }
 
-  async function publish(access: Access, version: number, folder: SkillFolder, action: "skill.updated" | "skill.approved" | "skill.restored") {
+  async function publish(access: Access, version: number, folder: SkillFolder, action: "skill.updated" | "skill.restored" | { proposalId: string }) {
     const { item, original, role } = access
     if (role !== "owner" && role !== "publish") throw forbidden()
     if (original.version !== version) throw stale()
@@ -143,7 +149,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const permission = item.grantId
       ? sql`exists (select 1 from skill_grants where id = ${item.grantId} and role = 'publish' and item_id = ${original.id})`
       : isNull(items.grantId)
-    const [updated] = await db.update(items).set({ ...await publication(folder, record(action, original.id)), source: "", version: version + 1 })
+    const authorship = typeof action === "string" ? record(action, original.id) : record("skill.approved", action.proposalId)
+    const [updated] = await db.update(items).set({ ...await publication(folder, authorship), source: "", version: version + 1 })
       .where(and(eq(items.id, original.id), eq(items.kind, "skill"), eq(items.version, version), permission)).returning({ version: items.version, digest: items.digest })
     if (!updated) throw stale()
     return updated
@@ -265,7 +272,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         const match = and(eq(proposals.itemId, original.id), eq(proposals.id, input.proposalId))
         const [proposal] = await db.select().from(proposals).where(match)
         if (!proposal) throw missing()
-        if (input.approve) await publish(access, proposal.version, proposal, "skill.approved")
+        if (input.approve) await publish(access, proposal.version, proposal, { proposalId: proposal.id })
         await db.delete(proposals).where(match)
         break
       }
