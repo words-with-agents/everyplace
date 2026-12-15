@@ -237,7 +237,8 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
    mkdir -p "$dir" && cd "$dir" && tar xzf /path/to/teleproxy-pilot-offline.tgz
    echo '{"private":true,"type":"module"}' > package.json
    npm install --offline --ignore-scripts --no-audit --no-fund \
-     ./teleproxy-pilot/ai-protocols-0.0.0.tgz ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
+     ./teleproxy-pilot/jose-*.tgz ./teleproxy-pilot/ai-protocols-0.0.0.tgz \
+     ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
    ```
 
    Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository.
@@ -365,4 +366,4 @@ scp teleproxy-pilot-offline.tgz host:/tmp/
 ssh host 'cd /tmp && tar xzf teleproxy-pilot-offline.tgz && sh teleproxy-pilot/run-smoke.sh'
 ```
 
-The archive contains the two package tarballs and `run-smoke.sh`. The script installs them offline into a temporary directory with its own npm cache, runs the test and deletes the directory. The host needs Node.js 22.12 or newer and npm.
+The archive contains tarballs for Teleproxy, `ai-protocols` and `jose`, plus `run-smoke.sh` and the systemd and launchd service templates. The smoke script installs the three tarballs offline into a temporary directory with its own npm cache, runs the tests and deletes the directory. The host needs Node.js 22.12 or newer and npm.
