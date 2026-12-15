@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
@@ -6,6 +7,20 @@ import { projectLabel } from "./usage/parse.mjs"
 
 const ms = seconds => Math.round(seconds * 1000)
 const utcDay = time => new Date(time).toISOString().slice(0, 10)
+const HEAD = 1024
+const EMPTY_HASH = createHash("sha256").digest("hex")
+
+function hashBlock(fd, length, start = 0) {
+  if (length <= 0) return EMPTY_HASH
+  const buf = Buffer.allocUnsafe(length)
+  const n = readSync(fd, buf, 0, length, start)
+  return createHash("sha256").update(buf.subarray(0, n)).digest("hex")
+}
+
+function beforeOffset(fd, offset) {
+  const size = Math.min(HEAD, offset)
+  return hashBlock(fd, size, offset - size)
+}
 
 export async function fleetStatus(env) {
   const { stdout } = await promisify(execFile)("fj", ["status", "--json"], { env, timeout: 5000, maxBuffer: 8 * 1024 * 1024 })
@@ -65,6 +80,7 @@ function readActive(file) {
   try {
     const info = fstatSync(fd)
     const append = prev && prev.dev === info.dev && prev.ino === info.ino && info.size > prev.size && prev.offset <= info.size
+      && hashBlock(fd, prev.headLen) === prev.head && beforeOffset(fd, prev.offset) === prev.tail
     let offset = append ? prev.offset : 0
     const rows = append ? prev.rows : []
     const len = info.size - offset
@@ -91,8 +107,12 @@ function readActive(file) {
         if (row) tailRows = [row]
       }
     }
+    const headLen = Math.min(HEAD, offset)
     if (activeCache.size > 32) activeCache.clear()
-    activeCache.set(file, { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, offset, rows, tailRows })
+    activeCache.set(file, {
+      dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs,
+      offset, headLen, head: hashBlock(fd, headLen), tail: beforeOffset(fd, offset), rows, tailRows,
+    })
     return tailRows.length ? [...rows, ...tailRows] : rows
   } finally {
     closeSync(fd)

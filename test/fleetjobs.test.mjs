@@ -174,8 +174,14 @@ test("incremental active jobs.jsonl reading handles appends, partial lines, trun
   // Truncating resets the cached offset cleanly.
   writeFileSync(file, JSON.stringify(first) + "\n")
   assert.equal((await jobReport(home, env, now)).recent.length, 1)
+  // Replacing in-place on the same inode with larger, different content resets instead of keeping old rows.
+  const replacementA = { ...job, id: "rep-a", cwd: "/private/path/beta", exit: 0, endedAt: end + 3, attempts: [{ where: "local", seconds: 2, exit: 0 }] }
+  const replacementB = { ...job, id: "rep-b", cwd: "/private/path/gamma", exit: 0, endedAt: end + 4, attempts: [{ where: "local", seconds: 3, exit: 0 }] }
+  writeFileSync(file, [replacementA, replacementB].map(row => JSON.stringify(row)).join("\n") + "\n")
+  const replaced = await jobReport(home, env, now)
+  assert.deepEqual(replaced.recent.map(r => r.project).sort(), ["beta", "gamma"])
   // Rotating to a rolled file and recreating active keeps both without duplication.
   renameSync(file, `${file}.${end}-1`)
   writeFileSync(file, JSON.stringify(third) + "\n")
-  assert.equal((await jobReport(home, env, now)).recent.length, 2)
+  assert.equal((await jobReport(home, env, now)).recent.length, 3)
 })

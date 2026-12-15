@@ -4,6 +4,9 @@ import { DatabaseSync } from "node:sqlite"
 import { readNew, walk } from "./read.mjs"
 import { claudeMessages, codexMessages, sessionSteps, t3Steps } from "./workflow-library.mjs"
 
+const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
+const CODEX_CALL_EVENTS = new Set(["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"])
+
 // A changed file is replayed one turn at a time. No prompt or unresolved tool
 // output needs to be checkpointed to join a late result with its original call.
 function transcript(home, source, path, stat, projects, record) {
@@ -11,7 +14,7 @@ function transcript(home, source, path, stat, projects, record) {
   const reader = claude ? claudeMessages : codexMessages
   const state = reader.initial()
   const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
-  let session, cwd, turn, pendingTurn, sessionPair, cwdPair
+  let session, cwd, turn, pendingTurn
   const flush = () => {
     if (!turn) return
     const { records, ...input } = turn
@@ -21,19 +24,6 @@ function transcript(home, source, path, stat, projects, record) {
   const cursor = readNew(path, stat, null, text => {
     context.lineIndex++
     if (!text.trim()) return
-    if (claude) {
-      if (!projects.has(cwd)) {
-        const hasCwd = text.includes('"cwd"')
-        const hasSession = text.includes('"sessionId"')
-        if (!hasCwd && !hasSession) return
-        if (session && (!hasSession || text.includes(sessionPair)) && (!hasCwd || (cwdPair && text.includes(cwdPair)))) return
-      }
-    } else if (session && !projects.has(cwd)
-      && !text.includes('"turn_context"')
-      && !text.includes('"task_started"')
-      && !(pendingTurn && (text.includes('"task_complete"') || text.includes('"turn_aborted"') || text.includes('"task_failed"')))) {
-      return
-    }
     const row = JSON.parse(text)
     const p = row.payload
     const event = row.type === "event_msg" && p
@@ -42,14 +32,11 @@ function transcript(home, source, path, stat, projects, record) {
       if (row.sessionId && row.sessionId !== session) {
         flush()
         session = row.sessionId
-        sessionPair = `"sessionId":${JSON.stringify(session)}`
         cwd = undefined
-        cwdPair = undefined
       }
       if (row.cwd && row.cwd !== cwd) {
         flush()
         cwd = row.cwd
-        cwdPair = `"cwd":${JSON.stringify(cwd)}`
       }
     } else {
       if (row.type === "session_meta") {
@@ -71,11 +58,13 @@ function transcript(home, source, path, stat, projects, record) {
       }
     }
     if (!session) return
-    if (["task_complete", "turn_aborted", "task_failed"].includes(event?.type)) {
+    if (TERMINAL_EVENTS.has(event?.type)) {
       flush()
       pendingTurn = undefined
       return
     }
+    const taskStarted = event?.type === "task_started"
+    if (!taskStarted && !projects.has(cwd)) return
     const at = Date.parse(row.timestamp)
     if (!Number.isFinite(at)) return
     const child = context.source.child || state.child || row.isSidechain
@@ -83,12 +72,11 @@ function transcript(home, source, path, stat, projects, record) {
       at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
       actor: child ? "agent" : undefined, records: [],
     })
-    if (event?.type === "task_started") {
+    if (taskStarted) {
       flush()
       pendingTurn = start(p.turn_id)
       return
     }
-    if (!projects.has(cwd)) return
     const currentTurn = key => {
       turn ??= pendingTurn ?? start(key)
       pendingTurn = undefined
@@ -107,9 +95,8 @@ function transcript(home, source, path, stat, projects, record) {
       }
     }
     const content = row.message?.content
-    const call = claude ? Array.isArray(content) && content.some(block => ["tool_use", "tool_result"].includes(block?.type))
-      : row.type === "response_item" && p.type === "function_call"
-        || ["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"].includes(event?.type)
+    const call = claude ? Array.isArray(content) && content.some(block => block?.type === "tool_use" || block?.type === "tool_result")
+      : row.type === "response_item" && p.type === "function_call" || CODEX_CALL_EVENTS.has(event?.type)
     if (call) currentTurn().records.push(row)
   }, { strict: true, returnCursor: false })
   flush()

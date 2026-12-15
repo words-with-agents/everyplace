@@ -236,3 +236,35 @@ test("transcript pre-filtering preserves mid-file cwd switches for Claude and Co
   assert.equal(claudeReport.rows[0].attempts, 1)
   assert.equal(claudeReport.rows[0].intent, "publish")
 })
+
+test("a malformed transcript replacement fails closed and keeps prior snapshots intact", async t => {
+  const { home, collect, mcp } = fixture(t)
+  const claudeDir = join(home, ".claude", "projects")
+  mkdirSync(claudeDir, { recursive: true })
+  const claudeFile = join(claudeDir, "session.jsonl")
+  const tool = { type: "tool_use", name: "mcp__drop__publish", id: "c1", input: {} }
+  writeFileSync(claudeFile, messages(
+    { type: "user", uuid: "u1", sessionId: "s1", cwd: project, message: { content: "publish doc" } },
+    { type: "assistant", sessionId: "s1", cwd: project, message: { content: [tool] } },
+  ))
+  const first = await collect(...flags, "--workflow-source", "claude")
+  assert.equal(first.rows.length, 1)
+  // Replacing with corrupt non-JSON text must throw instead of retracting prior runs.
+  writeFileSync(claudeFile, "not-json\n")
+  await assert.rejects(collect(...flags, "--workflow-source", "claude"), /Could not parse/)
+  assert.deepEqual((await mcp("get_workflows")).rows, first.rows)
+
+  // Same for Codex: corrupt line after an unrelated session_meta must also fail closed.
+  const codexDir = join(home, ".codex", "sessions")
+  mkdirSync(codexDir, { recursive: true })
+  const codexFile = join(codexDir, "rollout-corrupt.jsonl")
+  writeFileSync(codexFile, messages(
+    { type: "session_meta", payload: { id: "s2", cwd: project } },
+    { type: "event_msg", payload: { type: "mcp_tool_call_end", call_id: "c2", invocation: { server: "drop", tool: "publish" }, result: { Ok: {} } } },
+  ))
+  const codexFirst = await collect(...flags, "--workflow-source", "codex")
+  assert.equal(codexFirst.rows.length, 2)
+  writeFileSync(codexFile, messages({ type: "session_meta", payload: { id: "s2", cwd: "/unrelated" } }) + "not-json\n")
+  await assert.rejects(collect(...flags, "--workflow-source", "codex"), /Could not parse/)
+  assert.deepEqual((await mcp("get_workflows")).rows, codexFirst.rows)
+})
