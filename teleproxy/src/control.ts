@@ -49,8 +49,9 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
   if (path === "/claude" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") return selectClaude(pool.dir, pool.router, input)
   if (path === "/recover-codex") return { ready: pool.env.TELEPROXY_POOL_READ_ONLY !== "1" && pool.recoverCodex(input) }
   const accounts = pool.accounts
-  const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week }) => ({
-    id: "claude-" + name, provider: "claude", name, checked, session, week,
+  const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week, plan, models }) => ({
+    id: "claude-" + name, provider: "claude", name, checked, session, week, plan,
+    models: Array.from(models ?? [], ([name, limit]) => ({ name, ...limit })),
     lastWarmAttempt: pool.history?.["claude-" + name]?.at,
     state: session || week ? "ready" : "untracked",
   }))

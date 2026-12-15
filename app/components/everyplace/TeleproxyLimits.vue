@@ -2,11 +2,15 @@
 import { remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
 
 const props = defineProps<{ account: ProxyAccount; now: number }>()
-const limits = computed(() => [
-  { name: "5-hour limit", value: props.account.session },
-  { name: "Weekly limit", value: props.account.week },
-  ...props.account.models.map(model => ({ name: model.name, value: model })),
-])
+const limits = computed(() => {
+  const models = props.account.models.map(model => ({ name: model.name, value: model }))
+  if (props.account.provider === "antigravity") return models
+  return [
+    { name: "5-hour limit", value: props.account.session },
+    { name: "Weekly limit", value: props.account.week },
+    ...models,
+  ]
+})
 </script>
 
 <template>

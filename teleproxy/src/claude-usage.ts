@@ -27,7 +27,7 @@ async function usage(profile: ClaudeProfile) {
     const reply = frame.response
     if (frame.type !== "control_response" || reply?.request_id !== "1" || reply.subtype !== "success") continue
     const info = reply.response
-    if (info?.subscription_type && info.rate_limits_available === true && info.rate_limits) return info.rate_limits
+    if (info?.subscription_type && info.rate_limits_available === true && info.rate_limits) return info
   }
   throw new Error("Claude Code plan usage unavailable")
 }
@@ -41,7 +41,7 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
     if (checked < (next.get(registration) ?? 0)) continue
     next.set(registration, checked + interval)
     try {
-      const raw = await usage(profile)
+      const { rate_limits: raw, rate_limit_tier: tier, subscription_type: subscription } = await usage(profile)
       const now = Date.now()
       const parsed = parseLimits("claude", raw, now)
       const active = (limit?: Window) => activeQuotaWindow(limit?.left, limit?.renews, now)
@@ -55,6 +55,8 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
       const current = claudeProfiles(pool.dir).find(p => p.registration === registration)
       if (!current || (current.checked ?? 0) >= checked || (!session && !week && !models.size)) continue
       const limits = {
+        plan: tier === "default_claude_max_20x" ? "max20" : tier === "default_claude_max_5x" ? "max5"
+          : subscription === "pro" || subscription === "team" ? subscription : undefined,
         session: session ?? current.session,
         week: week ?? current.week,
         models: new Map([...(current.models ?? []), ...models]),
