@@ -153,40 +153,50 @@ export interface MergeOptions {
 
 const share = (value: number, total: number) => (total > 0 ? value / total : 0)
 
+const TOKEN_FIELDS: readonly (keyof TokenTotals)[] = ["input", "cacheRead", "cacheWrite", "output"]
+
 export function mergeUsage(rows: UsageRow[], options: MergeOptions): MergedUsage {
   const days = windowDays(options.range, options.now ?? Date.now())
   const inWindow = new Set(days)
   const hidden = new Set(options.hidden ?? [])
-  const picked = rows.filter(row => inWindow.has(row.day) && (!options.machineId || row.machineId === options.machineId))
   const periods = new Map<string, PeriodTotals>(days.map(day => [day, { day, costUsd: 0, totalTokens: 0, byProvider: {} }]))
   const sessionCounts: Partial<Record<UsageProvider, number>> = {}
   const byModel = new Map<string, ModelTotals>()
+  const priceCache = new Map<string, ModelPrice | null>()
   const tokens = emptyTokens()
   const categoryCost = emptyTokens()
   let cacheSavingsUsd = 0
   let unpricedTokens = 0
 
-  for (const row of picked) {
+  for (const row of rows) {
+    if (!inWindow.has(row.day) || (options.machineId && row.machineId !== options.machineId)) continue
     const provider = row.kind === "session" ? row.name : row.source
     if (provider !== "claude" && provider !== "codex" || hidden.has(provider)) continue
     if (row.kind === "session") sessionCounts[provider] = (sessionCounts[provider] ?? 0) + row.calls
     if (row.kind !== "model" || !row.tokens) continue
-    const price = priceFor(row.name, options.prices)
+    let price = priceCache.get(row.name)
+    if (price === undefined) {
+      price = priceFor(row.name, options.prices)
+      priceCache.set(row.name, price)
+    }
     const cost = price ? tokenCost(row.tokens, price) : null
     const costUsd = cost ? cost.input + cost.cacheRead + cost.cacheWrite + cost.output : 0
     const total = processedTokens(row.tokens)
     const key = `${provider}:${row.name}`
-    const entry = byModel.get(key) ?? { provider, model: row.name, messages: 0, tokens: emptyTokens(), totalTokens: 0, costUsd: 0, priced: true, costShare: 0, tokenShare: 0 }
+    let entry = byModel.get(key)
+    if (!entry) {
+      entry = { provider, model: row.name, messages: 0, tokens: emptyTokens(), totalTokens: 0, costUsd: 0, priced: true, costShare: 0, tokenShare: 0 }
+      byModel.set(key, entry)
+    }
     entry.messages += row.calls
     entry.totalTokens += total
     entry.costUsd += costUsd
     entry.priced &&= !!price
-    for (const field of Object.keys(tokens) as (keyof TokenTotals)[]) {
+    for (const field of TOKEN_FIELDS) {
       entry.tokens[field] += row.tokens[field]
       tokens[field] += row.tokens[field]
       if (cost) categoryCost[field] += cost[field]
     }
-    byModel.set(key, entry)
     if (price) cacheSavingsUsd += (row.tokens.cacheRead * (price.input - price.cacheRead)) / 1_000_000
     else unpricedTokens += total
     const period = periods.get(row.day)!
@@ -236,7 +246,8 @@ export function formatTokens(value: number) {
   return `${trim(scaled)}${SUFFIXES[unit]}`
 }
 
-export const formatUsd = (value: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(value)
+const USD = new Intl.NumberFormat("en", { style: "currency", currency: "USD" })
+export const formatUsd = (value: number) => USD.format(value)
 
 /** A share below one step never reads 0%, and one short of the whole never reads 100%. */
 export function formatShare(value: number, digits = 1) {

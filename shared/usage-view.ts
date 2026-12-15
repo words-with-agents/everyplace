@@ -2,7 +2,6 @@ import type { UsageBody } from "../server/utils/everyplace-schemas"
 import type { InferOutput } from "valibot"
 
 export type UsageRow = InferOutput<typeof UsageBody>["rows"][number] & { day: string; machineId: string }
-type UsageKind = UsageRow["kind"]
 export const usageRanges = [7, 30, 90] as const
 export type UsageRange = typeof usageRanges[number]
 
@@ -66,9 +65,12 @@ function rank(rows: UsageRow[], by: (row: UsageRow) => { key: string; name: stri
   for (const name of names) map.set(name, { key: name, name, server: "", ...empty(), avgMs: null })
   for (const row of rows) {
     const id = by(row)
-    const entry = map.get(id.key) ?? { ...id, ...empty(), avgMs: null }
+    let entry = map.get(id.key)
+    if (!entry) {
+      entry = { ...id, ...empty(), avgMs: null }
+      map.set(id.key, entry)
+    }
     add(entry, row)
-    map.set(id.key, entry)
   }
   const list = [...map.values()]
   for (const entry of list) entry.avgMs = entry.timed ? entry.durationMs / entry.timed : null
@@ -78,35 +80,50 @@ function rank(rows: UsageRow[], by: (row: UsageRow) => { key: string; name: stri
 export function summarize(rows: UsageRow[], options: { range: UsageRange; machineId?: string; now?: number; skillNames?: readonly string[] }): UsageSummary {
   const days = windowDays(options.range, options.now ?? Date.now())
   const inWindow = new Set(days)
-  const picked = rows.filter(row => inWindow.has(row.day) && (!options.machineId || row.machineId === options.machineId))
   const byDay = new Map<string, UsageDay>(days.map(day => [day, { day, calls: 0, errors: 0, sessions: 0 }]))
   const activity = empty()
   const mcp = empty()
+  const sessionRows: UsageRow[] = []
+  const mcpRows: UsageRow[] = []
+  const toolRows: UsageRow[] = []
+  const skillRows: UsageRow[] = []
   let sessions = 0
-  for (const row of picked) {
-    const day = byDay.get(row.day)!
+  let hasPicked = false
+  let hasNonModel = false
+  for (const row of rows) {
+    if (!inWindow.has(row.day) || (options.machineId && row.machineId !== options.machineId)) continue
+    hasPicked = true
     if (row.kind === "model") continue
+    hasNonModel = true
+    const day = byDay.get(row.day)!
     if (row.kind === "session") {
       day.sessions += row.calls
       sessions += row.calls
+      sessionRows.push(row)
       continue
     }
     day.calls += row.calls
     day.errors += row.errors
     add(activity, row)
-    if (row.kind === "mcp") add(mcp, row)
+    if (row.kind === "mcp") {
+      add(mcp, row)
+      mcpRows.push(row)
+    } else if (row.kind === "tool") {
+      toolRows.push(row)
+    } else if (row.kind === "skill") {
+      skillRows.push(row)
+    }
   }
-  const kind = (k: UsageKind) => picked.filter(row => row.kind === k)
   const named = (row: UsageRow) => ({ key: row.name, name: row.name, server: "" })
   return {
     days: [...byDay.values()],
-    sessions: rank(kind("session"), named),
-    mcpServers: rank(kind("mcp"), row => ({ key: row.server, name: row.server || "unknown", server: row.server })),
-    mcpTools: rank(kind("mcp"), row => ({ key: `${row.server}\0${row.name}`, name: row.name, server: row.server })),
-    builtins: rank(kind("tool"), named),
-    skills: rank(kind("skill"), named, picked.length ? options.skillNames : undefined),
+    sessions: rank(sessionRows, named),
+    mcpServers: rank(mcpRows, row => ({ key: row.server, name: row.server || "unknown", server: row.server })),
+    mcpTools: rank(mcpRows, row => ({ key: `${row.server}\0${row.name}`, name: row.name, server: row.server })),
+    builtins: rank(toolRows, named),
+    skills: rank(skillRows, named, hasPicked ? options.skillNames : undefined),
     totals: { sessions, activity, mcp },
-    empty: picked.every(row => row.kind === "model"),
+    empty: !hasNonModel,
   }
 }
 
@@ -132,5 +149,14 @@ export function formatPercent(value: number | null) {
   return value < 0.01 ? "<1%" : `${Math.round(value * 100)}%`
 }
 
-export const shortDay = (day: string) =>
-  new Date(`${day}T00:00:00Z`).toLocaleDateString("en", { month: "short", day: "numeric", timeZone: "UTC" })
+const SHORT_DAY = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" })
+const shortDayCache = new Map<string, string>()
+
+export function shortDay(day: string) {
+  let formatted = shortDayCache.get(day)
+  if (formatted !== undefined) return formatted
+  formatted = SHORT_DAY.format(new Date(`${day}T00:00:00Z`))
+  if (shortDayCache.size >= 400) shortDayCache.clear()
+  shortDayCache.set(day, formatted)
+  return formatted
+}

@@ -10,6 +10,7 @@ const maskImage = `url("${logos[props.group.provider]}")`
 const plans = { plus: "Plus", pro: "Pro", promax: "Pro Max", max5: "Max 5×", max20: "Max 20×", team: "Team" }
 const states = { signin: "Sign in again", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
 const ag = props.group.provider === "antigravity"
+const claude = props.group.provider === "claude"
 const codex = props.group.provider === "codex"
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 const rows = computed(() => props.group.accounts.map(a => {
@@ -32,6 +33,7 @@ const ticketLabel = computed(() => {
   return (missingTickets ? "At least " : "") + tickets + (tickets === 1 ? " saved reset" : " saved resets")
 })
 const expanded = ref(false)
+const exact = ref(false)
 async function reveal({ currentTarget }) {
   expanded.value = currentTarget.open
   if (!expanded.value) return
@@ -45,8 +47,7 @@ async function reveal({ currentTarget }) {
     <summary>
       <span class="line title">
         <span class="symbol" :style="{ maskImage }" />
-        {{ group.name }}
-        <ChevronRight class="chevron" />
+        <span class="line name">{{ group.name }}<ChevronRight class="chevron" /></span>
         <span class="total">
           <template v-if="group.left !== null">
             {{ percent(group.left) }} <small>/ {{ percent(group.capacity) }}</small>
@@ -60,7 +61,7 @@ async function reveal({ currentTarget }) {
         <span v-if="group.partial && group.provider !== 'anthropic'" class="caution">Partial</span>
         <span v-if="group.renews" class="end">{{ ag ? 'Lowest group resets' : 'Next weekly reset' }} in {{ remainingTime(group.renews, now) }}</span>
       </span>
-      <span v-if="codex" class="line meta"><Ticket />{{ ticketLabel }}</span>
+      <span v-if="codex || claude" class="line meta"><Ticket />{{ ticketLabel }}</span>
       <span v-if="blocked.length" class="caution">
         {{ blocked.length }} {{ blocked.length === 1 ? 'account at its' : 'accounts at their' }} 5-hour limit
         <template v-if="blocked.length === 1 && blocked[0].session.renews"> · Renews in {{ remainingTime(blocked[0].session.renews, now) }}</template>
@@ -68,11 +69,6 @@ async function reveal({ currentTarget }) {
       <span v-if="signins" class="caution">{{ signins }} {{ signins === 1 ? 'account needs' : 'accounts need' }} sign-in</span>
     </summary>
     <div v-if="expanded" class="accounts">
-      <p v-if="ag">Totals use each account’s lowest model group.</p>
-      <p v-else-if="group.provider !== 'anthropic'">
-        Weekly estimate · Full {{ codex ? 'Pro' : 'Max 20×' }} account = 100%.
-        <template v-if="group.partial">Only fresh readings with a known plan count.</template>
-      </p>
       <section v-for="a in rows" :key="a.id">
         <h2 class="line">{{ a.name }}<small class="end">{{ a.label }}</small></h2>
         <template v-if="a.showLimits">
@@ -81,20 +77,34 @@ async function reveal({ currentTarget }) {
             <span v-if="limit.left == null" class="end">Unavailable</span>
             <span v-else-if="limit.renews && limit.renews <= now" class="end">Awaiting update</span>
             <template v-else>
-              <span v-if="limit.renews" class="end">{{ remainingTime(limit.renews, now) }} · {{ date.format(limit.renews) }}</span>
+              <span v-if="limit.renews" class="end" :title="date.format(limit.renews)">{{ exact ? date.format(limit.renews) : remainingTime(limit.renews, now) }}</span>
               <span v-else class="end">Renewal unknown</span>
               <strong :class="{ caution: limit.left <= 10 }">{{ percent(limit.left) }}</strong>
             </template>
           </div>
-          <template v-if="codex">
-            <p class="line"><Ticket /> Saved resets <strong class="end">{{ a.tickets ?? 'Unknown' }}</strong></p>
+          <p v-if="claude && a.tickets != null" class="line meta">
+            <Ticket /> {{ a.tickets && a.creditKind ? a.creditKind + ' resets' : 'Saved resets' }}
+            <span v-if="a.expiries.length" class="end" :title="date.format(a.expiries[0])">
+              {{ a.tickets === 1 ? 'Expires' : 'Next expiry' }} {{ exact ? date.format(a.expiries[0]) : 'in ' + remainingTime(a.expiries[0], now) }}
+            </span>
+            <strong :class="{ end: !a.expiries.length }">{{ a.tickets }}</strong>
+          </p>
+          <template v-else-if="codex">
+            <p class="line meta"><Ticket /> Saved resets <strong class="end">{{ a.tickets ?? 'Unknown' }}</strong></p>
             <p v-for="(time, index) in a.expiries" :key="index" class="line">
-              Ticket {{ index + 1 }} expires <span class="end">{{ remainingTime(time, now) }} · {{ date.format(time) }}</span>
+              Ticket {{ index + 1 }} expires {{ exact ? '' : 'in' }} <span class="end" :title="date.format(time)">{{ exact ? date.format(time) : remainingTime(time, now) }}</span>
             </p>
             <p v-if="a.tickets > a.expiries.length">Some expiry dates are unavailable.</p>
           </template>
         </template>
       </section>
+      <button v-if="rows.some(row => row.showLimits && (row.expiries.length || row.limits.some(limit => limit.left != null && limit.renews > now)))"
+        class="link" @click="exact = !exact">{{ exact ? 'Show countdowns' : 'Show local times' }}</button>
+      <p v-if="ag">Totals use each account’s lowest model group.</p>
+      <p v-else-if="group.provider !== 'anthropic'">
+        Weekly estimate · Full {{ codex ? 'Pro' : 'Max 20×' }} account = 100%.
+        <template v-if="group.partial">Only fresh readings with a known plan count.</template>
+      </p>
     </div>
   </details>
 </template>

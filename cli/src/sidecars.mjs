@@ -154,7 +154,8 @@ export function sidecarFiles(dir, name, body, requirement) {
 function matchingFiles(dir, name, body, kept, requirement) {
   const paths = Object.keys(kept.files)
   if (requirement === undefined && !paths.length) return { files: [] }
-  if (hash(body) !== kept.skill) return { files: [], conflict: `${name} as they were: its published SKILL.md differs from the one imported` }
+  const bodyHash = hash(body)
+  if (bodyHash !== kept.skill) return { files: [], conflict: `${name} as they were: its published SKILL.md differs from the one imported` }
   const original = join(dir, name, "SKILL.md")
   if (linkOnPath(dir, name + "/SKILL.md") || !lstatSync(original, { throwIfNoEntry: false })?.isFile() || hash(readFileSync(original)) !== kept.skill)
     return { files: [], conflict: `${name} as they were: the kept copy of SKILL.md changed on this computer` }
@@ -170,9 +171,9 @@ function matchingFiles(dir, name, body, kept, requirement) {
     // The index is ours, but a path in it still has to stay inside the skill's folder.
     const data = safeAttachment(rel) && !linkOnPath(join(dir, name), rel) && lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path) : null
     if (!data || hash(data) !== expected) return { files: [], conflict: `${name} as they were: the kept copy of ${rel} changed on this computer` }
-    files.push([`skills/${name}/${rel}`, data, (mode & 0o755) | 0o600])
+    files.push([`skills/${name}/${rel}`, data, (mode & 0o755) | 0o600, expected])
   }
-  return { files }
+  return { files, bodyHash }
 }
 
 export function describeImport(report, dir) {
@@ -190,7 +191,7 @@ export function verifiedSkill(manifest, name, dir, store) {
   const body = readFileSync(join(store ?? dir, path))
   if (hash(body) !== manifest.files[skill]) return null
   const { conflict, files } = sidecarFiles(dir, name, body, manifest.sidecarRequirements[name])
-  if (conflict || files.some(([path, bytes, mode]) => manifest.files[path] !== hash(bytes) || manifest.modes[path] !== mode))
+  if (conflict || files.some(([path, _bytes, mode, digest]) => manifest.files[path] !== digest || manifest.modes[path] !== mode))
     return null
   return { body, files: files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode]) }
 }

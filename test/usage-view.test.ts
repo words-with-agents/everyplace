@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { errorRate, formatDuration, formatPercent, machineIds, summarize, totalTime, windowDays } from "../shared/usage-view.ts"
+import { errorRate, formatDuration, formatPercent, machineIds, shortDay, summarize, totalTime, windowDays } from "../shared/usage-view.ts"
 import type { UsageRow } from "../shared/usage-view.ts"
 
 const now = Date.parse("2026-12-12T23:30:00Z")
@@ -89,4 +89,20 @@ test("the library distinguishes no reported calls from no shared activity", () =
   assert.equal(summary.totals.activity.calls, 5)
   assert.deepEqual(summarize(rows, { ...options, machineId: "c" }).skills, [])
   assert.deepEqual(summarize([row({})], options).skills.map(r => r.calls), [0, 0])
+})
+
+test("shortDay matches UTC toLocaleDateString and caches repeated lookups", () => {
+  for (const day of ["2026-01-01", "2026-02-28", "2026-07-04", "2026-12-31", "2026-01-01"]) {
+    const expected = new Date(`${day}T00:00:00Z`).toLocaleDateString("en", { month: "short", day: "numeric", timeZone: "UTC" })
+    assert.equal(shortDay(day), expected)
+  }
+})
+
+test("single-pass summarize preserves model-only emptiness alongside skillNames", () => {
+  const modelOnly = row({ kind: "model", name: "claude-sonnet-4-5", source: "claude", tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 } })
+  const summary = summarize([modelOnly], { range: 7, now, skillNames: ["alpha", "beta"] })
+  assert.equal(summary.empty, true)
+  assert.deepEqual(summary.skills.map(s => [s.name, s.calls]), [["alpha", 0], ["beta", 0]])
+  assert.equal(summary.totals.activity.calls, 0)
+  assert.equal(summary.totals.sessions, 0)
 })

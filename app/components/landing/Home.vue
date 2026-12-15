@@ -8,7 +8,7 @@ import Walkthrough from "./Walkthrough.vue"
 const mounted = useMounted()
 const now = useClock(60_000)
 const choice = ref<boolean>()
-const personal = computed(() => {
+const night = computed(() => {
   const hour = now.value.getHours()
   return choice.value ?? (mounted.value && (hour < 7 || hour >= 17))
 })
@@ -61,18 +61,27 @@ useHead({
 </script>
 
 <template>
-  <main class="landing" :class="personal ? 'dark' : 'light'">
+  <main class="landing" :class="night ? 'dark' : 'light'">
     <div class="hero">
       <header>
         <b class="brand"><span class="everyplace-mark" />Everyplace</b>
-        <nav><a href="#how-it-works">How it works</a><a href="/docs">Docs</a></nav>
+        <nav>
+          <a href="#how-it-works">How it works</a>
+          <a href="/docs">Docs</a>
+          <button type="button" :aria-label="night ? 'Switch to light mode' : 'Switch to dark mode'" @click="choice = !night">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path v-if="night" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
+              <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+            </svg>
+          </button>
+        </nav>
       </header>
       <div class="intro">
         <h1>One setup. <br>Any agent.</h1>
         <p>Keep skills, instructions and app connections in sync across agents and computers.</p>
         <a class="pill" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
       </div>
-      <Sky :night="personal" />
+      <Sky :night="night" />
     </div>
 
     <div class="wrap">
@@ -109,17 +118,10 @@ useHead({
             <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.outgoing[index]" />
           </g>
         </svg>
-        <button type="button" class="switch"
-          :aria-label="personal ? 'Switch to the organization example' : 'Switch to the Personal example'" @click="choice = !personal">
-          <span class="switch-tab" aria-hidden="true">
-            <span>{{ personal ? "Acme" : "Personal" }}</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path v-if="personal" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
-              <path v-else d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
-            </svg>
-          </span>
+        <div class="workspace">
           <span class="coin" aria-hidden="true"><i class="everyplace-mark" /></span>
-        </button>
+          Your Everyplace workspace
+        </div>
         <ul class="agents" aria-label="Agents and clients for your Everyplace setup">
           <li v-for="[name, icon] in agents" :key="name"><img :src="'/horizon/' + icon" :class="{ mono: name === 'ChatGPT' || name === 'Other agents' }" alt="" width="26" height="26">{{ name }}</li>
         </ul>
@@ -166,11 +168,13 @@ useHead({
 .landing.dark { --mono: invert(1); }
 .hero,.wrap,footer { width: min(100% - 40px, 72rem); margin: auto; }
 .hero { display: grid; align-items: center; grid-template-columns: 2fr 3fr; gap: 32px 48px; }
-header,nav,.brand,.pill,.switch-tab,.sources li { display: flex; align-items: center; }
+header,nav,.brand,.pill,.workspace,.sources li { display: flex; align-items: center; }
 header { grid-column: 1 / -1; justify-content: space-between; padding-top: 24px; }
 .brand { gap: 8px; font-size: var(--text-xl); letter-spacing: -.04em; }
 .brand .everyplace-mark { width: 24px; height: 24px; }
 nav { gap: 24px; font-size: var(--text-sm); font-weight: 500; }
+nav button { display: grid; place-items: center; width: 44px; height: 44px; margin: -7px -12px -7px 0; border-radius: 50%; }
+nav button:hover { background: var(--surface); }
 nav a:hover,summary:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 4px; }
 h1,h2,.walk :deep(h2) { font-family: Horizon, serif; font-weight: 500; line-height: 1.1; letter-spacing: -.04em; }
 h1 { font-size: var(--text-7xl); line-height: 1; }
@@ -191,9 +195,7 @@ p { color: var(--quiet); margin-top: 8px; }
 .sources li:nth-child(2) { left: 69%; top: 0; }
 .sources li:nth-child(3) { left: 13%; top: 42%; }
 .sources li:nth-child(4) { left: 87%; top: 42%; }
-.switch { position: absolute; left: 50%; top: var(--height); translate: -50% -50%; border-radius: 50%; }
-.switch-tab { position: absolute; inset: 8px auto 8px 50%; padding: 0 16px 0 40px; gap: 8px; font-size: var(--text-sm); background: var(--surface); border-radius: 999px; }
-.switch:hover .switch-tab { color: var(--accent-ink); }
+.workspace { position: absolute; left: 50%; top: var(--height); translate: -50% -50%; padding-right: 20px; gap: 12px; font-size: var(--text-sm); font-weight: 500; white-space: nowrap; background: var(--surface); border-radius: 999px; }
 .coin { display: grid; position: relative; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--ink); }
 .coin i { width: 32px; height: 32px; background: var(--canvas); }
 .pulse { display: none; }
@@ -238,7 +240,7 @@ footer b { margin-right: auto; }
   .sources li { font-size: var(--text-xs); gap: 4px; padding: 8px; }
   .sources li:nth-child(3) { left: 0; translate: 0 -50%; }
   .sources li:nth-child(4) { left: auto; right: 0; translate: 0 -50%; }
-  .switch-tab { font-size: var(--text-xs); }
+  .workspace { font-size: var(--text-xs); }
   .routes > svg { height: 56px; }
   .agents { font-size: var(--text-xs); }
   .agents img { margin: 8px auto 4px; width: 24px; height: 24px; }
@@ -248,5 +250,8 @@ footer b { margin-right: auto; }
   footer nav { flex-wrap: wrap; column-gap: 8px; }
   footer b { flex-basis: 100%; }
   footer > div { height: 160px; }
+}
+@media (max-width: 22rem) {
+  header .everyplace-mark { display: none; }
 }
 </style>

@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import timers from "node:timers/promises"
+import { claudeResets } from "./claude-resets.mjs"
 import { localProxy, nativePool } from "./pool.mjs"
 
 const label = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$/u
@@ -62,12 +63,10 @@ const claudePlans = new Map([["default_claude_max_20x", "max20"], ["default_clau
 
 async function claudeQuota(proxy, file, cached) {
   const needPlan = !cached?.planCheckedAt || Date.now() - cached.planCheckedAt >= planTtl
-  const [usage, profile] = needPlan
-    ? await Promise.all([
-      providerQuota(proxy, file, "usage"),
-      providerQuota(proxy, file, "profile").catch(() => null),
-    ])
-    : [await providerQuota(proxy, file, "usage"), null]
+  const [usage, profile] = await Promise.all([
+    providerQuota(proxy, file, "usage?cedar_ember=1&skip_spend=1"),
+    needPlan ? providerQuota(proxy, file, "profile").catch(() => null) : null,
+  ])
   const models = new Map()
   for (const limit of usage.limits ?? []) {
     const model = limit.scope?.model
@@ -84,6 +83,7 @@ async function claudeQuota(proxy, file, cached) {
     planCheckedAt = now
   }
   return {
+    ...claudeResets(usage.cedar_ember),
     session: quota(usage.five_hour?.utilization, usage.five_hour?.resets_at),
     week: quota(usage.seven_day?.utilization, usage.seven_day?.resets_at),
     plan, planCheckedAt, checkedAt: now, models: [...models.values()].slice(0, 16),
@@ -160,8 +160,8 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
       } else {
         if (!cached || cached.retryAt || Date.now() - cached.checkedAt >= 900_000)
           cache.set(file.auth_index, await claudeQuota(proxy, file, cached))
-        const { session, week, plan, checkedAt, models } = cache.get(file.auth_index)
-        Object.assign(row, { session, week, plan, checkedAt, models })
+        const { planCheckedAt: _planCheckedAt, ...details } = cache.get(file.auth_index)
+        Object.assign(row, details)
       }
       if (!row.session && !row.week && !row.models.length && row.state === "ready") row.state = "untracked"
     } catch (error) {

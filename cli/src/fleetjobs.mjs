@@ -1,11 +1,26 @@
+import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { projectLabel } from "./usage/parse.mjs"
 
 const ms = seconds => Math.round(seconds * 1000)
 const utcDay = time => new Date(time).toISOString().slice(0, 10)
+const HEAD = 1024
+const EMPTY_HASH = createHash("sha256").digest("hex")
+
+function hashBlock(fd, length, start = 0) {
+  if (length <= 0) return EMPTY_HASH
+  const buf = Buffer.allocUnsafe(length)
+  const n = readSync(fd, buf, 0, length, start)
+  return createHash("sha256").update(buf.subarray(0, n)).digest("hex")
+}
+
+function beforeOffset(fd, offset) {
+  const size = Math.min(HEAD, offset)
+  return hashBlock(fd, size, offset - size)
+}
 
 export async function fleetStatus(env) {
   const { stdout } = await promisify(execFile)("fj", ["status", "--json"], { env, timeout: 5000, maxBuffer: 8 * 1024 * 1024 })
@@ -23,31 +38,85 @@ function summary(job) {
   }
 }
 
+function parseFinishedLine(line) {
+  if (!line) return null
+  let job
+  try {
+    job = JSON.parse(line)
+  } catch {
+    return null // A crashed writer can leave a partial line.
+  }
+  if (job.schema !== "fleetjobs/job@1" || job.state !== "done") return null
+  const row = summary(job)
+  const endedAt = ms(job.endedAt)
+  const finalRun = row.startedAt == null ? 0 : endedAt - row.startedAt
+  const attemptRun = job.attempts.reduce((sum, attempt, index) => sum + (
+    Number.isFinite(attempt.seconds) && attempt.seconds >= 0 ? ms(attempt.seconds)
+      : index === job.attempts.length - 1 ? finalRun : 0
+  ), 0)
+  const runMs = row.startedAt == null ? undefined : Math.max(0, Math.min(endedAt - row.submittedAt, job.attempts.length ? attemptRun : finalRun))
+  return {
+    ...row, endedAt, runMs, failed: job.exit !== 0,
+    remote: job.attempts.some(a => a.where !== "local"), retried: job.attempts.length > 1,
+  }
+}
+
 function readFinished(file) {
   const rows = []
   for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line) continue
-    let job
-    try {
-      job = JSON.parse(line)
-    } catch {
-      continue // A crashed writer can leave a partial line.
-    }
-    if (job.schema !== "fleetjobs/job@1" || job.state !== "done") continue
-    const row = summary(job)
-    const endedAt = ms(job.endedAt)
-    const finalRun = row.startedAt == null ? 0 : endedAt - row.startedAt
-    const attemptRun = job.attempts.reduce((sum, attempt, index) => sum + (
-      Number.isFinite(attempt.seconds) && attempt.seconds >= 0 ? ms(attempt.seconds)
-        : index === job.attempts.length - 1 ? finalRun : 0
-    ), 0)
-    const runMs = row.startedAt == null ? undefined : Math.max(0, Math.min(endedAt - row.submittedAt, job.attempts.length ? attemptRun : finalRun))
-    rows.push({
-      ...row, endedAt, runMs, failed: job.exit !== 0,
-      remote: job.attempts.some(a => a.where !== "local"), retried: job.attempts.length > 1,
-    })
+    const row = parseFinishedLine(line)
+    if (row) rows.push(row)
   }
   return rows
+}
+
+const activeCache = new Map()
+function readActive(file) {
+  const prev = activeCache.get(file)
+  const stat = statSync(file)
+  if (prev && prev.dev === stat.dev && prev.ino === stat.ino && prev.size === stat.size && prev.mtimeMs === stat.mtimeMs)
+    return prev.tailRows.length ? [...prev.rows, ...prev.tailRows] : prev.rows
+  const fd = openSync(file, "r")
+  try {
+    const info = fstatSync(fd)
+    const append = prev && prev.dev === info.dev && prev.ino === info.ino && info.size > prev.size && prev.offset <= info.size
+      && hashBlock(fd, prev.headLen) === prev.head && beforeOffset(fd, prev.offset) === prev.tail
+    let offset = append ? prev.offset : 0
+    const rows = append ? prev.rows : []
+    const len = info.size - offset
+    let tailRows = []
+    if (len > 0) {
+      const buf = Buffer.allocUnsafe(len)
+      let filled = 0
+      while (filled < len) {
+        const n = readSync(fd, buf, filled, len - filled, offset + filled)
+        if (n === 0) break
+        filled += n
+      }
+      const chunk = buf.subarray(0, filled)
+      const lastNl = chunk.lastIndexOf(10)
+      if (lastNl !== -1) {
+        for (const line of chunk.toString("utf8", 0, lastNl).split("\n")) {
+          const row = parseFinishedLine(line)
+          if (row) rows.push(row)
+        }
+        offset += lastNl + 1
+      }
+      if (lastNl + 1 < filled) {
+        const row = parseFinishedLine(chunk.toString("utf8", lastNl + 1, filled))
+        if (row) tailRows = [row]
+      }
+    }
+    const headLen = Math.min(HEAD, offset)
+    if (activeCache.size > 32) activeCache.clear()
+    activeCache.set(file, {
+      dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs,
+      offset, headLen, head: hashBlock(fd, headLen), tail: beforeOffset(fd, offset), rows, tailRows,
+    })
+    return tailRows.length ? [...rows, ...tailRows] : rows
+  } finally {
+    closeSync(fd)
+  }
 }
 
 // Status only includes ten minutes of completions. Rotated logs are immutable.
@@ -59,7 +128,7 @@ function scanHistory(dir, since, names) {
     const roll = /^jobs\.jsonl\.(\d+)-\d+$/.exec(name)
     if (name !== "jobs.jsonl" && (!roll || ms(Number(roll[1])) < since)) continue
     const file = join(dir, name)
-    const jobs = rolled.get(file) ?? readFinished(file)
+    const jobs = roll ? (rolled.get(file) ?? readFinished(file)) : readActive(file)
     if (roll) {
       keep.add(file)
       rolled.set(file, jobs)

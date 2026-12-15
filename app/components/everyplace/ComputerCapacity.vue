@@ -9,14 +9,19 @@ defineEmits<{ machine: [id: string] }>()
 const now = useClock(15_000)
 const metrics = { memoryFree: "Free RAM", diskFree: "Free disk" }
 const sort = ref<keyof typeof metrics>("memoryFree")
-const rows = computed(() => props.machines.map(machine => {
-  const sessions = props.sessions.filter(s => s.machineId === machine.id)
-  return {
-    machine,
-    online: online(machine, now.value),
-    running: sessions.length ? sessions.filter(s => s.status === "running").length : null,
+const runningByMachine = computed(() => {
+  const counts = new Map<string, number>()
+  for (const session of props.sessions) {
+    const running = counts.get(session.machineId) ?? 0
+    counts.set(session.machineId, running + (session.status === "running" ? 1 : 0))
   }
-}).sort((a, b) => (b.machine[sort.value] ?? -1) - (a.machine[sort.value] ?? -1)))
+  return counts
+})
+const rows = computed(() => props.machines.map(machine => ({
+  machine,
+  online: online(machine, now.value),
+  running: runningByMachine.value.get(machine.id) ?? null,
+})).sort((a, b) => (b.machine[sort.value] ?? -1) - (a.machine[sort.value] ?? -1)))
 const best = computed(() => rows.value.find(r => r.online && r.machine[sort.value])?.machine)
 </script>
 
