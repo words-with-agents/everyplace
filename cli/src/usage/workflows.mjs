@@ -12,6 +12,7 @@ import { workflowReport, workflowTools } from "./workflow-report.mjs"
 
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10)
 const firstDay = () => utcDay(Date.now() - 89 * DAY)
+const codexTranscriptVersion = 1
 
 function update(folder, write, read) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -152,7 +153,8 @@ function collect(db, hash, save, home, sources, projects, tools, sharing) {
     const visit = (path, revision, read) => {
       const id = hash(source, path)
       seen.run(id)
-      const next = hash(JSON.stringify([scope, revision]))
+      const inputs = source === "codex" ? [scope, revision, codexTranscriptVersion] : [scope, revision]
+      const next = hash(JSON.stringify(inputs))
       if (stamp.get(id)?.stamp === next) return
       remove.run(id)
       read(input => {

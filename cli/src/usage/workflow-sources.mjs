@@ -11,7 +11,7 @@ function transcript(home, source, path, stat, projects, record) {
   const reader = claude ? claudeMessages : codexMessages
   const state = reader.initial()
   const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
-  let session, cwd, turn
+  let session, cwd, turn, pendingTurn
   const flush = () => {
     if (!turn) return
     const { records, ...input } = turn
@@ -54,7 +54,12 @@ function transcript(home, source, path, stat, projects, record) {
         cwd = p.cwd
       }
     }
-    if (!session || !projects.has(cwd)) return
+    if (!session) return
+    if (["task_complete", "turn_aborted", "task_failed"].includes(event?.type)) {
+      flush()
+      pendingTurn = undefined
+      return
+    }
     const at = Date.parse(row.timestamp)
     if (!Number.isFinite(at)) return
     const child = context.source.child || state.child || row.isSidechain
@@ -64,7 +69,14 @@ function transcript(home, source, path, stat, projects, record) {
     })
     if (event?.type === "task_started") {
       flush()
-      turn = start(p.turn_id)
+      pendingTurn = start(p.turn_id)
+      return
+    }
+    if (!projects.has(cwd)) return
+    const currentTurn = key => {
+      turn ??= pendingTurn ?? start(key)
+      pendingTurn = undefined
+      return turn
     }
     if (row.type === "user" || (row.type === "response_item" && p.role === "user") || event?.type === "user_message") {
       const line = event ? JSON.stringify({ ...row, type: "response_item", payload: {
@@ -73,22 +85,16 @@ function transcript(home, source, path, stat, projects, record) {
       const message = reader.parse(line, state, context)[0]?.message
       if (message?.by === "user" && message.kind === "prompt") {
         if (claude) flush()
-        turn ??= start(row.uuid)
-        turn.prompt ??= message.text
+        currentTurn(row.uuid).prompt ??= message.text
       } else if (message?.by === "wake") {
-        turn ??= start(row.uuid)
-        turn.actor = "automation"
+        currentTurn(row.uuid).actor = "automation"
       }
     }
     const content = row.message?.content
     const call = claude ? Array.isArray(content) && content.some(block => ["tool_use", "tool_result"].includes(block?.type))
       : row.type === "response_item" && p.type === "function_call"
         || ["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"].includes(event?.type)
-    if (call) {
-      turn ??= start()
-      turn.records.push(row)
-    }
-    if (["task_complete", "turn_aborted", "task_failed"].includes(event?.type)) flush()
+    if (call) currentTurn().records.push(row)
   }, true)
   flush()
   if (cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")

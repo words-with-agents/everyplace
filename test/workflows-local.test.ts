@@ -148,3 +148,31 @@ test("Codex reads only the selected directory and tool, keeping run boundaries",
   rmSync(file)
   assert.deepEqual((await collect(...args)).rows, [])
 })
+
+for (const selectPrevious of [false, true]) {
+  test(`Codex attributes retries after a cwd change (previous directory ${selectPrevious ? "selected" : "unselected"})`, async t => {
+    const { home, collect } = fixture(t)
+    const dir = join(home, ".codex", "sessions")
+    mkdirSync(dir, { recursive: true })
+    const previous = "/previous-project"
+    const event = (payload: object) => ({ type: "event_msg", payload })
+    const finish = (call_id: string, result: object) => event({
+      type: "mcp_tool_call_end", call_id, invocation: { server: "drop", tool: "publish" }, result,
+    })
+    writeFileSync(join(dir, "rollout-resumed.jsonl"), messages(
+      { type: "session_meta", payload: { id: "private-session", cwd: previous } },
+      event({ type: "task_started", turn_id: "private-resumed", started_at: Math.floor(Date.parse(timestamp) / 1000) }),
+      { type: "turn_context", payload: { turn_id: "private-resumed", cwd: project } },
+      finish("private-fail", { Err: "private-error" }),
+      finish("private-retry", { Ok: {} }),
+      event({ type: "task_complete", turn_id: "private-resumed" }),
+    ))
+    const { rows, coverage } = await collect(...flags, "--workflow-source", "codex",
+      ...(selectPrevious ? ["--workflow-project", previous] : []))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].attempts, 2)
+    assert.equal(coverage.unattributed, 0)
+    assert.equal(rows[0].repeatedRuns, 1)
+    assert.equal(rows[0].recoveredRuns, 1)
+  })
+}
