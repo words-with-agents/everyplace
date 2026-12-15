@@ -871,6 +871,6 @@ test("a failed chat retry stays handled while the 429 response drains", async t 
   })
   const body = Buffer.from(JSON.stringify({ model: "test", messages: [{ role: "user", content: "hello" }] }))
   await assert.rejects(pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(), body,
-    AbortSignal.timeout(5000)), /Missing completion/)
+    AbortSignal.timeout(5000)), { name: "TruncatedStreamError" })
   assert.equal(calls, 2)
 })
