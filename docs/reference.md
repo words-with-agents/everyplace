@@ -419,20 +419,25 @@ Show one example only when trying a control explains the change. The Usage entry
 
 ## Deploy
 
-Automatic production deployment is off by default. Before enabling it, reconcile the live release with `main`: verify the public landing page and the saved-server and pending-account views are present on `main`, and check both production hostnames. Then set the repository Actions variable `EVERYPLACE_AUTO_DEPLOY` to `true`. The next push to `main` deploys the Worker artifact only after both CI jobs pass; pull requests and manual workflow runs never deploy. Unset the variable to disable automatic deployment for future runs.
+Cloudflare Workers Builds deploys the `wwa-loadout` Worker from the repository root on every push to `main`. Leave branch previews off. GitHub Actions runs `check` and `teleproxy` independently. To retry a failed deployment, rebuild the current tip of `main` in Cloudflare.
 
-If the deploy job fails, retry it within the Worker's seven-day artifact retention window. After the artifact expires, rerun all jobs to rebuild it, provided the commit is still the tip of `main`. An older run cannot deploy.
+Set `NODE_VERSION=24.21.0`, `PNPM_VERSION=11.18.0`, `EVERYPLACE_HOST=cloudflare` and `VITEHUB_HOST=cloudflare` in the build settings. Use a Workers Builds token with Worker and D1 write access. Keep auth secrets and the ViteHub Console verification key on the Worker. Leave `VITEHUB_PUBLIC_URL` unset so each custom domain keeps its own auth origin.
 
-Build from the pushed revision with `EVERYPLACE_HOST=cloudflare VITEHUB_HOST=cloudflare pnpm build`. Use the existing Worker and `wwa-loadout` D1 database configured in `nuxt.config.ts`. Supply auth secrets and the ViteHub Console verification key through the deployment environment. Leave `VITEHUB_PUBLIC_URL` unset so each custom domain keeps its own auth origin. Set `EVERYPLACE_BUILD_ID` to the short commit SHA for manual builds.
-
-**Apply all pending migrations before publishing the Worker**, even when the connector is disabled. Signed-in workspace reads and paired-device sync depend on the new schema, including `0009_skill_targets.sql` and `0010_skill_releases.sql`. The ViteHub deploy flow applies migrations before publication. For Workers Builds or a direct Wrangler deployment, run these steps against the generated config from the revision you are publishing:
+Build with a temporary auth secret and use the short commit SHA for the Nuxt manifest.
 
 ```sh
-pnpm exec wrangler d1 migrations apply wwa-loadout --remote --config .output/server/wrangler.json
-pnpm exec wrangler d1 migrations list wwa-loadout --remote --config .output/server/wrangler.json
+BETTER_AUTH_SECRET=$(openssl rand -hex 32) EVERYPLACE_BUILD_ID=$(git rev-parse --short=7 HEAD) pnpm build && pnpm smoke:mcp
 ```
 
-Continue to the Worker deploy only if both commands succeed and the list shows no pending migrations. Keep secrets out of Git and build artifacts. After deployment, check the signed-out API, OAuth callbacks and Console connection on the hosted domains.
+Check that the revision is still current before applying D1 migrations. Use `wrangler deploy` so Wrangler can apply Durable Object migrations too.
+
+```sh
+test "$(git rev-parse HEAD)" = "$(git ls-remote https://github.com/words-with-agents/everyplace.git refs/heads/main | cut -f1)" &&
+  pnpm exec wrangler d1 migrations apply DB --remote -c .output/server/wrangler.json &&
+  pnpm exec wrangler deploy -c .output/server/wrangler.json --keep-vars
+```
+
+After deployment, compare the `id` at [everyplace.dev/_nuxt/builds/latest.json](https://everyplace.dev/_nuxt/builds/latest.json) with the short SHA of `main`. Check the signed-out API, OAuth callbacks and Console connection on both hosted domains.
 
 For each enabled social provider, register the exact HTTPS callback for the hostname where you offer that sign-in: `/api/auth/callback/google` for Google and `/api/auth/callback/github` for GitHub. Register both the `everyplace.dev` and `loadout.wordswithagents.com` URLs if the provider supports both on one client. A GitHub OAuth App accepts only one callback URL; register the new hosted domain for that app and use the original hostname for passkeys created there. Verify interactive sign-in on each hostname where the provider is configured to work.
 
