@@ -64,7 +64,7 @@
     "fleethosts": "0.4.0",
     "h3": "2.0.8",
     "h3-mcp": "0.2.0",
-    "is-mcp-ok": "0.3.0",
+    "is-mcp-ok": "https://pkg.pr.new/words-with-agents/is-mcp-ok/is-mcp-ok@4f18836",
     "jose": "6.3.1",
     "nanotar": "^0.3.0",
     "nuxt": "npm:nuxt-nightly@5.0.0-2611241632-f471666",
