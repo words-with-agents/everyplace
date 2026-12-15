@@ -19,7 +19,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   if (method === "prompts/get" || method === "prompts/list") throw new Error("not an app-server method")
   let result = {}
   if (method === "thread/start") result = { thread: { id: "ephemeral" } }
-  else if (method === "mcpServerStatus/list") result = { data: servers }
+  else if (method === "mcpServerStatus/list") result = { data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers }
   else if (method === "mcpServer/tool/call") {
     fs.appendFileSync(home + "/calls", params.server + "." + params.tool + " " + JSON.stringify(params.arguments) + "\\n")
     const mode = params.arguments.mode
@@ -155,4 +155,22 @@ test("a Drop watch tool under --prompt keeps the watch screening", async t => {
   assert.equal(foreign.error.code, -32603)
   assert.equal(large.error?.code, -32603)
   assert.deepEqual(calls(), ['reviews.get_watch_prompt {"mode":"foreign"}', 'reviews.get_watch_prompt {"mode":"large"}'])
+})
+
+test("ungranted and oversized prompts/get short-circuit without starting Codex", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-prompts-short-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  mkdirSync(join(home, "bin"))
+  const spawns = join(home, "spawns")
+  writeFileSync(join(home, "bin", "codex"), `#!${process.execPath}
+require("node:fs").appendFileSync(${JSON.stringify(spawns)}, "1")
+process.exit(1)
+`, { mode: 0o700 })
+  const replies = await run({ PATH: join(home, "bin") }, home, ["--prompt", "notes.brief"], [
+    get("notes.other", { topic: "x" }),
+    get("notes.brief", { topic: "x".repeat(4097) }),
+  ])
+  assert.equal(replies[0].error?.code, -32602)
+  assert.equal(replies[1].error?.code, -32602)
+  assert.equal(existsSync(spawns), false)
 })

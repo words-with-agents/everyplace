@@ -134,9 +134,10 @@ function resultContainsSecret({ content, structuredContent }) {
     for (const block of content) {
       if (isPlainTextBlock(block)) {
         if (containsSecret(block.text)) return true
-      } else {
-        if (block?.type === "text" && typeof block.text === "string" && containsSecret(block.text)) return true
-        if (containsSecret(JSON.stringify(block))) return true
+      } else if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
+        if (containsSecret(block.text) || containsSecret(JSON.stringify({ ...block, text: "" }))) return true
+      } else if (containsSecret(JSON.stringify(block))) {
+        return true
       }
     }
   } else if (content !== undefined && containsSecret(JSON.stringify(content))) {
@@ -310,9 +311,10 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     const paths = path === undefined
       ? promptListPaths
       : watchAllowedSet.has(path) || promptGrantSet.has(path) ? [path] : []
+    if (!paths.length) return await read(new Map())
     const wait = path === undefined
       ? waitTarget(promptAliases)
-      : paths.length ? { waitFor: path.slice(0, path.indexOf(".")) } : { waitForSet: new Set() }
+      : { waitFor: path.slice(0, path.indexOf(".")) }
     try {
       return await session.use(async (servers, invoke) => {
         const listed = new Map()
@@ -339,20 +341,25 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   }
   const prompts = promptListPaths.length ? {
     list: () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } })),
-    get: observe((steps, name, args) => prompted(async (listed, invoke) => {
-      const entry = listed.get(name)
-      if (!entry) return promptError("Prompt unavailable. List this profile's prompts.")
-      const { target, prompt: { arguments: fields } } = entry
-      if (Object.keys(args).some(key => !fields.some(field => field.name === key))
-          || Object.values(args).some(value => value.length > MAX_ARGUMENT)
-          || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
-      steps.push(planned(target))
-      const { content, structuredContent, isError } = await dispatch(invoke, target, args, steps[0])
-      if (isError) return promptFailure("The prompt read failed.")
-      const messages = promptMessages(target, args, content, structuredContent)
-      if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
-      return { result: { description: target.description, messages } }
-    }, name)),
+    get: observe((steps, name, args) => {
+      if (!watchAllowedSet.has(name) && !promptGrantSet.has(name))
+        return promptError("Prompt unavailable. List this profile's prompts.")
+      if (Object.values(args).some(value => value.length > MAX_ARGUMENT))
+        return promptError("Unknown prompt or invalid arguments")
+      return prompted(async (listed, invoke) => {
+        const entry = listed.get(name)
+        if (!entry) return promptError("Prompt unavailable. List this profile's prompts.")
+        const { target, prompt: { arguments: fields } } = entry
+        if (Object.keys(args).some(key => !fields.some(field => field.name === key))
+            || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
+        steps.push(planned(target))
+        const { content, structuredContent, isError } = await dispatch(invoke, target, args, steps[0])
+        if (isError) return promptFailure("The prompt read failed.")
+        const messages = promptMessages(target, args, content, structuredContent)
+        if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
+        return { result: { description: target.description, messages } }
+      }, name)
+    }),
   } : undefined
   const index = entries => ({ entries, expires: Date.now() + 30_000 })
   let searchIndex
@@ -395,8 +402,13 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       firstRequest = false
       searchIndex = undefined
       const paths = name === "search" ? allowed : calls.map(call => call.path).filter(callPath => allowedSet.has(callPath))
+      if (name !== "search" && paths.length < calls.length && (paths.length === 0 || !workflows?.record)) {
+        if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
+        else for (const _call of calls) steps.push(planned(undefined))
+        return failure("Tool unavailable. Search this profile for allowed reads.")
+      }
       const wait = name === "search"
-        ? { ...waitTarget(allowedAliases), search: true }
+        ? { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
         : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
       try {
         return await session.use(async (servers, invoke, publicSearch) => {
@@ -414,7 +426,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
             if (entries.length === allowedSet.size) searchIndex = index(entries)
             if (prepared) {
               try {
-                saveSearch(available, publicSearch, entries)
+                if (!saveSearch(available, publicSearch, entries)) prepared = undefined
               } catch {
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
