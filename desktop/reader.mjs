@@ -56,14 +56,14 @@ export async function createReader({ file, storage, parse, changed }) {
     const controller = new AbortController()
     request = controller
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
-    let failure = "Couldn’t refresh quotas. Check your connection and try again."
+    let failure = save ? "Couldn’t connect. Check the address and try again." : "Couldn’t refresh. Try again."
     try {
       const response = await fetch(server + "/api/teleproxy/v1/summary", {
         headers: { Authorization: "Bearer " + key }, redirect: "error", signal,
       })
       if (request !== controller) return state
       if (response.status === 401 || response.status === 403) {
-        return clear({ ...empty, server, status: "unauthorized", error: "Read key rejected. Check your workspace and connect again." })
+        return clear({ ...empty, server, status: "unauthorized", field: "key", error: "Read key rejected. Check your workspace and connect again." })
       }
       if (!response.ok) throw new Error()
       const report = parse(await response.json())
@@ -92,10 +92,10 @@ export async function createReader({ file, storage, parse, changed }) {
       try {
         server = serverOrigin(server)
       } catch (error) {
-        return update({ ...empty, error: error.message })
+        return update({ ...empty, field: "server", error: error.message })
       }
       if (typeof key !== "string" || !readKey.test(key.trim()))
-        return update({ ...empty, server, error: "Paste a Teleproxy read key from Everyplace." })
+        return update({ ...empty, server, field: "key", error: "Paste a Teleproxy read key from Everyplace." })
       return sync({ server, key: key.trim() }, true)
     },
     refresh: () => credentials && !request ? sync(credentials, false) : state,

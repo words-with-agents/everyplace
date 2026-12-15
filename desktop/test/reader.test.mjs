@@ -36,9 +36,12 @@ test("only an HTTPS origin and a scoped read key reach the summary endpoint", as
   const { reader, calls, file, restart } = await setup(t)
   for (const value of ["http://example.test", "file:///tmp", "https://x@host", site + "/path", site + "?foo", site + "#x"]) {
     assert.throws(() => serverOrigin(value))
-    assert.equal((await reader.connect(value, key)).status, "disconnected")
+    const rejected = await reader.connect(value, key)
+    assert.equal(rejected.status, "disconnected")
+    assert.equal(rejected.field, "server")
   }
   assert.equal((await reader.connect(site, "provider-secret")).status, "disconnected")
+  assert.equal(reader.get().field, "key")
   assert.equal(calls.length, 0)
   assert.equal((await reader.connect(site + "/", key)).status, "ready")
   assert.equal(calls.length, 1)
@@ -70,6 +73,7 @@ test("a rejected key is never saved and a failed refresh keeps only previously v
   fetch.mock.mockImplementationOnce(async () => new Response("", { status: 403 }))
   assert.deepEqual((await reader.refresh()).accounts, [])
   assert.equal(reader.get().status, "unauthorized")
+  assert.equal(reader.get().field, "key")
   assert.equal(existsSync(file), false)
 })
 

@@ -1,4 +1,3 @@
-/* Everyplace's five app roles, following the system theme in the tray. */
 :root {
   color-scheme: light dark;
   --canvas: light-dark(#fff, #131e1b);
@@ -8,32 +7,35 @@
   --accent-ink: light-dark(#a43e20, #ffab8b);
   font: 13px/1.45 "Geist Variable", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
+  font-synthesis: none;
   background: var(--canvas);
   color: var(--ink);
   overflow-wrap: anywhere;
 }
 * { box-sizing: border-box }
-body, h1, h2, h3, p { margin: 0 }
+body, h1, h2, p { margin: 0 }
 #app { height: 100dvh; display: flex; flex-direction: column }
 main { overflow-y: auto; scrollbar-width: thin; flex: 1 }
 header, footer, h1, .line, button, .notice { display: flex; align-items: center; gap: 8px }
 header { min-height: 55px; padding: 5px 8px 5px 18px; border-bottom: 1px solid var(--surface) }
 h1 { margin-right: auto; font-size: 15px; font-weight: 600; letter-spacing: -.025em }
+h1, .title, .accounts .line { align-items: baseline }
+h1 img, .symbol, .chevron, .line svg { align-self: center }
 h1 small { border-left: 1px solid var(--surface); padding-left: 8px; letter-spacing: 0 }
 h2 { font-size: 19px; font-weight: 600; letter-spacing: -.03em }
-h3 { font-size: 13px; font-weight: 600; color: var(--ink) }
-footer { justify-content: space-between; padding: 3px 18px; border-top: 1px solid var(--surface) }
+.accounts h2 { font-size: 13px; letter-spacing: 0; font-weight: 600; color: var(--ink) }
+footer { min-height: 51px; justify-content: space-between; padding: 3px 18px; border-top: 1px solid var(--surface) }
 footer, small, .meta, .accounts { color: var(--quiet); font-size: 12px; font-weight: 400 }
-footer button { margin-left: auto }
+footer button { margin-left: auto; flex-shrink: 0 }
 svg { flex-shrink: 0; width: 16px; height: 16px; stroke-width: 1.8 }
 button, summary, input { min-height: 44px; font: inherit; color: inherit; touch-action: manipulation }
-button, summary { cursor: pointer; transition: background-color .12s, transform .12s }
+button, summary { user-select: none; cursor: pointer; transition: background-color .12s, transform .12s }
 button { min-width: 44px; border: 0; padding: 0; border-radius: 8px; background: none; justify-content: center; font-weight: 500 }
 .link { align-self: flex-start; color: var(--ink); gap: 4px }
 .icon { color: var(--quiet) }
-button:disabled { color: var(--quiet); cursor: default }
+button:disabled, button[aria-disabled=true] { color: var(--quiet); cursor: default }
 :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px }
-button:active:enabled, summary:active { transform: scale(.985) }
+button:active:enabled:not([aria-disabled=true]), summary:active { transform: scale(.985) }
 @media (hover: hover) and (pointer: fine) {
   summary:hover, .outline:hover, .icon:hover:enabled { background: color-mix(in oklch, var(--surface) 60%, var(--canvas)) }
   .link:hover { text-decoration: underline; text-underline-offset: 3px }
@@ -44,13 +46,14 @@ button:active:enabled, summary:active { transform: scale(.985) }
 .page p { color: var(--quiet) }
 .page p + .link { margin-block: -12px }
 label { display: grid; gap: 5px; font-weight: 500 }
-input { width: 100%; padding: 0 12px; border: 1px solid var(--quiet); background: transparent; border-radius: 8px; font-weight: 400 }
+input { font-size: 16px; width: 100%; padding: 0 12px; border: 1px solid var(--quiet); background: transparent; border-radius: 8px; font-weight: 400 }
 .primary { background: var(--ink); color: var(--canvas) }
 .primary:disabled { background: var(--surface) }
 .primary:focus-visible { outline-offset: 2px }
 .outline { border: 1px solid var(--quiet) }
-.caution, .notice { color: var(--accent-ink) }
-.notice { padding: 10px 12px; margin: 12px; border: 1px solid currentColor; border-radius: 8px }
+.caution, .page .notice { color: var(--accent-ink) }
+.notice { margin-top: -8px }
+input::placeholder { color: var(--quiet) }
 
 .provider + .provider { border-top: 1px solid var(--surface) }
 summary { display: grid; gap: 10px; padding: 18px; font-size: 12px }
@@ -60,7 +63,7 @@ summary { display: grid; gap: 10px; padding: 18px; font-size: 12px }
 .chevron { width: 14px; color: var(--quiet) }
 details[open] .chevron { transform: rotate(90deg) }
 .total, .end { margin-left: auto }
-.total { font-size: 19px; letter-spacing: -.03em }
+.total { white-space: nowrap; font-size: 19px; letter-spacing: -.03em }
 .total small { font-size: 13px; letter-spacing: 0 }
 progress { appearance: none; width: 100%; height: 6px; border: 0 }
 progress::-webkit-progress-bar { border-radius: 2px; overflow: hidden; background: var(--surface) }
@@ -74,6 +77,10 @@ input[aria-invalid=true] { border-color: var(--accent-ink) }
 .accounts strong { min-width: 38px; text-align: right; color: var(--ink); font-weight: 600 }
 .accounts strong.caution { color: var(--accent-ink) }
 .accounts .end { flex-shrink: 0; text-align: right; max-width: 56% }
+@media (pointer: coarse) {
+  button, summary { -webkit-tap-highlight-color: transparent }
+  button:active:enabled, summary:active { opacity: .8 }
+}
 @media (max-width: 325px) {
   h1 small { display: none }
 }
@@ -83,5 +90,5 @@ input[aria-invalid=true] { border-color: var(--accent-ink) }
 }
 @media (prefers-reduced-motion: reduce) {
   button, summary { transition: none }
-  button:active:enabled, summary:active { transform: none }
+  button:active:enabled:not([aria-disabled=true]), summary:active { transform: none }
 }

@@ -6,8 +6,12 @@ const providers = {
   anthropic: { name: "Anthropic API" },
 }
 
+export function reportStale(updatedAt, now) {
+  return now - updatedAt > 600_000
+}
+
 export function stale(account, now, updatedAt = now) {
-  return now - updatedAt > 600_000 || now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
+  return reportStale(updatedAt, now) || now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
 }
 
 // Codex can be unavailable for new turns while still reporting fresh limits.

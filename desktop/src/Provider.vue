@@ -72,7 +72,7 @@ function reveal({ currentTarget }) {
         <template v-if="group.partial">Only fresh readings with a known plan count.</template>
       </p>
       <section v-for="a in rows" :key="a.id">
-        <h3 class="line">{{ a.name }}<small class="end">{{ a.label }}</small></h3>
+        <h2 class="line">{{ a.name }}<small class="end">{{ a.label }}</small></h2>
         <template v-if="a.showLimits">
           <div v-for="(limit, index) in a.limits" :key="index" class="line">
             <span>{{ limit.name }}</span>
