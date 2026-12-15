@@ -64,6 +64,17 @@ function readSettings(text) {
   return values
 }
 
+function cloneRecord(value) {
+  if (Array.isArray(value)) return value.map(cloneRecord)
+  if (value && typeof value === "object") {
+    if (value instanceof Date) return new Date(value.getTime())
+    const copy = Object.getPrototypeOf(value) === null ? Object.create(null) : {}
+    for (const [key, item] of Object.entries(value)) copy[key] = cloneRecord(item)
+    return copy
+  }
+  return value
+}
+
 function editTomlScalar(text, doc, key, value) {
   const expected = Object.assign(Object.create(null), doc, { [key]: value })
   const assignments = /^[ \t]*([\w-]+|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*')[ \t]*=[ \t]*/gm
@@ -76,7 +87,8 @@ function editTomlScalar(text, doc, key, value) {
       scalar.lastIndex = start
       if (!scalar.test(text)) continue
       const edited = text.slice(0, start) + JSON.stringify(value) + text.slice(scalar.lastIndex)
-      if (isDeepStrictEqual(readToml(edited), expected)) return edited
+      const parsed = readToml(edited)
+      if (isDeepStrictEqual(parsed, expected)) return { text: edited, doc: parsed }
     } catch {
       continue
     }
@@ -89,7 +101,7 @@ function plan(file, agent, previous, desired, enrolling) {
   const before = readFileSync(file, "utf8")
   const parse = agent === "codex" ? readToml : readSettings
   const current = parse(before)
-  const next = agent === "codex" ? readToml(before) : JSON.parse(before)
+  const next = agent === "codex" ? cloneRecord(current) : structuredClone(current)
   update(agent, next, previous, desired)
   if (agent === "codex" && enrolling) {
     for (const [key, value] of Object.entries(desired)) {
@@ -98,16 +110,19 @@ function plan(file, agent, previous, desired, enrolling) {
   }
   if (isDeepStrictEqual(current, next)) return
   let after = before
-  if (agent === "claude") after = editJsonText(before, current, next)
-  else {
+  if (agent === "claude") {
+    after = editJsonText(before, current, next)
+    check(after && isDeepStrictEqual(readSettings(after), next))
+  } else {
     let updated = current
     for (const [key, value] of Object.entries(desired)) {
       if (current[key] === value) continue
-      after = editTomlScalar(after, updated, key, value)
-      updated = readToml(after)
+      const result = editTomlScalar(after, updated, key, value)
+      after = result.text
+      updated = result.doc
     }
+    check(after && isDeepStrictEqual(updated, next))
   }
-  check(after && isDeepStrictEqual(parse(after), next))
   return { file, before, after, agent }
 }
 

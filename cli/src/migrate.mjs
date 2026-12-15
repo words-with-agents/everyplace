@@ -55,6 +55,7 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
   const everyplaceLinks = JSON.parse(readText(manifestFile(store)) ?? '{"links":{}}').links
   const states = new Map()
   const found = new Map()
+  const dirCache = new Map()
   for (const dir of [...agentSkillDirs(home), join(home, ".codex", "skills")]) {
     if (!existsSync(dir)) continue
     const entries = readdirSync(dir, { withFileTypes: true })
@@ -73,7 +74,7 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
       const at = { path: show(path), problems: [], sidecars: [], sensitive: [], manager: null }
       for (const { program, links } of managers) if (links[entry.name]) at.manager = { program, source: links[entry.name].source }
       if (everyplaceLinks[path] && readLink(path) === everyplaceLinks[path]) at.manager = { program: "everyplace" }
-      readSkill(path, entry.name, at, states.get(at.manager?.program))
+      readSkill(path, entry.name, at, states.get(at.manager?.program), dirCache)
       found.set(entry.name, [...(found.get(entry.name) ?? []), at])
     }
   }
@@ -111,13 +112,59 @@ export function doctorMcp(home, env = {}) {
     }
   }
   return {
-    claude: count(problems => claudeServers(home, null, problems, env)),
-    codex: count(problems => codexServers(locations("codex", home, env).mcp.files[0], problems)),
-    antigravity: count(problems => antigravityServers(home, String, problems)),
+    claude: count(problems => claudeServers(home, null, problems, env, false)),
+    codex: count(problems => codexServers(locations("codex", home, env).mcp.files[0], problems, false)),
+    antigravity: count(problems => antigravityServers(home, String, problems, false)),
   }
 }
 
-function readSkill(path, name, at, state) {
+function analyzeSkillDir(dir, cache) {
+  if (cache?.has(dir)) return cache.get(dir)
+  const analysis = { problems: [], sidecars: [], sensitive: [], frontmatterValid: false, frontmatterName: undefined }
+  if (isPrivateBundleSkill(dir)) {
+    analysis.privateBundle = true
+  } else {
+    const file = join(dir, "SKILL.md")
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (!stat?.isFile() || stat.size > MAX_BODY) {
+      analysis.missingOrLarge = stat?.isFile() ? "SKILL.md is over 256 KiB" : "needs a regular SKILL.md file"
+    } else {
+      const body = readText(file)
+      analysis.body = body
+      analysis.hash = hash(body)
+      try {
+        inspectSidecars(dir, (rel, entryStat) => {
+          if (rel === "SKILL.md") return
+          if (isSidecarIndex(rel) || (!entryStat.isDirectory() && !isAttachment(rel, entryStat))) {
+            analysis.problems.push("has links, special files or reserved names that cannot be imported")
+          }
+          if (entryStat.isDirectory()) return
+          if (SENSITIVE_FILE.test(rel.split("/").at(-1))) analysis.sensitive.push(rel)
+          else analysis.sidecars.push(rel)
+        })
+      } catch (error) {
+        analysis.problems.push(`cannot inventory local files: ${error.message}`)
+      }
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body)?.[1]
+      const doc = parseDocument(front ?? "")
+      const description = doc.get("description")
+      if (doc.errors.length || typeof description !== "string" || !description.trim()) {
+        analysis.problems.push("needs frontmatter with a name and description")
+      } else {
+        analysis.frontmatterValid = true
+        analysis.frontmatterName = doc.get("name")
+      }
+      if (/<!--\s*private\b/i.test(body)) analysis.problems.push("SKILL.md is marked private")
+      if (/^<{7}( |$)/m.test(body)) analysis.problems.push("has conflict markers")
+      if (containsSecret(body)) analysis.problems.push("SKILL.md may hold a secret or account id")
+      if (analysis.sensitive.length) analysis.problems.push("has a file that may hold a secret")
+    }
+  }
+  cache?.set(dir, analysis)
+  return analysis
+}
+
+function readSkill(path, name, at, state, cache) {
   let dir
   try {
     dir = realpathSync(path)
@@ -125,47 +172,29 @@ function readSkill(path, name, at, state) {
     at.problems.push("is a broken link")
     return
   }
-  if (isPrivateBundleSkill(dir)) {
+  const analysis = analyzeSkillDir(dir, cache)
+  if (analysis.privateBundle) {
     at.problems.push("installed from a private bundle")
     return
   }
   if (at.manager?.program === "everyplace") at.problems.push("already synced by Everyplace")
   if (state?.conflicts?.[name]) at.problems.push(`has a merge conflict in ${at.manager.program}`)
-  const file = join(dir, "SKILL.md")
-  const stat = lstatSync(file, { throwIfNoEntry: false })
-  if (!stat?.isFile() || stat.size > MAX_BODY) {
-    at.problems.push(stat?.isFile() ? "SKILL.md is over 256 KiB" : "needs a regular SKILL.md file")
+  if (analysis.missingOrLarge) {
+    at.problems.push(analysis.missingOrLarge)
     return
   }
-  const body = readText(file)
-  at.body = body
-  at.hash = hash(body)
-  try {
-    inspectSidecars(dir, (file, stat) => {
-      if (file === "SKILL.md") return
-      if (isSidecarIndex(file) || (!stat.isDirectory() && !isAttachment(file, stat))) {
-        at.problems.push("has links, special files or reserved names that cannot be imported")
-      }
-      if (stat.isDirectory()) return
-      if (SENSITIVE_FILE.test(file.split("/").at(-1))) at.sensitive.push(file)
-      else at.sidecars.push(file)
-    })
-  } catch (error) {
-    at.problems.push(`cannot inventory local files: ${error.message}`)
+  at.body = analysis.body
+  at.hash = analysis.hash
+  at.sidecars.push(...analysis.sidecars)
+  at.sensitive.push(...analysis.sensitive)
+  at.problems.push(...analysis.problems)
+  if (analysis.frontmatterValid && (analysis.frontmatterName !== name || name.length > 64 || !SKILL_NAME.test(name))) {
+    at.problems.push("its frontmatter name must match a lowercase folder name")
   }
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body)?.[1]
-  const doc = parseDocument(front ?? "")
-  const description = doc.get("description")
-  if (doc.errors.length || typeof description !== "string" || !description.trim()) at.problems.push("needs frontmatter with a name and description")
-  else if (doc.get("name") !== name || name.length > 64 || !SKILL_NAME.test(name)) at.problems.push("its frontmatter name must match a lowercase folder name")
-  if (/<!--\s*private\b/i.test(body)) at.problems.push("SKILL.md is marked private")
-  if (/^<{7}( |$)/m.test(body)) at.problems.push("has conflict markers")
-  if (containsSecret(body)) at.problems.push("SKILL.md may hold a secret or account id")
-  if (at.sensitive.length) at.problems.push("has a file that may hold a secret")
 }
 
 /** User and per-project servers from the selected Claude configuration. */
-function claudeServers(home, show, problems, env) {
+function claudeServers(home, show, problems, env, checkPortable = true) {
   const file = locations("claude", home, env).mcp.files[0]
   const { root, error } = readConfigFile(file, "json")
   if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push(show ? `${show(file)} could not be read` : "Claude MCP configuration could not be read")
@@ -173,11 +202,11 @@ function claudeServers(home, show, problems, env) {
   const scopes = [["user", root.mcpServers]]
   if (show) for (const [project, config] of Object.entries(root.projects ?? {})) scopes.push([show(project), config?.mcpServers])
   return scopes.flatMap(([scope, servers]) =>
-    Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server)),
+    Object.entries(servers ?? {}).map(([name, server]) => describeServer("claude-code", scope, name, server, { checkPortable })),
   )
 }
 
-function antigravityServers(home, show, problems) {
+function antigravityServers(home, show, problems, checkPortable = true) {
   const file = antigravityFile(home)
   const { root, error } = readConfigFile(file)
   if (error || (root?.mcpServers !== undefined && !isRecord(root.mcpServers))) problems.push(`${show(file)} could not be read`)
@@ -189,14 +218,14 @@ function antigravityServers(home, show, problems) {
     }
     const { serverUrl, disabled, ...entry } = server
     if (serverUrl !== undefined) entry.url = serverUrl
-    const report = describeServer("antigravity", "user", name, entry)
+    const report = describeServer("antigravity", "user", name, entry, { checkPortable })
     if (disabled) report.disabled = true
     return [report]
   })
 }
 
 /** Servers from Codex's config.toml, turned into the definition shape skillrc reads. */
-function codexServers(file, problems) {
+function codexServers(file, problems, checkPortable = true) {
   try {
     const text = readText(file)
     if (text === undefined) return []
@@ -205,11 +234,11 @@ function codexServers(file, problems) {
     if (!isRecord(servers) || servers instanceof Date) throw new Error("Expected an MCP servers table")
     return Object.entries(servers).map(([name, table]) => {
       if (!isRecord(table) || table instanceof Date) throw new Error("Expected an MCP server table")
-      if (table.command !== undefined) return describeServer("codex", "user", name, { command: table.command, args: table.args, env: table.env, cwd: table.cwd })
+      if (table.command !== undefined) return describeServer("codex", "user", name, { command: table.command, args: table.args, env: table.env, cwd: table.cwd }, { checkPortable })
       const headers = { ...table.http_headers }
       for (const [key, variable] of Object.entries(table.env_http_headers ?? {})) headers[key] = `\${${variable}}`
       if (table.bearer_token_env_var) headers.Authorization = `Bearer \${${table.bearer_token_env_var}}`
-      return describeServer("codex", "user", name, { type: "http", url: table.url, headers, headersHelper: table.http_headers_helper })
+      return describeServer("codex", "user", name, { type: "http", url: table.url, headers, headersHelper: table.http_headers_helper }, { checkPortable })
     })
   } catch {
     problems.push("Codex config.toml could not be read")
@@ -218,7 +247,7 @@ function codexServers(file, problems) {
 }
 
 /** What a server needs to sign in, by kind and variable name. Never a value, a path or a full URL. */
-function describeServer(agent, scope, name, server) {
+function describeServer(agent, scope, name, server, { checkPortable = true } = {}) {
   const auth = []
   const reference = (value) => /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(String(value))?.[1]
   const out = { agent, scope, name, transport: server.command !== undefined ? "stdio" : server.type ?? "http", auth }
@@ -241,8 +270,10 @@ function describeServer(agent, scope, name, server) {
     else if (SECRET_NAME.test(key)) auth.push(`literal env ${key}`)
   if (server.headersHelper !== undefined) auth.push("header helper")
   if (server.oauth !== undefined) auth.push("OAuth client settings")
-  const { servers } = parseMcpFile({ program: "everyplace" }, JSON.stringify({ mcpServers: { [name]: server } }))
-  out.portable = name in servers
+  if (checkPortable) {
+    const { servers } = parseMcpFile({ program: "everyplace" }, JSON.stringify({ mcpServers: { [name]: server } }))
+    out.portable = name in servers
+  }
   return out
 }
 

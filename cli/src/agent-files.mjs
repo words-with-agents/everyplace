@@ -4,6 +4,7 @@
 // file can't be written, or that the user took back, is reported and left alone.
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
+import { performance } from "node:perf_hooks"
 import { agentLocations } from "@loadsheet/harnesses/locations"
 import { hash, manifestFile, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
@@ -20,13 +21,57 @@ const MAX_SHARED = 25 * 1024
 /** The most text one report shares across every file, so a report stays small. */
 const MAX_SHARED_TOTAL = 100 * 1024
 const MAX_MEMORY_FILES = 20
+const RACY_MS = 20
+const MEMORY_DIRS_TTL = 300_000
+const MAX_CACHE_ENTRIES = 64
+const MAX_MEMORY_CACHE_ENTRIES = 256
+
+const manifestCache = new Map()
+const instructionCache = new Map()
+const memoryDirsCache = new Map()
+const memoryIndexCache = new Map()
+
+const realNow = () => performance.timeOrigin + performance.now()
+
+function stampOf(entry) {
+  if (!entry) return { stamp: "missing", settled: true }
+  const now = realNow()
+  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
+  return {
+    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
+    settled,
+  }
+}
+
+const fileStamp = file => stampOf(lstatSync(file, { bigint: true, throwIfNoEntry: false }))
+
+function readManifestMeta(store) {
+  const file = manifestFile(store)
+  const { stamp, settled } = fileStamp(file)
+  if (stamp === "missing") return { global: {}, skillsOnly: false }
+  const hit = manifestCache.get(file)
+  if (hit && hit.stamp === stamp) return hit.value
+  const parsed = JSON.parse(readFileSync(file, "utf8"))
+  const value = { global: parsed.global ?? {}, skillsOnly: Boolean(parsed.skillsOnly) }
+  if (settled) {
+    if (manifestCache.size >= MAX_CACHE_ENTRIES) manifestCache.clear()
+    manifestCache.set(file, { stamp, value })
+  } else {
+    manifestCache.delete(file)
+  }
+  return value
+}
 
 export const locations = (agent, home, env = {}) => agentLocations(AGENTS[agent], { home, env, cwd: home })
 
 /** The block Everyplace wrote in each file, by hash; `null` where the user removed it. */
 export function managedBlocks(store) {
-  const file = manifestFile(store)
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).global ?? {} : {}
+  return readManifestMeta(store).global
+}
+
+/** Whether the synced manifest marks this computer as skills-only. */
+export function manifestSkillsOnly(store) {
+  return readManifestMeta(store).skillsOnly
 }
 
 /** Why Everyplace leaves an agent's instruction file alone, or nothing when it may write it. */
@@ -123,10 +168,20 @@ function memoryDirs(pattern) {
   if (at < 0) return existsSync(pattern) ? [{ dir: pattern }] : []
   const parent = pattern.slice(0, at)
   const rest = pattern.slice(at + 3)
-  if (!existsSync(parent)) return []
-  return readdirSync(parent, { withFileTypes: true })
+  const { stamp, settled } = fileStamp(parent)
+  if (stamp === "missing") return []
+  const hit = memoryDirsCache.get(pattern)
+  if (hit && hit.stamp === stamp && realNow() - hit.at < MEMORY_DIRS_TTL) return hit.dirs
+  const dirs = readdirSync(parent, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && existsSync(join(parent, entry.name, rest)))
     .map(entry => ({ dir: join(parent, entry.name, rest), project: entry.name }))
+  if (settled) {
+    if (memoryDirsCache.size >= MAX_CACHE_ENTRIES) memoryDirsCache.clear()
+    memoryDirsCache.set(pattern, { stamp, at: realNow(), dirs })
+  } else {
+    memoryDirsCache.delete(pattern)
+  }
+  return dirs
 }
 
 /**
@@ -136,6 +191,29 @@ function memoryDirs(pattern) {
 function projectName(home, folder) {
   const prefix = home.replace(/[^A-Za-z0-9]/g, "-")
   return folder === prefix ? "~" : folder.startsWith(prefix + "-") ? `~/${folder.slice(prefix.length + 1)}` : folder
+}
+
+function holdMeta(stat, hasBlock, blockHash, ours) {
+  if (stat?.isSymbolicLink()) return "symlink"
+  if (stat && !stat.isFile()) return "not-a-file"
+  if (ours === null || (ours && !hasBlock)) return "removed"
+  if (hasBlock && blockHash !== ours) return "edited"
+}
+
+function readSharedCache(file, stat, cache, maxEntries) {
+  const { stamp, settled } = stampOf(stat)
+  const hit = cache.get(file)
+  if (hit && hit.stamp === stamp) return hit
+  const text = readFileSync(file, "utf8")
+  const cut = text.slice(0, MAX_SHARED)
+  const entry = { stamp, cut, fullLen: text.length, withheld: containsSecret(cut) }
+  if (settled) {
+    if (cache.size >= maxEntries) cache.clear()
+    cache.set(file, entry)
+  } else {
+    cache.delete(file)
+  }
+  return entry
 }
 
 /**
@@ -148,47 +226,89 @@ function projectName(home, folder) {
  */
 export function agentFiles({ home, env, share = false, managed = {} }) {
   let budget = MAX_SHARED_TOTAL
-  const shared = (text) => {
+  const shareEntry = (readEntry) => {
     if (!budget) return {}
-    const cut = text.slice(0, Math.min(MAX_SHARED, budget))
-    if (containsSecret(cut)) return { withheld: true }
-    budget -= cut.length
-    return { text: cut, truncated: cut.length < text.length || undefined }
+    const { cut, fullLen, withheld } = readEntry()
+    if (budget >= cut.length) {
+      if (withheld) return { withheld: true }
+      budget -= cut.length
+      return { text: cut, truncated: cut.length < fullLen || undefined }
+    }
+    const slice = cut.slice(0, budget)
+    if (containsSecret(slice)) return { withheld: true }
+    budget -= slice.length
+    return { text: slice, truncated: slice.length < fullLen || undefined }
   }
   return Object.keys(AGENTS).flatMap(agent => {
     const at = locations(agent, home, env)
     try {
       if (!existsSync(at.home)) return []
-      return [{ agent, ...instructionsOf(at, home, managed, share && shared), ...memoryOf(at, home, share && shared) }]
+      return [{ agent, ...instructionsOf(at, home, managed, share && shareEntry), ...memoryOf(at, home, share && shareEntry) }]
     } catch (error) {
       return [{ agent, error: String(error.code ?? "unreadable").slice(0, 40) }]
     }
   })
 }
 
-function instructionsOf(at, home, managed, shared) {
+function instructionsOf(at, home, managed, shareEntry) {
   const file = at.instructions?.file
   if (!file) return {}
-  const stat = lstatSync(file, { throwIfNoEntry: false })
-  const text = stat?.isFile() ? readFileSync(file, "utf8") : null
-  const found = text?.match(BLOCK)?.[0]
-  const held = hold(stat, found, managed[file])
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!stat?.isFile()) {
+    const held = holdMeta(stat, false, undefined, managed[file])
+    return {
+      instructions: {
+        path: tilde(home, file),
+        exists: !!stat,
+        ...(held && { held }),
+      },
+    }
+  }
+  const { stamp, settled } = stampOf(stat)
+  let info = instructionCache.get(file)
+  if (!info || info.stamp !== stamp) {
+    const text = readFileSync(file, "utf8")
+    const found = text.match(BLOCK)?.[0]
+    info = {
+      stamp,
+      bytes: Buffer.byteLength(text),
+      lines: lineCount(text),
+      hasBlock: !!found,
+      blockHash: found ? hash(found) : undefined,
+      shared: shareEntry ? (() => {
+        const cut = text.slice(0, MAX_SHARED)
+        return { cut, fullLen: text.length, withheld: containsSecret(cut) }
+      })() : undefined,
+    }
+    if (settled) {
+      if (instructionCache.size >= MAX_CACHE_ENTRIES) instructionCache.clear()
+      instructionCache.set(file, info)
+    } else {
+      instructionCache.delete(file)
+    }
+  }
+  const held = holdMeta(stat, info.hasBlock, info.blockHash, managed[file])
   return {
     instructions: {
       path: tilde(home, file),
-      exists: !!stat,
+      exists: true,
       ...(held && { held }),
-      ...(text !== null && {
-        bytes: Buffer.byteLength(text),
-        lines: lineCount(text),
-        everyplace: !!found,
-        ...(shared && shared(text)),
-      }),
+      bytes: info.bytes,
+      lines: info.lines,
+      everyplace: info.hasBlock,
+      ...(shareEntry && shareEntry(() => {
+        if (!info.shared) {
+          const text = readFileSync(file, "utf8")
+          const cut = text.slice(0, MAX_SHARED)
+          info.shared = { cut, fullLen: text.length, withheld: containsSecret(cut) }
+        }
+        return info.shared
+      })),
     },
   }
 }
 
-function memoryOf(at, home, shared) {
+function memoryOf(at, home, shareEntry) {
   const cell = at.memory
   if (!cell) return {}
   const folders = cell.dirs.flatMap(memoryDirs)
@@ -198,7 +318,7 @@ function memoryOf(at, home, shared) {
     folders: folders.length,
     files: 0,
     bytes: 0,
-    ...(shared && { indexes: [] }),
+    ...(shareEntry && { indexes: [] }),
   }
   for (const { dir, project } of folders) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -207,8 +327,15 @@ function memoryOf(at, home, shared) {
       memory.bytes += lstatSync(join(dir, entry.name)).size
     }
     const index = cell.index && join(dir, cell.index)
-    if (shared && index && memory.indexes.length < MAX_MEMORY_FILES && lstatSync(index, { throwIfNoEntry: false })?.isFile()) {
-      memory.indexes.push({ project: project && projectName(home, project), file: cell.index, ...shared(readFileSync(index, "utf8")) })
+    const indexStat = shareEntry && index && memory.indexes.length < MAX_MEMORY_FILES
+      ? lstatSync(index, { bigint: true, throwIfNoEntry: false })
+      : undefined
+    if (indexStat?.isFile()) {
+      memory.indexes.push({
+        project: project && projectName(home, project),
+        file: cell.index,
+        ...shareEntry(() => readSharedCache(index, indexStat, memoryIndexCache, MAX_MEMORY_CACHE_ENTRIES)),
+      })
     }
   }
   return { memory }

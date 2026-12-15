@@ -23,10 +23,17 @@ export async function applySyncRevision(data, config, revision, apply) {
     db.exec("CREATE TABLE IF NOT EXISTS applied (pairing TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
     const pairing = pairingKey(config)
     const previous = db.prepare("SELECT revision FROM applied WHERE pairing = ?").get(pairing)
-    if (previous && revision < previous.revision) return null
+    if (previous && revision < previous.revision) {
+      db.exec("ROLLBACK")
+      return null
+    }
     const result = await apply()
-    db.prepare("INSERT OR REPLACE INTO applied (pairing, revision) VALUES (?, ?)").run(pairing, revision)
-    db.exec("COMMIT")
+    if (previous?.revision === revision) {
+      db.exec("ROLLBACK")
+    } else {
+      db.prepare("INSERT OR REPLACE INTO applied (pairing, revision) VALUES (?, ?)").run(pairing, revision)
+      db.exec("COMMIT")
+    }
     return result
   } finally {
     db.close()

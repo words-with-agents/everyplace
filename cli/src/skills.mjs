@@ -76,25 +76,45 @@ function collection(dir) {
   return folders.map(entry => entry.name).sort().map(name => folderInput(join(dir, name)))
 }
 
+const IMPORT_CONCURRENCY = 5
+
+async function mapConcurrent(items, limit, fn) {
+  const results = Array.from({ length: items.length })
+  let next = 0
+  let failed = false
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failed && next < items.length) {
+      const index = next++
+      try {
+        results[index] = await fn(items[index], index)
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 async function importSkills(folders, send) {
   const { skills } = await send({ action: "list" })
   const existing = new Map(skills.map(skill => [skill.name, skill]))
-  for (const { name, body, files } of folders) {
+  const toCheck = folders.filter(folder => existing.has(folder.name))
+  await mapConcurrent(toCheck, IMPORT_CONCURRENCY, async ({ name, body, files }) => {
     const current = existing.get(name)
-    if (!current) continue
     const { release } = await send({ action: "show", itemId: current.itemId, version: current.version })
     if (release.body !== body || !isDeepStrictEqual({ ...files }, release.files)) {
       throw new Error(`${name} differs from v${current.version}. Review it and use publish to replace it.`)
     }
     existing.set(name, { itemId: current.itemId, version: release.version, digest: release.digest })
-  }
-  const pins = []
-  for (const folder of folders) {
+  })
+  const pins = await mapConcurrent(folders, IMPORT_CONCURRENCY, async folder => {
     const saved = existing.get(folder.name) ?? await send({ action: "publish", ...folder })
     const { itemId } = saved
     const { version, digest } = saved.version ? saved : (await send({ action: "show", itemId, version: 1 })).release
-    pins.push({ name: folder.name, itemId, version, digest })
-  }
+    return { name: folder.name, itemId, version, digest }
+  })
   return { skills: pins }
 }
 

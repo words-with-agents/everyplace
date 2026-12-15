@@ -1,6 +1,7 @@
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join, relative } from "node:path"
+import { performance } from "node:perf_hooks"
 import { isDeepStrictEqual } from "node:util"
 import { standardPlaces } from "fleethosts/places"
 import { agentLocations } from "@loadsheet/harnesses/locations"
@@ -15,6 +16,22 @@ const places = standardPlaces("everyplace")
 const result = status => ({ status, models: [] })
 const stat = file => lstatSync(file, { throwIfNoEntry: false })
 const rulesSchema = v.record(ModelTarget, v.nullable(ModelDefaults))
+const RACY_MS = 20
+const MAX_CACHE_ENTRIES = 64
+const syncCache = new Map()
+
+const realNow = () => performance.timeOrigin + performance.now()
+
+function fileStamp(file) {
+  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!entry) return { stamp: "missing", settled: true }
+  const now = realNow()
+  const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
+  return {
+    stamp: `${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
+    settled,
+  }
+}
 
 function readModels(text) {
   try {
@@ -33,10 +50,23 @@ function reportModel(model, config) {
     .map(([key]) => [key, settings[key]]))
 }
 
-// Codex treats model_catalog_json as authoritative, even for "debug models".
-// Give just the refresh process a private home without our line. The user's
-// active config, persistent credentials and provider cache stay in place.
-function providerModels(home, snapshot, settings) {
+function resolvePaths({ home, agentEnv = {}, store }) {
+  const at = agentLocations("codex", { home, env: agentEnv, cwd: home })
+  const folder = stat(at.home)
+  const codexHome = folder?.isDirectory() ? realpathSync(at.home) : at.home
+  const file = join(codexHome, relative(at.home, at.mcp.files[0]))
+  const path = join(codexHome, "everyplace-models.json")
+  const id = hash(path)
+  return {
+    folder, codexHome, file, path,
+    cache: join(codexHome, "models_cache.json"),
+    receipt: join(store, `codex-models-${id}.json`),
+    snapshot: join(store, `codex-provider-${id}.json`),
+    legacy: join(store, "codex-models.json"),
+  }
+}
+
+function providerState(home, snapshot) {
   const cache = join(home, "models_cache.json")
   const local = stat(cache)
   const saved = JSON.parse(readText(snapshot) ?? "null")
@@ -44,7 +74,77 @@ function providerModels(home, snapshot, settings) {
   const source = native ? JSON.parse(readText(cache)) : saved
   const checkedAt = native ? local.mtimeMs : saved?.checkedAt
   const fetchedAt = source?.fetched_at ? Date.parse(source.fetched_at) : checkedAt
-  if (source && Date.now() - fetchedAt < 300_000) return source.models
+  return { source, fetchedAt, fresh: Boolean(source && Date.now() - fetchedAt < 300_000) }
+}
+
+function differsFromBundled(stdout, fallback) {
+  return Boolean(fallback && !isDeepStrictEqual(
+    new Map(fallback.map(model => [model.slug, model])),
+    new Map(stdout.map(model => [model.slug, model])),
+  ))
+}
+
+function probeCodexAsync(dir, args = []) {
+  return new Promise(resolve => {
+    execFile("codex", ["debug", "models", "-c", 'cli_auth_credentials_store="ephemeral"', ...args], {
+      cwd: dir, env: { ...process.env, CODEX_HOME: dir }, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+      timeout: 8000,
+    }, (error, stdout) => resolve({ status: error ? 1 : 0, stdout: stdout ?? "" }))
+  })
+}
+
+/** Refreshes the cached provider catalog outside SQLite and config.toml locks when its TTL expired. */
+export async function refreshProviderModels({ home, agentEnv = {}, store }, rules) {
+  if (!rules || !Object.values(rules).some(Boolean)) return
+  try {
+    if (!v.is(rulesSchema, rules)) return
+    const { folder, codexHome, file, path, cache, receipt, snapshot, legacy } = resolvePaths({ home, agentEnv, store })
+    if (!folder?.isDirectory()) return
+    if ([file, path, receipt, legacy].some(name => {
+      const entry = stat(name)
+      return entry && !entry.isFile()
+    })) return
+    const { source, fresh } = providerState(codexHome, snapshot)
+    if (fresh) return
+    if (!stat(receipt) && !stat(legacy) && stat(path)) return
+    const before = readText(file)
+    const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
+    if ("refused" in original) return
+    const dir = mkdtempSync(join(codexHome, ".everyplace-refresh-"))
+    try {
+      writeFile(join(dir, "config.toml"), original.text)
+      const run = await probeCodexAsync(dir)
+      const stdout = run.status === 0 ? readModels(run.stdout) : undefined
+      let models = run.status === 0 ? readModels(readText(join(dir, "models_cache.json"))) : undefined
+      if (!models && stdout) {
+        if (!source?.models?.length) models = stdout
+        else {
+          const bundled = await probeCodexAsync(dir, ["--bundled"])
+          const fallback = bundled.status === 0 ? readModels(bundled.stdout) : undefined
+          if (differsFromBundled(stdout, fallback)) models = stdout
+        }
+      }
+      models ??= source?.models
+      if (!models?.length) return { probeFailed: true, cacheStamp: fileStamp(cache).stamp }
+      writeFile(snapshot, JSON.stringify({ checkedAt: Date.now(), models }))
+      return { refreshed: true }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  } catch {
+    return
+  }
+}
+
+// Codex treats model_catalog_json as authoritative, even for "debug models".
+// Give just the refresh process a private home without our line. The user's
+// active config, persistent credentials and provider cache stay in place.
+function providerModels(home, snapshot, settings, prefetched) {
+  const { source, fetchedAt, fresh } = providerState(home, snapshot)
+  if (fresh) return { models: source.models, fetchedAt }
+  if (prefetched?.probeFailed && !source?.models?.length && fileStamp(join(home, "models_cache.json")).stamp === prefetched.cacheStamp) {
+    throw new Error("No Codex catalog")
+  }
 
   const dir = mkdtempSync(join(home, ".everyplace-refresh-"))
   try {
@@ -61,14 +161,14 @@ function providerModels(home, snapshot, settings) {
       else {
         const bundled = probe("--bundled")
         const fallback = bundled.status === 0 ? readModels(bundled.stdout) : undefined
-        if (fallback && !isDeepStrictEqual(new Map(fallback.map(model => [model.slug, model])),
-          new Map(stdout.map(model => [model.slug, model])))) models = stdout
+        if (differsFromBundled(stdout, fallback)) models = stdout
       }
     }
     models ??= source?.models
     if (!models?.length) throw new Error("No Codex catalog")
-    writeFile(snapshot, JSON.stringify({ checkedAt: Date.now(), models }))
-    return models
+    const checkedAt = Date.now()
+    writeFile(snapshot, JSON.stringify({ checkedAt, models }))
+    return { models, fetchedAt: checkedAt }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -113,23 +213,19 @@ function buildCatalog(source, rules, config) {
   }
 }
 
-export function syncModels({ home, agentEnv = {}, store }, rules) {
+export function syncModels({ home, agentEnv = {}, store }, rules, prefetched) {
   const enabled = Object.values(rules).some(Boolean)
   const off = result("off")
   const conflict = result("conflict")
   let release
   try {
     if (!v.is(rulesSchema, rules)) return result("unsupported")
-    const at = agentLocations("codex", { home, env: agentEnv, cwd: home })
-    const folder = stat(at.home)
-    const codexHome = folder?.isDirectory() ? realpathSync(at.home) : at.home
-    const file = join(codexHome, relative(at.home, at.mcp.files[0]))
-    const path = join(codexHome, "everyplace-models.json")
-    const id = hash(path)
-    const receipt = join(store, `codex-models-${id}.json`)
-    const snapshot = join(store, `codex-provider-${id}.json`)
-    if (!enabled) rmSync(snapshot, { force: true })
-    const legacy = join(store, "codex-models.json")
+    const { folder, codexHome, file, path, cache, receipt, snapshot, legacy } = resolvePaths({ home, agentEnv, store })
+    const cacheKey = `${store}\0${path}`
+    if (!enabled) {
+      rmSync(snapshot, { force: true })
+      syncCache.delete(cacheKey)
+    }
     const scopedEntry = stat(receipt)
     const legacyEntry = !scopedEntry && stat(legacy)
     if (!enabled && !scopedEntry && !legacyEntry) return off
@@ -137,7 +233,21 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     if (!folder.isDirectory() || (scopedEntry && !scopedEntry.isFile()) || (legacyEntry && !legacyEntry.isFile()) || [file, path].some(name => {
       const entry = stat(name)
       return entry && !entry.isFile()
-    })) return conflict
+    })) {
+      syncCache.delete(cacheKey)
+      return conflict
+    }
+    let stamps
+    let stampKey
+    if (enabled) {
+      stamps = [fileStamp(file), fileStamp(path), fileStamp(cache), fileStamp(snapshot), fileStamp(receipt), fileStamp(legacy)]
+      stampKey = `${stamps.map(s => s.stamp).join("|")}|${JSON.stringify(rules)}`
+      const cached = syncCache.get(cacheKey)
+      if (cached && cached.key === stampKey) {
+        const age = Date.now() - cached.fetchedAt
+        if (age < 300_000 && age >= -5000) return structuredClone(cached.report)
+      }
+    }
     release = lockFile(file)
     if (!release) return conflict
     const before = readText(file)
@@ -154,19 +264,50 @@ export function syncModels({ home, agentEnv = {}, store }, rules) {
     if (enabled && previous !== undefined && !current) return conflict
     const original = manageTomlString(before ?? "", "model_catalog_json", path, false)
     if ("refused" in original) return conflict
-    const { text, report } = enabled ? buildCatalog(providerModels(codexHome, snapshot, original.text), rules, config) : { report: off }
+    let fetchedAt
+    let report
+    let text
+    if (enabled) {
+      const provider = providerModels(codexHome, snapshot, original.text, prefetched)
+      fetchedAt = provider.fetchedAt
+      ;({ text, report } = buildCatalog(provider.models, rules, config))
+    } else {
+      report = off
+    }
     const edit = text === undefined ? original : manageTomlString(before ?? "", "model_catalog_json", path, true)
     if ("refused" in edit) return conflict
+    let mutated = false
     if (text !== undefined) {
-      if (text !== previous && !replaceIfUnchanged(places, path, previous, text, 0o600)) return conflict
-      if (text !== previous || migrate) writeFile(receipt, hash(text))
+      if (text !== previous) {
+        if (!replaceIfUnchanged(places, path, previous, text, 0o600)) return conflict
+        mutated = true
+      }
+      if (text !== previous || migrate) {
+        writeFile(receipt, hash(text))
+        mutated = true
+      }
     }
-    if (edit.text !== (before ?? "") && !replaceIfUnchanged(places, file, before, edit.text, stat(file)?.mode)) return conflict
+    if (edit.text !== (before ?? "")) {
+      if (!replaceIfUnchanged(places, file, before, edit.text, stat(file)?.mode)) return conflict
+      mutated = true
+    }
     if (text === undefined) {
-      if (current) rmSync(path)
+      if (current) {
+        rmSync(path)
+        mutated = true
+      }
       rmSync(receipt, { force: true })
     }
-    if (migrate) rmSync(legacy, { force: true })
+    if (migrate) {
+      rmSync(legacy, { force: true })
+      mutated = true
+    }
+    if (enabled && !mutated && Number.isFinite(fetchedAt) && stamps.every(s => s.settled) && fileStamp(snapshot).stamp === stamps[3].stamp) {
+      if (syncCache.size >= MAX_CACHE_ENTRIES) syncCache.clear()
+      syncCache.set(cacheKey, { key: stampKey, fetchedAt, report: structuredClone(report) })
+    } else {
+      syncCache.delete(cacheKey)
+    }
     return report
   } catch {
     return result("unavailable")

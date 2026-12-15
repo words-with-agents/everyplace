@@ -4,7 +4,7 @@ import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { shareDays, shareWorkflows } from "../share-workflows.mjs"
-import { pairingKey } from "../files.mjs"
+import { workflowFolder } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
@@ -34,7 +34,6 @@ function getLimitationSnapshot() {
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10)
 const firstDay = () => utcDay(Date.now() - 89 * DAY)
 const codexTranscriptVersion = 1
-const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")
 const hasLimitations = db => db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='limitation_days'").get()
 const prunedDay = new Map()
 
@@ -217,7 +216,8 @@ export function workflowClient(where, config, values, checkPairing, send) {
       checkPairing(true)
       if (syncSetting(db) !== setting) throw new Error("Limitation sharing changed.")
     }
-    await shareDays({ ...getLimitationSnapshot(), withdraw }, folder, config.machineId, () => {
+    // Recheck the grant after each response before sending another day.
+    await shareDays({ ...getLimitationSnapshot(), withdraw, concurrency: 1 }, folder, config.machineId, () => {
       return update(folder, db => {
         requireCurrent(db)
         if (!withdraw) {

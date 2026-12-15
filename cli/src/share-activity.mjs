@@ -62,14 +62,14 @@ export async function shareActivity(data, rows, { pairing, epoch, send }) {
     const session = { id, agent, startedAt, updatedAt, project: project || undefined, status }
     const fingerprint = hash(JSON.stringify([epoch, session]))
     if (previous[id] === fingerprint) sent[id] = fingerprint
-    else changed.push(session)
+    else changed.push({ session, fingerprint })
   }
   if (!changed.length && Object.keys(previous).length === rows.length) return
   try {
     for (let i = 0; i < changed.length; i += 100) {
-      const sessions = changed.slice(i, i + 100)
-      await send("activity", { sessions })
-      for (const session of sessions) sent[session.id] = hash(JSON.stringify([epoch, session]))
+      const batch = changed.slice(i, i + 100)
+      await send("activity", { sessions: batch.map(entry => entry.session) })
+      for (const { session, fingerprint } of batch) sent[session.id] = fingerprint
     }
   } finally {
     writeFile(file, JSON.stringify(sent))
