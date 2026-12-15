@@ -12,6 +12,9 @@ For example, to read public ViteHub documentation, prepare a new profile once:
 profile="$HOME/.local/share/everyplace/docs-codex"
 mkdir -p "$profile"
 CODEX_HOME="$profile" codex mcp add docs --url https://vitehub.dev/mcp
+
+# Optional on Unix. Let new clients search before Codex starts.
+everyplace gateway prepare --codex-home "$profile" --allow docs.list-pages --allow docs.get-page
 ```
 
 Use the following command as the client's MCP server:
@@ -72,11 +75,31 @@ Use `describe` to check the destination tool's input fields, and inspect an earl
 
 The pointer must reach one non-empty string, a number or a boolean, such as a cursor or an ID. It applies to the result the client would receive, after watch data and sensitive results have been withheld. The gateway rejects the whole batch before any read when `from` does not point to an earlier read, the pointer is malformed or a field is also set in `input`. If the selected value is missing when the read is due, it stops there and makes no further calls. `call` accepts no `use`.
 
-When all selected tools are available, the gateway keeps their paths and descriptions in memory for up to 30 seconds. Only the same client can reuse this list for another `search`. Incomplete lists refresh on every search. A `describe`, `call` or `execute` request discards the list and checks the live connection before returning a schema or reading data.
+### What happens on the first search
 
-Each live check starts a fresh, ephemeral Codex app-server thread with a 45-second deadline. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected profile, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. These checks cannot identify all private content. A successful read can return private information to the client.
+By default, the first `search` lists tools on the live connections. If you grant `get-page` or `list-pages` on the public ViteHub docs server, the gateway can skip OAuth discovery and the shell snapshot for that search. It can also request status for the granted servers in parallel.
 
-This gateway requires a Codex CLI with `mcpServerStatus/list` and `mcpServer/tool/call` support. It was tested with version 0.177.1. Existing clients keep their current servers until you change their configuration.
+This requires the default `auto` credential store and no extra authentication on `https://vitehub.dev/mcp`. Other enabled servers must use stdio or the Landingfolio endpoint with a header helper. The gateway can skip the helper if Landingfolio is optional and has no grants. A required server outside the grants keeps the usual startup checks. Reads and prompts always use the profile settings.
+
+### Prepare search when you set up a profile
+
+To let a new client search before it connects to Codex, run this once in the same Everyplace workspace. Use the same profile and the same `--allow` arguments in the same order as the gateway command.
+
+```sh
+everyplace gateway prepare --codex-home "$profile" --allow docs.list-pages --allow docs.get-page
+```
+
+Keep the original `gateway` command in the client. The setup command checks the live catalog and exits without calling a tool. It requires the public docs configuration above. The only other grants it accepts are local Node servers configured with just `command` and `args`. Use `node` or the current Node executable and an absolute script path as the first argument. Only prepare servers whose tool descriptions are safe to share with every local client of those grants. Profiles with prompt grants, Drop watch or Netlify team access always use live discovery.
+
+On Unix, the gateway saves only the complete list of approved paths and descriptions and a profile fingerprint in the private `gateway-search` directory under the Everyplace data directory. It saves no schemas, queries, results or credentials. A listing may be up to 24 hours old. A live search refreshes an expired index. To pick up remote changes sooner, run `gateway prepare` again. Repeat it after changing grants, the pairing, profile configuration, credential files or server scripts. A missing, changed or unreadable index falls back to live discovery. Remove the index to return to live search on startup.
+
+### Checks before a read
+
+When all selected tools are available, a client can repeat a search for up to 30 seconds. Incomplete lists refresh on every search. A `describe`, `call` or `execute` request discards that in-memory list and checks the live connection before returning a schema or reading data.
+
+Live checks inspect server status with a 45-second deadline. The gateway reuses an ephemeral Codex app-server thread for profiles with `mcp_oauth_credentials_store = "file"` and for known non-OAuth servers. When Codex may use the OS keyring, OAuth reads start a fresh process so account changes take effect on the next request. The gateway recycles warm threads after 60 seconds idle, on changes to `config.toml`, `auth.json` or `.credentials.json`, and on transport errors or timeouts. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected profile, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. These checks cannot identify all private content. A successful read can return private information to the client.
+
+This gateway requires a Codex CLI with `config/read`, `mcpServerStatus/list` and `mcpServer/tool/call` support. It was tested with version 0.177.4. Existing clients keep their current servers until you change their configuration.
 
 ## Get Drop’s watch prompt
 

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // The one search of the signed-in app: pages, computers, library items and catalog apps of the current workspace.
-import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from "@ui-sdk/vue/command"
+import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList, createCommandController } from "@ui-sdk/vue/command"
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/vue/dialog"
+import { Empty } from "vite-hub/ui"
+import LoadError from "./LoadError.vue"
 import type { View } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
 import { type PaletteEntry, rankEntries, rankMatches } from "../../../shared/command-palette"
@@ -39,12 +41,19 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ select: [target: PaletteTarget]; loadCatalog: []; restoreFocus: [] }>()
 
+const command = createCommandController()
 const query = ref("")
 let pendingTarget: Entry["target"] | undefined
 watch(open, visible => { if (visible) query.value = "" })
 const term = computed(() => query.value.trim())
 const allowed = (view: View) => props.pages.some(page => page.view === view)
-watch(term, value => { if (value && allowed("connections") && props.catalogStatus === "idle") emit("loadCatalog") })
+const searchingApps = computed(() => open.value && !!term.value && allowed("connections"))
+watch(searchingApps, active => { if (active && props.catalogStatus === "idle") emit("loadCatalog") })
+
+function retryCatalog() {
+  command.focus()
+  emit("loadCatalog")
+}
 
 const kinds = [
   { kind: "skill", view: "skills", title: "Skills", icon: "i-mingcute-book-6-line" },
@@ -52,7 +61,17 @@ const kinds = [
   { kind: "instruction", view: "instructions", title: "Instructions", icon: "i-mingcute-document-line" },
 ] as const
 
+const emptySources = {
+  pages: [] as Entry[],
+  actions: [] as Entry[],
+  computers: [] as Entry[],
+  connections: [] as Entry[],
+  library: [] as { title: string; entries: Entry[] }[],
+  apps: [] as CatalogApp[],
+}
+
 const sources = computed(() => {
+  if (!open.value) return emptySources
   const items = props.workspace?.items ?? []
   const library = kinds.filter(({ view }) => allowed(view)).map(({ kind, view, title, icon }) => ({
     title,
@@ -95,6 +114,7 @@ const sources = computed(() => {
 
 const appLimit = 5
 const groups = computed(() => {
+  if (!open.value) return []
   const q = term.value
   const { pages, actions, computers, connections, library, apps } = sources.value
   if (!q) return [{ title: "Pages", entries: pages }, { title: "Actions", entries: actions }].filter(group => group.entries.length)
@@ -103,7 +123,7 @@ const groups = computed(() => {
     id: app.id, label: app.name, detail: app.url ? "Direct" : "Via Executor", icon: "i-mingcute-plugin-2-line", logo: app.icon, target: { app },
   })), q, appLimit)
   // Connections lists every matching app and adds a custom connection with this name or address.
-  if (allowed("connections")) appEntries.push({ id: "all-apps", label: `Find “${q}” in all apps`, detail: matches.length > appLimit ? `${matches.length.toLocaleString("en-US")} apps` : undefined, icon: "i-lucide-search", target: { apps: q } })
+  if (props.catalogStatus === "success" && allowed("connections")) appEntries.push({ id: "all-apps", label: `Find “${q}” in all apps`, detail: matches.length > appLimit ? `${matches.length.toLocaleString("en-US")} apps` : undefined, icon: "i-lucide-search", target: { apps: q } })
   return [
     { title: "Pages", entries: rankEntries(pages, q, 4) },
     { title: "Actions", entries: rankEntries(actions, q, 5) },
@@ -150,7 +170,7 @@ async function restoreFocusAndSelect() {
     >
       <DialogTitle class="sr-only">Search</DialogTitle>
       <DialogDescription class="sr-only">Find a page, switch libraries or choose an action.</DialogDescription>
-      <Command v-model:query="query" v-model:value="highlighted" :filter="false" class="flex min-h-0 flex-col">
+      <Command :controller="command" v-model:query="query" v-model:value="highlighted" :filter="false" class="flex min-h-0 flex-col">
         <div class="flex items-center gap-2 border-b border-default px-4">
           <UiIcon name="i-lucide-search" class="shrink-0 text-dimmed" />
           <CommandInput
@@ -161,7 +181,18 @@ async function restoreFocusAndSelect() {
           />
           <kbd class="hidden rounded border border-default px-1.5 font-mono text-xs text-dimmed sm:block">Esc</kbd>
         </div>
-        <CommandList class="min-h-0 overflow-y-auto overscroll-contain p-2">
+        <LoadError
+          v-if="searchingApps && catalogStatus === 'error'"
+          title="App catalog unavailable"
+          :description="groups.length ? 'You can still use the workspace results below.' : 'You can still search your workspace.'"
+          label="Retry apps"
+          @retry="retryCatalog"
+        />
+        <p v-else-if="searchingApps && catalogStatus === 'pending'" role="status" class="px-4 py-3 text-sm text-muted">Loading apps…</p>
+        <Empty v-else-if="!groups.length" size="sm" title="No matches" description="Try a shorter name or check the spelling.">
+          <template #icon><UiIcon name="i-lucide-search-x" /></template>
+        </Empty>
+        <CommandList v-show="groups.length" class="min-h-0 overflow-y-auto overscroll-contain p-2">
           <CommandGroup v-for="group in groups" :key="group.title">
             <CommandGroupLabel class="px-2 pt-2 pb-1 text-xs font-medium text-dimmed">{{ group.title }}</CommandGroupLabel>
             <CommandItem
@@ -174,8 +205,6 @@ async function restoreFocusAndSelect() {
               <span v-if="entry.detail" class="ml-auto min-w-0 shrink truncate text-xs text-dimmed">{{ entry.detail }}</span>
             </CommandItem>
           </CommandGroup>
-          <p v-if="!groups.length" role="status" class="px-2 py-2 text-sm text-muted">No matches.</p>
-          <p v-if="term && allowed('connections') && catalogStatus === 'pending'" role="status" class="px-2 py-2 text-xs text-muted">Loading apps…</p>
         </CommandList>
       </Command>
     </DialogContent>

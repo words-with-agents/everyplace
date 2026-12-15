@@ -4,7 +4,7 @@ import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
-import { createPairing, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
+import { createPairing, deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
 import { Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
@@ -31,9 +31,14 @@ async function session(context: OperationContext) {
 const section = "everyplace"
 const workspace = { positional: ["id"] }
 
+let catalogPromise: Promise<ReturnType<typeof connectionCatalog>> | undefined
+function cachedCatalog() {
+  return catalogPromise ??= import("../../public/executor-catalog.json", { with: { type: "json" } })
+    .then(({ default: snapshot }) => connectionCatalog(snapshot))
+}
+
 export async function searchConnectionCatalog({ query = "", category = "All categories", page = 1 }: { query?: string; category?: string; page?: number }) {
-  const { default: snapshot } = await import("../../public/executor-catalog.json", { with: { type: "json" } })
-  const matches = searchCatalog(connectionCatalog(snapshot), query, category)
+  const matches = searchCatalog(await cachedCatalog(), query, category)
   const apps = matches.slice((page - 1) * 48, page * 48).map(({ id, name, category, url }) => ({ id, name, category, endpoint: url }))
   return { page, total: matches.length, apps }
 }
@@ -72,8 +77,7 @@ export default [
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
-      const { items, ...summary } = await getWorkspace(db, user.id, id)
-      return { ...summary, items: items.map(({ id, name, kind, version, updatedAt }) => ({ id, name, kind, version, updatedAt })) }
+      return getWorkspaceSummary(db, user.id, id)
     },
   }),
   defineOperation({
@@ -118,7 +122,7 @@ export default [
     input: ItemParams, cli: { positional: ["id", "itemId"] },
     async run({ id, itemId }, context) {
       const { db, user } = await session(context)
-      const item = (await getWorkspace(db, user.id, id)).items.find(item => item.id === itemId)
+      const item = await getItem(db, user.id, id, itemId)
       if (!item) throw new HTTPError({ status: 404, message: "No item with that id." })
       return item
     },
@@ -247,7 +251,7 @@ export default [
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
-      return doctorReport(await getWorkspace(db, user.id, id))
+      return doctorReport(await getDoctorWorkspace(db, user.id, id))
     },
   }),
   defineOperation({
@@ -265,8 +269,8 @@ export default [
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
-      const { items } = await getWorkspace(db, user.id, id)
-      return { mcpServers: Object.fromEntries(items.filter(i => i.kind === "connection").map(i => [i.name, { type: "http", url: i.body }])) }
+      const items = await listConnections(db, user.id, id)
+      return { mcpServers: Object.fromEntries(items.map(i => [i.name, { type: "http", url: i.body }])) }
     },
   }),
   defineOperation({

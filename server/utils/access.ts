@@ -50,6 +50,7 @@ export function isMember(person: { email: string; emailVerified?: boolean | null
 }
 
 export function memberPolicy(env: ReturnType<typeof useServerEnv>): AuthAccessPolicy | undefined {
-  if (!members(env).length) return
-  return { allow: ({ user }) => isMember(user, env), recheck: "0s" }
+  const allowed = new Set(members(env))
+  if (!allowed.size) return
+  return { allow: ({ user }) => Boolean(user.emailVerified) && allowed.has(user.email.toLowerCase()), recheck: "0s" }
 }

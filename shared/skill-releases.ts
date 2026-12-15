@@ -1,3 +1,4 @@
+import type { Agent } from "whoacted"
 export type SkillRole = "read" | "propose" | "publish"
 export interface SkillFolder {
   name: string
@@ -30,8 +31,8 @@ export interface SkillDetails extends SkillSummary {
   from?: string
   organizationInstall?: boolean
   release: SkillRelease
-  history: { publisher?: string; version: number; digest: string; createdAt: number }[]
+  history: { publisher?: string; byline?: string; agent?: Agent; version: number; digest: string; createdAt: number }[]
   grants: { id: string; email: string; role: SkillRole; accepted: boolean }[]
-  proposals: (SkillFolder & { id: string; version: number; author: string })[]
+  proposals: (SkillFolder & { id: string; version: number; author: string; byline: string })[]
 }
 export type SkillAction = import("valibot").InferOutput<typeof import("../server/utils/skill-actions.ts").SkillActionBody>

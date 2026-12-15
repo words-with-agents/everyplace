@@ -1,3 +1,4 @@
+import type { Agent } from "whoacted"
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
@@ -24,7 +25,8 @@ export function listAgentAccess(db: Db, userId: string) {
     .from(spaces).where(eq(spaces.userId, userId)).orderBy(asc(spaces.createdAt), asc(spaces.name))
 }
 
-export function agentLibrary(db: Db, userId: string) {
+export function agentLibrary(db: Db, userId: string, client?: string) {
+  const writer = (agent: Agent = {}) => ({ agent, client })
   const visible = and(eq(spaces.userId, userId), ne(spaces.agentAccess, "off"))
   const summary = { id: items.id, kind: items.kind, name: items.name, version: items.version }
   const inSpace = (id: string) => and(visible, eq(spaces.id, id))
@@ -32,9 +34,9 @@ export function agentLibrary(db: Db, userId: string) {
     const workspace = await ownWorkspace(db, userId, id)
     if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Nothing changed. Ask the workspace owner to choose Read and publish under Agent access in Everyplace." })
   }
-  async function proposalLibrary(id: string) {
+  async function proposalLibrary(id: string, agent?: Agent) {
     await requirePublishing(id)
-    return skillLibrary(db, userId, id)
+    return skillLibrary(db, userId, id, undefined, writer(agent))
   }
   return {
     workspaces: (includeUsage = false) => db.select({
@@ -78,9 +80,9 @@ export function agentLibrary(db: Db, userId: string) {
       }))
     },
     proposalBase: async (id: string, itemId: string) => (await proposalLibrary(id)).proposalBase(itemId),
-    propose: async (id: string, proposal: SkillFolder & { itemId: string; version: number }) =>
-      (await proposalLibrary(id)).run({ ...proposal, action: "propose" }),
-    async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }, files?: Record<string, string>) {
+    propose: async (id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) =>
+      (await proposalLibrary(id, agent)).run({ ...proposal, action: "propose" }),
+    async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }, files?: Record<string, string>, agent?: Agent) {
       await requirePublishing(id)
       let source: string | undefined
       if (edit) {
@@ -91,13 +93,13 @@ export function agentLibrary(db: Db, userId: string) {
         source = skill.source
       }
       if (files) {
-        const library = await skillLibrary(db, userId, id)
+        const library = await skillLibrary(db, userId, id, undefined, writer(agent))
         const { itemId } = await library.request({ action: "publish", name, body, files, ...edit })
         return { id: itemId, name, version: edit ? edit.version + 1 : 1 }
       }
       const input = v.parse(ItemBody, { kind: "skill", name, body, id: edit?.itemId, version: edit?.version })
       if (edit) input.source = source
-      const saved = await saveItem(db, userId, id, input)
+      const saved = await saveItem(db, userId, id, input, writer(agent))
       return { id: saved.id, name: saved.name, version: saved.version }
     },
   }

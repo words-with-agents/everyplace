@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import LoadError from "./LoadError.vue"
 // The page follows T3 Code's usage page (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2025 T3 Tools Inc.): header filters, headline figure, provider list, chart,
 // totals, share bars and the model breakdown.
 import { useEventListener, useLocalStorage } from "@vueuse/core"
 import { formatShare, formatTokens, formatUsd, mergeUsage, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, UsageProvider } from "../../../shared/usage-cost"
-import { machineIds, shortDay, summarize, usageRanges } from "../../../shared/usage-view"
+import { machineIds, shortDay, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import FleetJobs from "./FleetJobs.vue"
@@ -26,7 +27,8 @@ const preferences = useLocalStorage("everyplace:usage", { range: 30 as UsageRang
 const { data: session } = useEveryplaceSession()
 const canSeeLimits = computed(() => session.value?.user?.views.includes("teleproxy"))
 const now = useClock(60_000)
-const rows = ref<UsageRow[]>()
+const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
+const rows = shallowRef<UsageRow[]>()
 const failed = ref(false)
 const loading = ref(false)
 const scope = useComputerScope()
@@ -70,7 +72,7 @@ const showAgents = computed(() => tab.value === "agents")
 watch(hasJobs, enabled => { if (!enabled && tab.value === "jobs") tab.value = "agents" })
 const hasRows = computed(() => !!rows.value?.length)
 const machines = computed(() => machineIds(rows.value ?? []).map(id => ({ id, name: props.workspace.machines.find(m => m.id === id)?.name ?? "Removed computer" })))
-const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: now.value.getTime() }))
+const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: todayMs.value }))
 const merged = computed(() => mergeUsage(rows.value ?? [], { ...options.value, hidden: hidden.value, prices: prices.value }))
 const activity = computed(() => summarize(rows.value ?? [], options.value))
 const showing = computed<"cost" | "tokens">(() => (metric.value === "tokens" ? "tokens" : "cost"))
@@ -148,7 +150,7 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
     <PageHeader title="Usage">
       <template v-if="showAgents" #default>
         <CopyPrompt action="usage" :workspace="workspace" />
-        <UiButton icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
+        <UiButton v-if="!failed" icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
       </template>
     </PageHeader>
     <div class="inline-flex self-start rounded-md border border-default p-0.5 max-sm:*:min-h-11 pointer-coarse:*:min-w-11" role="group" aria-label="Usage type">
@@ -177,10 +179,10 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
       </div>
     </div>
 
-    <div v-if="showAgents && failed" role="alert" class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-      <span class="text-error">Couldn't load usage. {{ rows ? "Showing the last loaded data." : "Check your connection and try again." }}</span>
-      <UiButton size="sm" variant="outline" label="Try again" :loading="loading" @click="load" />
-    </div>
+    <LoadError
+      v-if="showAgents && failed" title="Usage unavailable" label="Retry usage"
+      :description="rows ? 'Showing the last loaded data.' : undefined" :loading="loading" @retry="load"
+    />
 
     <div v-if="showAgents && !rows && !failed" class="flex flex-col gap-6" aria-busy="true" aria-label="Loading usage">
       <div class="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">

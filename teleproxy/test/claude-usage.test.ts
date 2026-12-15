@@ -155,3 +155,53 @@ test("Claude requires fresh weekly quota and respects retained limits before war
   assert.equal(readFileSync(reads, "utf8"), "11")
   assert.equal(existsSync(attempts), false)
 })
+
+test("pollClaude runs profiles with bounded concurrency and skips profiles re-registered mid-poll", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-parallel-"))
+  const bin = join(dir, "bin")
+  const prevPath = process.env.PATH
+  mkdirSync(bin)
+  process.env.PATH = bin + ":" + prevPath
+  t.after(() => {
+    process.env.PATH = prevPath
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const renews = Date.now() + 86400_000
+  writeFileSync(join(bin, "claude"), `#!/usr/bin/env node
+const fs = require("node:fs")
+const path = require("node:path")
+const input = fs.readFileSync(0, "utf8")
+const [, usage] = input.trim().split("\\n").map(line => JSON.parse(line))
+const activeDir = ${JSON.stringify(join(dir, "active"))}
+const name = path.basename(process.cwd())
+const marker = path.join(activeDir, name)
+fs.writeFileSync(marker, "")
+const current = fs.readdirSync(activeDir).length
+fs.appendFileSync(path.join(activeDir, "..", "peaks"), current + "\\n")
+if (name === "p1") {
+  fs.writeFileSync("launch.mjs.new", "replaced", { mode: 0o700 })
+  fs.renameSync("launch.mjs.new", "launch.mjs")
+}
+setTimeout(() => {
+  fs.rmSync(marker, { force: true })
+  console.log(JSON.stringify({ type: "control_response", response: { request_id: usage.request_id, subtype: "success",
+    response: { subscription_type: "max", rate_limits_available: true, rate_limits: {
+      seven_day: { utilization: 10, resets_at: new Date(${renews}).toISOString() },
+    } } } }))
+}, 80)
+`, { mode: 0o700 })
+  mkdirSync(join(dir, "active"))
+  for (const name of ["p0", "p1", "p2", "p3"]) {
+    const home = join(dir, "claude", name)
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    writeFileSync(join(home, "launch.mjs"), "", { mode: 0o700 })
+  }
+  await new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" }).tick()
+  const peaks = readFileSync(join(dir, "peaks"), "utf8").trim().split("\n").map(Number)
+  assert.ok(Math.max(...peaks) >= 2 && Math.max(...peaks) <= 3, `expected bounded concurrency in [2,3], got ${peaks}`)
+  const byName = new Map(claudeProfiles(dir).map(p => [p.name, p]))
+  assert.equal(byName.get("p0")?.week?.left, 90)
+  assert.equal(byName.get("p1")?.week, undefined)
+  assert.equal(byName.get("p2")?.week?.left, 90)
+  assert.equal(byName.get("p3")?.week?.left, 90)
+})

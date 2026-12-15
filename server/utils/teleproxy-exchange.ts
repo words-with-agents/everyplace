@@ -11,6 +11,18 @@ const issuer = "https://token.actions.githubusercontent.com"
 const githubKeys = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks`))
 const denied = () => new HTTPError({ status: 403, message: "No matching Teleproxy grant." })
 
+let cachedSigningKey: { raw: string; key: Promise<Awaited<ReturnType<typeof importPKCS8>>> } | undefined
+function signingKey(raw: string) {
+  if (cachedSigningKey?.raw !== raw) {
+    const promise = importPKCS8(atob(raw), "EdDSA").catch(error => {
+      if (cachedSigningKey?.key === promise) cachedSigningKey = undefined
+      throw error
+    })
+    cachedSigningKey = { raw, key: promise }
+  }
+  return cachedSigningKey.key
+}
+
 export async function exchangeActionsToken(db: Db, id: string, authorization: string | null, users: string,
   member: (person: { email: string; emailVerified: boolean }) => boolean, key: string, keys: JWTVerifyGetKey = githubKeys) {
   if (!key) throw new HTTPError({ status: 503, message: "Actions signing is disabled." })
@@ -34,7 +46,7 @@ export async function exchangeActionsToken(db: Db, id: string, authorization: st
   if (payload.repository !== repository || payload.repository_owner_id !== ownerId || payload.ref !== ref
     || payload.workflow_ref !== `${repository}/.github/workflows/${workflow}@${ref}`) throw denied()
 
-  const privateKey = await importPKCS8(atob(key), "EdDSA")
+  const privateKey = await signingKey(key)
   const token = await new SignJWT({ repositoryId, runId }).setProtectedHeader({ alg: "EdDSA", typ: "teleproxy+jwt" })
     .setIssuer("everyplace-actions").setAudience(machineId).setIssuedAt().setExpirationTime("2h").sign(privateKey)
   const [updated] = await db.update(grants).set({ lastRunId: runId, lastUsedAt: Date.now() }).where(and(

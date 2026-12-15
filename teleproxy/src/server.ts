@@ -11,6 +11,7 @@ import type { Route, TeleproxyConfig } from "./config.ts"
 import { usageError } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { turnStateHeader } from "./continuations.ts"
+import { extractPromptTurns, type PromptInput } from "./prompts.ts"
 import { createUpstreamRouter } from "./upstream.ts"
 
 export { loadConfig } from "./config.ts"
@@ -60,7 +61,7 @@ export function createTeleproxy(
   config: TeleproxyConfig,
   log: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
   onRequest?: (event: RequestMetrics) => void,
-  analyze?: (body: Buffer) => Promise<void>,
+  analyze?: (body: PromptInput) => Promise<void>,
 ): Server {
   const tokenDigests = [digest(config.clientToken), ...(config.clientTokenHashes ?? []).map(hash => Buffer.from(hash, "hex"))]
   const selectUpstream = createUpstreamRouter(config)
@@ -178,7 +179,7 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   entry: RequestInfo,
-  analyze?: (body: Buffer) => Promise<void>,
+  analyze?: (body: PromptInput) => Promise<void>,
 ): Promise<void> {
   if (config.actions) {
     validateOrigin(req)
@@ -224,22 +225,30 @@ async function handle(
     if (endpoint !== "/v1/messages/count_tokens") {
       entry.bytes = body.length
       if (analyze && body.length <= 1024 * 1024) {
-        const input = body
-        res.once("finish", async () => {
-          try {
-            await analyze(input)
-          } catch {
-            process.stderr.write('{"event":"prompt_analysis_error"}\n')
-          }
-        })
+        const turns = extractPromptTurns(body)
+        if (turns.length) {
+          res.once("finish", async () => {
+            try {
+              await analyze(turns)
+            } catch {
+              process.stderr.write('{"event":"prompt_analysis_error"}\n')
+            }
+          })
+        }
       }
     }
   }
 
   const route = translation(config.route, endpoint)
-  if (!route || !body) return passthrough(config, selectUpstream, res, endpoint, search, headers, body)
+  if (!route || !body) {
+    const pending = passthrough(config, selectUpstream, res, endpoint, search, headers, body)
+    body = undefined
+    return pending
+  }
   entry.route = config.route
-  return translated(config, selectUpstream, res, route.from, route.to, body, entry)
+  const prepared = prepareTranslation(route.from, route.to, body, config.maxTokens)
+  body = undefined
+  return translated(config, selectUpstream, res, route.from, route.to, prepared, entry)
 }
 
 function translation(route: Route, endpoint: Endpoint): { from: Format, to: Format } | undefined {
@@ -258,13 +267,22 @@ async function passthrough(
   body: Buffer | undefined,
 ): Promise<void> {
   const upstream = await send(config, selectUpstream, res, endpoint, search, headers, body)
+  body = undefined
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
 }
 
-async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstream, res: ServerResponse, from: Format, to: Format, raw: Buffer, entry: RequestInfo): Promise<void> {
+interface PreparedTranslation {
+  stream: boolean
+  headers: Headers
+  clientPath: Endpoint
+  upstreamPath: Endpoint
+  body: Buffer | undefined
+}
+
+function prepareTranslation(from: Format, to: Format, raw: Buffer, maxTokens: number): PreparedTranslation {
   let payload: unknown
   try {
     payload = JSON.parse(raw.toString("utf8"))
@@ -276,7 +294,7 @@ async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstrea
 
   let body: unknown
   try {
-    const converted = translateRequest(from, to, request, { maxTokens: config.maxTokens })
+    const converted = translateRequest(from, to, request, { maxTokens })
     body = to === "responses" ? { ...converted, store: false } : converted
   } catch (error) {
     const detail = error instanceof UnsupportedFeatureError ? `unsupported field ${error.path}` : "request could not be translated"
@@ -288,8 +306,13 @@ async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstrea
   if (to === "messages") headers.set("anthropic-version", anthropicVersion)
   const clientPath: Endpoint = from === "messages" ? "/v1/messages" : "/v1/responses"
   const upstreamPath: Endpoint = to === "messages" ? "/v1/messages" : "/v1/responses"
+  return { stream, headers, clientPath, upstreamPath, body: Buffer.from(JSON.stringify(body)) }
+}
 
-  const upstream = await send(config, selectUpstream, res, upstreamPath, new URLSearchParams(), headers, Buffer.from(JSON.stringify(body)))
+async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstream, res: ServerResponse, from: Format, to: Format, prepared: PreparedTranslation, entry: RequestInfo): Promise<void> {
+  const { stream, headers, clientPath, upstreamPath } = prepared
+  const upstream = await send(config, selectUpstream, res, upstreamPath, new URLSearchParams(), headers, prepared.body)
+  prepared.body = undefined
 
   if (!upstream.ok) {
     const message = await upstreamErrorMessage(upstream)
@@ -356,7 +379,7 @@ async function send(
     } else {
       const { target, onTurnState } = await selectUpstream(endpoint, headers)
       target.search = search.toString()
-      upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal: controller.signal })
+      upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && bodyView(body), redirect: "manual", signal: controller.signal })
       if (upstream.ok) onTurnState?.(upstream.headers.get(turnStateHeader))
     }
   } catch {
@@ -385,6 +408,12 @@ function digest(value: string): Buffer {
   return createHash("sha256").update(value).digest()
 }
 
+function bodyView(body: Buffer): Uint8Array<ArrayBuffer> {
+  return body.buffer instanceof ArrayBuffer
+    ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+    : new Uint8Array(body)
+}
+
 async function readBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = []
   let size = 0
@@ -393,7 +422,7 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
     if (size > maxBodyBytes) throw new HttpError(413, "request_too_large", "body too large")
     chunks.push(chunk)
   }
-  return Buffer.concat(chunks)
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size)
 }
 
 async function upstreamErrorMessage(upstream: Response): Promise<string> {

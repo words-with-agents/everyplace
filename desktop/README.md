@@ -1,6 +1,6 @@
 # Everyplace Desktop
 
-Click the Everyplace icon in the macOS menu bar or Windows notification area. Expand a provider to see each account’s five-hour and weekly limits, local renewal times, model limits and saved Codex reset tickets. On Windows, hover over the icon for totals.
+Click the quota totals in the macOS menu bar or the Everyplace icon in the Windows notification area. Expand a provider to see each account’s five-hour and weekly limits, local renewal times, model limits and saved Codex reset tickets. Each macOS row pairs the Codex, Claude Code or Antigravity logo with its total. When no totals are available, the Everyplace icon opens the panel. A dash means no current reading. Hover over the icon on either platform for named totals.
 
 ## Connect a workspace
 
@@ -10,6 +10,10 @@ Click the Everyplace icon in the macOS menu bar or Windows notification area. Ex
 4. Paste the read key into the app and select **Connect**. To switch workspaces, open **Settings → Disconnect**, confirm **Disconnect this device** and connect with the other workspace’s key.
 
 The app reads [the workspace summary](../docs/reference.md#read-only-teleproxy-api). Its key can read aliases, limits and activity. It cannot redeem a ticket. Electron encrypts the connection locally using macOS Keychain or Windows DPAPI. Disconnect removes that local copy. To revoke access on a lost computer, revoke the key in Everyplace.
+
+### Use a local collector
+
+If you already collect quotas privately, write the same JSON as the [summary endpoint](../docs/reference.md#read-only-teleproxy-api) to `local-summary.json` in the app’s user data directory (`~/Library/Application Support/@everyplace/desktop` on macOS, `%APPDATA%\@everyplace\desktop` on Windows). Replace it atomically, restrict access to your user and keep credentials out of the report. With no saved workspace, the app reads this file on launch and refreshes it locally. A saved workspace takes precedence.
 
 ## Read the numbers
 
@@ -31,4 +35,8 @@ pnpm dev
 
 `pnpm dev` builds the common Vue interface and starts Electron. `pnpm start` reopens the existing build. On macOS or Windows, run `pnpm run package` for a local build in `release/`.
 
-The [Desktop workflow](../.github/workflows/desktop.yml) builds test packages for Apple silicon, Intel Macs and Windows x64. These builds have no publisher certificate or notarization. Your operating system may block installation.
+## Releases
+
+Choose **Teleproxy → Get desktop app** in the dashboard or open the [latest GitHub release](https://github.com/words-with-agents/everyplace/releases/latest). The macOS builds have ad hoc signatures and no notarization. The Windows installer is unsigned. Your operating system may block installation.
+
+To ship a new version, bump the stable version in `cli/package.json`. On main, [CI](../.github/workflows/ci.yml) checks for the corresponding `vX.Y.Z` tag. For a new version it calls the [desktop workflow](../.github/workflows/desktop.yml) with the same commit, then publishes the tested npm archive, both Mac disk images, the Windows installer and SHA256SUMS together on GitHub. Existing tags are left alone. This workflow does not publish to the npm registry.

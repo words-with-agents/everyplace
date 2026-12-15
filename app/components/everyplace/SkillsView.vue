@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import LoadError from "./LoadError.vue"
 import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
 import { estimateTokens } from "@loadsheet/core"
 import { skillFields } from "../../../shared/skill-fields"
-import { summarize, type UsageRow } from "../../../shared/usage-view"
+import { summarize, utcDay, type UsageRow } from "../../../shared/usage-view"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
 import AgentMatrix from "./AgentMatrix.vue"
@@ -15,7 +16,8 @@ import PageHeader from "./PageHeader.vue"
 const props = defineProps<{ workspace: WorkspaceDetail; adding: boolean; itemId?: string }>()
 const emit = defineEmits<{ refresh: []; go: [view: "skills" | "add-skill"]; created: [itemId: string] }>()
 const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import one from GitHub, npm or a skill index." }
-const skills = computed(() => props.workspace.items
+const items = computed(() => props.workspace.items)
+const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
   .map(item => ({ ...item, description: skillFields(item.body).description, group: skillSource(item) }))
   .sort((a, b) => a.name.localeCompare(b.name)))
@@ -66,10 +68,11 @@ async function accepted(itemId: string) {
 const groups = computed(() => Array.from(Map.groupBy(skills.value, skill => skill.group.key).values(), items => ({
   ...items[0]!.group, items,
 })))
-const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
+const { data, error, refresh: refreshUsage, status } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false, deep: false })
 const now = useClock(60_000)
+const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
 const summary = computed(() => summarize(data.value?.rows ?? [], {
-  range: 30, machineId: scope.value || undefined, now: now.value.getTime(), skillNames: skills.value.map(skill => skill.name),
+  range: 30, machineId: scope.value || undefined, now: todayMs.value, skillNames: skills.value.map(skill => skill.name),
 }))
 const usage = computed(() => new Map(summary.value.skills.map(row => [row.name, row])))
 const filter = ref("all")
@@ -225,9 +228,9 @@ function deleted() {
         </template>
       </AgentMatrix>
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all activity</button></p>
-      <p v-if="error || !data || summary.empty" class="mt-4 text-xs text-muted" role="status">
-        <template v-if="error">Usage unavailable.</template>
-        <template v-else-if="!data">Loading usage…</template>
+      <LoadError v-if="error" title="Skill usage unavailable" label="Retry usage" :loading="status === 'pending'" @retry="refreshUsage()" />
+      <p v-else-if="!data || summary.empty" class="mt-4 text-xs text-muted" role="status">
+        <template v-if="!data">Loading usage…</template>
         <template v-else>No shared activity in the last 30 days. Open Usage to set up sharing.</template>
       </p>
     </section>

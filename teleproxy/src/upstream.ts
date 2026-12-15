@@ -12,6 +12,24 @@ function upstreamUrl(base: URL, endpoint: string) {
 
 export function createUpstreamRouter(config: TeleproxyConfig) {
   const owners = new Map<string, { upstream: Upstream, expires: number }>()
+  let probing: Promise<Upstream> | undefined
+
+  function probePrimary(base: URL): Promise<Upstream> {
+    if (probing) return probing
+    // A dead SSH tunnel can still accept TCP. Probe without sending a credential or replaying a turn.
+    probing = fetch(upstreamUrl(base, "/v1/models"), {
+      method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(Math.min(2000, Math.floor(config.timeoutMs / 2))),
+    }).then(
+      async (res): Promise<Upstream> => {
+        await res.body?.cancel().catch(() => {})
+        return "primary"
+      },
+      (): Upstream => "standby",
+    ).finally(() => {
+      probing = undefined
+    })
+    return probing
+  }
 
   return async (endpoint: string, headers: Headers) => {
     if (config.pool) throw new Error("Select an account first")
@@ -25,14 +43,7 @@ export function createUpstreamRouter(config: TeleproxyConfig) {
       if (owner && owner.expires > Date.now()) {
         upstream = owner.upstream
       } else {
-        // A dead SSH tunnel can still accept TCP. Probe without sending a credential or replaying a turn.
-        try {
-          await fetch(upstreamUrl(config.upstream, "/v1/models"), {
-            method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(Math.min(2000, Math.floor(config.timeoutMs / 2))),
-          })
-        } catch {
-          upstream = "standby"
-        }
+        upstream = await probePrimary(config.upstream)
       }
     }
 

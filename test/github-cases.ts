@@ -258,7 +258,10 @@ test("only exact regular files are eligible for a blob read", async () => {
   const files = ["dir", "link", "link/file.md", "module", "readme.md", "missing.md"]
   const { replies, calls } = await session(files.map((path, index) => readFile(index + 1, path)), { files, bodies })
   assert.deepEqual(replies.map((reply) => reply.result.isError), files.map(() => true))
-  assert.deepEqual(calls.map((args) => args.at(-1)), files.flatMap(() => ["user", "repos/acme/widgets/commits?per_page=1", treePath]))
+  assert.deepEqual(
+    calls.map((args) => args.at(-1)),
+    files.flatMap((_, index) => index === 0 ? ["user", "repos/acme/widgets/commits?per_page=1", treePath] : ["user", "repos/acme/widgets/commits?per_page=1"]),
+  )
 })
 
 test("an incomplete Git tree cannot authorize a blob read", async () => {
@@ -301,6 +304,95 @@ test("a different signed-in account cannot read files", async () => {
   const { replies, calls } = await session([readFile(1, "README.md")], { files: ["README.md"], user: "intruder" })
   assert.equal(replies[0].result.isError, true)
   assert.deepEqual(calls.map((args) => args.at(-1)), ["user"])
+})
+
+test("cached Git trees and blobs skip repeat fetches but still verify identity and HEAD first", async () => {
+  const treePath = gitPath("trees", rootTree)
+  const docsPath = gitPath("trees", docsTree)
+  const blob1 = gitPath("blobs", fileSha(1))
+  const blob2 = gitPath("blobs", fileSha(2))
+  const nextRootTree = "3".repeat(40)
+  const nextTreePath = gitPath("trees", nextRootTree)
+  const blob3 = gitPath("blobs", fileSha(3))
+  const bodies: Record<string, unknown> = {
+    [treePath]: treeBody(rootTree, [entry("docs", docsTree, "040000", "tree")]),
+    [docsPath]: treeBody(docsTree, [entry("a.md", fileSha(1)), entry("b.md", fileSha(2))]),
+    [blob1]: blobBody(fileSha(1), "alpha\n"),
+    [blob2]: blobBody(fileSha(2), "beta\n"),
+    [nextTreePath]: treeBody(nextRootTree, [entry("docs", docsTree, "040000", "tree"), entry("README.md", fileSha(3))]),
+    [blob3]: blobBody(fileSha(3), "updated\n"),
+  }
+  let currentUser = "Octo"
+  let currentTree = rootTree
+  const calls: string[][] = []
+  const run = async (args: string[]) => {
+    calls.push(args)
+    const path = args.at(-1)!
+    if (path === "user") return JSON.stringify({ login: currentUser })
+    if (path === "repos/acme/widgets/commits?per_page=1") {
+      return JSON.stringify([{ ...commitBody[0], commit: { ...commitBody[0].commit, tree: { sha: currentTree } } }])
+    }
+    if (Object.hasOwn(bodies, path)) return JSON.stringify(bodies[path])
+    throw new Error(`unexpected ${path}`)
+  }
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const lines: string[] = []
+  let buffer = ""
+  const waitReply = () => new Promise<ReturnType<typeof JSON.parse>>(resolve => {
+    const check = () => {
+      const nl = buffer.indexOf("\n")
+      if (nl !== -1) {
+        const line = buffer.slice(0, nl)
+        buffer = buffer.slice(nl + 1)
+        lines.push(line)
+        resolve(JSON.parse(line))
+        return true
+      }
+      return false
+    }
+    if (check()) return
+    const onData = (chunk: Buffer) => {
+      buffer += chunk.toString()
+      if (check()) output.off("data", onData)
+    }
+    output.on("data", onData)
+  })
+  const done = serveGithub({ login: "octo", repo: "acme/widgets", files: ["docs/a.md", "docs/b.md", "README.md"], input, output, run })
+
+  const ask = async (id: number, path: string) => {
+    const pending = waitReply()
+    input.write(JSON.stringify(readFile(id, path)) + "\n")
+    return pending
+  }
+
+  // First read populates rootTree, docsTree, and blob1.
+  assert.equal(payload(await ask(1, "docs/a.md")).content, "alpha\n")
+  // Second read reuses cached rootTree and docsTree, only fetching blob2.
+  assert.equal(payload(await ask(2, "docs/b.md")).content, "beta\n")
+  // Third read reuses cached rootTree, docsTree, and blob1 (zero git/ calls).
+  assert.equal(payload(await ask(3, "docs/a.md")).content, "alpha\n")
+
+  // Switching signed-in user mid-session is refused BEFORE any cached Git object is served.
+  currentUser = "intruder"
+  const refused = await ask(4, "docs/a.md")
+  assert.equal(refused.result.isError, true)
+  assert.match(refused.result.content[0].text, /not the expected/)
+
+  // Moving HEAD to a new tree fetches the new tree and blob while reusing valid identity.
+  currentUser = "Octo"
+  currentTree = nextRootTree
+  assert.equal(payload(await ask(5, "README.md")).content, "updated\n")
+
+  input.end()
+  await done
+  assert.deepEqual(calls.map(args => args.at(-1)), [
+    "user", "repos/acme/widgets/commits?per_page=1", treePath, docsPath, blob1,
+    "user", "repos/acme/widgets/commits?per_page=1", blob2,
+    "user", "repos/acme/widgets/commits?per_page=1",
+    "user",
+    "user", "repos/acme/widgets/commits?per_page=1", nextTreePath, blob3,
+  ])
 })
 
 test("everyplace github accepts repeated --file and still rejects unrelated options", async () => {

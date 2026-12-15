@@ -36,12 +36,11 @@ export async function publicIndex(db: Db) {
   const rows = await db.select({
     name: publicSkills.name, version: publicSkills.version, discovery: publicSkills.discovery, legacy: releases,
   }).from(publicSkills).leftJoin(releases, and(not(currentDiscovery), visibleRelease))
-  const entries = []
-  for (const { name, version, discovery, legacy } of rows) {
+  const entries = await Promise.all(rows.map(async ({ name, version, discovery, legacy }) => {
     const metadata = discovery?.version === version ? discovery.metadata : legacy && await discoveryMetadata(folderSkill(legacy))
-    if (metadata) entries.push({ name, version, ...metadata })
-  }
-  return entries
+    return metadata ? { name, version, ...metadata } : null
+  }))
+  return entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null)
 }
 
 export function publicReleases(db: Db, name?: string) {

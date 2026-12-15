@@ -15,6 +15,13 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
   const changes = reactive(new Map<string, Change>())
   const key = (machine: Machine | undefined, item: Item, agent: Agent) => `${machine?.id ?? "default"}:${item.id}:${agent}`
 
+  const exclusions = computed(() => new Map(
+    workspace().machines.map(machine => [machine.id, new Set(machine.exclusions.map(e => `${e.itemId}\0${e.agent}`))]),
+  ))
+  const overrides = computed(() => new Map(
+    workspace().machines.map(machine => [machine.id, new Set(machine.overrides.map(o => `${o.itemId}\0${o.agent}`))]),
+  ))
+
   const supported = (machine: Machine, items: Item[]) => items.every(item => item.kind === "connection"
     ? machine.connectionTargets
     : machine.skillTargets && (machine.skillFiles || !Object.keys(item.files ?? {}).length))
@@ -22,13 +29,15 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
     const change = changes.get(key(machine, item, agent))
     if (change && (change.revision === undefined || workspace().revision < change.revision)) return change.enabled
     if (!machine) return (agent === "codex" || agent === "claude" ? item.targetDefaults?.[agent] : undefined) ?? !item.optIn
-    return !machine.exclusions.some(e => e.itemId === item.id && e.agent === agent)
+    return !exclusions.value.get(machine.id)?.has(`${item.id}\0${agent}`)
   }
   const enabled = (machine: Machine | undefined, items: Item[], agent: Agent) => items.every(item => value(machine, item, agent))
   const mixed = (machine: Machine | undefined, items: Item[], agent: Agent) =>
     !enabled(machine, items, agent) && items.some(item => value(machine, item, agent))
-  const overridden = (machine: Machine, items: Item[], agent: Agent) =>
-    items.some(item => machine.overrides.some(o => o.itemId === item.id && o.agent === agent))
+  const overridden = (machine: Machine, items: Item[], agent: Agent) => {
+    const set = overrides.value.get(machine.id)
+    return !!set && items.some(item => set.has(`${item.id}\0${agent}`))
+  }
   const saving = (machine: Machine | undefined, items: Item[], agent: Agent) => items.some(item => {
     const change = changes.get(key(machine, item, agent))
     return change && change.revision === undefined

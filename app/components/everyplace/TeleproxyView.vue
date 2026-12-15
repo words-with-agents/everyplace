@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadError from "./LoadError.vue"
 import { useIntervalFn, useTimeAgo } from "@vueuse/core"
 import { limitingQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
@@ -36,6 +37,13 @@ const search = ref("")
 const selected = ref("")
 const peek = ref("")
 const settings = ref(false)
+const desktop = ref(false)
+const release = "https://github.com/words-with-agents/everyplace/releases/latest"
+const installers = [
+  { label: "Mac with Apple silicon", file: "Everyplace-mac-arm64.dmg" },
+  { label: "Mac with Intel", file: "Everyplace-mac-x64.dmg" },
+  { label: "Windows x64", file: "Everyplace-win-x64.exe" },
+]
 const menu = ref(false)
 const detail = computed(() => accounts.value.find(a => a.id === selected.value))
 const limits = computed(() => accounts.value.find(a => a.id === peek.value))
@@ -132,6 +140,10 @@ async function applyReset() {
           </div>
         </details>
       </nav>
+      <button class="flex min-h-11 items-center gap-3 px-4 text-left hover:bg-accented" @click="desktop = true">
+        <UiIcon name="i-lucide-download" />
+        Get desktop app
+      </button>
       <button class="flex items-center gap-3 p-4 text-left hover:bg-accented" @click="settings = true">
         <UiIcon name="i-lucide-settings" />
         <span class="min-w-0">Teleproxy settings<span class="block truncate text-xs text-muted">{{ primary ? 'Server · ' + primary.name : 'Choose a server' }}</span></span>
@@ -144,13 +156,13 @@ async function applyReset() {
         <UiButton v-if="detail" variant="ghost" icon="i-lucide-arrow-left" :aria-label="`Back to ${page}`" @click="open()" />
         <h1 class="min-w-0 flex-1 truncate text-lg font-semibold">{{ detail?.name ?? page }}</h1>
         <span v-if="report" class="hidden text-xs text-muted sm:inline">Reported {{ checked }}</span>
-        <UiButton icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="loading" @click="reload()" />
+        <UiButton v-if="!error" icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="loading" @click="reload()" />
         <UiButton v-if="primary" icon="i-lucide-plus" aria-label="Add account" size="sm" variant="outline" @click="settings = true">
           <span class="hidden sm:inline">Add account</span>
         </UiButton>
       </header>
       <div :key="detail?.id ?? page" class="min-h-0 flex-1 space-y-6 overflow-auto p-4 lg:p-7">
-        <p v-if="error" role="alert" class="text-error">Couldn't load Teleproxy. Reload the report to try again.</p>
+        <LoadError v-if="error" title="Teleproxy report unavailable" label="Reload report" :loading="loading" @retry="reload()" />
         <p v-else-if="!data && loading" role="status">Loading accounts…</p>
         <div v-else-if="!accounts.length" class="everyplace-empty">
           <h2 class="text-xl font-semibold">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>
@@ -207,6 +219,25 @@ async function applyReset() {
       </div>
     </div>
 
+    <UiModal v-model:open="desktop" title="Everyplace Desktop" description="See remaining quotas, renewal times and saved resets in your Mac menu bar or Windows tray.">
+      <template #body>
+        <div class="divide-y divide-default text-sm">
+          <a
+            v-for="item in installers" :key="item.file" :href="release + '/download/' + item.file" rel="noreferrer"
+            class="flex min-h-12 items-center gap-3 hover:underline"
+          >
+            <UiIcon name="i-lucide-download" />
+            <span class="flex-1">{{ item.label }}</span>
+            <span class="text-xs text-muted">{{ item.file.endsWith('.dmg') ? 'DMG' : 'EXE' }}</span>
+          </a>
+        </div>
+        <p class="mt-4 text-sm">Connect with a read-only key from Teleproxy settings.</p>
+        <p class="mt-2 text-xs text-muted">
+          macOS builds aren’t notarized. The Windows installer is unsigned.
+          <a :href="release" class="underline" target="_blank" rel="noopener noreferrer">Release notes and checksums</a>
+        </p>
+      </template>
+    </UiModal>
     <UiModal v-model:open="settings" title="Teleproxy settings" hide-description description="Choose a primary server, share quotas or add an account.">
       <template #body><TeleproxySettings :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
     </UiModal>

@@ -75,3 +75,32 @@ test("catalog ranking keeps matches by ID and category after label matches", () 
   assert.deepEqual(labels(preview("scheduling")), [app.name, calendar.name])
   assert.deepEqual(labels(preview(calendar.id)), [calendar.name])
 })
+
+test("rankEntries scores separator word starts, substring hits, multi-term labels and ties identically", () => {
+  const entries = [
+    { label: "alpha-beta/gamma", description: "First description match" },
+    { label: "pre_gamma_post" },
+    { label: "ungammaed" },
+    { label: "gamma.tool" },
+    { label: "gamma" },
+    { label: "other", keywords: "gamma helper" },
+    { label: "second", description: "Contains gamma word" },
+  ]
+  assert.deepEqual(labels(rankEntries(entries, "  GAMMA  ")), [
+    "gamma",
+    "gamma.tool",
+    "alpha-beta/gamma",
+    "pre_gamma_post",
+    "ungammaed",
+    "other",
+    "second",
+  ])
+  // Multi-word query containing spaces still distinguishes contiguous label hits from split-term hits.
+  const multi = [
+    { label: "unrelated", description: "bar and foo" },
+    { label: "bar-foo" },
+    { label: "prefix bar foo suffix" },
+    { label: "bar foo" },
+  ]
+  assert.deepEqual(labels(rankEntries(multi, "bar  foo")), ["bar foo", "prefix bar foo suffix", "bar-foo", "unrelated"])
+})
