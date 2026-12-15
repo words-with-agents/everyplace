@@ -56,7 +56,7 @@ function fixture(t: TestContext) {
     esac`)
   const helper = 'cat >> requests; if [ -e moved ]; then echo "{}" > race; fi; echo "$REPLY"'
   stub("teleproxy-pilot", '[ "$1" = recover-codex ]\n' + helper)
-  stub("ssh", 'echo "$@" >> remote\n' + helper)
+  stub("ssh", 'echo "$@" >> ssh.log\n' + helper)
   const run = (extra = {}) => promisify(execFile)(process.execPath, [command], { env: {
     PATH: home + ":/usr/bin:/bin", T3CODE_HOME: home, TELEPROXY_POOL_DIR: home, SEND_STATUS: "0", REPLY: '{"ready":true}', ...extra,
   } })
@@ -81,7 +81,7 @@ test("recover each stopped Astra thread once across simultaneous processes, rest
   remote.db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('remote', 'older-queue', NULL, 2, 'queued', '2020', NULL, '{}')")
   await remote.run({ TELEPROXY_T3_SSH: "primary" })
   assert.deepEqual(remote.lines(), ["remote"])
-  assert.match(remote.lines("remote")[0], /primary/)
+  assert.match(remote.lines("ssh.log")[0], /primary/)
   assert.deepEqual(JSON.parse(remote.lines("requests")[0]), { sessionId: "session-remote", failedAt: remote.failedAt, model })
 })
 
