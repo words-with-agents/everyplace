@@ -46,8 +46,12 @@ function service(remaining = 0, onConsume: () => unknown = () => ({ outcome: "re
       case "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume":
         assert.equal(input.method, "POST")
         return reply(onConsume() ?? { outcome: "reset" })
-      case "https://api.anthropic.com/api/oauth/usage":
+      case "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1":
         return reply({
+          cedar_ember: { eligible: true, grants: [
+            { id: "private", resets_left: 2, clears: ["seven_day_overage_included"], ends_at: new Date((now + 7200) * 1000).toISOString() },
+            { resets_left: 0 }, { resets_left: 1, paused: true }, { resets_left: 1, ends_at: "2000-01-01" },
+          ] },
           seven_day: { utilization: 71, resets_at: now + 194400 }, five_hour: { utilization: 56, resets_at: now + 300 },
           limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Fable" } }, percent: 100, resets_at: now + 194400 }],
         })
@@ -57,6 +61,35 @@ function service(remaining = 0, onConsume: () => unknown = () => ({ outcome: "re
     }
   }
 }
+test("Claude distinguishes a hidden reset bank from an empty one without losing limits", async () => {
+  const expiry = new Date((now + 7200) * 1000).toISOString()
+  const read = async (bank: unknown) => {
+    const proxy = async (path: string, input: { method: string, url: string }) => {
+      if (path === "auth-files") return { files: [files[1]] }
+      assert.equal(input.method, "GET")
+      return { status_code: 200, body: { seven_day: { utilization: 40, resets_at: expiry }, cedar_ember: bank } }
+    }
+    const { report } = await quotaReport(proxy, "machine", true)
+    const [row] = report.accounts
+    assert.equal(row.week.left, 60)
+    assert.equal(row.eligible, false)
+    return row
+  }
+  for (const bank of [null, { eligible: false, ineligible_reason: "surface", grants: [] },
+    { eligible: true, grants: [{ resets_left: -1 }] }])
+    assert.equal((await read(bank)).credits, null)
+  assert.equal((await read({ eligible: true, grants: [] })).credits, 0)
+  assert.equal((await read({ eligible: false, ineligible_reason: "no_grant", grants: [] })).credits, 0)
+  const mixed = await read({ eligible: true, grants: [
+    { resets_left: 1, clears: ["five_hour"], ends_at: expiry, usable_now: false },
+    { resets_left: 1, clears: ["seven_day"], ends_at: null },
+    { resets_left: 2, starts_at: expiry },
+  ] })
+  assert.equal(mixed.credits, 2)
+  assert.equal(mixed.creditKind, undefined)
+  assert.deepEqual(mixed.creditExpiries, [Date.parse(expiry)])
+})
+
 test("Claude model-only usage is ready without an account-wide weekly estimate", async () => {
   const limits = [{ kind: "weekly_scoped", scope: { model: { id: "opus" } }, percent: 40, resets_at: now + 3600 }]
   const proxy = async (path: string) => path === "auth-files" ? { files: [files[1]] }
@@ -81,6 +114,11 @@ test("the primary sends aliases and aggregate counts, keeping reset inputs and p
   assert.equal(a.plan, "plus")
   assert.equal(claude.plan, "max5")
   assert.equal(claude.models[0].left, 0)
+  assert.equal(claude.eligible, false)
+  assert.equal(claude.credits, 2)
+  assert.equal(claude.creditKind, "Fable")
+  assert.deepEqual(claude.creditExpiries, Array(2).fill((now + 7200) * 1000))
+  assert.equal(resets.has(claude.id), false)
   assert.equal(api.state, "metered")
   assert.equal(api.session, null)
   const readOnly = await quotaReport(service(), "machine", false)
@@ -102,7 +140,7 @@ test("quota reports respect Retry-After for just the affected account", async (t
   const upstream = service()
   let calls = 0
   const proxy = (path: string, input: { url: string; method: string }) => {
-    if (input?.url === "https://api.anthropic.com/api/oauth/usage" && ++calls === 1)
+    if (input?.url === "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1" && ++calls === 1)
       return { status_code: 429, header: { "Retry-After": ["1801"] } }
     return upstream(path, input)
   }
@@ -461,7 +499,7 @@ test("quotaReport uses sliding concurrency of 4 and fetches Claude usage and pro
     if (path === "auth-files") return { files: [{ id: "c.json", auth_index: "c", provider: "claude" }] }
     if (++claudeInFlight === 2) releaseBoth()
     await bothStarted
-    if (input?.url?.endsWith("/usage")) {
+    if (input?.url?.includes("/usage?")) {
       return { status_code: 200, body: JSON.stringify({
         five_hour: { utilization: 20, resets_at: now + 300 },
         seven_day: { utilization: 30, resets_at: now + 8000 },
