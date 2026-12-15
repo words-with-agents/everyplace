@@ -55,7 +55,7 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
     const saved = JSON.parse(readFileSync(file, "utf8"))
     if (saved.digest !== hash(JSON.stringify([key, saved.entries])) || !Array.isArray(saved.entries) || saved.entries.length !== paths.length
         || saved.entries.some(({ label, keywords }, i) => label !== paths[i] || typeof keywords !== "string" || containsSecret(keywords))) return
-    const age = Date.now() - stat.mtimeMs
+    const age = Date.now() - Math.floor(stat.mtimeMs)
     if (age < 0) return
     return { entries: age < maxAge ? saved.entries : undefined, save }
   } catch {

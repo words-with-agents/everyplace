@@ -230,14 +230,28 @@ test("a prepared first search starts no Codex process and never supplies a schem
   assert.deepEqual(calls(), [])
 })
 
-test("a running gateway does not restore a removed search index", t => {
+function preparedIndex(t: TestContext) {
   const { env, home, index } = publicProfile(t)
   const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
   const entries = [{ label: read.path, keywords: "Read a document" }]
   open(true).save(entries)
-  const running = open(false)
+  return { file: index(), entries, readIndex: () => open(false) }
+}
+
+test("a search index accepts the current millisecond and rejects future timestamps", t => {
+  const { file, entries, readIndex } = preparedIndex(t)
+  const now = Date.UTC(2026, 0, 1)
+  t.mock.method(Date, "now", () => now)
+  utimesSync(file, 0, (now + 0.5) / 1000)
+  assert.deepEqual(readIndex()?.entries, entries)
+  utimesSync(file, 0, (now + 2) / 1000)
+  assert.equal(readIndex(), undefined)
+})
+
+test("a running gateway does not restore a removed search index", t => {
+  const { file, entries, readIndex } = preparedIndex(t)
+  const running = readIndex()
   assert.deepEqual(running.entries, entries)
-  const file = index()
   rmSync(file)
   running.save(entries)
   assert.equal(existsSync(file), false)
