@@ -2,7 +2,7 @@
 import { computed } from "vue"
 import { ChevronRight, Ticket } from "@lucide/vue"
 import { remainingTime } from "../../shared/teleproxy.ts"
-import { percent, stale, ticketsLeft } from "./model.mjs"
+import { hasReading, percent, stale, ticketsLeft } from "./model.mjs"
 
 const props = defineProps({ group: Object, now: Number, updatedAt: Number })
 const icons = __BRANDS__
@@ -15,16 +15,16 @@ const ag = props.group.provider === "antigravity"
 const codex = props.group.provider === "codex"
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 const rows = computed(() => props.group.accounts.map(a => {
-  const status = states[a.state] || (stale(a, props.now, props.updatedAt) ? "Out of date" : "")
+  const outdated = stale(a, props.now, props.updatedAt)
   return {
-    ...a, status,
-    label: status || plans[a.plan] || (ag ? "" : "Plan unknown"),
+    ...a, showLimits: hasReading(a) && !outdated,
+    label: states[a.state] || (outdated ? "Out of date" : plans[a.plan] || (ag ? "" : "Plan unknown")),
     limits: ag ? a.models : [{ name: "Weekly", ...a.week }, { name: "5-hour", ...a.session }, ...a.models],
     tickets: a.credits == null ? null : ticketsLeft(a, props.now),
     expiries: a.creditExpiries?.filter(time => time > props.now) ?? [],
   }
 }))
-const blocked = computed(() => rows.value.filter(a => !a.status
+const blocked = computed(() => rows.value.filter(a => a.showLimits
   && a.session?.left === 0 && (!a.session.renews || a.session.renews > props.now)))
 const signins = computed(() => rows.value.filter(a => a.state === "signin").length)
 const ticketLabel = computed(() => {
@@ -73,7 +73,7 @@ function reveal({ currentTarget }) {
       </p>
       <section v-for="a in rows" :key="a.id">
         <h3 class="line">{{ a.name }}<small class="end">{{ a.label }}</small></h3>
-        <template v-if="!a.status">
+        <template v-if="a.showLimits">
           <div v-for="(limit, index) in a.limits" :key="index" class="line">
             <span>{{ limit.name }}</span>
             <span v-if="limit.left == null" class="end">Unavailable</span>
