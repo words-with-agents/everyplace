@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
-import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
 import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
@@ -26,7 +25,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: []; search: [event: MouseEvent] }>()
 const toast = useToast()
-const { copy } = useClipboard({ legacy: true })
 
 const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
 const query = ref("")
@@ -149,8 +147,7 @@ async function remove(item: Item) {
   }
 }
 
-async function copyConfig(items: Item[]) {
-  await copy(connectionConfig(items))
+function configCopied(items: Item[]) {
   toast.add({ title: "Configuration copied", description: items.some(item => isLandingfolioMcp(item.body))
     ? "Replace YOUR_LANDINGFOLIO_TOKEN with your dashboard token in your MCP client's settings."
     : "Paste it into your MCP client's settings." })
@@ -242,8 +239,8 @@ const actions = (item: Item) => [
         <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Connections</h1>
-        <UiTooltip v-if="rows.length || term" text="Add custom connection">
-          <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
+        <UiTooltip v-slot="{ trigger }" v-if="rows.length || term" text="Add custom connection">
+          <UiButton v-bind="trigger" class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
         </UiTooltip>
       </div>
       <div v-if="term" class="my-2 flex items-center gap-1 text-sm text-muted lg:mx-2">
@@ -325,10 +322,10 @@ const actions = (item: Item) => [
               <p class="text-sm font-medium wrap-anywhere">{{ item.name }}</p>
               <p class="font-mono text-xs text-muted wrap-anywhere">{{ host(item.body) }}</p>
             </div>
-            <UiButton size="sm" variant="outline" icon="i-lucide-copy" label="Copy configuration" @click="copyConfig([item])" />
+            <UiCopyButton size="sm" variant="outline" label="Copy configuration" :value="connectionConfig([item])" @copy="configCopied([item])" />
             <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
-            <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
-              <UiButton variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
+            <UiDropdownMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
+              <UiButton v-bind="trigger" variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
             </UiDropdownMenu>
           </div>
         </div>
@@ -338,7 +335,7 @@ const actions = (item: Item) => [
             {{ workspace.machines.length ? `${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer has' : 'computers have'} the latest workspace revision.` : "No computers paired yet." }}
             Copy the configuration into your agent to use it.
           </p>
-          <UiButton variant="outline" icon="i-lucide-copy" :label="hasInventory ? 'Copy saved' : 'Copy all'" @click="copyConfig(connections)" />
+          <UiCopyButton variant="outline" :label="hasInventory ? 'Copy saved' : 'Copy all'" :value="connectionConfig(connections)" @copy="configCopied(connections)" />
         </div>
       </section>
 
@@ -424,7 +421,7 @@ const actions = (item: Item) => [
 
     <UiModal
       v-model:open="form.open"
-      :fallback-focus="() => panel?.focus()"
+      :fallback-focus="() => panel"
       :title="form.removing ? `Remove ${form.name}?` : selectedItem ? `Edit ${selectedItem.name}` : selectedApp ? `Add ${selectedApp.name}` : 'Add custom connection'"
       :description="form.removing ? `This removes the connection from ${workspace.name} and its paired computers.` : 'Each computer signs in separately. Everyplace syncs the connection address.'"
     >

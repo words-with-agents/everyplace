@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { useClipboard } from "@vueuse/core"
 import { safeParse } from "valibot"
 import { ProxyEndpoint } from "../../../shared/teleproxy"
 
 const props = defineProps<{ workspaceId: string; machine: { id: string; name: string } }>()
 const path = `/api/workspaces/${props.workspaceId}/teleproxy-endpoint` as const
 const { data, status, refresh } = useFetch(path, { server: false, key: path + props.machine.id })
-const { copy, copied, text } = useClipboard({ legacy: true })
 const endpoint = computed(() => data.value?.endpoint)
 const draft = ref({ hostname: "", address: "" })
 const editing = ref(false)
@@ -63,7 +61,7 @@ async function save(value: ProxyEndpoint | null) {
     <template v-else>
       <p class="wrap-anywhere">{{ endpoint.hostname }} → {{ endpoint.address }}</p>
       <div class="flex flex-wrap gap-2">
-        <UiButton size="sm" variant="outline" icon="i-lucide-copy" :label="copied && text === endpoint.gateway ? 'Copied' : 'Copy gateway URL'" @click="copy(endpoint.gateway)" />
+        <UiCopyButton size="sm" variant="outline" :value="endpoint.gateway" label="Copy gateway URL" />
         <UiButton label="Edit" size="sm" variant="outline" :disabled="busy" @click="edit(endpoint)" />
         <UiButton label="Remove" size="sm" variant="ghost" :loading="busy" @click="save(null)" />
       </div>
@@ -79,7 +77,7 @@ async function save(value: ProxyEndpoint | null) {
         </div>
         <p>On {{ machine.name }}, remove <code>--environ</code> from Caddy’s startup command before adding a key. It logs secrets.</p>
         <p>Follow the <a href="https://github.com/words-with-agents/everyplace/blob/main/docs/reference.md#set-the-caddy-client-key" class="underline" target="_blank" rel="noopener noreferrer">client key setup</a> for Codex and Claude Code. Restart Caddy after key changes.</p>
-        <UiButton size="sm" variant="outline" icon="i-lucide-copy" :label="copied && text === endpoint.caddyfile ? 'Copied' : 'Copy site block'" @click="copy(endpoint.caddyfile)" />
+        <UiCopyButton size="sm" variant="outline" :value="endpoint.caddyfile" label="Copy site block" />
       </details>
     </template>
     <p v-if="error" role="alert" class="text-error">{{ error }}</p>

@@ -156,8 +156,8 @@ const added = (date?: string | Date | null) =>
                 />
                 <p class="text-xs text-muted">{{ added(passkey.createdAt) }}{{ passkey.deviceType === "multiDevice" ? " · Synced" : "" }}</p>
               </div>
-              <UiTooltip :text="waysIn <= 1 ? 'Add another way in before removing this one' : 'Remove passkey'">
-                <UiButton size="sm" variant="ghost" icon="i-lucide-trash-2" aria-label="Remove passkey" :disabled="waysIn <= 1" :loading="busy === passkey.id" @click="removePasskey(passkey.id)" />
+              <UiTooltip v-slot="{ trigger }" :text="waysIn <= 1 ? 'Add another way in before removing this one' : 'Remove passkey'">
+                <UiButton v-bind="trigger" size="sm" variant="ghost" icon="i-lucide-trash-2" aria-label="Remove passkey" :disabled="waysIn <= 1" :loading="busy === passkey.id" @click="removePasskey(passkey.id)" />
               </UiTooltip>
             </li>
           </ul>

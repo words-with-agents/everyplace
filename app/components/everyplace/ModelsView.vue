@@ -105,6 +105,6 @@ const reports = computed(() => props.workspace.machines.map(machine => {
         </div>
       </div>
     </section>
-    <ModelEditor v-if="editor" v-bind="editor" :workspace="workspace" :refresh="refresh" :fallback-focus="() => add?.$el.focus()" @close="editor = undefined" />
+    <ModelEditor v-if="editor" v-bind="editor" :workspace="workspace" :refresh="refresh" :fallback-focus="() => add?.$el" @close="editor = undefined" />
   </div>
 </template>

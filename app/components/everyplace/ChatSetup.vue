@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useCopy } from "vite-hub/ui"
 import { chats, chatPrompt, claudeConnector } from "~~/shared/chat"
 import AgentAccessSelect from "./AgentAccessSelect.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
@@ -12,6 +13,7 @@ const toast = useToast()
 const entries = computed(() => props.workspace.items.filter(item => item.kind !== "script"))
 const selected = ref<string[]>([])
 const prompt = computed(() => chatPrompt(entries.value.filter(item => selected.value.includes(item.id)), origin))
+const { copy: write } = useCopy()
 const copied = ref("")
 
 function open(chat: keyof typeof chats) {
@@ -23,13 +25,12 @@ defineExpose({ open })
 
 async function copy(text: string, launch = false) {
   copied.value = ""
-  try {
-    await navigator.clipboard.writeText(text)
-    copied.value = text
-    if (launch && destination.value) window.open(chats[destination.value].url, "_blank", "noopener,noreferrer")
-  } catch {
+  if (!await write(text)) {
     toast.add({ title: "Copy the text manually, then paste it in your chat.", color: "error" })
+    return
   }
+  copied.value = text
+  if (launch && destination.value) window.open(chats[destination.value].url, "_blank", "noopener,noreferrer")
 }
 </script>
 

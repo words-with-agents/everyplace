@@ -1,3 +1,4 @@
+@layer ui-sdk;
 @import "tailwindcss";
 @import "@vite-hub/kit/styles/tokens.css" layer(theme);
 @import "@vite-hub/ui/styles/core.css";

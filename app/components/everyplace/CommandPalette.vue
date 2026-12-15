@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The one search of the signed-in app: pages, computers, library items and catalog apps of the current workspace.
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, ListboxContent, ListboxFilter, ListboxGroup, ListboxGroupLabel, ListboxItem, ListboxRoot } from "reka-ui"
+import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from "@ui-sdk/vue/command"
+import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/vue/dialog"
 import type { View } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
 import { rankEntries, rankMatches } from "../../utils/command-palette"
@@ -97,7 +98,7 @@ const appLimit = 5
 const groups = computed(() => {
   const q = term.value
   const { pages, actions, computers, connections, library, apps } = sources.value
-  if (!q) return [{ title: "Pages", entries: pages }, { title: "Actions", entries: actions }]
+  if (!q) return [{ title: "Pages", entries: pages }, { title: "Actions", entries: actions }].filter(group => group.entries.length)
   const matches = searchCatalog(apps, q, "All categories")
   const appEntries = rankMatches(matches.map((app): Entry => ({
     id: app.id, label: app.name, detail: app.url ? "Direct" : "Via Executor", icon: "i-mingcute-plugin-2-line", logo: app.icon, target: { app },
@@ -115,8 +116,13 @@ const groups = computed(() => {
 })
 
 // Apps arrive after the first keystroke, so the best match moves to the top once they load.
-const listbox = useTemplateRef("listbox")
-watch(groups, () => { if (term.value) listbox.value?.highlightFirstItem() }, { flush: "post" })
+const highlighted = ref<string | null>(null)
+const firstMatch = computed(() => {
+  const group = groups.value[0]
+  const entry = group?.entries[0]
+  return group && entry ? `${group.title}-${entry.id}` : null
+})
+watch([open, term, firstMatch], () => { highlighted.value = firstMatch.value }, { immediate: true, flush: "post" })
 
 function choose(entry: Entry) {
   if (!open.value) return
@@ -137,47 +143,44 @@ async function restoreFocusAndSelect() {
 </script>
 
 <template>
-  <DialogRoot v-model:open="open">
-    <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-50 bg-inverted/40 dark:bg-default/75" />
-      <DialogContent
-        class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default ring-1 ring-surface"
-        @close-auto-focus.prevent="restoreFocusAndSelect"
-      >
-        <DialogTitle class="sr-only">Search</DialogTitle>
-        <DialogDescription class="sr-only">Find a page, switch libraries or choose an action.</DialogDescription>
-        <ListboxRoot ref="listbox" class="flex min-h-0 flex-col" highlight-on-hover>
-          <div class="flex items-center gap-2 border-b border-default px-4">
-            <UiIcon name="i-lucide-search" class="shrink-0 text-dimmed" />
-            <ListboxFilter
-              v-model="query"
-              auto-focus
-              class="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-dimmed pointer-coarse:text-base"
-              :placeholder="workspace ? 'Search pages, actions, skills and computers' : 'Search organizations and actions'"
-              aria-label="Search"
-            />
-            <kbd class="hidden rounded border border-default px-1.5 font-mono text-xs text-dimmed sm:block">Esc</kbd>
-          </div>
-          <ListboxContent class="min-h-0 overflow-y-auto overscroll-contain p-2">
-            <ListboxGroup v-for="group in groups" :key="group.title">
-              <ListboxGroupLabel class="px-2 pt-2 pb-1 text-xs font-medium text-dimmed">{{ group.title }}</ListboxGroupLabel>
-              <ListboxItem
-                v-for="entry in group.entries" :key="`${group.title}-${entry.id}`" :value="`${group.title}-${entry.id}`"
-                class="palette-item" @select="choose(entry)"
-              >
-                <span v-if="entry.logo !== undefined" class="app-logo" :style="logoStyle(entry.logo)" aria-hidden="true" />
-                <UiIcon v-else :name="entry.icon" class="shrink-0 text-muted" />
-                <span class="min-w-0 truncate">{{ entry.label }}</span>
-                <span v-if="entry.detail" class="ml-auto min-w-0 shrink truncate text-xs text-dimmed">{{ entry.detail }}</span>
-              </ListboxItem>
-            </ListboxGroup>
-            <p v-if="!groups.length" role="status" class="px-2 py-2 text-sm text-muted">No matches.</p>
-            <p v-if="term && allowed('connections') && catalogStatus === 'pending'" role="status" class="px-2 py-2 text-xs text-muted">Loading apps…</p>
-          </ListboxContent>
-        </ListboxRoot>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+  <Dialog v-model:open="open" @open-change-complete="!$event && restoreFocusAndSelect()">
+    <DialogBackdrop class="fixed inset-0 z-50 bg-inverted/40 dark:bg-default/75" />
+    <DialogContent
+      class="fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(32rem,76dvh)] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-default text-default ring-1 ring-surface"
+      initial-focus="input" final-focus="none"
+    >
+      <DialogTitle class="sr-only">Search</DialogTitle>
+      <DialogDescription class="sr-only">Find a page, switch libraries or choose an action.</DialogDescription>
+      <Command v-model:query="query" v-model:value="highlighted" :filter="false" class="flex min-h-0 flex-col">
+        <div class="flex items-center gap-2 border-b border-default px-4">
+          <UiIcon name="i-lucide-search" class="shrink-0 text-dimmed" />
+          <CommandInput
+            @keydown.esc.capture="!$event.isComposing && (open = false)"
+            class="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-dimmed pointer-coarse:text-base"
+            :placeholder="workspace ? 'Search pages, actions, skills and computers' : 'Search organizations and actions'"
+            aria-label="Search"
+          />
+          <kbd class="hidden rounded border border-default px-1.5 font-mono text-xs text-dimmed sm:block">Esc</kbd>
+        </div>
+        <CommandList class="min-h-0 overflow-y-auto overscroll-contain p-2">
+          <CommandGroup v-for="group in groups" :key="group.title">
+            <CommandGroupLabel class="px-2 pt-2 pb-1 text-xs font-medium text-dimmed">{{ group.title }}</CommandGroupLabel>
+            <CommandItem
+              v-for="entry in group.entries" :key="`${group.title}-${entry.id}`" :value="`${group.title}-${entry.id}`"
+              class="palette-item" @select="choose(entry)"
+            >
+              <span v-if="entry.logo !== undefined" class="app-logo" :style="logoStyle(entry.logo)" aria-hidden="true" />
+              <UiIcon v-else :name="entry.icon" class="shrink-0 text-muted" />
+              <span class="min-w-0 truncate">{{ entry.label }}</span>
+              <span v-if="entry.detail" class="ml-auto min-w-0 shrink truncate text-xs text-dimmed">{{ entry.detail }}</span>
+            </CommandItem>
+          </CommandGroup>
+          <p v-if="!groups.length" role="status" class="px-2 py-2 text-sm text-muted">No matches.</p>
+          <p v-if="term && allowed('connections') && catalogStatus === 'pending'" role="status" class="px-2 py-2 text-xs text-muted">Loading apps…</p>
+        </CommandList>
+      </Command>
+    </DialogContent>
+  </Dialog>
 </template>
 
 <style scoped>

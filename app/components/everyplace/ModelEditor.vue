@@ -8,7 +8,7 @@ const props = defineProps<{
   refresh: () => Promise<void>
   rule?: ModelRule
   preset: boolean
-  fallbackFocus: () => void
+  fallbackFocus: () => HTMLElement | null | undefined
 }>()
 const emit = defineEmits<{ close: [] }>()
 const toast = useToast()
@@ -47,22 +47,16 @@ const invalid = computed(() => {
     return { field: "autoCompact", message: `Use at most ${ceiling.toLocaleString("en-US")} tokens for this window.` }
 })
 const form = useTemplateRef("form")
-function focusField(event?: Event) {
-  if (window.matchMedia("(pointer: coarse)").matches) return
-  const field = form.value?.querySelector<HTMLElement>("input:enabled, select:enabled")
-  if (field) {
-    event?.preventDefault()
-    field.focus()
-  }
-}
+const coarsePointer = useMediaQuery("(pointer: coarse)")
+const firstField = "form input:enabled, form select:enabled"
 watch(family, value => {
-  if (!value && !window.matchMedia("(pointer: coarse)").matches)
+  if (!value && !coarsePointer.value)
     form.value?.querySelector<HTMLInputElement>('[name="slug"]')?.focus()
 }, { flush: "post" })
 const cancel = useTemplateRef("cancel")
 watch(confirming, value => {
   if (value) cancel.value?.$el.focus()
-  else focusField()
+  else if (!coarsePointer.value) form.value?.querySelector<HTMLElement>(firstField)?.focus()
 }, { flush: "post" })
 
 async function save(remove = false) {
@@ -107,7 +101,7 @@ async function save(remove = false) {
 <template>
   <UiModal
     :open="true" :title="confirming ? 'Remove these settings?' : 'Codex model settings'" :description="description"
-    :busy="!!busy" :fallback-focus="fallbackFocus" @open-auto-focus="focusField" @update:open="!$event && !busy && emit('close')"
+    :busy="!!busy" :fallback-focus="fallbackFocus" :initial-focus="coarsePointer ? 'content' : firstField" @update:open="!$event && !busy && emit('close')"
   >
     <template #body>
       <p v-if="confirming" class="text-sm">On the next sync, {{ machineId ? 'this computer will use the workspace or local defaults' : 'computers without an override will use local defaults' }}.</p>

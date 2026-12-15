@@ -121,8 +121,8 @@ function deleted() {
         <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Skills</h1>
-        <UiTooltip text="Add skill">
-          <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add skill" @click="emit('go', 'add-skill')" />
+        <UiTooltip v-slot="{ trigger }" text="Add skill">
+          <UiButton v-bind="trigger" class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add skill" @click="emit('go', 'add-skill')" />
         </UiTooltip>
       </div>
       <nav ref="tree" class="explorer-tree" aria-label="Skills">

@@ -129,11 +129,11 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
     <FleetJobs v-if="showJobs" :workspace="workspace" analytics />
     <div v-if="!showJobs && (hasRows || (!rows && !failed))" :inert="!rows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
       <div class="flex min-w-0 items-center gap-4 text-sm font-medium">
-        <UiDropdownMenu :items="computerItems" :content="{ align: 'start' }">
-          <button type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
+        <UiDropdownMenu v-slot="{ trigger }" :items="computerItems" :content="{ align: 'start' }">
+          <button v-bind="trigger" type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
         </UiDropdownMenu>
-        <UiDropdownMenu :items="providerItems" :content="{ align: 'start' }">
-          <button type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ providerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
+        <UiDropdownMenu v-slot="{ trigger }" :items="providerItems" :content="{ align: 'start' }">
+          <button v-bind="trigger" type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ providerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
         </UiDropdownMenu>
       </div>
       <div class="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
@@ -183,8 +183,8 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
               <p class="text-4xl font-semibold tabular-nums text-highlighted">{{ showing === "cost" ? formatUsd(merged.costUsd) : formatTokens(merged.totalTokens) }}</p>
               <p class="inline-flex items-center gap-1 text-sm text-muted">
                 <span>{{ sessions(merged.sessions) }}{{ showing === "cost" ? " · API estimate" : "" }}</span>
-                <UiTooltip v-if="showing === 'cost' && merged.unpricedShare > 0" :text="`API estimate excludes ${formatShare(merged.unpricedShare)} unpriced records.`">
-                  <button type="button" class="inline-flex" aria-label="Unpriced usage details"><UiIcon name="i-lucide-info" class="size-3" /></button>
+                <UiTooltip v-slot="{ trigger }" v-if="showing === 'cost' && merged.unpricedShare > 0" :text="`API estimate excludes ${formatShare(merged.unpricedShare)} unpriced records.`">
+                  <button v-bind="trigger" type="button" class="inline-flex" aria-label="Unpriced usage details"><UiIcon name="i-lucide-info" class="size-3" /></button>
                 </UiTooltip>
               </p>
             </div>

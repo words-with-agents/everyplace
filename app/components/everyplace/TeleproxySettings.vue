@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useClipboard, useTimeAgo } from "@vueuse/core"
+import { useTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import TeleproxyEndpoint from "./TeleproxyEndpoint.vue"
 import { cliPrefix } from "../../utils/action-prompt"
@@ -11,7 +11,6 @@ const primary = computed(() => props.workspace.machines.find(m => m.id === props
 const seen = useTimeAgo(() => primary.value?.lastSeen ?? 0)
 const origin = useRequestURL().origin
 const { everyplaceCliArchive } = useRuntimeConfig().public
-const { copy, copied, text } = useClipboard({ legacy: true })
 const providers = [
   { id: "claude", label: "Claude Code", icon: "i-simple-icons-claude" },
   { id: "codex", label: "Codex", icon: "i-simple-icons-openai" },
@@ -80,7 +79,7 @@ async function changeReader(action: "create" | "revoke") {
         Allow confirmed Codex resets from this workspace
       </label>
       <code class="block rounded-md bg-muted p-3 text-xs wrap-anywhere">{{ share }}</code>
-      <UiButton :label="copied && text === share ? 'Copied' : 'Copy command'" variant="outline" size="sm" icon="i-lucide-copy" :disabled="!everyplaceCliArchive || busy" @click="copy(share)" />
+      <CopyButton :key="share" :value="share" label="Copy command" variant="outline" :disabled="!everyplaceCliArchive || busy" />
     </section>
 
     <section class="space-y-3 text-sm">
@@ -89,7 +88,7 @@ async function changeReader(action: "create" | "revoke") {
       <code class="block rounded-md bg-muted p-3 text-xs wrap-anywhere">{{ origin }}/api/teleproxy/v1/summary</code>
       <div v-if="token" class="space-y-2">
         <p>Copy now. This key is shown once.</p>
-        <UiButton :label="copied && text === token ? 'Copied' : 'Copy key'" size="sm" icon="i-lucide-copy" @click="copy(token)" />
+        <UiCopyButton :value="token" label="Copy key" size="sm" />
       </div>
       <UiButton v-if="hasReader || token" label="Revoke key" size="sm" variant="outline" :loading="changing" @click="changeReader('revoke')" />
       <UiButton v-else label="Create key" size="sm" variant="outline" :loading="changing" :disabled="hasReader === undefined" @click="changeReader('create')" />
@@ -106,10 +105,9 @@ async function changeReader(action: "create" | "revoke") {
         <li v-for="provider in providers" :key="provider.id" class="flex flex-wrap items-center gap-3 py-3">
           <UiIcon :name="provider.icon" class="text-lg" />
           <span class="flex-1 text-sm font-medium">{{ provider.label }}</span>
-          <UiButton
-            :disabled="!primary || !everyplaceCliArchive || busy" variant="outline" size="sm" icon="i-lucide-copy"
-            :label="copied && text === command(provider.id) ? 'Copied' : 'Copy command'"
-            :aria-label="`Copy ${provider.label} sign-in command`" @click="copy(command(provider.id))"
+          <UiCopyButton
+            :disabled="!primary || !everyplaceCliArchive || busy" variant="outline" size="sm"
+            :value="command(provider.id)" label="Copy command" :aria-label="`Copy ${provider.label} sign-in command`"
           />
         </li>
       </ul>

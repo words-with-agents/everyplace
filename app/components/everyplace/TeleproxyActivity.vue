@@ -31,8 +31,8 @@ const peak = computed(() => Math.max(1, ...buckets.value.map(b => b.value)))
     <template v-else>
       <p><strong class="mr-1 text-2xl font-semibold">{{ total.toLocaleString() }}</strong> {{ metric.toLowerCase() }}</p>
       <div class="flex h-36 items-end gap-1 border-b border-default sm:gap-2">
-        <UiTooltip v-for="bucket in buckets" :key="bucket.time" :text="`${bucket.time} · ${bucket.value} ${metric.toLowerCase()}`">
-          <div class="flex h-full flex-1 items-end" tabindex="0" :aria-label="`${bucket.time} · ${bucket.value} ${metric.toLowerCase()}`">
+        <UiTooltip v-slot="{ trigger }" v-for="bucket in buckets" :key="bucket.time" :text="`${bucket.time} · ${bucket.value} ${metric.toLowerCase()}`">
+          <div v-bind="trigger" class="flex h-full flex-1 items-end" tabindex="0" :aria-label="`${bucket.time} · ${bucket.value} ${metric.toLowerCase()}`">
             <div class="w-full rounded-t-sm bg-quiet" :style="{ height: bucket.value / peak * 100 + '%' }" />
           </div>
         </UiTooltip>
