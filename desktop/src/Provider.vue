@@ -2,13 +2,11 @@
 import { computed, nextTick, ref } from "vue"
 import { ChevronRight, Ticket } from "@lucide/vue"
 import { remainingTime } from "../../shared/teleproxy.ts"
+import { logos } from "./brands.mjs"
 import { hasReading, percent, stale, ticketsLeft } from "./model.mjs"
 
 const props = defineProps({ group: Object, now: Number, updatedAt: Number })
-const icons = __BRANDS__
-const logo = "data:image/svg+xml," + encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' + icons[props.group.provider] + '</svg>',
-)
+const maskImage = `url("${logos[props.group.provider]}")`
 const plans = { plus: "Plus", pro: "Pro", promax: "Pro Max", max5: "Max 5×", max20: "Max 20×", team: "Team" }
 const states = { signin: "Sign in again", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
 const ag = props.group.provider === "antigravity"
@@ -46,7 +44,7 @@ async function reveal({ currentTarget }) {
   <details class="provider" :class="group.provider" @toggle="reveal">
     <summary>
       <span class="line title">
-        <span class="symbol" :style="{ maskImage: 'url(' + logo + ')' }" />
+        <span class="symbol" :style="{ maskImage }" />
         {{ group.name }}
         <ChevronRight class="chevron" />
         <span class="total">

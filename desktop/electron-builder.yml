@@ -9,10 +9,12 @@ files:
   - preload.cjs
 icon: assets/icon.png
 mac:
+  artifactName: Everyplace-mac-${arch}.${ext}
   identity: "-"
   category: public.app-category.productivity
   target: dmg
   extendInfo:
     LSUIElement: true
 win:
+  artifactName: Everyplace-win-${arch}.${ext}
   target: nsis

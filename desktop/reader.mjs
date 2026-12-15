@@ -1,4 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { HOSTED_ORIGIN } from "../cli/src/origin.mjs"
 
 export function serverOrigin(input) {
@@ -21,6 +23,22 @@ export async function createReader({ file, storage, parse, changed }) {
     state = next
     changed(state)
     return state
+  }
+
+  const local = join(dirname(file), "local-summary.json")
+  if (!existsSync(file) && existsSync(local)) {
+    state = { ...empty, local: true, status: "loading" }
+    async function readSummary() {
+      try {
+        const report = parse(JSON.parse(await readFile(local, "utf8")))
+        return update({ ...report, server: HOSTED_ORIGIN, local: true, status: "ready" })
+      } catch {
+        return update({ ...state, status: "error", error: "Couldn’t read the local quota report." })
+      } finally {
+        refreshing = undefined
+      }
+    }
+    return { get: () => state, refresh: () => refreshing ??= readSummary() }
   }
 
   async function unlocked() {

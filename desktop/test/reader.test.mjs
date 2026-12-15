@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { createReader, serverOrigin } from "../reader.mjs"
 
@@ -120,4 +120,23 @@ test("manual and scheduled refreshes wait for the same report", async t => {
   assert.equal((await second).status, "error")
   assert.equal(fetch.mock.callCount(), 2)
   assert.equal((await reader.refresh()).status, "ready")
+})
+
+test("local reports stay offline, recover from bad data and never replace a saved workspace", async t => {
+  const { reader, restart, calls, file } = await setup(t)
+  const local = join(dirname(file), "local-summary.json")
+  writeFileSync(local, JSON.stringify(report))
+  const offline = await restart()
+  assert.equal((await offline.refresh()).local, true)
+  assert.deepEqual(offline.get().accounts, report.accounts)
+  writeFileSync(local, JSON.stringify({ secret: key }))
+  assert.equal((await offline.refresh()).status, "error")
+  assert.deepEqual(offline.get().accounts, report.accounts)
+  writeFileSync(local, JSON.stringify(report))
+  assert.equal((await offline.refresh()).status, "ready")
+  assert.equal(calls.length, 0)
+  await reader.connect(site, key)
+  const connected = await restart()
+  assert.equal((await connected.refresh()).server, site)
+  assert.equal(calls.length, 2)
 })
