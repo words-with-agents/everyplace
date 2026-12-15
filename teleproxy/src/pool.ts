@@ -43,6 +43,7 @@ export class Pool {
   readonly #anthropicKey?: string
   readonly #owners = new Map<string, { account: Account, at: number }>()
   readonly #claudeChecks = new Map<string, number>()
+  readonly #creditRetryAt = new WeakMap<Account, number>()
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
   readonly stateFile: string
@@ -73,10 +74,12 @@ export class Pool {
   }
 
   async quota(account: Account, operation = "usage", requestId?: string) {
+    const credits = operation === "rate-limit-reset-credits"
     const reset = operation === "rate-limit-reset-credits/consume"
     if (reset && (!requestId || !this.resetsEnabled)) throw new Error("Reset disabled")
     const now = Date.now()
     if (operation === "usage" && (account.checkAfter ?? 0) > now) throw new Error("Quota check cooling down")
+    if (credits && (this.#creditRetryAt.get(account) ?? 0) > now) throw new Error("Credit check cooling down")
     await fresh(account, this.env, this.http)
     const headers = auth(account)
     headers.set("content-type", "application/json")
@@ -84,8 +87,12 @@ export class Pool {
       method: reset ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(10000),
       body: reset ? JSON.stringify({ redeem_request_id: requestId }) : undefined,
     })
-    if (response.status === 401) account.needsLogin = true
-    if (response.status === 429) account.checkAfter = retryAt(response.headers.get("retry-after"), now)
+    if (response.status === 401 && !credits) account.needsLogin = true
+    if (response.status === 429) {
+      const retry = retryAt(response.headers.get("retry-after"), now)
+      if (credits) this.#creditRetryAt.set(account, retry)
+      else account.checkAfter = retry
+    }
     if (!response.ok) throw new Error("Quota unavailable")
     const value = await response.json()
     if (operation === "usage") {
