@@ -6,16 +6,17 @@ const CHUNK = 1 << 20
 const MAX_LINE = 16 << 20
 const HEAD = 1024
 
-export function* walk(root, match, depth = 8) {
+export function* walk(root, match, depth = 8, strict = false) {
   let entries
   try {
     entries = readdirSync(root, { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return
   }
   for (const entry of entries) {
     const path = join(root, entry.name)
-    if (entry.isDirectory() && depth > 0) yield* walk(path, match, depth - 1)
+    if (entry.isDirectory() && depth > 0) yield* walk(path, match, depth - 1, strict)
     else if (entry.isFile() && match.test(entry.name)) yield path
   }
 }
@@ -32,7 +33,7 @@ function beforeOffset(fd, offset) {
   return hashBlock(fd, size, offset - size)
 }
 
-export function readNew(path, stat, cursor, onLine) {
+export function readNew(path, stat, cursor, onLine, strict = false) {
   const ino = String(stat.ino)
   if (cursor && cursor.ino === ino && cursor.size === stat.size && cursor.mtime === stat.mtimeMs) return null
   const fd = openSync(path, "r")
@@ -61,6 +62,7 @@ export function readNew(path, stat, cursor, onLine) {
       let end
       while ((end = data.indexOf(10, start)) !== -1) {
         if (!skipping && end - start <= MAX_LINE) onLine(data.toString("utf8", start, end), ctx)
+        else if (strict) throw new Error("A transcript line was too large.")
         skipping = false
         start = end + 1
         done = start0 + start

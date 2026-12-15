@@ -8,8 +8,10 @@ import { type Db, getWorkspace, ownWorkspace, requestDoctor } from "./everyplace
 import { agentLibrary } from "./agent-library.ts"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { ProposalBody, SkillFiles } from "./skill-actions.ts"
+import { workflowTools } from "../../cli/src/usage/workflow-report.mjs"
+import { workspaceWorkflows } from "./workflows.ts"
 import { usagePage } from "./usage.ts"
-import { ItemParams, UsageQuery, WorkspaceParams } from "./everyplace-schemas.ts"
+import { ItemParams, UsageQuery, WorkflowQuery, WorkspaceParams } from "./everyplace-schemas.ts"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,
@@ -74,6 +76,18 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
     if (another) throw new HTTPError({ status: 400, message: "Call list_workspaces and pass the intended workspace id." })
     return only.id
   }
+  async function readUsage<T extends { nextPage: number | null }>(query: { id?: string, page?: number }, load: (id: string) => Promise<T>) {
+    if (!query.id && (query.page ?? 1) > 1)
+      throw new HTTPError({ status: 400, message: "Pass the workspace id from the first page." })
+    const id = await readWorkspace(query.id)
+    try {
+      const result = await load(id)
+      return !query.id && result.nextPage ? { ...result, id } : result
+    } catch (error) {
+      if (error instanceof HTTPError && error.status === 404) throw new HTTPError({ status: 404, message: "Usage unavailable. Check list_workspaces and ask the owner to enable usage access on the Usage page." })
+      throw error
+    }
+  }
   function publish(args: v.InferOutput<typeof create> | v.InferOutput<typeof edit>) {
     const edit = "itemId" in args ? { itemId: args.itemId, version: args.version } : undefined
     return library.publish(args.id, args.name, args.body, edit, args.files)
@@ -130,19 +144,13 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
         tool("get_usage", "Review shared usage", {
           description: "Read shared daily totals for a workspace that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass the same workspace id on every page and nextPage as page. If you omitted id on the first page, use the returned id for subsequent pages.",
           annotations: read, input: schemaFor(v.partial(UsageQuery, ["id"])),
-          async handler(query) {
-            if (!query.id && (query.page ?? 1) > 1)
-              throw new HTTPError({ status: 400, message: "Pass the workspace id from the first page." })
-            const id = await readWorkspace(query.id)
-            try {
-              const result = await usagePage(db, userId, { ...query, id }, "oauth")
-              return !query.id && result.nextPage ? { ...result, id } : result
-            } catch (error) {
-              if (error instanceof HTTPError && error.status === 404) throw new HTTPError({ status: 404, message: "Usage unavailable. Check list_workspaces and ask the owner to enable usage access on the Usage page." })
-              throw error
-            }
-          },
+          handler: query => readUsage(query, id => usagePage(db, userId, { ...query, id }, "oauth")),
         }),
+        ...workflowTools.map(({ name, description }) => tool(name, name === "get_workflows" ? "Review shared workflows" : "Find tool friction", {
+          description: description + " Requires connector usage access. Pass the same workspace id on each page.",
+          annotations: read, input: schemaFor(v.partial(WorkflowQuery, ["id"])),
+          handler: query => readUsage(query, id => workspaceWorkflows(db, userId, name, { ...query, id })),
+        })),
         ...(canPublish ? [
           tool("run_doctor", "Request a Doctor check", {
             description: "Queue a new check on all paired computers at their next sync. Requires publish access. Replaces the last check. Full pairings also scan for reclaimable space. No files are removed. Read results with get_doctor.",

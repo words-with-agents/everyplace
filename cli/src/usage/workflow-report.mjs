@@ -1,0 +1,80 @@
+import { label } from "./label.mjs"
+
+const windows = [1, 7, 30]
+const pageSize = 20
+export const workflowCounters = [
+  "runs", "attempts", "failures", "failedRuns", "recoveredRuns", "unknown", "skipped", "repeatedRuns",
+  "confirmed", "pending", "unattributed", "emptySearches", "toolErrors", "transportErrors", "durationMs",
+]
+
+const tool = (name, description) => ({
+  name,
+  description: description + " Use the last 1, 7 (default) or 30 UTC days. Filter by exact server name. Follow nextPage. Sources may overlap. Runs count once per group. Coverage cutoff is the oldest reporting computer’s latest revision in epoch ms.",
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: {
+      days: { type: "integer", enum: windows },
+      server: { type: "string", maxLength: 64 },
+      page: { type: "integer", minimum: 1, maximum: 1_000_000 },
+    },
+  },
+})
+
+export const workflowTools = [
+  tool("get_workflows", "Read runs, repeated attempts and confirmed deliveries by intent, actor, source and tool."),
+  tool("get_tool_friction", "Rank tools by runs with failures and see daily counts. Recovery means a later success of the same tool in that run. It does not prove task completion or measure human time."),
+]
+
+export function workflowKey({ source, server, tool, intent, actor }) {
+  return [source, server, tool, intent, actor].join("\0")
+}
+
+export function workflowWindow(days = 7, now = Date.now()) {
+  if (!windows.includes(days)) throw new Error("Choose 1, 7 or 30 days.")
+  const date = ms => new Date(ms).toISOString().slice(0, 10)
+  return { from: date(now - (days - 1) * 86_400_000), to: date(now) }
+}
+
+// Each source observes its own runs. One run can involve several tools, but has one intent and actor.
+export function workflowReport(name, snapshots, { days, page = 1, server } = {}, expectedMachines = 1, now = Date.now()) {
+  if (!Number.isInteger(page) || page < 1 || page > 1_000_000 || (server !== undefined && label(server) !== server))
+    throw new Error("Check the server or page.")
+  const { from, to } = workflowWindow(days, now)
+  const friction = name === "get_tool_friction"
+  const reporting = new Map()
+  const coverage = new Map()
+  const groups = new Map()
+  let unattributed = 0
+  for (const { day, complete, machineId, rows, updatedAt } of snapshots) {
+    if (!complete || day < from || day > to) continue
+    reporting.set(machineId, Math.max(reporting.get(machineId) ?? 0, updatedAt ?? 0))
+    coverage.set(day, (coverage.get(day) ?? 0) + 1)
+    for (const row of rows) {
+      if (server && row.server !== server) continue
+      unattributed += row.unattributed
+      const group = { source: row.source, server: row.server, tool: row.tool }
+      if (!friction) Object.assign(group, { intent: row.intent, actor: row.actor })
+      const key = workflowKey(group)
+      const total = groups.get(key) ?? group
+      for (const field of workflowCounters) total[field] = (total[field] ?? 0) + row[field]
+      if (friction) {
+        total.daily ??= new Map()
+        const point = total.daily.get(day) ?? { day }
+        for (const field of ["attempts", "failedRuns", "recoveredRuns"]) point[field] = (point[field] ?? 0) + row[field]
+        total.daily.set(day, point)
+      }
+      groups.set(key, total)
+    }
+  }
+  const rank = friction ? "failedRuns" : "runs"
+  const all = [...groups.values()].sort((a, b) => b[rank] - a[rank] || workflowKey(a).localeCompare(workflowKey(b)))
+  const rows = all.slice((page - 1) * pageSize, page * pageSize)
+  if (friction) for (const row of rows) row.daily = [...row.daily.values()].sort((a, b) => a.day.localeCompare(b.day))
+  const completeDays = [...coverage.values()].filter(count => count === expectedMachines).length
+  const cutoff = reporting.size ? Math.min(...reporting.values()) || null : null
+  return {
+    coverage: { from, to, expectedMachines, reportingMachines: reporting.size, completeDays, cutoff, unattributed },
+    rows, nextPage: page * pageSize < all.length ? page + 1 : null,
+  }
+}

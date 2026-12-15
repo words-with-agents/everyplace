@@ -17,7 +17,7 @@ const mobbinEndpoint = "https://api.mobbin.com/mcp"
 function fixture(t: TestContext, slowNeighbor = false) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const env = { PATH: home, CODEX_HOME: "/wrong" }
+  const env = { PATH: home, CODEX_HOME: "/wrong", EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
   const log = join(home, "calls")
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const assert = require("node:assert/strict")
@@ -387,4 +387,29 @@ test("an upstream error stops the batch and neither errors nor metadata leak", a
   ])
   assert.ok(replies.every(r => r.result.isError))
   assert.deepEqual(calls(), ["fail", "down"])
+})
+
+test("opt-in workflow reads count only dispatched attempts and leave request contents behind", async t => {
+  const { run, home, calls } = fixture(t)
+  const flags = ["--codex-home", home, "--allow", read.path, "--collect-workflows"]
+  const probe = request("get_workflows")
+  const [unavailable, batch, precheck] = await run([
+    probe,
+    request("execute", { calls: [read, { ...read, input: { page: "fail" } }, read] }),
+    request("execute", { calls: [read, { path: "private-name.read" }] }),
+    request("search", { query: "private-query" }),
+  ], flags)
+  assert.equal(unavailable.error.code, -32602)
+  assert.equal(batch.result.isError, true)
+  assert.equal(precheck.result.isError, true)
+  assert.deepEqual(calls(), ["hello", "fail"])
+  const [result] = await run([probe], ["--codex-home", home, "--allow", read.path, "--workflows"])
+  const { rows } = JSON.parse(result.result.content[0].text)
+  const tool = rows.filter((row: any) => row.tool === "get-page")
+  const sum = (field: string) => tool.reduce((n: number, row: any) => n + row[field], 0)
+  assert.equal(sum("attempts"), 2)
+  assert.equal(sum("skipped"), 2)
+  assert.equal(sum("failures"), 1)
+  assert.equal(rows.find((row: any) => row.tool === "search").emptySearches, 1)
+  assert.deepEqual(calls(), ["hello", "fail"])
 })

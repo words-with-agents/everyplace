@@ -1,0 +1,150 @@
+import assert from "node:assert/strict"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { PassThrough, Readable } from "node:stream"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+
+const project = "/private-project"
+const flags = ["--workflow-project", project, "--workflow-tool", "drop.publish"]
+const secret = /private-|uploadUrl|https:/
+const timestamp = new Date().toISOString()
+const messages = (...rows: object[]) => rows.map(row => JSON.stringify({ timestamp, ...row }) + "\n").join("")
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "workflows-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const data = join(home, "data")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: data }
+  const collect = async (...args: string[]) => {
+    const lines: string[] = []
+    assert.equal(await main(["workflows", ...args], { env, log: (line: string) => lines.push(line) }), 0)
+    assert.doesNotMatch(lines.join(""), secret)
+    return JSON.parse(lines[0]!)
+  }
+  async function mcp(name: string, enabled = true) {
+    const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } }) + "\n"])
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    await main(enabled ? ["mcp", "--workflows"] : ["mcp"], { env, input, output })
+    assert.doesNotMatch(text, secret)
+    const { error, result } = JSON.parse(text)
+    return error ?? JSON.parse(result.content[0].text)
+  }
+  function checkFiles() {
+    const folder = join(data, "workflows")
+    for (const file of readdirSync(folder, { recursive: true, withFileTypes: true }))
+      if (file.isFile()) assert.doesNotMatch(readFileSync(join(file.parentPath, file.name), "latin1"), secret)
+  }
+  return { home, data, collect, mcp, checkFiles }
+}
+
+test("only an explicit local read sees workflow data and pairings never inherit it", async t => {
+  const { home, data, collect, mcp, checkFiles } = fixture(t)
+  assert.equal((await mcp("get_workflows", false)).code, -32602)
+  assert.deepEqual((await mcp("get_workflows")).rows, [])
+  assert.ok(!existsSync(join(data, "workflows")))
+  const folder = join(home, ".claude", "projects")
+  mkdirSync(folder, { recursive: true })
+  const file = join(folder, "private-file.jsonl")
+  const sessionId = "private-session"
+  const assistant = { type: "assistant", sessionId, message: { content: [{ type: "tool_use", name: "mcp__drop__publish", id: "private-call", input: { file: "private-body" } }] } }
+  writeFileSync(file, messages(
+    { type: "user", uuid: "private-user", sessionId, cwd: project, message: { content: "publish private-text" } },
+    assistant,
+  ))
+  for (const [i, cwd] of ["/elsewhere", undefined].entries())
+    writeFileSync(join(folder, `other${i}.jsonl`), messages({ ...assistant, sessionId: String(i), cwd }))
+  const scan = () => collect(...flags, "--workflow-source", "claude")
+  const first = await scan()
+  assert.equal(first.rows.length, 1)
+  assert.equal(first.rows[0].attempts, 1)
+  assert.equal(first.rows[0].unknown, 1)
+  assert.deepEqual(await scan(), first)
+  appendFileSync(file, messages({ type: "user", sessionId, message: { content: [{ type: "tool_result", tool_use_id: "private-call", is_error: true, content: "private-error" }] } }))
+  const updated = await scan()
+  assert.equal(updated.rows[0].unknown, 0)
+  assert.equal(updated.rows[0].failedRuns, 1)
+  assert.deepEqual(await mcp("get_workflows"), updated)
+  assert.equal((await mcp("get_tool_friction")).rows[0].failures, 1)
+  checkFiles()
+  writeFileSync(join(data, "config.json"), JSON.stringify({ workspaceId: "another", token: "fake", machineId: "machine", server: "https://example.test" }))
+  assert.deepEqual((await mcp("get_workflows")).rows, [])
+})
+
+test("T3 changes replace a whole run on its first UTC day, deletions retract and offline scans never erase", async t => {
+  const { home, collect, mcp, checkFiles } = fixture(t)
+  const folder = join(home, ".t3", "userdata")
+  mkdirSync(folder, { recursive: true })
+  const file = join(folder, "statev2.sqlite")
+  const db = new DatabaseSync(file)
+  const threads = "orchestration_v2_projection_threads"
+  const items = "orchestration_v2_projection_turn_items"
+  db.exec(`
+    CREATE TABLE projection_projects(project_id,workspace_root,deleted_at);
+    CREATE TABLE ${threads}(thread_id,project_id,updated_at,deleted_at,payload_json);
+    CREATE TABLE orchestration_v2_projection_messages(message_id,thread_id,run_id,role,created_at,updated_at,payload_json);
+    CREATE TABLE ${items}(thread_id,run_id,turn_item_id,ordinal,type,status,updated_at,payload_json);
+    INSERT INTO projection_projects VALUES('a','${project}',NULL),('b','/other',NULL);
+    INSERT INTO ${threads} VALUES('private-thread','a','${timestamp}',NULL,'{}'),('foreign','b','${timestamp}',NULL,'{}');
+    INSERT INTO orchestration_v2_projection_messages VALUES('m','private-thread','private-run','user','${timestamp}','${timestamp}','{"createdBy":"user","text":"publish private-body"}');
+  `)
+  const put = (thread: string, ordinal: number, outcome: string) => {
+    const toolCalls = [{ name: "tools.drop.publish", outcome }]
+    const value = { path: "tools.drop.publish", value: { structuredContent: { id: "private-id", version: 1 } } }
+    const payload = { toolName: "executor.execute", output: { structuredContent: { execution: { toolCalls, value } } } }
+    db.prepare(`INSERT INTO ${items} VALUES(?, 'private-run', ?, ?, 'dynamic_tool','completed', ?, ?)`).run(thread, String(ordinal), ordinal, timestamp, JSON.stringify(payload))
+  }
+  put("private-thread", 1, "failure")
+  put("foreign", 1, "success")
+  const scan = () => collect(...flags, "--workflow-source", "t3")
+  const first = await scan()
+  assert.equal(first.rows.length, 1)
+  assert.equal(first.rows[0].attempts, 1)
+  assert.equal(first.rows[0].recoveredRuns, 0)
+  put("private-thread", 2, "success")
+  const recovered = await scan()
+  assert.equal(recovered.rows[0].attempts, 2)
+  assert.equal(recovered.rows[0].recoveredRuns, 1)
+  assert.equal(recovered.rows[0].confirmed, 1)
+  assert.deepEqual(await scan(), recovered)
+  checkFiles()
+  renameSync(file, file + ".offline")
+  await assert.rejects(scan)
+  assert.deepEqual((await mcp("get_workflows")).rows, recovered.rows)
+  renameSync(file + ".offline", file)
+  db.exec(`UPDATE ${threads} SET deleted_at='${timestamp}' WHERE thread_id='private-thread'`)
+  db.close()
+  assert.deepEqual((await scan()).rows, [])
+})
+
+test("Codex reads only the selected directory and tool, keeping run boundaries", async t => {
+  const { home, collect, checkFiles } = fixture(t)
+  const dir = join(home, ".codex", "sessions")
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, "rollout-private-test.jsonl")
+  const event = (payload: object) => ({ type: "event_msg", payload })
+  const finish = (id: string, result: object, tool = "publish") => event({
+    type: "mcp_tool_call_end", call_id: id, invocation: { server: "drop", tool }, result,
+  })
+  writeFileSync(file, messages(
+    { type: "session_meta", payload: { id: "private-session", cwd: project } },
+    event({ type: "task_started", turn_id: "private-1" }),
+    finish("private-a", { Err: "private-error" }),
+    event({ type: "task_started", turn_id: "private-2" }),
+    finish("private-b", { Ok: {} }),
+    finish("private-c", { Ok: {} }, "private-tool"),
+  ))
+  const args = [...flags, "--workflow-source", "codex"]
+  const { rows } = await collect(...args)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].attempts, 2)
+  assert.equal(rows[0].recoveredRuns, 0)
+  checkFiles()
+  rmSync(file)
+  assert.deepEqual((await collect(...args)).rows, [])
+})

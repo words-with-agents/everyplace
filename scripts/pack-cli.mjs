@@ -35,6 +35,7 @@ try {
   cpSync("teleproxy/src/claude-launch.mjs", join(stage, "src/claude-launch.mjs"))
   // Modules that import packages the CLI doesn't install get those packages bundled in.
   const entries = [
+    { entry: "usage/workflow-library.mjs", external: [] },
     { entry: "teleproxy-commands.mjs", external: ["./claude-launch.mjs"] },
     { entry: "skill-folder.mjs", external: ["./skill-files.mjs"] },
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },

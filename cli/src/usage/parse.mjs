@@ -3,21 +3,14 @@
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import { basename, isAbsolute, join } from "node:path"
+import { label } from "./label.mjs"
 import { containsSecret, SENSITIVE_FILE } from "../redaction.mjs"
 
+export { label }
 export const digest = (value) => createHash("sha256").update(value).digest("hex")
 
-const LABEL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
-const SECRET_PREFIX = /^(sk|pk|rk|ghp|gho|ghs|ghu|github_pat|glpat|xox[abprs]|akia|eyj|npm|hf|shpat)[-_]/i
 const KINDS = new Set(["tool", "skill", "mcp"])
 const DAY = 86_400_000
-
-export function label(value) {
-  if (typeof value !== "string" || !LABEL.test(value) || value.split(":").some(part => SECRET_PREFIX.test(part))) return "other"
-  // A long letters-and-digits run reads like a token, not a name.
-  for (const run of value.match(/[A-Za-z0-9]{20,}/g) ?? []) if (/\d/.test(run) && /[A-Za-z]/.test(run)) return "other"
-  return value
-}
 
 const time = (value) => {
   const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN
