@@ -127,10 +127,10 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
     }
     if (file.disabled || api) return row
     if (provider === "claude" && file.localQuota) {
-      const { checked, session, week, plan, models = [] } = file.localQuota
+      const { checked, session, week, plan, models: limits = [] } = file.localQuota
+      const models = limits.filter(m => label.test(m.name)).slice(0, 16).map(({ name, left, renews }) => ({ name, left, renews }))
       return { ...row, checkedAt: checked ?? row.checkedAt, state: session || week || models.length ? "ready" : "untracked",
-        session: session ?? null, week: week ?? null, plan: plan ?? null,
-        models: models.filter(m => label.test(m.name)).slice(0, 16).map(({ name, left, renews }) => ({ name, left, renews })) }
+        session: session ?? null, week: week ?? null, plan: plan ?? null, models }
     }
     if (!file.auth_index || (provider === "codex" && !file.id_token?.chatgpt_account_id))
       return { ...row, state: "signin" }
@@ -149,7 +149,7 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
           cache.set(file.auth_index, await claudeQuota(proxy, file))
         Object.assign(row, cache.get(file.auth_index))
       }
-      if (!row.session && !row.week && row.state === "ready") row.state = "untracked"
+      if (!row.session && !row.week && !row.models.length && row.state === "ready") row.state = "untracked"
     } catch (error) {
       if (error.retryAt > Date.now()) cache.set(file.auth_index, { retryAt: error.retryAt })
       row.state = error.message === "signin" ? "signin" : "unavailable"

@@ -132,6 +132,7 @@ test("partial Claude polls retain unexpired quota and replace windows with fresh
   assert.deepEqual(profile.session, { left: 75, renews })
   assert.equal(selectClaude(dir, pool.router, { model: "haiku" }).error, "no_capacity")
   assert.deepEqual(profile.week, { left: 0, renews })
+  assert.deepEqual(profile.modelChecked, { opus: checked, sonnet: profile.checked })
   assert.deepEqual(profile.models, new Map([["opus", { left: 0, renews }], ["sonnet", { left: 50, renews }]]))
   assert.doesNotMatch(readFileSync(join(home, "everyplace-quota.json"), "utf8"), /haiku/)
 })

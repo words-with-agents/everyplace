@@ -60,6 +60,7 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
         session: session ?? current.session,
         week: week ?? current.week,
         models: new Map([...(current.models ?? []), ...models]),
+        modelChecked: { ...current.modelChecked, ...Object.fromEntries(Array.from(models.keys(), name => [name, checked])) },
       }
       next.set(registration, Math.min(checked + interval, limits.week?.renews ?? Infinity))
       replaceFile(snapshot(home), JSON.stringify({ ...limits, checked, models: Object.fromEntries(limits.models) }), 0o600)

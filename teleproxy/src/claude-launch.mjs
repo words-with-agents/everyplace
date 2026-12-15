@@ -83,15 +83,20 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked, models, plan } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
     const active = {}
+    const observed = {}
     for (const [name, value] of Object.entries(models ?? {})) {
       const current = activeQuotaWindow(value?.left, value?.renews, now)
-      if (current) active[name] = current
+      if (!current) continue
+      active[name] = current
+      // Older snapshots only recorded the account check time.
+      const at = modelChecked?.[name] ?? checked
+      observed[name] = Number.isSafeInteger(at) && at <= checked ? at : 0
     }
     return { session: activeQuotaWindow(session?.left, session?.renews, now), week: activeQuotaWindow(week?.left, week?.renews, now),
-      models: Object.keys(active).length ? active : undefined, checked,
+      models: Object.keys(active).length ? active : undefined, modelChecked: observed, checked,
       plan: ["pro", "team", "max5", "max20"].includes(plan) ? plan : undefined }
   } catch {
     return {}

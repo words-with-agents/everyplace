@@ -49,12 +49,17 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
   if (path === "/claude" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") return selectClaude(pool.dir, pool.router, input)
   if (path === "/recover-codex") return { ready: pool.env.TELEPROXY_POOL_READ_ONLY !== "1" && pool.recoverCodex(input) }
   const accounts = pool.accounts
-  const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week, plan, models }) => ({
-    id: "claude-" + name, provider: "claude", name, checked, session, week, plan,
-    models: Array.from(models ?? [], ([name, limit]) => ({ name, ...limit })),
-    lastWarmAttempt: pool.history?.["claude-" + name]?.at,
-    state: session || week ? "ready" : "untracked",
-  }))
+  // Routing retains limits until renewal. Reports use the desktop's 20-minute freshness window.
+  const cutoff = Date.now() - 20 * 60_000
+  const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week, plan, models, modelChecked }) => {
+    const fresh = Array.from(models ?? []).filter(([key]) => (modelChecked?.[key] ?? 0) >= cutoff)
+    return {
+      id: "claude-" + name, provider: "claude", name, checked, session, week, plan,
+      models: fresh.map(([name, limit]) => ({ name, ...limit })),
+      lastWarmAttempt: pool.history?.["claude-" + name]?.at,
+      state: session || week || fresh.length ? "ready" : "untracked",
+    }
+  })
   if (path === "/status") return [...accounts.map(a => ({
     id: a.id, provider: a.provider, name: a.credentials.localName, session: a.session, week: a.week, checked: a.checked,
     retriesAt: a.blockedUntil > Date.now() ? a.blockedUntil : undefined,

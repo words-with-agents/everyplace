@@ -57,6 +57,17 @@ function service(remaining = 0, onConsume: () => unknown = () => ({ outcome: "re
     }
   }
 }
+test("Claude model-only usage is ready without an account-wide weekly estimate", async () => {
+  const limits = [{ kind: "weekly_scoped", scope: { model: { id: "opus" } }, percent: 40, resets_at: now + 3600 }]
+  const proxy = async (path: string) => path === "auth-files" ? { files: [files[1]] }
+    : { status_code: 200, body: JSON.stringify({ limits }) }
+  const { report } = await quotaReport(proxy, "machine", false)
+  const [account] = report.accounts
+  assert.equal(account.state, "ready")
+  assert.equal(account.week, null)
+  assert.deepEqual(account.models, [{ name: "opus", left: 60, renews: (now + 3600) * 1000 }])
+})
+
 const makeReport = async (): Promise<ProxyReport> => (await quotaReport(service(), "machine", true)).report
 
 test("the primary sends aliases and aggregate counts, keeping reset inputs and provider identifiers local", async () => {

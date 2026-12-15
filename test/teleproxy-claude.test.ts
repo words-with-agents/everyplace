@@ -596,9 +596,11 @@ test("Claude profile operations reject traversal, symlinks, failed sign-in and r
   assert.equal(existsSync(join(dir, "claude", "other")), false)
 })
 
-test("partial Claude status-line updates retain active polled quota", t => {
-  const home = mkdtempSync(join(tmpdir(), "claude-quota-"))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+test("partial Claude status-line updates retain active polled quota without refreshing model readings", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-quota-"))
+  const home = join(dir, "claude", "studio")
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const launcher = join(home, "launch.mjs")
   copyFileSync(new URL("../teleproxy/src/claude-launch.mjs", import.meta.url), launcher)
   const file = join(home, "everyplace-quota.json")
@@ -606,7 +608,7 @@ test("partial Claude status-line updates retain active polled quota", t => {
   const now = Math.floor(Date.now() / 1000)
   const week = { left: 0, renews: (now + 86400) * 1000 }
   const models = { opus: week }
-  writeFileSync(file, JSON.stringify({ checked: now * 1000, week, models }))
+  writeFileSync(file, JSON.stringify({ checked: now * 1000 - 21 * 60_000, week, models }))
 
   const record = (rate_limits: object) => {
     writeFileSync(input, JSON.stringify({ rate_limits }))
@@ -625,6 +627,11 @@ test("partial Claude status-line updates retain active polled quota", t => {
   assert.deepEqual(record({ seven_day: { used_percentage: 20, resets_at: now + 86400 } }), {
     session, week: { ...week, left: 80 }, models,
   })
+  const { manage } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
+  const proxy = (action: string) => manage({ accounts: [], dir }, "/" + action, {})
+  const { report } = await quotaReport(proxy, "device", false)
+  assert.deepEqual(report.accounts[0].session, session)
+  assert.deepEqual(report.accounts[0].models, [])
 })
 
 test("the installed status line shares only current Claude limits and never calls provider management", { skip: process.platform !== "linux" }, async t => {
