@@ -447,9 +447,9 @@ const accountMenu = computed(() => [
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
       <template #footer="{ expanded }">
-        <div v-if="expanded && activity.length" class="flex justify-around border-t border-default pt-2">
+        <div v-if="expanded && activity.length" class="flex gap-0.5 border-t border-default pt-2">
           <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
-            <UiButton v-bind="trigger" class="size-11" variant="ghost" :icon="link.icon" :aria-label="link.label"
+            <UiButton v-bind="trigger" class="size-(--vh-primitive-rail-item)" variant="ghost" :icon="link.icon" :aria-label="link.label"
               :aria-current="link.view === 'usage' && view === 'usage' ? 'page' : undefined" @click="link.onSelect()" />
           </UiTooltip>
         </div>
