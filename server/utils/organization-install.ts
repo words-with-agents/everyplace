@@ -4,7 +4,7 @@ import { HTTPError } from "h3"
 import type { OrganizationAction } from "../../shared/organizations.ts"
 import { member, organization } from "../databases/default/auth.ts"
 import { everyplaceItems as items, skillGrants as grants } from "../databases/default/everyplace.ts"
-import { type Db, newId } from "./everyplace.ts"
+import { type Db, batchQueries, newId } from "./everyplace.ts"
 import { skillRelease } from "./skill-library.ts"
 
 export async function installOrganizationSkill(db: Db, workspaceId: string, self: { id: string; orgId: string },
@@ -36,11 +36,14 @@ export async function updateOrganizationSkills(db: Db, userId: string, workspace
     .innerJoin(source, and(eq(source.id, grants.itemId), eq(source.workspaceId, organization.id)))
     .where(and(eq(member.userId, userId), eq(items.workspaceId, workspaceId), eq(items.following, false), lt(items.version, source.version),
       input.slug ? eq(organization.slug, input.slug) : undefined, input.name ? eq(source.name, input.name) : undefined))
-  const updated = []
-  for (const { itemId, current, slug, name, version, body, files, digest } of rows) {
-    const [changed] = await db.update(items).set({ name, version, body, files, digest, updatedAt: Date.now() })
-      .where(and(eq(items.id, itemId), eq(items.version, current), eq(items.following, false))).returning({ id: items.id })
-    if (changed) updated.push({ itemId, slug, name, version })
-  }
+  if (!rows.length) return { updated: [] }
+  const now = Date.now()
+  const results = await batchQueries(db, rows.map(({ itemId, current, name, version, body, files, digest }) => () =>
+    db.update(items).set({ name, version, body, files, digest, updatedAt: now })
+      .where(and(eq(items.id, itemId), eq(items.version, current), eq(items.following, false)))
+      .returning({ id: items.id }),
+  ))
+  const updated = rows.flatMap(({ itemId, slug, name, version }, index) =>
+    results[index]?.length ? [{ itemId, slug, name, version }] : [])
   return { updated }
 }

@@ -18,7 +18,7 @@ const day = (rows: object[], updatedAt = now, date = "2026-12-12") => ({ day: da
 
 async function pair(db: Db, userId: string, workspaceId: string, name: string) {
   const { token } = await claimPairing(db, (await createPairing(db, userId, workspaceId)).code, name)
-  return machineFromToken(db, "Bearer " + token)
+  return { ...await machineFromToken(db, "Bearer " + token), name }
 }
 
 test("the request schema accepts only names and counts", () => {

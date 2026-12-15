@@ -4,7 +4,7 @@ import { BranchMovedError, forgeErrorStatus, repoRef } from "vite-hub/forge"
 import { validateSkillFiles, validateSkillFolder } from "../../cli/src/skill-folder.mjs"
 import { LIMITS, parseSource } from "../../shared/skill-import.ts"
 import { skillGithubProvider } from "./github.ts"
-import { getWorkspace, newId, type Db } from "./everyplace.ts"
+import { getItem, newId, type Db } from "./everyplace.ts"
 
 type Review = { version: number; push?: { mode: "direct" | "pull-request"; branch: string; sha: string } }
 
@@ -18,8 +18,7 @@ function githubError(error: unknown): never {
 }
 
 export async function githubSkill(db: Db, userId: string, workspaceId: string, itemId: string, review: Review, token: string) {
-  const workspace = await getWorkspace(db, userId, workspaceId)
-  const item = workspace.items.find(i => i.id === itemId)
+  const item = await getItem(db, userId, workspaceId, itemId)
   if (!item || item.kind !== "skill" || item.shared || item.managed)
     throw new HTTPError({ status: 400, message: "Choose an editable GitHub skill." })
   if (item.version !== review.version) throw new HTTPError({ status: 409, message: "The saved skill changed. Review it again." })

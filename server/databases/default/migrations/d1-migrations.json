@@ -28,5 +28,6 @@
   "20261215075424_workflow_days": "0026_workflow_days.sql",
   "20261215082327_agent_defaults": "0027_agent_defaults.sql",
   "20261215085433_limitations": "0028_limitations.sql",
-  "20261215104639_product_feedback": "0029_product_feedback.sql"
+  "20261215104639_product_feedback": "0029_product_feedback.sql",
+  "20261215143630_server_indexes": "0030_server_indexes.sql"
 }

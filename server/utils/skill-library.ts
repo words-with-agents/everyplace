@@ -6,7 +6,7 @@ import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-c
 import { user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
-import { type Db, newId, ownWorkspace, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
+import { type Db, newId, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
@@ -21,11 +21,18 @@ export async function skillRelease(db: Db, itemId: string, version: number) {
   return release
 }
 
-export async function skillLibrary(db: Db, userId: string, workspaceId: string) {
-  await ownWorkspace(db, userId, workspaceId)
-  const [person] = await db.select().from(user).where(eq(user.id, userId))
-  if (!person) throw forbidden()
-  return buildLibrary(db, userId, workspaceId, person, "owner")
+export async function skillLibrary(db: Db, userId: string, workspaceId: string, verifiedUser?: { email: string; emailVerified: boolean }) {
+  if (verifiedUser) return buildLibrary(db, userId, workspaceId, verifiedUser, "owner")
+  const [row] = await db.select({
+    workspaceId: everyplaceWorkspaces.id,
+    email: user.email,
+    emailVerified: user.emailVerified,
+  }).from(everyplaceWorkspaces)
+    .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+    .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
+  if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (row.email === null || row.emailVerified === null) throw forbidden()
+  return buildLibrary(db, userId, workspaceId, { email: row.email, emailVerified: row.emailVerified }, "owner")
 }
 
 export async function organizationSkills(db: Db, userId: string, workspaceId: string, email: string, canManage: boolean, input: SkillAction) {
@@ -70,17 +77,24 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
   async function show(itemId: string, version?: number): Promise<SkillDetails> {
     const access = await resolve(itemId)
     const { original, item } = access
-    const history = await db.select({ version: releases.version, createdAt: releases.createdAt, digest: releases.digest,
-      ...((!personal || access.role === "owner") && { publisher: releases.publisher }) })
-      .from(releases).where(eq(releases.itemId, original.id)).orderBy(desc(releases.version))
-    const release = original.digest ? await releaseAt(original.id, version ?? item.version)
-      : { version: item.version, name: item.name, body: item.body, files: {}, digest: "", createdAt: item.updatedAt }
-    const recipients = access.role === "owner" ? await db.select({ id: grants.id, email: grants.email, role: grants.role,
-      accepted: sql<boolean>`${items.id} is not null`.mapWith(Boolean) }).from(grants)
-      .leftJoin(items, eq(items.grantId, grants.id)).where(eq(grants.itemId, original.id)) : []
-    const pending = access.role === "owner" || access.role === "publish"
-      ? await db.select().from(proposals).where(eq(proposals.itemId, original.id)) : []
-    return { ...await summary(access), release, history, grants: recipients, proposals: pending,
+    const [history, release, recipients, pending, overview] = await Promise.all([
+      db.select({ version: releases.version, createdAt: releases.createdAt, digest: releases.digest,
+        ...((!personal || access.role === "owner") && { publisher: releases.publisher }) })
+        .from(releases).where(eq(releases.itemId, original.id)).orderBy(desc(releases.version)),
+      original.digest
+        ? releaseAt(original.id, version ?? item.version)
+        : Promise.resolve({ version: item.version, name: item.name, body: item.body, files: {}, digest: "", createdAt: item.updatedAt }),
+      access.role === "owner"
+        ? db.select({ id: grants.id, email: grants.email, role: grants.role,
+            accepted: sql<boolean>`${items.id} is not null`.mapWith(Boolean) }).from(grants)
+            .leftJoin(items, eq(items.grantId, grants.id)).where(eq(grants.itemId, original.id))
+        : Promise.resolve([]),
+      access.role === "owner" || access.role === "publish"
+        ? db.select().from(proposals).where(eq(proposals.itemId, original.id))
+        : Promise.resolve([]),
+      summary(access),
+    ])
+    return { ...overview, release, history, grants: recipients, proposals: pending,
       ...("from" in access && { from: access.from, grantId: item.grantId ?? undefined, organizationInstall: access.memberId !== null }) }
   }
 
@@ -116,24 +130,26 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
 
   async function list(): Promise<SkillLibrary> {
     const source = alias(items, "source")
-    const rows = await db.select({
-      itemId: items.id, name: items.name, version: items.version, following: items.following,
-      ...(!personal && { digest: items.digest }), upstream: source.version, role: grants.role, visible: publicSkills.version,
-    }).from(items)
-      .leftJoin(grants, eq(grants.id, items.grantId)).leftJoin(source, eq(source.id, grants.itemId))
-      .leftJoin(publicSkills, eq(publicSkills.itemId, sql`coalesce(${source.id}, ${items.id})`))
-      .where(local).orderBy(items.name)
-    const invitations = personal && person.emailVerified ? await db.select({
-      id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
-    }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
-      .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
-      .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
-      .leftJoin(items, eq(items.grantId, grants.id))
-      .where(and(eq(grants.email, email), isNull(grants.memberId), isNull(items.id))) : []
-    const machines = await db.select({ id: everyplaceMachines.id, name: everyplaceMachines.name }).from(everyplaceMachines)
-      .where(eq(everyplaceMachines.workspaceId, workspaceId))
-    const tokens = await db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: skillTokens.createdAt })
-      .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId))
+    const [rows, invitations, machines, tokens] = await Promise.all([
+      db.select({
+        itemId: items.id, name: items.name, version: items.version, following: items.following,
+        ...(!personal && { digest: items.digest }), upstream: source.version, role: grants.role, visible: publicSkills.version,
+      }).from(items)
+        .leftJoin(grants, eq(grants.id, items.grantId)).leftJoin(source, eq(source.id, grants.itemId))
+        .leftJoin(publicSkills, eq(publicSkills.itemId, sql`coalesce(${source.id}, ${items.id})`))
+        .where(local).orderBy(items.name),
+      personal && person.emailVerified ? db.select({
+        id: grants.id, name: source.name, role: grants.role, from: user.email, version: source.version,
+      }).from(grants).innerJoin(source, eq(source.id, grants.itemId))
+        .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, source.workspaceId))
+        .innerJoin(user, eq(user.id, everyplaceWorkspaces.userId))
+        .leftJoin(items, eq(items.grantId, grants.id))
+        .where(and(eq(grants.email, email), isNull(grants.memberId), isNull(items.id))) : Promise.resolve([]),
+      db.select({ id: everyplaceMachines.id, name: everyplaceMachines.name }).from(everyplaceMachines)
+        .where(eq(everyplaceMachines.workspaceId, workspaceId)),
+      db.select({ id: skillTokens.id, itemId: skillTokens.itemId, createdAt: skillTokens.createdAt })
+        .from(skillTokens).where(eq(skillTokens.workspaceId, workspaceId)),
+    ])
     return { invitations, machines, tokens, skills: rows.map(({ upstream, visible, role, ...row }) => ({
       ...row, role: role ?? localRole, latest: upstream ?? row.version, public: Boolean(visible), publicVersion: visible ?? undefined,
     })) }
