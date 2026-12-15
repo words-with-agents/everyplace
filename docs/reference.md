@@ -252,6 +252,38 @@ Reports and the read-only API include accounts listed by the proxy's `auth-files
 
 Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
+Claude Code sometimes reports only “Max” or a status line. To supply missing plan weights, set `EVERYPLACE_CLAUDE_PLANS` on the reporting primary before starting the watcher. Match the exact aliases. A plan the provider identifies takes precedence. Unmapped plans stay unknown.
+
+```sh
+export EVERYPLACE_CLAUDE_PLANS='{"studio":"max5","lab":"max20"}'
+```
+
+#### Include Antigravity quotas
+
+Set `EVERYPLACE_ANTIGRAVITY_QUOTAS` to a private JSON file on the primary. Each entry maps an alias to `{ checkedAt, models }` from an authorized Antigravity quota reader. Use Unix milliseconds for `checkedAt` and the `models` object from `fetchAvailableModels`. For failed reads, supply `{ checkedAt, state }` with `signin` or `unavailable`. Everyplace never switches Google accounts or renews Google credentials.
+
+For example, the following adapter writes one account. Supply a current access token and project from your authorized client in the adapter's private environment. Run it on each refresh, separately from `everyplace teleproxy share --watch`. Only the file path needs to reach the watcher.
+
+```sh
+export EVERYPLACE_ANTIGRAVITY_QUOTAS="$HOME/.config/everyplace/antigravity-quotas.json"
+node --input-type=module <<'JS'
+import { renameSync, writeFileSync } from "node:fs"
+const { ANTIGRAVITY_ACCESS_TOKEN: token, ANTIGRAVITY_PROJECT: project, EVERYPLACE_ANTIGRAVITY_QUOTAS: file } = process.env
+if (!token || !project) throw Error("Set the adapter credentials and project")
+const response = await fetch("https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels", {
+  method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+  headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "antigravity" },
+  body: JSON.stringify({ project }),
+})
+const data = response.ok ? { models: (await response.json()).models } : { state: response.status === 401 ? "signin" : "unavailable" }
+const temp = file + "." + crypto.randomUUID()
+writeFileSync(temp, JSON.stringify({ studio: { checkedAt: Date.now(), ...data } }), { mode: 0o600, flag: "wx" })
+renameSync(temp, file)
+JS
+```
+
+The watcher reads this file on each report. It shares the lowest percentage and associated renewal per model group (Gemini, Claude, GPT-OSS). The provider uses short limits, so `session` and `week` stay null. Keep the file outside synced folders and omit credentials, account identifiers and email addresses.
+
 ### Direct model endpoint
 
 In **Teleproxy settings → Direct endpoint**, enter a subdomain you control and the primary server’s IP address. A paired computer only reports a name. Check its address before publishing it in DNS. Everyplace saves the plan for this computer. Switching the primary never moves the endpoint or changes DNS, Workers or client settings.
@@ -306,7 +338,9 @@ Create a key in **Teleproxy settings → Read-only API**. One key per workspace 
 
 The response is `{ updatedAt, accounts }`. Before the first report or without a primary it is `{ "updatedAt": null, "accounts": [] }`. Timestamps are Unix milliseconds. Check `updatedAt` and each account’s `checkedAt` for stale data.
 
-Each account has an opaque `id`, display `name`, `provider` (codex, claude or anthropic), `state` (ready, paused, signin, unavailable, untracked or metered), optional plan information in `plan`, `checkedAt`, `session` (5 hours), `week`, scoped `models`, saved reset count in `credits` and `activity`. Limits contain `left` (0–100 percent) and `renews`. Model limits also have a `name`. Null means unknown. Activity contains up to 20 ten-minute buckets with `time` (proxy-local HH:mm-HH:mm), `success` and `failed` request counts.
+Each account has an opaque `id`, display `name`, `provider` (codex, claude, anthropic or antigravity), `state` (ready, paused, signin, unavailable, untracked or metered), optional plan information in `plan`, `checkedAt`, `session` (5 hours), `week`, scoped `models`, saved reset count in `credits` and `activity`. Limits contain `left` (0–100 percent) and `renews`. Model limits also have a `name`. Null means unknown. Activity contains up to 20 ten-minute buckets with `time` (proxy-local HH:mm-HH:mm), `success` and `failed` request counts.
+
+Codex accounts may include `creditExpiries`, an array of available ticket expiry times in Unix milliseconds, earliest first. Use `credits` for the count even when some dates are missing. Reading the dates requires no reset permission and never sends ticket IDs to the workspace.
 
 ## Review agent usage
 

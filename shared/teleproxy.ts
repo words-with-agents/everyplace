@@ -14,7 +14,7 @@ const bucket = v.strictObject({
 })
 const account = v.strictObject({
   id, name: label,
-  provider: v.picklist(["codex", "claude", "anthropic"]),
+  provider: v.picklist(["codex", "claude", "anthropic", "antigravity"]),
   state: v.picklist(["ready", "paused", "signin", "unavailable", "untracked", "metered"]),
   checkedAt: count,
   session: v.nullable(limit),
@@ -22,18 +22,25 @@ const account = v.strictObject({
   models: v.pipe(v.array(v.strictObject({ name: label, ...limit.entries })), v.maxLength(16)),
   plan: v.nullable(v.picklist(["pro", "plus", "promax", "max5", "max20", "team"])),
   credits: v.nullable(count),
+  creditExpiries: v.optional(v.pipe(v.array(count), v.maxLength(100))),
   eligible: v.boolean(),
   activity: v.pipe(v.array(bucket), v.maxLength(20)),
 })
+const unique = (rows: { id: string }[]) => new Set(rows.map(a => a.id)).size === rows.length
 export const TeleproxyReport = v.strictObject({
   snapshot: v.pipe(v.string(), v.uuid()),
-  accounts: v.pipe(v.array(account), v.maxLength(100), v.check(rows => new Set(rows.map(a => a.id)).size === rows.length)),
+  accounts: v.pipe(v.array(account), v.maxLength(100), v.check(rows => unique(rows))),
+})
+export const TeleproxySummary = v.strictObject({
+  updatedAt: v.nullable(count),
+  accounts: v.pipe(v.array(v.omit(account, ["eligible"])), v.maxLength(100), v.check(rows => unique(rows))),
 })
 export const ResetBody = v.strictObject({ snapshot: TeleproxyReport.entries.snapshot, account: id })
 export type ProxyAccount = v.InferOutput<typeof account>
 export type ProxyReport = v.InferOutput<typeof TeleproxyReport>
 
 export function limitingQuota(a: ProxyAccount) {
+  if (a.provider === "antigravity") return a.models.toSorted((a, b) => a.left - b.left)[0] ?? null
   if (!a.session) return a.week
   if (!a.week) return a.session
   if (a.session.left === 0 && a.week.left === 0)

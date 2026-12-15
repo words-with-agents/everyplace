@@ -504,7 +504,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
         throw new Error("Check the selected primary server in Library → Teleproxy and copy a fresh command.")
       if (sharing) {
         const { shareQuotas } = await import("./teleproxy.mjs")
-        return shareQuotas({ poolDir, keyFile, data: where.data, config, watch: values.watch, allowResets: values["allow-resets"], post, log })
+        return shareQuotas({ poolDir, keyFile, data: where.data, config, watch: values.watch, allowResets: values["allow-resets"],
+          claudePlans: env.EVERYPLACE_CLAUDE_PLANS, antigravityFile: env.EVERYPLACE_ANTIGRAVITY_QUOTAS, post, log })
       }
       if (poolDir) return runPool(positionals.slice(1))
     }

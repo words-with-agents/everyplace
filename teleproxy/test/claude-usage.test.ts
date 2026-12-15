@@ -37,7 +37,7 @@ if (init.request.subtype !== "initialize" || usage.request.subtype !== "get_usag
 const rate_limits = JSON.parse(fs.readFileSync("usage"))
 fs.appendFileSync("reads", "1")
 console.log(JSON.stringify({ type: "control_response", response: { request_id: usage.request_id, subtype: "success",
-  response: { subscription_type: "max", rate_limits_available: true, rate_limits, private: "excluded" } } }))
+  response: { subscription_type: "max", rate_limit_tier: "default_claude_max_5x", rate_limits_available: true, rate_limits, private: "excluded" } } }))
 `, { mode: 0o700 })
   const renews = Date.now() + 86400_000
   const report = (changes = {}) => writeFileSync(join(home, "usage"), JSON.stringify({
@@ -61,6 +61,7 @@ test("Claude checks usage without a prompt and reserves one weekly turn even if 
   assert.equal(readFileSync(reads, "utf8"), "1")
   assert.equal(existsSync(attempts), false)
   const file = join(home, "everyplace-quota.json")
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).plan, "max5")
   assert.doesNotMatch(readFileSync(file, "utf8"), /excluded|extra_usage/)
   assert.equal(statSync(file).mode & 0o777, 0o600)
   await new Pool(dir, env).tick()

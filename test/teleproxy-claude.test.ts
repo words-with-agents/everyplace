@@ -648,6 +648,10 @@ test("the installed status line shares only current Claude limits and never call
   record("first", 40, 3600)
   record("next", 90, 1800)
   record("full", 100, 1200)
+  const file = join(dir, "claude", "next", "everyplace-quota.json")
+  const opus = { left: 3, renews: (now + 7200) * 1000 }
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), plan: "max5",
+    models: { opus, "private@example.test": opus, expired: { left: 40, renews: 1 } } }))
   const profiles = JSON.parse(run("status", "claude").stdout)
   assert.deepEqual(profiles.map((p: { name: string }) => p.name), ["next", "first", "full"])
   const { manage } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
@@ -661,6 +665,9 @@ test("the installed status line shares only current Claude limits and never call
   assert.equal(accounts[0].provider, "claude")
   assert.deepEqual(accounts[0].session, { left: 10, renews: (now + 1800) * 1000 })
   assert.equal(accounts[0].week, null)
+  assert.equal(accounts[0].plan, "max5")
+  assert.deepEqual(accounts[0].models, [{ name: "opus", ...opus }])
+  assert.equal(accounts[1].plan, null)
   assert.equal(resets.size, 0)
   assert.doesNotMatch(JSON.stringify(report), /private|launch|claude-next|transcript|pool-/)
   assert.equal(auth("logout", "next").status, 0)

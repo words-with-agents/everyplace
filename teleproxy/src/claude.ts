@@ -16,6 +16,7 @@ export interface ClaudeProfile {
   session?: Window
   week?: Window
   models?: Map<string, Window>
+  plan?: "pro" | "team" | "max5" | "max20"
   checked?: number
 }
 
