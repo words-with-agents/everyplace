@@ -811,3 +811,19 @@ test("settings rejects duplicate JSON keys and preserves TOML formatting across 
   )
   assert.deepEqual(JSON.parse(readFileSync(claude, "utf8")), { theme: "light" })
 })
+
+test("routing follows changes to symlinked agent settings", async t => {
+  // @ts-expect-error plain JavaScript package
+  const { machineSetup } = await import("../cli/src/setup.mjs")
+  const { home, store } = temp(t)
+  const target = join(home, "settings.json")
+  mkdirSync(join(home, ".claude"))
+  writeFileSync(target, "{}")
+  symlinkSync(target, join(home, ".claude", "settings.json"))
+  // Let the cache's timestamp guard settle before the first read.
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const route = () => machineSetup(store, home, {}, {}).routing.claude
+  assert.equal(route(), "default")
+  writeFileSync(target, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://localhost:8318" } }))
+  assert.equal(route(), "teleproxy")
+})

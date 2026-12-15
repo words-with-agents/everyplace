@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
@@ -270,4 +270,22 @@ test("profileSkills cache detects tampering and symlink substitution immediately
   delete recorded["skills/deploy/SKILL.md"]
   save()
   assert.deepEqual(parsed(profileSkills(manifest, {})), [])
+})
+
+test("skills list caches descriptions so a follow-up query over >16 skills performs zero file re-reads", async t => {
+  const files: Record<string, string> = {}
+  for (let i = 0; i < 25; i++) {
+    const name = `batch-skill-${String(i).padStart(2, "0")}`
+    files[`skills/${name}/SKILL.md`] = `---\nname: ${name}\ndescription: Deploy workflow helper ${i}\n---\nInstructions ${i}`
+  }
+  const { manifest } = store(t, files)
+  await new Promise(resolve => setTimeout(resolve, 150))
+
+  const listed = parsed(profileSkills(manifest, {}))
+  assert.equal(listed.length, 25)
+
+  const readSpy = t.mock.method(fs, "readFileSync")
+  const matched = parsed(profileSkills(manifest, { query: "deploy" }))
+  assert.equal(matched.length, 25)
+  assert.equal(readSpy.mock.callCount(), 0)
 })

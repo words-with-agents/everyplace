@@ -1,12 +1,88 @@
 import { spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
-import { claudeEnvironment, quota, quote, refreshStatusLine, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
+import { activeQuotaWindow, claudeEnvironment, quote, refreshStatusLine, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
 
 const label = /^[a-z0-9][a-z0-9_-]{0,47}$/
+const RACY_MS = 20
+
+type RawQuota = {
+  session?: { left?: number, renews?: number }
+  week?: { left?: number, renews?: number }
+  sessionChecked?: number
+  weekChecked?: number
+  models?: Record<string, { left?: number, renews?: number } | undefined>
+  modelChecked?: Record<string, number | undefined>
+  plan?: string
+  checked?: number
+}
+
+const rootCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, scannedAt: number, names: string[] }>()
+const registrationCache = new Map<string, { ino: number, birthtimeMs: number, registration: string }>()
+const quotaCache = new Map<string, { ino: number, mtimeMs: number, ctimeMs: number, size: number, scannedAt: number, data: RawQuota | null }>()
+
+function isFresh(
+  stat: { ino: number, mtimeMs: number, ctimeMs: number, size?: number },
+  cached: { ino: number, mtimeMs: number, ctimeMs: number, size?: number, scannedAt: number },
+) {
+  return stat.ino === cached.ino
+    && stat.mtimeMs === cached.mtimeMs
+    && stat.ctimeMs === cached.ctimeMs
+    && (cached.size === undefined || stat.size === cached.size)
+    && cached.scannedAt - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_MS
+}
+
+function readCachedQuota(home: string, now: number) {
+  const file = snapshot(home)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat?.isFile()) {
+    quotaCache.delete(file)
+    return {}
+  }
+  let cached = quotaCache.get(file)
+  if (!cached || !isFresh(stat, cached)) {
+    const scannedAt = Date.now()
+    let data: RawQuota | null = null
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      if (parsed && typeof parsed === "object") data = parsed as RawQuota
+    } catch {
+      data = null
+    }
+    if (quotaCache.size > 256) quotaCache.clear()
+    cached = { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, scannedAt, data }
+    quotaCache.set(file, cached)
+  }
+  const raw = cached.data
+  const checked = raw?.checked
+  if (!raw || !Number.isSafeInteger(checked) || checked! <= 0 || checked! > now) return {}
+  // Older snapshots only recorded the account check time.
+  const observation = (at = checked!) => Number.isSafeInteger(at) && at <= checked! ? at : 0
+  const models = new Map<string, Window>()
+  const modelChecked: Record<string, number> = {}
+  for (const [name, value] of Object.entries(raw.models ?? {})) {
+    const current = activeQuotaWindow(value?.left, value?.renews, now)
+    if (!current) continue
+    models.set(name, current)
+    modelChecked[name] = observation(raw.modelChecked?.[name])
+  }
+  const plan: ClaudeProfile["plan"] = raw.plan === "pro" || raw.plan === "team" || raw.plan === "max5" || raw.plan === "max20"
+    ? raw.plan
+    : undefined
+  return {
+    session: activeQuotaWindow(raw.session?.left, raw.session?.renews, now),
+    week: activeQuotaWindow(raw.week?.left, raw.week?.renews, now),
+    sessionChecked: observation(raw.sessionChecked),
+    weekChecked: observation(raw.weekChecked),
+    models,
+    modelChecked,
+    checked,
+    plan,
+  }
+}
 
 export interface ClaudeProfile {
   name: string
@@ -25,18 +101,42 @@ export interface ClaudeProfile {
 
 export function claudeProfiles(dir: string): ClaudeProfile[] {
   const root = join(privateDirectory(dir), "claude")
-  if (!isPrivateDirectory(root)) return []
+  const rootStat = lstatSync(root, { throwIfNoEntry: false })
+  if (!rootStat?.isDirectory() || rootStat.uid !== process.getuid?.() || (rootStat.mode & 0o077)) {
+    rootCache.delete(root)
+    return []
+  }
   const now = Date.now()
-  return readdirSync(root, { withFileTypes: true }).flatMap(entry => {
-    if (!entry.isDirectory() || !label.test(entry.name)) return []
-    const home = join(root, entry.name)
+  let cachedRoot = rootCache.get(root)
+  if (!cachedRoot || !isFresh(rootStat, cachedRoot)) {
+    const names = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && label.test(entry.name))
+      .map(entry => entry.name)
+    if (rootCache.size > 256) rootCache.clear()
+    cachedRoot = { ino: rootStat.ino, mtimeMs: rootStat.mtimeMs, ctimeMs: rootStat.ctimeMs, scannedAt: now, names }
+    rootCache.set(root, cachedRoot)
+  }
+  return cachedRoot.names.flatMap(name => {
+    const home = join(root, name)
     if (!isPrivateDirectory(home)) return []
     const executable = join(home, "launch.mjs")
     const file = lstatSync(executable, { throwIfNoEntry: false })
-    if (!file?.isFile()) return []
-    const registration = createHash("sha256").update(JSON.stringify([entry.name, file.ino, file.birthtimeMs])).digest("hex")
-    const { models, ...limits } = quota(home, now)
-    return [{ name: entry.name, home, executable, registration, ...limits, models: new Map<string, Window>(Object.entries(models ?? {})) }]
+    if (!file?.isFile()) {
+      registrationCache.delete(executable)
+      return []
+    }
+    let cachedReg = registrationCache.get(executable)
+    if (!cachedReg || cachedReg.ino !== file.ino || cachedReg.birthtimeMs !== file.birthtimeMs) {
+      if (registrationCache.size > 256) registrationCache.clear()
+      cachedReg = {
+        ino: file.ino,
+        birthtimeMs: file.birthtimeMs,
+        registration: createHash("sha256").update(JSON.stringify([name, file.ino, file.birthtimeMs])).digest("hex"),
+      }
+      registrationCache.set(executable, cachedReg)
+    }
+    const { models, ...limits } = readCachedQuota(home, now)
+    return [{ name, home, executable, registration: cachedReg.registration, ...limits, models: models ?? new Map<string, Window>() }]
   }).sort((a, b) => {
     const x = remaining(a, now), y = remaining(b, now)
     return Number(!x.left) - Number(!y.left) || x.reset - y.reset || a.name.localeCompare(b.name)

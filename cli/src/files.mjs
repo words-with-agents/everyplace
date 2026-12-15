@@ -46,6 +46,7 @@ export function manifestFile(store) {
 
 export const hash = (text) => createHash("sha256").update(text).digest("hex")
 export const pairingKey = config => hash(JSON.stringify([config.server, config.workspaceId, config.machineId, config.token]))
+export const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")
 export const lexists = (path) => {
   try {
     lstatSync(path)

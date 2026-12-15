@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual, parseArgs } from "node:util"
 import { linkOnPath, lockFile } from "skillrc/io"
-import { agentSkillDirs, hash, lexists, PRIVATE_BUNDLES, readLink, SKILL_NAME, writeFile } from "./files.mjs"
+import { agentSkillDirs, hash, lexists, PRIVATE_BUNDLES, readLink, regularFile, SKILL_NAME, writeFile } from "./files.mjs"
 import { changes, rollback, update } from "./bundle-update.mjs"
 import { incoming, saved } from "./bundle-files.mjs"
+import { inspectSidecars } from "./sidecars.mjs"
 
 const HELP = `everyplace bundles list
 everyplace bundles adopt <name> <folder-or-tar> [--snapshot] [--approve <digest>]
@@ -15,6 +16,36 @@ everyplace bundles allow|revoke <name> <receiving computer id>
 everyplace bundles restore <name> <trusted SSH host> <source:revision>
 everyplace bundles cancel <name>
 Preview one skill or a directory of skills before saving a private copy on this computer.`
+
+function currentMatches(dir, current) {
+  const liveId = readLink(join(dir, "current"))
+  if (liveId !== current.id || !/^revision-[a-zA-Z0-9]+$/.test(liveId) || !regularFile(dir, liveId + "/baseline.json"))
+    return false
+  const root = join(dir, liveId, "files")
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return false
+  const expected = current.manifest
+  const expectedCount = Object.keys(expected).length
+  let matched = 0
+  let ok = true
+  try {
+    inspectSidecars(root, (path, stat) => {
+      if (!ok || stat.isDirectory()) return
+      if (!stat.isFile()) {
+        ok = false
+        return
+      }
+      const entry = expected[path]
+      if (!entry || (stat.mode & 0o111) !== entry[1] || hash(readFileSync(join(root, path))) !== entry[0]) {
+        ok = false
+        return
+      }
+      matched++
+    })
+  } catch {
+    return false
+  }
+  return ok && matched === expectedCount
+}
 
 export function install(dir, bundle, links, current) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -33,8 +64,12 @@ export function install(dir, bundle, links, current) {
       if (current) {
         const previous = current.damaged ? undefined : { id: current.id, digest: current.digest }
         writeFile(join(revision, "history.json"), JSON.stringify({ previous, upstream: bundle.upstream }))
-        const live = saved(dir, undefined, { allowDamaged: current.damaged })
-        if (live.id !== current.id || live.digest !== current.digest) throw new Error("The installation changed during review.")
+        if (current.damaged) {
+          const live = saved(dir, undefined, { allowDamaged: true })
+          if (live.id !== current.id || live.digest !== current.digest) throw new Error("The installation changed during review.")
+        } else if (!currentMatches(dir, current)) {
+          throw new Error("The installation changed during review.")
+        }
       }
       for (const [link, target] of links) {
         if (current && readLink(link) === target) {

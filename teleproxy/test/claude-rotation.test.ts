@@ -1,0 +1,399 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { once } from "node:events"
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import test, { type TestContext } from "node:test"
+import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
+import { claudeProfiles } from "../src/claude.ts"
+import { claudeIdle, closeClaudeRotation, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
+import { Router } from "../src/routing.ts"
+import { recordUsage } from "../src/usage.ts"
+
+function claudeFixture(t: TestContext, names = ["alpha", "beta"]) {
+  const dir = mkdtempSync(join(tmpdir(), "claude-rot-"))
+  const root = join(dir, "claude")
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  for (const name of names) {
+    const home = join(root, name)
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    writeFileSync(join(home, "launch.mjs"), "", { mode: 0o700 })
+  }
+  t.after(() => {
+    closeClaudeRotation(dir)
+    rmSync(dir, { recursive: true, force: true })
+  })
+  return { dir, root }
+}
+
+test("cached claudeProfiles detects immediate writes, replacements, profile changes, and expiry", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const home = join(root, "alpha")
+  const quotaFile = join(home, "everyplace-quota.json")
+  const renews = Date.now() + 3600_000
+  const checked = Date.now() - 1000
+
+  writeFileSync(quotaFile, JSON.stringify({ checked, week: { left: 90, renews } }), { mode: 0o600 })
+  assert.equal(claudeProfiles(dir)[0].week?.left, 90)
+
+  // Immediate same-length in-place overwrite inside the same filesystem clock tick.
+  writeFileSync(quotaFile, JSON.stringify({ checked, week: { left: 80, renews } }), { mode: 0o600 })
+  assert.equal(claudeProfiles(dir)[0].week?.left, 80)
+
+  // Wait past racy window to exercise steady-state cache hit, then verify atomic replaceFile and removal invalidate it.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(claudeProfiles(dir)[0].week?.left, 80)
+  assert.equal(claudeProfiles(dir)[0].week?.left, 80)
+
+  replaceFile(quotaFile, JSON.stringify({
+    checked,
+    sessionChecked: checked - 10,
+    weekChecked: checked - 20,
+    plan: "max5",
+    week: { left: 25, renews },
+    models: { opus: { left: 40, renews } },
+    modelChecked: { opus: checked - 30 },
+  }), 0o600)
+  const replaced = claudeProfiles(dir)[0]
+  assert.equal(replaced.week?.left, 25)
+  assert.equal(replaced.plan, "max5")
+  assert.equal(replaced.sessionChecked, checked - 10)
+  assert.equal(replaced.weekChecked, checked - 20)
+  assert.deepEqual(replaced.modelChecked, { opus: checked - 30 })
+
+  // Adding and removing profiles updates cached directory listing immediately.
+  const beta = join(root, "beta")
+  mkdirSync(beta, { mode: 0o700 })
+  writeFileSync(join(beta, "launch.mjs"), "", { mode: 0o700 })
+  assert.deepEqual(claudeProfiles(dir).map(p => p.name), ["alpha", "beta"])
+
+  rmSync(join(beta, "launch.mjs"))
+  assert.deepEqual(claudeProfiles(dir).map(p => p.name), ["alpha"])
+
+  // Expired window is filtered out in memory even without rewriting the file.
+  const soon = Date.now() + 200
+  replaceFile(quotaFile, JSON.stringify({ checked: Date.now() - 100, session: { left: 50, renews: soon } }), 0o600)
+  assert.equal(claudeProfiles(dir)[0].session?.left, 50)
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(claudeProfiles(dir)[0].session, undefined)
+})
+
+test("rotation store uses WAL mode, preserves multi-call state, and closes cleanly", async t => {
+  const { dir } = claudeFixture(t, ["alpha", "beta"])
+  const router = new Router()
+
+  assert.equal(claudeIdle(dir, "0".repeat(64), 0), true)
+  const first = selectClaude(dir, router, { model: "sonnet" })
+  assert.ok(first.name && first.registration)
+  const second = await selectClaudeAsync(dir, router, { model: "sonnet" })
+  assert.ok(second.name && second.registration)
+  assert.notEqual(first.name, second.name)
+  assert.equal(claudeIdle(dir, first.registration, Date.now() - 60_000), false)
+
+  const session = hash("session", randomUUID())
+  const cwd = hash("cwd:all", "/tmp/project")
+  const interactive = hash("cwd:interactive", "/tmp/project")
+  selectClaude(dir, router, {
+    event: "started",
+    registration: first.registration,
+    key: session,
+    directory: cwd,
+    interactiveDirectory: interactive,
+  })
+  assert.equal((await selectClaudeAsync(dir, router, { key: cwd, resume: true })).name, first.name)
+  assert.equal((await selectClaudeAsync(dir, router, { key: interactive, resume: true })).name, first.name)
+
+  const dbPath = join(dir, "claude-rotation.db")
+  assert.equal(statSync(dbPath).mode & 0o777, 0o600)
+  const reader = new DatabaseSync(dbPath, { readOnly: true })
+  t.after(() => reader.close())
+  assert.equal((reader.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode, "wal")
+
+  // Cooldown update is visible immediately to external readers and blocks re-selection.
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  selectClaude(dir, router, { event: "limited", registration: first.registration, reset })
+  assert.equal(reader.prepare("SELECT cooldown FROM cooldowns WHERE profile = ?").get(first.registration)?.cooldown, reset * 1000)
+  assert.equal(selectClaude(dir, router, { key: session, resume: true }).error, "session_limited")
+
+  closeClaudeRotation(dir)
+  // Re-opening after close continues seamlessly from persisted WAL state.
+  assert.equal((await selectClaudeAsync(dir, router, { model: "sonnet" })).name, second.name)
+})
+
+test("transcript lookup enforces uniqueness and tamper checks with cache invalidation", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const router = new Router()
+  const alphaHome = join(root, "alpha")
+  const alphaReg = claudeProfiles(dir).find(p => p.name === "alpha")!.registration
+
+  const id = randomUUID()
+  const key = hash("session", id)
+  selectClaude(dir, router, { event: "started", registration: alphaReg, key, directory: hash("cwd:all", "/tmp") })
+  selectClaude(dir, router, { event: "limited", registration: alphaReg })
+
+  const projA = join(alphaHome, "projects", "a")
+  const projB = join(alphaHome, "projects", "b")
+  mkdirSync(projA, { recursive: true, mode: 0o700 })
+  mkdirSync(projB, { recursive: true, mode: 0o700 })
+  const fileA = join(projA, `${id}.jsonl`)
+  const fileB = join(projB, `${id}.jsonl`)
+
+  const probe = () => selectClaudeAsync(dir, router, { key, resume: true, handoff: true, probe: true })
+
+  // Missing transcript fails closed.
+  assert.equal((await probe()).error, "session_limited")
+
+  // Symlink is rejected.
+  const decoy = join(alphaHome, "decoy")
+  writeFileSync(decoy, "secret", { mode: 0o600 })
+  symlinkSync(decoy, fileA)
+  assert.equal((await probe()).error, "session_limited")
+  rmSync(fileA)
+
+  // Empty file is rejected.
+  writeFileSync(fileA, "", { mode: 0o600 })
+  assert.equal((await probe()).error, "session_limited")
+
+  // Hardlink (nlink > 1) is rejected even after cache warms.
+  writeFileSync(fileA, "history\n", { mode: 0o600 })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal((await probe()).transcript, fileA)
+  const hardlink = join(alphaHome, "hardlink")
+  linkSync(fileA, hardlink)
+  assert.equal((await probe()).error, "session_limited")
+  rmSync(hardlink)
+  assert.equal((await probe()).transcript, fileA)
+
+  // Duplicate in a second project folder invalidates cache and rejects handoff.
+  writeFileSync(fileB, "duplicate\n", { mode: 0o600 })
+  assert.equal((await probe()).error, "session_limited")
+
+  // Removing the duplicate makes the unique transcript valid again immediately.
+  rmSync(fileB)
+  const handedOff = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
+  assert.equal(handedOff.name, "beta")
+  assert.equal(handedOff.transcript, fileA)
+
+  // Neither the raw session UUID nor the transcript path is persisted to SQLite.
+  closeClaudeRotation(dir)
+  const dbBytes = readFileSync(join(dir, "claude-rotation.db")).toString("latin1")
+  assert.equal(dbBytes.includes(id), false)
+  assert.equal(dbBytes.includes(fileA), false)
+})
+
+test("recordUsage batches request and signal deltas into WAL SQLite and flushes on interval and close", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-batch-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const usage = recordUsage(dir, true, 40)
+  t.after(() => usage.close())
+
+  for (let i = 0; i < 5; i++) {
+    usage.request({ endpoint: "/v1/messages", route: "native", failed: i % 2 === 0, bytes: 100, durationMs: 10 })
+    usage.signals!(new Set(["request", "idea"]))
+  }
+
+  const file = join(dir, "teleproxy.db")
+  const reader = new DatabaseSync(file, { readOnly: true })
+  t.after(() => reader.close())
+  assert.equal((reader.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode, "wal")
+
+  // Buffered in memory before flush.
+  assert.equal(reader.prepare("SELECT count(*) AS rows FROM requests").get()?.rows, 0)
+
+  // Explicit flush commits both requests and prompt_signals atomically.
+  usage.flush()
+  const reqRow = reader.prepare("SELECT requests, errors, bytes, durationMs FROM requests WHERE endpoint = ?").get("/v1/messages")
+  assert.deepEqual({ ...reqRow }, { requests: 5, errors: 3, bytes: 500, durationMs: 50 })
+  const sigRows = reader.prepare("SELECT signal, hits FROM prompt_signals ORDER BY signal").all().map(r => [r.signal, r.hits])
+  assert.deepEqual(sigRows, [["idea", 5], ["request", 5]])
+
+  // Periodic timer flushes automatically.
+  usage.request({ endpoint: "/v1/messages", route: "native", failed: false, bytes: 20, durationMs: 5 })
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(reader.prepare("SELECT requests FROM requests WHERE endpoint = ?").get("/v1/messages")?.requests, 6)
+
+  // Close flushes remaining deltas and is idempotent.
+  usage.request({ endpoint: "/v1/responses", route: "native", failed: true, bytes: 30, durationMs: 7 })
+  usage.signals!(new Set(["request"]))
+  usage.close()
+  usage.close()
+  assert.equal(reader.prepare("SELECT requests FROM requests WHERE endpoint = ?").get("/v1/responses")?.requests, 1)
+  assert.equal(reader.prepare("SELECT hits FROM prompt_signals WHERE signal = ?").get("request")?.hits, 6)
+})
+
+test("terminalEvent skips writes on missing or already-empty PreToolUse marker and preserves agent_id guard", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pretool-"))
+  const prev = process.env.EVERYPLACE_CLAUDE_TERMINAL
+  const marker = randomUUID()
+  const markerPath = join(dir, ".rotation-" + marker)
+  process.env.EVERYPLACE_CLAUDE_TERMINAL = marker
+  t.after(() => {
+    if (prev === undefined) delete process.env.EVERYPLACE_CLAUDE_TERMINAL
+    else process.env.EVERYPLACE_CLAUDE_TERMINAL = prev
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const watchEvents: string[] = []
+  const watcher = watch(dir, (_, file) => {
+    if (file) watchEvents.push(String(file))
+  })
+  t.after(() => watcher.close())
+
+  // Missing marker file: PreToolUse is a no-op (no file created, no watcher wakeup).
+  terminalEvent(dir, { hook_event_name: "PreToolUse" })
+  assert.equal(existsSync(markerPath), false)
+
+  // UserPromptSubmit writes the prompt hash.
+  terminalEvent(dir, { hook_event_name: "UserPromptSubmit", prompt_id: "turn-1" })
+  assert.equal(readFileSync(markerPath, "utf8"), hash("prompt", "turn-1"))
+
+  // Subagent PreToolUse (agent_id present) must NOT clear the marker.
+  terminalEvent(dir, { hook_event_name: "PreToolUse", agent_id: "subagent-1" })
+  assert.equal(readFileSync(markerPath, "utf8"), hash("prompt", "turn-1"))
+
+  // Main-agent PreToolUse clears a non-empty marker.
+  terminalEvent(dir, { hook_event_name: "PreToolUse" })
+  assert.equal(readFileSync(markerPath, "utf8"), "")
+  const emptyIno = lstatSync(markerPath).ino
+
+  // Drain any pending watcher callbacks from the non-empty clear.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  watchEvents.length = 0
+
+  // Subsequent PreToolUse calls on an already-empty marker do not rewrite or wake fs.watch.
+  for (let i = 0; i < 10; i++) terminalEvent(dir, { hook_event_name: "PreToolUse" })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(lstatSync(markerPath).ino, emptyIno)
+  assert.deepEqual(watchEvents, [])
+
+  // replaceFile cleans up its temp file on failure (e.g. target is a directory).
+  const dirTarget = join(dir, "subdir")
+  mkdirSync(dirTarget)
+  assert.throws(() => replaceFile(dirTarget, "content", 0o600))
+  assert.equal(existsSync(dirTarget), true)
+  const leftover = readdirSync(dir).filter(f => f.startsWith("subdir."))
+  assert.deepEqual(leftover, [])
+})
+
+test("supportsHandoff is memoized per PATH and runs in parallel with probe during cross-profile handoff", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "handoff-memo-"))
+  const bin = join(dir, "bin")
+  const home = join(dir, "claude", "beta")
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, "settings.json"), "{}\n", { mode: 0o600 })
+  const versionCalls = join(dir, "version-calls")
+  writeFileSync(join(bin, "claude"), `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo 1 >> "${versionCalls}"
+  echo "2.1.302 (Claude Code)"
+  exit 0
+fi
+exit 0
+`, { mode: 0o700 })
+
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => {
+      const payload = JSON.parse(body)
+      if (!payload.handoff) {
+        res.end(JSON.stringify({ error: "session_limited" }))
+      } else if (payload.probe) {
+        res.end(JSON.stringify({ registration: "b".repeat(64), transcript: join(dir, "session.jsonl") }))
+      } else {
+        res.end(JSON.stringify({ name: "beta", registration: "b".repeat(64), transcript: join(dir, "session.jsonl") }))
+      }
+    })
+  })
+  server.listen(join(dir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const env = { HOME: dir, PATH: `${bin}:${process.env.PATH ?? ""}` }
+  const id = randomUUID()
+  assert.equal(await runPoolClaude(dir, ["-p", "--resume", id], env), 0)
+  assert.equal(await runPoolClaude(dir, ["-p", "--resume", id], env), 0)
+  // claude --version was spawned only once across two handoffs with the same PATH.
+  assert.equal(readFileSync(versionCalls, "utf8").trim().split("\n").length, 1)
+})
+
+test("selectClaudeAsync revalidates handoff target after awaiting transcript lookup", async t => {
+  // Case 1: only fallback profile becomes cooldown-limited while transcriptPathAsync is in flight.
+  {
+    const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+    const router = new Router()
+    const profiles = claudeProfiles(dir)
+    const alpha = profiles.find(p => p.name === "alpha")!
+    const beta = profiles.find(p => p.name === "beta")!
+
+    const id = randomUUID()
+    const key = hash("session", id)
+    const folder = join(root, "alpha", "projects", "p")
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    writeFileSync(join(folder, `${id}.jsonl`), "history\n", { mode: 0o600 })
+
+    selectClaude(dir, router, { event: "started", registration: alpha.registration, key, directory: hash("cwd:all", "/tmp") })
+    selectClaude(dir, router, { event: "limited", registration: alpha.registration })
+
+    const pending = selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
+    // Synchronously mark beta limited while selectClaudeAsync awaits async transcript lookup.
+    selectClaude(dir, router, { event: "limited", registration: beta.registration })
+    const result = await pending
+    assert.equal(result.error, "session_limited")
+
+    const reader = new DatabaseSync(join(dir, "claude-rotation.db"), { readOnly: true })
+    t.after(() => reader.close())
+    assert.equal(reader.prepare("SELECT profile FROM handoffs WHERE session = ?").get(key), undefined)
+  }
+
+  // Case 2: preferred fallback (beta) becomes limited mid-await, so commit re-picks gamma.
+  {
+    const { dir, root } = claudeFixture(t, ["alpha", "beta", "gamma"])
+    const now = Date.now()
+    writeFileSync(join(root, "beta", "everyplace-quota.json"), JSON.stringify({ checked: now - 1000, week: { left: 50, renews: now + 3600_000 } }), { mode: 0o600 })
+    writeFileSync(join(root, "gamma", "everyplace-quota.json"), JSON.stringify({ checked: now - 1000, week: { left: 50, renews: now + 7200_000 } }), { mode: 0o600 })
+
+    const router = new Router()
+    const profiles = claudeProfiles(dir)
+    const alpha = profiles.find(p => p.name === "alpha")!
+    const beta = profiles.find(p => p.name === "beta")!
+    const gamma = profiles.find(p => p.name === "gamma")!
+
+    const id = randomUUID()
+    const key = hash("session", id)
+    const folder = join(root, "alpha", "projects", "p")
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const transcript = join(folder, `${id}.jsonl`)
+    writeFileSync(transcript, "history\n", { mode: 0o600 })
+
+    selectClaude(dir, router, { event: "started", registration: alpha.registration, key, directory: hash("cwd:all", "/tmp") })
+    selectClaude(dir, router, { event: "limited", registration: alpha.registration })
+
+    const pending = selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
+    selectClaude(dir, router, { event: "limited", registration: beta.registration })
+    const result = await pending
+    assert.equal(result.name, "gamma")
+    assert.equal(result.registration, gamma.registration)
+    assert.equal(result.transcript, transcript)
+  }
+})
+
+test("failed rotation store initialization does not schedule a dangling idle timer", t => {
+  const { dir } = claudeFixture(t, ["alpha"])
+  const dbPath = join(dir, "claude-rotation.db")
+  const seed = new DatabaseSync(dbPath)
+  seed.exec("CREATE TABLE selections (wrong_col TEXT)")
+  seed.close()
+
+  const scheduled = t.mock.method(globalThis, "setTimeout")
+  assert.throws(() => selectClaude(dir, new Router(), { model: "sonnet" }))
+  assert.equal(scheduled.mock.callCount(), 0)
+})

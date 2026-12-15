@@ -116,3 +116,27 @@ test("replaced rounds and individual revisions retire without counting as verifi
   append(row(3, 11, "resumed", 302))
   assert.deepEqual(await report(), { ...expected, resumed: 1, awaitingResumption: 0 })
 })
+
+test("incremental decision cache resets on truncation, same-inode replacement, rotation and removal", async t => {
+  const { pair, report, append, file } = fixture(t)
+  pair("studio")
+  append(row(1, 1, "delivered"), row(2, 2, "delivered"))
+  assert.equal((await report()).delivered, 2)
+  // Cache hit when unchanged, then incremental append.
+  assert.equal((await report()).delivered, 2)
+  append(row(3, 3, "delivered"))
+  assert.equal((await report()).delivered, 3)
+  // Truncation to smaller content on the same inode resets state.
+  writeFileSync(file, JSON.stringify(row(10, 10, "delivered")) + "\n")
+  assert.equal((await report()).delivered, 1)
+  // Same-inode overwrite with larger, different content resets state instead of merging old rounds.
+  writeFileSync(file, [row(20, 20, "delivered"), row(21, 21, "delivered")].map(r => JSON.stringify(r)).join("\n") + "\n")
+  assert.equal((await report()).delivered, 2)
+  // Rotation (new inode) resets state.
+  rmSync(file)
+  writeFileSync(file, JSON.stringify(row(30, 30, "delivered")) + "\n")
+  assert.equal((await report()).delivered, 1)
+  // File removal returns empty counts.
+  rmSync(file)
+  assert.deepEqual(await report(), empty)
+})

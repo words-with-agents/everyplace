@@ -55,6 +55,7 @@ export async function serveUsage(input, output, where, upload, includeTeleproxy,
   const tools = upload ? [getUsage, share] : [getUsage]
   if (includeTeleproxy) tools.push(teleproxy)
   if (workflows) tools.push(...workflows.tools)
+  let collectedAt = 0
   return serveTools(input, output, "everyplace-usage", tools, async (tool, args) => {
     if (workflows?.tools.includes(tool)) return workflows.call(tool.name, args)
     try {
@@ -65,7 +66,10 @@ export async function serveUsage(input, output, where, upload, includeTeleproxy,
         await upload()
         value = { synced: true }
       } else {
-        value = await localUsage(where, { page: 1, ...args })
+        const page = args.page ?? 1
+        const skipCollect = collectedAt > 0 && (page > 1 || Date.now() - collectedAt < 5_000)
+        value = await localUsage(where, { page: 1, ...args, skipCollect })
+        if (!skipCollect) collectedAt = Date.now()
       }
       return { result: { content: [{ type: "text", text: JSON.stringify(value) }] } }
     } catch {

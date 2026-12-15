@@ -126,7 +126,7 @@ test("parallel workflow uploads stop scheduling on 401, persist confirmed days, 
   }, now + 2)
   assert.deepEqual(retried.sort(), ["2026-12-03", "2026-12-08"])
 
-  // Unchanged re-run skips BEGIN IMMEDIATE / writes completely.
+  // Unchanged re-run leaves the shared database unchanged.
   const { statSync } = await import("node:fs")
   const dbPath = join(data, "workflows-shared.db")
   const before = statSync(dbPath, { bigint: true })
@@ -136,4 +136,22 @@ test("parallel workflow uploads stop scheduling on 401, persist confirmed days, 
   const after = statSync(dbPath, { bigint: true })
   assert.equal(after.mtimeNs, before.mtimeNs)
   assert.equal(after.ctimeNs, before.ctimeNs)
+})
+
+test("an initialized workflow scan holds the reservation lock until its revision is reserved", async t => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { data, send } = setup(t)
+  await shareWorkflows(data, "laptop", () => [], send, now)
+  const other = new DatabaseSync(join(data, "workflows-shared.db"))
+  try {
+    await shareWorkflows(data, "laptop", () => {
+      assert.throws(() => other.exec("BEGIN IMMEDIATE"), /locked/)
+      return [{ day, complete: true, rows: [row] }]
+    }, async (body: unknown) => {
+      other.exec("BEGIN IMMEDIATE; ROLLBACK")
+      return send(body)
+    }, now + 1)
+  } finally {
+    other.close()
+  }
 })

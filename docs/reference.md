@@ -336,13 +336,15 @@ To stop new exchanges, approve `everyplace.revoke-actions-access` with `id`, `ma
 
 ### Read-only Teleproxy API
 
+When upgrading for Claude reset types, update the workspace server and all desktop readers before upgrading the reporting CLI. Older servers reject the entire report if any account includes `creditKind`, and older desktop readers reject the entire summary, including other providers.
+
 Create a key in **Teleproxy settings → Read-only API**. One key per workspace follows the selected primary. Store it privately and use HTTPS. Revoking the key stops access immediately. Send `GET /api/teleproxy/v1/summary` with `Authorization: Bearer <read key>`. Invalid or revoked keys return 401. The key cannot request resets or report data.
 
 The response is `{ updatedAt, accounts }`. Before the first report or without a primary it is `{ "updatedAt": null, "accounts": [] }`. Timestamps are Unix milliseconds. Check `updatedAt` and each account’s `checkedAt` for stale data.
 
 Each account has an opaque `id`, display `name`, `provider` (codex, claude, anthropic or antigravity), `state` (ready, paused, signin, unavailable, untracked or metered), optional plan information in `plan`, `checkedAt`, `session` (5 hours), `week`, scoped `models`, saved reset count in `credits` and `activity`. Limits contain `left` (0–100 percent) and `renews`. Model limits also have a `name`. Null means unknown. Activity contains up to 20 ten-minute buckets with `time` (proxy-local HH:mm-HH:mm), `success` and `failed` request counts.
 
-Codex accounts may include `creditExpiries`, an array of available ticket expiry times in Unix milliseconds, earliest first. Use `credits` for the count even when some dates are missing. Reading the dates requires no reset permission and never sends ticket IDs to the workspace.
+Codex and Claude accounts may include `creditExpiries`, an array of available ticket expiry times in Unix milliseconds, earliest first. Use `credits` for the count even when some dates are missing. Reading the dates requires no reset permission and never sends ticket IDs to the workspace. Claude may report `creditKind` (Fable, Weekly or 5-hour) when all saved resets have the same scope. Claude Code can withhold the balance even when Claude’s web settings list resets. In that case `credits` is null. Claude resets are read-only.
 
 ## Review agent usage
 

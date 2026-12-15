@@ -70,23 +70,6 @@ export async function shareDays(kind, data, machineId, read, send, now = Date.no
   try {
     if (!exists) chmodSync(file, 0o600)
     db.exec("PRAGMA busy_timeout = 5000")
-    const initialized = exists
-      && db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'shared')").get().count === 2
-      && Boolean(db.prepare("SELECT 1 FROM meta WHERE key = 'salt'").get())
-
-    let snapshots
-    let days
-    if (initialized) {
-      const hash = hasher(db)
-      const machine = hash(machineId)
-      snapshots = read()
-      days = normalizeDays(snapshots, kind)
-      const first = new Date(now - 89 * DAY).toISOString().slice(0, 10)
-      const expired = db.prepare("SELECT 1 FROM shared WHERE day < ? LIMIT 1").get(first)
-      const previous = db.prepare("SELECT day, confirmed, revision FROM shared WHERE machine = ?").all(machine)
-      if (!expired && planChanges(days, previous, hash, kind).changes.length === 0) return snapshots
-    }
-
     // Serialize the scan and revision reservation, releasing the lock before any network I/O.
     db.exec(`
       BEGIN IMMEDIATE;
@@ -95,10 +78,8 @@ export async function shareDays(kind, data, machineId, read, send, now = Date.no
     `)
     const hash = hasher(db)
     const machine = hash(machineId)
-    if (snapshots === undefined) {
-      snapshots = read()
-      days = normalizeDays(snapshots, kind)
-    }
+    const snapshots = read()
+    const days = normalizeDays(snapshots, kind)
     const { changes, updatedAt } = reserve(db, machine, hash, days, now, kind)
     db.exec("COMMIT")
 
@@ -107,7 +88,7 @@ export async function shareDays(kind, data, machineId, read, send, now = Date.no
     let authError
     let failure
     let next = 0
-    const workers = Array.from({ length: Math.min(UPLOAD_CONCURRENCY, changes.length) }, async () => {
+    const workers = Array.from({ length: Math.min(kind.concurrency ?? UPLOAD_CONCURRENCY, changes.length) }, async () => {
       while (!authError && next < changes.length) {
         const { day, rows, digest, emptyDays = [] } = changes[next++]
         try {

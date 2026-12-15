@@ -459,6 +459,46 @@ test("keeping a customized snapshot survives a later download and refuses a chan
   await assert.rejects(run("rollback", "tools"), /previous revision changed/)
 })
 
+test("install TOCTOU check rejects byte, mode, added-file and deleted-file changes on current", async t => {
+  const { install } = await import("../cli/src/bundles.mjs")
+  const { incoming, saved } = await import("../cli/src/bundle-files.mjs")
+  const { data, folder, run, review } = setup(t)
+  const adopt = ["adopt", "tools", folder, "--snapshot"]
+  await run(...adopt, "--approve", await review(...adopt))
+  const dir = join(data, "private/bundles/tools")
+  const next = incoming(folder)
+  const runFile = join(dir, "current/files/notes/run")
+
+  // 1. Modified bytes
+  const cur1 = saved(dir)
+  writeFileSync(runFile, Buffer.from([9, 9]))
+  assert.throws(() => install(dir, next, new Map(), cur1), /changed during review/)
+  writeFileSync(runFile, Buffer.from([0, 255]))
+
+  // 2. Modified execute bit
+  const cur2 = saved(dir)
+  chmodSync(runFile, 0o600)
+  assert.throws(() => install(dir, next, new Map(), cur2), /changed during review/)
+  chmodSync(runFile, 0o700)
+
+  // 3. Added unexpected file
+  const cur3 = saved(dir)
+  const extra = join(dir, "current/files/notes/extra")
+  writeFileSync(extra, "extra")
+  assert.throws(() => install(dir, next, new Map(), cur3), /changed during review/)
+  rmSync(extra)
+
+  // 4. Removed file
+  const cur4 = saved(dir)
+  rmSync(runFile)
+  assert.throws(() => install(dir, next, new Map(), cur4), /changed during review/)
+  writeFileSync(runFile, Buffer.from([0, 255]), { mode: 0o700 })
+
+  // 5. Unmodified current succeeds
+  const cur5 = saved(dir)
+  install(dir, next, new Map(), cur5)
+})
+
 test("isCanonicalBase64 matches Buffer round-trip across valid and malformed inputs", async () => {
   const { isCanonicalBase64 } = await import("../cli/src/bundle-transfer.mjs")
   const cases = [

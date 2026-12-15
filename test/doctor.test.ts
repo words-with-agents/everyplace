@@ -1,0 +1,98 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { diagnose, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../shared/doctor.ts"
+import type { Item, Machine } from "../server/utils/everyplace.ts"
+
+const now = Date.parse("2026-12-15T12:00:00Z")
+const GB = 1024 ** 3
+
+const makeItem = (extra: Partial<Item>): Item => ({
+  id: "it_1",
+  kind: "skill",
+  name: "example",
+  body: "---\nname: example\ndescription: A useful skill\n---\n\nBody",
+  source: "local",
+  version: 1,
+  updatedAt: now,
+  optIn: false,
+  ...extra,
+})
+
+const makeMachine = (extra: Partial<Machine>): Machine => ({
+  id: "mc_1",
+  name: "laptop",
+  revision: 5,
+  lastSeen: now - 30_000,
+  conflict: false,
+  diskFree: 50 * GB,
+  memoryFree: 8 * GB,
+  skillsOnly: false,
+  skillTargets: true,
+  skillFiles: true,
+  connectionTargets: true,
+  sharesJobs: false,
+  exclusions: [],
+  overrides: [],
+  ...extra,
+})
+
+test("diagnoseItems and diagnoseMachines combined via mergeFindings match diagnose exactly", () => {
+  const items: Item[] = [
+    makeItem({ id: "sk_ok", name: "good-skill" }),
+    makeItem({ id: "sk_nodesc", name: "missing-desc", body: "---\nname: missing-desc\n---\n\nNo description" }),
+    makeItem({ id: "sk_long", name: "huge-skill", body: `---\nname: huge-skill\ndescription: Huge\n---\n\n${"x".repeat(41_000)}` }),
+    makeItem({ id: "ins_1", kind: "instruction", name: "global-rules", body: "Always verify." }),
+    makeItem({ id: "ins_2", kind: "instruction", name: "extra-rules", body: "Keep it brief." }),
+  ]
+  const machines: Machine[] = [
+    makeMachine({
+      id: "mc_behind",
+      name: "desktop",
+      revision: 3,
+      diskFree: 5 * GB,
+      agentFiles: [
+        // All instructions excluded for claude -> should NOT flag claude
+        { agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, everyplace: false, held: "edited" } },
+        // Only ins_1 excluded for codex -> ins_2 still applies -> SHOULD flag codex
+        { agent: "codex", instructions: { path: "~/.codex/AGENTS.md", exists: true, everyplace: false, held: "edited" } },
+      ],
+      exclusions: [
+        { itemId: "ins_1", agent: "claude" },
+        { itemId: "ins_2", agent: "claude" },
+        { itemId: "ins_1", agent: "codex" },
+      ],
+    }),
+    makeMachine({
+      id: "mc_away",
+      name: "old-box",
+      lastSeen: now - 10 * 86_400_000,
+      diskFree: GB,
+      memoryFree: 512 * 1024 ** 2,
+      agentFiles: [{ agent: "claude", error: "EACCES" }],
+    }),
+  ]
+  const workspace = { revision: 5, items, machines }
+  const combined = mergeFindings(diagnoseMachines(workspace, now), diagnoseItems(items))
+  assert.deepEqual(combined, diagnose(workspace, now))
+
+  // Verify codex is flagged for held instruction while claude (all instructions excluded) is not.
+  const desktopInstructions = combined.find(f => f.title === "Review instructions on desktop")
+  assert.ok(desktopInstructions)
+  assert.match(desktopInstructions.detail, /Codex/)
+  assert.doesNotMatch(desktopInstructions.detail, /Claude/)
+
+  // Verify time change only affects machine findings, not item findings.
+  const later = now + 5 * 60_000
+  const itemFindings = diagnoseItems(items)
+  assert.deepEqual(mergeFindings(diagnoseMachines(workspace, later), itemFindings), diagnose(workspace, later))
+  assert.ok(!diagnoseMachines(workspace, later).some(f => f.title === "desktop is online but behind"))
+})
+
+test("diagnoseMachines skips held instructions when workspace has no instruction items", () => {
+  const items = [makeItem({ id: "sk_1" })]
+  const machines = [makeMachine({
+    agentFiles: [{ agent: "claude", instructions: { path: "~/.claude/CLAUDE.md", exists: true, everyplace: false, held: "edited" } }],
+  })]
+  assert.deepEqual(diagnoseMachines({ revision: 5, items, machines }, now), [])
+  assert.equal(startupCost({ items }).rows.length, 1)
+})

@@ -13,7 +13,7 @@ const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, re
 function mount(t, filename, props, globals, modules = {}) {
   const source = readFileSync(new URL(`../app/components/${filename}`, import.meta.url), "utf8")
   const script = compileScript(parse(source, { filename }).descriptor, { id: filename })
-  const { code } = transformSync(`import { computed, defineAsyncComponent, onMounted, ref, watch } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
+  const { code } = transformSync(`import { computed, defineAsyncComponent, onMounted, ref, shallowRef, watch } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
   const module = { exports: {} }
   const load = name => name === "vue" ? vue : modules[name] ?? {}
   new Function("require", "module", ...Object.keys(globals), code)(load, module, ...Object.values(globals))
@@ -120,4 +120,25 @@ test("an unavailable catalog keeps workspace matches and retries without clearin
   view.retryCatalog()
   assert.deepEqual(calls, ["focus", "load"])
   assert.equal(view.query, "connect")
+})
+
+test("closed workspace search skips building groups and loading the catalog", async t => {
+  const calls = []
+  const view = mount(t, "everyplace/CommandPalette.vue", {
+    open: false,
+    workspace: { items: [{ id: "s1", kind: "skill", name: "demo", body: "---\ndescription: Demo\n---" }], machines: [] },
+    rows: [],
+    actions: [],
+    pages: [{ view: "connections", label: "Connections" }],
+    catalogStatus: "idle",
+    onLoadCatalog: () => calls.push("load"),
+  }, {}, {
+    "@ui-sdk/vue/command": { createCommandController: () => ({ focus: () => calls.push("focus") }) },
+    "../../../shared/command-palette": palette,
+    "../../utils/connection-catalog": catalog,
+  })
+  view.query = "demo"
+  await vue.nextTick()
+  assert.deepEqual(view.groups, [])
+  assert.deepEqual(calls, [])
 })

@@ -641,8 +641,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     })
     return workflows
   }
-  const workflowsDbPath = join(where.data, "workflows.db")
-  if (command === "workflows" || controls.length || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"] || values["fleet-limitations"] || (command === "sync" && (scan || existsSync(workflowsDbPath)))) {
+  if (command === "workflows" || controls.length || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"] || values["fleet-limitations"] || (command === "sync" && scan)) {
     const files = await import("./files.mjs")
     const checks = makePairingChecks(files)
     isSkillsOnly = checks.isSkillsOnly
@@ -921,7 +920,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const watchCache = values.watch ? {} : undefined
     const bundleBackoff = values.watch ? new Map() : undefined
     let lastLimitationsKey
-    const sharedLimitationsDbPath = join(where.data, "limitations-shared.db")
+    const folder = files.workflowFolder(where, config)
+    const workflowsDbPath = join(folder, "workflows.db")
+    const sharedLimitationsDbPath = join(folder, "limitations-shared.db")
     let nextRecovery = Date.now() + 30 * 60_000
     while (true) {
       if (Date.now() >= nextRecovery) {
@@ -967,7 +968,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
             try {
               const client = await loadWorkflows(config, files)
               await client.syncLimitations()
-              lastLimitationsKey = `${watchFileStamp(workflowsDbPath)}|${watchFileStamp(workflowsDbPath + "-wal")}|${watchFileStamp(sharedLimitationsDbPath)}|${utcDay}`
+              // Changes during the upload must trigger another poll.
+              lastLimitationsKey = limKey
             } catch (error) {
               if (error instanceof ApiError && error.status === 401) throw new ApiError(401, "Pairing changed. Sync stopped.")
               log("Could not sync limitation counts. Check the connection and full pairing.")

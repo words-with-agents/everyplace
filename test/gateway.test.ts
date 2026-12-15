@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
@@ -504,14 +504,14 @@ test("search retries incomplete discovery and keeps the cache local to one clien
   const search = request("search", {})
   await run([search, search])
   assert.equal(starts(), 1)
-  assert.equal(checks(), 2)
+  assert.equal(checks(), 10)
   const flags = ["--codex-home", home, "--allow", read.path]
   await run([search, search], flags)
   assert.equal(starts(), 2)
-  assert.equal(checks(), 3)
+  assert.equal(checks(), 11)
   await run([search], flags)
   assert.equal(starts(), 3)
-  assert.equal(checks(), 4)
+  assert.equal(checks(), 12)
 })
 
 test("profiles with the same server alias keep separate grants and calls", async t => {
@@ -844,16 +844,18 @@ const servers = [
   { name: "beta", runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://beta.example", environmentId: "scope", tools: { "get-page": tool } },
   { name: "unrelated", runtimeStatus: "starting", tools: {} },
 ]
-let statusCalls = 0
+const statusCalls = new Map()
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line)
   if (method === "initialized") return
   let result = {}
   if (method === "thread/start") result = { thread: { id: "ephemeral" } }
   else if (method === "mcpServerStatus/list") {
-    statusCalls++
-    if (statusCalls > 2) return console.log(JSON.stringify({ id, error: { message: "unexpected poll" } }))
-    result = { data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers }
+    if (!params.serverName) return console.log(JSON.stringify({ id, error: { message: "expected targeted serverName" } }))
+    const count = (statusCalls.get(params.serverName) ?? 0) + 1
+    statusCalls.set(params.serverName, count)
+    if (count > 2) return console.log(JSON.stringify({ id, error: { message: "unexpected poll" } }))
+    result = { data: servers.filter(s => s.name === params.serverName) }
   } else if (method === "mcpServer/tool/call") {
     result = { content: [{ type: "text", text: params.server }], structuredContent: { server: params.server } }
   }
@@ -959,4 +961,89 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   for (const [label, sample] of negatives) {
     assert.equal(containsSecret(sample), false, label)
   }
+})
+
+test("ungranted call, describe and execute short-circuit without starting Codex", async t => {
+  const { home, run } = fixture(t)
+  const flags = ["--codex-home", home, "--allow", read.path]
+  const replies = await run([
+    request("call", { path: "other.read", input: {} }),
+    request("describe", { path: "other.read" }),
+    request("execute", { calls: [{ path: "other.read", input: {} }] }),
+    request("execute", { calls: [read, { path: "other.read", input: {} }] }),
+  ], flags)
+  for (const reply of replies) {
+    assert.equal(reply.result?.isError, true)
+    assert.match(reply.result.content[0].text, /Tool unavailable/)
+  }
+  assert.equal(existsSync(join(home, "starts")), false)
+})
+
+test("preparedSearch skips identical fresh rewrites while refreshing expired indexes", t => {
+  const { file, entries, readIndex } = preparedIndex(t)
+  const fresh = readIndex()
+  assert.deepEqual(fresh.entries, entries)
+  const inoBefore = statSync(file, { bigint: true }).ino
+  const readSpy = t.mock.method(fs, "readFileSync")
+  fresh.save(entries)
+  fresh.save(entries)
+  assert.equal(statSync(file, { bigint: true }).ino, inoBefore)
+  assert.equal(readSpy.mock.callCount(), 0)
+
+  // Expired index still rewrites and refreshes mtime even when entries are unchanged.
+  utimesSync(file, 0, 0)
+  const expired = readIndex()
+  assert.equal(expired.entries, undefined)
+  const inoExpired = statSync(file, { bigint: true }).ino
+  expired.save(entries)
+  assert.notEqual(statSync(file, { bigint: true }).ino, inoExpired)
+  const inoRefreshed = statSync(file, { bigint: true }).ino
+  readSpy.mock.resetCalls()
+  expired.save(entries)
+  assert.equal(statSync(file, { bigint: true }).ino, inoRefreshed)
+  assert.equal(readSpy.mock.callCount(), 0)
+})
+
+test("alternating non-OAuth multi-server calls reuse one Codex child under auto store while isolating OAuth", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-multi-reuse-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "auto"\n')
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const home = process.env.CODEX_HOME
+fs.appendFileSync(home + "/starts", "1\\n")
+const tool = { name: "get", description: "Read", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+const servers = [
+  { name: "alpha", runtimeStatus: "connected", authStatus: "bearerToken", httpOrigin: "https://alpha.example", environmentId: "s", tools: { get: tool } },
+  { name: "beta", runtimeStatus: "connected", authStatus: "unsupported", httpOrigin: "https://beta.example", environmentId: "s", tools: { get: tool } },
+  { name: "gamma", runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://gamma.example", environmentId: "s", tools: { get: tool } },
+]
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  let result = {}
+  if (method === "thread/start") result = { thread: { id: "ephemeral" } }
+  else if (method === "mcpServerStatus/list") result = { data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers }
+  else if (method === "mcpServer/tool/call") result = { content: [{ type: "text", text: params.server }] }
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+  const requests = [
+    request("search", {}),
+    request("call", { path: "alpha.get", input: {} }),
+    request("call", { path: "beta.get", input: {} }),
+    request("call", { path: "alpha.get", input: {} }),
+    request("call", { path: "beta.get", input: {} }),
+    request("call", { path: "gamma.get", input: {} }),
+  ]
+  const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
+  const output = new PassThrough()
+  let text = ""
+  output.on("data", chunk => text += chunk)
+  const flags = ["--codex-home", home, "--allow", "alpha.get", "--allow", "beta.get", "--allow", "gamma.get"]
+  assert.equal(await main(["gateway", ...flags], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
+  const replies = text.trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(replies.slice(1).map(r => r.result.content[0].text), ["alpha", "beta", "alpha", "beta", "gamma"])
+  // 1 warm spawn serves search + alpha + beta + alpha + beta; gamma (oAuth) triggers 1 fresh spawn.
+  assert.equal(readFileSync(join(home, "starts"), "utf8").trim().split("\n").length, 2)
 })

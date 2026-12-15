@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs"
+import { statSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { performance } from "node:perf_hooks"
 import { readToml } from "skillrc/io"
@@ -16,7 +16,7 @@ const codexUrlCache = new Map()
 const realNow = () => performance.timeOrigin + performance.now()
 
 function fileStamp(file) {
-  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  const entry = statSync(file, { bigint: true, throwIfNoEntry: false })
   if (!entry) return { stamp: "missing", settled: true }
   const now = realNow()
   const settled = now - Number(entry.mtimeNs) / 1e6 > RACY_MS && now - Number(entry.ctimeNs) / 1e6 > RACY_MS
