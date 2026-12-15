@@ -4,6 +4,8 @@ import { test } from "node:test"
 import { transformSync } from "esbuild"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
+import * as palette from "../shared/command-palette.ts"
+import * as catalog from "../app/utils/connection-catalog.ts"
 import * as usageView from "../shared/usage-view.ts"
 
 const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
@@ -86,4 +88,36 @@ test("saving a profile updates the signed-in user without refetching the session
   assert.deepEqual(data.value, { user: { ...user, name: "After", image: null }, providers })
   assert.equal(view.name, "After")
   assert.deepEqual(messages, ["Profile updated"])
+})
+
+function mountSearch(t, calls, pages, catalogStatus) {
+  return mount(t, "everyplace/CommandPalette.vue", {
+    open: true, workspace: { items: [], machines: [] }, rows: [], actions: [],
+    pages, catalogStatus,
+    onLoadCatalog: () => calls.push("load"),
+  }, {}, {
+    "@ui-sdk/vue/command": { createCommandController: () => ({ focus: () => calls.push("focus") }) },
+    "../../../shared/command-palette": palette,
+    "../../utils/connection-catalog": catalog,
+  })
+}
+
+test("workspace search skips the catalog when Connections is hidden", async t => {
+  const calls = []
+  const view = mountSearch(t, calls, [{ view: "home", label: "Home" }], "idle")
+  view.query = "connect"
+  await vue.nextTick()
+  assert.deepEqual(view.groups, [])
+  assert.deepEqual(calls, [])
+})
+
+test("an unavailable catalog keeps workspace matches and retries without clearing the query", async t => {
+  const calls = []
+  const view = mountSearch(t, calls, [{ view: "connections", label: "Connections" }], "error")
+  view.query = "connect"
+  await vue.nextTick()
+  assert.deepEqual(view.groups.flatMap(group => group.entries.map(entry => entry.label)), ["Connections"])
+  view.retryCatalog()
+  assert.deepEqual(calls, ["focus", "load"])
+  assert.equal(view.query, "connect")
 })
