@@ -58,14 +58,6 @@ jobs:
         env:
           EVERYPLACE_HOST: cloudflare
           VITEHUB_HOST: cloudflare
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
-        with:
-          name: worker
-          path: .output/
-          include-hidden-files: true # D1 migrations live under server/.vitehub
-          if-no-files-found: error
-          retention-days: 7
       - name: Install the npm package without ViteHub
         run: |
           archive="$PWD/.data/everyplace-$(node -p "require('./cli/package.json').version").tgz"
@@ -82,53 +74,3 @@ jobs:
         run: |
           pnpm build
           sh scripts/check-image.sh
-
-  deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EVERYPLACE_AUTO_DEPLOY == 'true'
-    needs: [check, teleproxy]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment:
-      name: production
-      url: https://everyplace.dev
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - run: corepack enable
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: worker
-          path: .output
-      - name: Prevent an old run from rolling back production
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::Refusing to deploy $GITHUB_SHA because main is now at $main_sha"
-            exit 1
-          fi
-      - name: Deploy the tested Worker
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          config=.output/server/wrangler.json
-          tag="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          pnpm exec wrangler versions upload -c "$config" --keep-vars --tag "$tag" --message "$GITHUB_SHA"
-          pnpm exec wrangler d1 migrations apply DB --remote -c "$config"
-          pnpm exec wrangler versions deploy -c "$config" --version-tag "$tag@100%" --yes --message "$GITHUB_SHA"
-      - name: Verify the live build
-        run: |
-          for attempt in {1..12}; do
-            if curl -fsS https://everyplace.dev/_nuxt/builds/latest.json | jq -e --arg sha "${GITHUB_SHA:0:7}" '.id == $sha'; then
-              exit 0
-            fi
-            sleep 5
-          done
-          exit 1
