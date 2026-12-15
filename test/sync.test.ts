@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { sql } from "drizzle-orm"
-import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, setTargetDefault, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
 import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
 import { canRecordDirectRead, connectionRows, connectionSetupSource, inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
@@ -282,4 +282,40 @@ test("a poll cannot combine an old scope with a newly published connection URL",
   assert.equal(beforeItems, undefined)
   assert.equal(result.skillsOnly, true)
   assert.deepEqual(result.items, [])
+})
+
+test("agent defaults reach new computers, keep overrides and reset without changing other agents", async () => {
+  const db = testDb()
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const id = ws!.id
+  const pair = async () => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+    return machineFromToken(db, "Bearer " + token)
+  }
+  const first = await pair()
+  const docs = await saveItem(db, "owner", id, { kind: "connection", name: "Docs", body: "https://example.org/mcp" })
+  const skill = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "Notes" })
+  const defaults = { itemIds: [docs.id, skill.id], agent: "codex" as const, enabled: false }
+  const poll = { since: -1, applied: -1, skillTargets: true, connectionTargets: true }
+  await assert.rejects(setTargetDefault(db, "owner", other!.id, defaults), { status: 404 })
+  await assert.rejects(setTargetDefault(db, "other", id, defaults), { status: 404 })
+  await assert.rejects(setTargetDefault(db, "owner", id, { ...defaults, itemIds: [docs.id, "it_missing"] }), { status: 404 })
+  assert.deepEqual((await deviceSync(db, first, poll)).items, [docs, skill])
+  await setTargetDefault(db, "owner", id, defaults)
+  const second = await pair()
+  const off = { ...docs, disabledAgents: ["codex"] }
+  for (const computer of [first, second])
+    assert.deepEqual((await deviceSync(db, computer, poll)).items, [off, { ...skill, disabledAgents: ["codex"] }])
+  const override = (enabled: boolean | null) => setSkillTarget(db, "owner", id, first.id, { agent: "codex", itemId: docs.id, enabled })
+  await override(true)
+  await setTargetDefault(db, "owner", id, { ...defaults, enabled: true })
+  await setTargetDefault(db, "owner", id, defaults)
+  const workspace = await getWorkspace(db, "owner", id)
+  assert.equal(workspace.items[0]?.targetDefaults?.codex, false)
+  assert.deepEqual(workspace.machines[0]?.overrides, [{ itemId: docs.id, agent: "codex" }])
+  assert.deepEqual((await getWorkspace(db, "owner", id, String(workspace.revision))).machines, workspace.machines)
+  assert.deepEqual((await deviceSync(db, first, poll)).items?.[0], docs)
+  assert.deepEqual((await deviceSync(db, second, poll)).items?.[0], off)
+  await override(null)
+  assert.deepEqual((await deviceSync(db, first, poll)).items?.[0], off)
 })

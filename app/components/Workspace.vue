@@ -20,7 +20,7 @@ export type { View } from "../../shared/workspace-routes"
 import type { OrganizationList } from "../../shared/organizations"
 import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "@vite-hub/ui/primitive-rail"
 import "@vite-hub/ui/styles/primitive-rail.css"
-import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery } from "@vueuse/core"
+import { createReusableTemplate, useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery } from "@vueuse/core"
 import { workspaceView, type View } from "../../shared/workspace-routes"
 import { resolvePromptItemId } from "../utils/action-prompt"
 import { hasNewRelease, latestRelease } from "../utils/releases"
@@ -39,6 +39,7 @@ import SkillsView from "./everyplace/SkillsView.vue"
 import ItemsView from "./everyplace/ItemsView.vue"
 import ConnectionsView from "./everyplace/ConnectionsView.vue"
 import ModelsView from "./everyplace/ModelsView.vue"
+import ComputerScope from "./everyplace/ComputerScope.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
 import UsageView from "./everyplace/UsageView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
@@ -124,6 +125,7 @@ const {
 
 const workspace = computed(() => !organization.value && detail.value?.id === workspaceId.value ? detail.value : null)
 
+provideComputerScope(workspace)
 const view = computed(() => organization.value ? "home" : workspaceView(route.path, props.user.views))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const linkedMachineId = computed(() => linkedTargetId(workspace.value?.id, route.query.workspace, route.query.machineId))
@@ -257,6 +259,8 @@ watch([view, workspaceId], () => { teleproxyActivity.value = false })
 function shortcut(view: View, label: string, icon: string, action?: () => void) {
   return { view, label, icon, onSelect: () => action ? visit(view, action) : go(view) }
 }
+const [ActivityTemplate, ActivityShortcuts] = createReusableTemplate()
+const [LogoTemplate, WorkspaceLogo] = createReusableTemplate()
 const activity = computed(() => organization.value ? [] : [
   shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
   ...(workspace.value?.machines.length ? [shortcut("computers", "Sessions", "i-lucide-history", () => computersView.value?.showSessions())] : []),
@@ -404,12 +408,26 @@ const accountMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
+    <LogoTemplate>
+      <UiAvatar v-if="current?.image" :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+      <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
+        <UiIcon :name="current?.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
+      </span>
+    </LogoTemplate>
+    <ActivityTemplate>
+      <div v-if="activity.length" class="flex justify-around border-t border-default pt-2">
+        <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
+          <UiButton v-bind="trigger" class="size-11" variant="ghost" :icon="link.icon" :aria-label="link.label"
+            :aria-current="link.view === 'usage' && view === 'usage' ? 'page' : undefined" @click="link.onSelect()" />
+        </UiTooltip>
+      </div>
+    </ActivityTemplate>
     <PrimitiveRail v-if="desktop" label="Main" :class="computers ? 'max-[661px]:hidden' : 'max-lg:hidden'">
-      <template #header>
+      <template #header="{ expanded }">
         <UiDropdownMenu v-slot="{ trigger }" v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
           <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch account or organization, ${title}`">
             <UiIcon v-if="organization" name="i-lucide-building-2" />
-            <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+            <WorkspaceLogo v-else />
             <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
             <template #label>
               <span class="flex items-center gap-2">
@@ -419,6 +437,7 @@ const accountMenu = computed(() => [
             </template>
           </PrimitiveRailItem>
         </UiDropdownMenu>
+        <ComputerScope v-if="workspace?.machines.length" :collapsed="!expanded" :workspace="workspace" />
       </template>
       <PrimitiveRailItem ref="desktopSearch" label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
         <UiIcon name="i-lucide-search" />
@@ -437,15 +456,8 @@ const accountMenu = computed(() => [
           </template>
         </PrimitiveRailItem>
       </PrimitiveRailGroup>
-      <PrimitiveRailGroup class="mt-auto">
-        <PrimitiveRailItem
-          v-for="link in activity" :key="link.view" :label="link.label"
-          :current="link.view === 'usage' && view === 'usage'" @click="link.onSelect()"
-        >
-          <UiIcon :name="link.icon" />
-        </PrimitiveRailItem>
-      </PrimitiveRailGroup>
-      <template #footer>
+      <template #footer="{ expanded }">
+        <ActivityShortcuts v-if="expanded" />
         <UpdateReady rail />
         <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
           <template #header>
@@ -513,7 +525,7 @@ const accountMenu = computed(() => [
           <UiDropdownMenu v-slot="{ trigger }" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
             <button v-bind="trigger" type="button" class="everyplace-nav min-h-11 min-w-0 flex-1" :aria-label="`Switch account or organization, ${title}`">
               <UiIcon v-if="organization" name="i-lucide-building-2" />
-              <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
+              <WorkspaceLogo v-else />
               <span class="truncate font-medium text-default">{{ title }}</span>
               <span v-if="invitations.length" class="size-2 shrink-0 rounded-full bg-action" aria-label="Pending invitations" />
               <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
@@ -521,6 +533,7 @@ const accountMenu = computed(() => [
           </UiDropdownMenu>
           <UiButton v-if="!organization" variant="ghost" icon="i-lucide-pencil" aria-label="Library settings" @click="editingWorkspace = true" />
         </div>
+        <ComputerScope v-if="workspace?.machines.length" :workspace="workspace" />
         <button type="button" class="everyplace-nav mb-1 min-h-11" aria-label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
           <UiIcon name="i-lucide-search" /> <span>Search</span>
           <kbd class="everyplace-kbd pointer-coarse:hidden">{{ mac ? "⌘K" : "Ctrl K" }}</kbd>
@@ -543,14 +556,7 @@ const accountMenu = computed(() => [
           </a>
         </template>
 
-        <div class="mt-auto flex flex-col gap-0.5 pt-6">
-          <button
-            v-for="link in activity" :key="link.view" type="button" class="everyplace-nav min-h-11"
-            :aria-current="link.view === 'usage' && view === 'usage' ? 'page' : undefined" @click="link.onSelect()"
-          >
-            <UiIcon :name="link.icon" /> {{ link.label }}
-          </button>
-        </div>
+        <ActivityShortcuts class="mt-auto" />
       </nav>
 
       <div class="shrink-0 px-3 pb-3">
@@ -603,7 +609,7 @@ const accountMenu = computed(() => [
         v-else
         :class="view === 'teleproxy'
           ? 'flex h-full flex-col'
-          : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10', explorer ? 'max-w-4xl lg:h-full lg:max-w-none lg:p-0' : ['lg:px-10 lg:py-12', view === 'usage' ? 'max-w-6xl' : 'max-w-4xl']]"
+          : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10', explorer ? 'max-w-4xl lg:h-full lg:max-w-none lg:p-0' : 'max-w-(--breakpoint-2xl) lg:px-10 lg:py-8']"
       >
         <div class="mb-3 flex items-center gap-2" :class="{ 'lg:hidden': explorer || view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton

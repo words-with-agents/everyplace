@@ -11,7 +11,7 @@ import { ProposalBody, SkillFiles } from "./skill-actions.ts"
 import { workflowTools } from "../../cli/src/usage/workflow-report.mjs"
 import { workspaceWorkflows } from "./workflows.ts"
 import { usagePage } from "./usage.ts"
-import { ItemParams, UsageQuery, WorkflowQuery, WorkspaceParams } from "./everyplace-schemas.ts"
+import { DeviceIcon, ItemParams, MachineParams, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,
@@ -152,6 +152,18 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
           handler: query => readUsage(query, id => workspaceWorkflows(db, userId, name, { ...query, id })),
         })),
         ...(canPublish ? [
+          tool("set_workspace_logo", "Set workspace logo", {
+            description: "After approval, set the workspace logo to a square PNG data URL (up to 65536 characters) or null to remove it. Requires publish access.",
+            annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+            input: schemaFor(v.strictObject({ ...WorkspaceParams.entries, logo: WorkspaceSettings.entries.logo })),
+            handler: ({ id, logo }) => library.setLogo(id, logo),
+          }),
+          tool("set_computer_icon", "Set computer image", {
+            description: "After approval, set a distinct image for a paired computer from list_computers. Look for an official, reusable product image of the right model online with a transparent background. Resize locally to a PNG data URL (up to 65536 characters), or choose a built-in icon. Pass null to reset. Requires publish access.",
+            annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+            input: schemaFor(v.strictObject({ ...MachineParams.entries, icon: DeviceIcon })),
+            handler: ({ id, machineId, icon }) => library.setIcon(id, machineId, icon),
+          }),
           tool("run_doctor", "Request a Doctor check", {
             description: "Queue a new check on all paired computers at their next sync. Requires publish access. Replaces the last check. Full pairings also scan for reclaimable space. No files are removed. Read results with get_doctor.",
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },

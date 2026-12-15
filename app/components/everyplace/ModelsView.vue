@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { deviceRules, modelRuleFor, type ModelRule, type ModelStatus } from "../../../shared/model-settings"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import ComputerScope from "./ComputerScope.vue"
 import ModelEditor from "./ModelEditor.vue"
 import PageHeader from "./PageHeader.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void> }>()
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
-const rules = computed(() => props.workspace.modelRules ?? [])
+const scope = useComputerScope()
+const machines = useScopedMachines(() => props.workspace)
+const skillsOnly = computed(() => scope.value && machines.value[0]?.skillsOnly)
+const rules = computed(() => (props.workspace.modelRules ?? []).filter(r => !scope.value || !r.machineId || r.machineId === scope.value))
 const fields = [
   ["contextWindow", "Context window"], ["autoCompact", "Auto-compact at"], ["toolOutput", "Tool output"],
   ["reasoning", "Reasoning"], ["verbosity", "Verbosity"],
@@ -28,7 +32,7 @@ function reported(models: ModelStatus["models"], machine: string) {
   const settings = deviceRules(rules.value, machine)
   return models.map(m => ({ ...m, requested: modelRuleFor(settings, m.slug) }))
 }
-const reports = computed(() => props.workspace.machines.map(machine => {
+const reports = computed(() => machines.value.map(machine => {
   const waiting = machine.revision < props.workspace.revision
   const report = machine.modelReport
   const warning = report && !waiting && !["off", "applied"].includes(report.status)
@@ -43,11 +47,13 @@ const reports = computed(() => props.workspace.machines.map(machine => {
 </script>
 
 <template>
-  <div class="flex max-w-3xl flex-col gap-6 text-sm">
+  <div class="flex flex-col gap-6 text-sm">
     <PageHeader title="Models">
-      <UiButton ref="add" label="Add settings" icon="i-lucide-plus" @click="editor = { preset: false }" />
+      <ComputerScope v-if="workspace.machines.length" :workspace="workspace" />
+      <UiButton v-if="!skillsOnly" ref="add" label="Add settings" icon="i-lucide-plus" @click="editor = { preset: false }" />
     </PageHeader>
-    <section class="flex flex-col gap-3">
+    <p v-if="skillsOnly" class="text-muted">This computer syncs skills only. Switch to All computers to edit shared model settings.</p>
+    <section v-else class="flex flex-col gap-3">
       <h2 class="flex items-center gap-2 text-lg font-semibold"><UiIcon name="i-simple-icons-openai" /> Codex defaults</h2>
       <div>
         <div v-if="!rules.length" class="flex flex-wrap items-center justify-between gap-3 border-y border-default py-3">
@@ -76,9 +82,9 @@ const reports = computed(() => props.workspace.machines.map(machine => {
         <p class="mt-2 max-w-[65ch]">Watch checks for new models every five minutes without using your saved Codex sign-in. If your model list requires sign-in, <a href="/docs#codex-models" target="_blank" rel="noreferrer" class="underline">refresh it manually</a> on this computer.</p>
       </details>
     </section>
-    <section class="flex flex-col gap-3">
+    <section v-if="!skillsOnly" class="flex flex-col gap-3">
       <div class="flex flex-col gap-1">
-        <h2 class="text-lg font-semibold">Last reported by each computer</h2>
+        <h2 class="text-lg font-semibold">{{ scope ? "Last reported settings" : "Last reported by each computer" }}</h2>
         <p class="text-xs text-muted">Includes local config.toml overrides. A project or session can still change these defaults.</p>
       </div>
       <p v-if="!reports.length" class="text-muted">Pair a computer to see its settings after sync.</p>

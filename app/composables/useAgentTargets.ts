@@ -13,31 +13,49 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
   const toast = useToast()
   const now = useClock(15_000)
   const changes = reactive(new Map<string, Change>())
-  const key = (machine: Machine, item: Item, agent: Agent) => `${machine.id}:${item.id}:${agent}`
+  const key = (machine: Machine | undefined, item: Item, agent: Agent) => `${machine?.id ?? "default"}:${item.id}:${agent}`
 
   const supported = (machine: Machine, items: Item[]) => items.every(item => item.kind === "connection"
     ? machine.connectionTargets
     : machine.skillTargets && (machine.skillFiles || !Object.keys(item.files ?? {}).length))
-  const enabled = (machine: Machine, items: Item[], agent: Agent) => items.every(item => {
+  const value = (machine: Machine | undefined, item: Item, agent: Agent) => {
     const change = changes.get(key(machine, item, agent))
     if (change && (change.revision === undefined || workspace().revision < change.revision)) return change.enabled
+    if (!machine) return (agent === "codex" || agent === "claude" ? item.targetDefaults?.[agent] : undefined) ?? !item.optIn
     return !machine.exclusions.some(e => e.itemId === item.id && e.agent === agent)
-  })
-  const saving = (machine: Machine, items: Item[], agent: Agent) => items.some(item => {
+  }
+  const enabled = (machine: Machine | undefined, items: Item[], agent: Agent) => items.every(item => value(machine, item, agent))
+  const mixed = (machine: Machine | undefined, items: Item[], agent: Agent) =>
+    !enabled(machine, items, agent) && items.some(item => value(machine, item, agent))
+  const overridden = (machine: Machine, items: Item[], agent: Agent) =>
+    items.some(item => machine.overrides.some(o => o.itemId === item.id && o.agent === agent))
+  const saving = (machine: Machine | undefined, items: Item[], agent: Agent) => items.some(item => {
     const change = changes.get(key(machine, item, agent))
     return change && change.revision === undefined
   })
 
-  async function set(machine: Machine, items: Item[], agent: Agent, value: boolean) {
+  async function set(machine: Machine | undefined, items: Item[], agent: Agent, next: boolean | null) {
+    const path = `/api/workspaces/${workspace().id}`
+    const pending = items.map(item => {
+      const change = reactive<Change>({ enabled: next ?? value(undefined, item, agent) })
+      changes.set(key(machine, item, agent), change)
+      return change
+    })
     try {
-      await Promise.all(items.map(async item => {
-        const id = key(machine, item, agent)
-        changes.set(id, { enabled: value })
-        const { revision } = await $fetch<{ revision: number }>(`/api/workspaces/${workspace().id}/machines/${machine.id}/skills`, {
-          method: "POST", body: { itemId: item.id, agent, enabled: value },
+      if (machine) {
+        const results = await Promise.allSettled(items.map(async (item, i) => {
+          const { revision } = await $fetch<{ revision: number }>(`${path}/machines/${machine.id}/skills`, {
+            method: "POST", body: { itemId: item.id, agent, enabled: next },
+          })
+          pending[i]!.revision = revision
+        }))
+        if (results.some(r => r.status === "rejected")) throw new Error("Some settings could not be saved")
+      } else {
+        const { revision } = await $fetch<{ revision: number }>(`${path}/targets`, {
+          method: "POST", body: { itemIds: items.map(item => item.id), agent, enabled: next },
         })
-        changes.get(id)!.revision = revision
-      }))
+        for (const change of pending) change.revision = revision
+      }
     } catch {
       items.forEach(item => changes.delete(key(machine, item, agent)))
       toast.add({ title: "Couldn't save the computer settings", description: "Try again in a moment.", color: "error" })
@@ -56,5 +74,5 @@ export function useAgentTargets(workspace: () => WorkspaceDetail, refresh: () =>
     else pause()
   })
 
-  return { supported, enabled, saving, set }
+  return { supported, enabled, mixed, overridden, saving, set }
 }

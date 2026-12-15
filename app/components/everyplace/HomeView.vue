@@ -16,10 +16,10 @@ const emit = defineEmits<{ go: [view: View]; refresh: [] }>()
 
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const now = useClock(15_000)
-const machines = computed(() => props.workspace.machines)
+const machines = useScopedMachines(() => props.workspace)
 const online = computed(() => machines.value.filter((m) => now.value.getTime() - m.lastSeen < 120_000).length)
 const current = computed(() => machines.value.filter((m) => m.revision >= props.workspace.revision).length)
-const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
+const findings = computed(() => diagnose({ ...props.workspace, machines: machines.value }, now.value.getTime()))
 const checked = computed(() => machines.value.filter(m => m.doctor?.result).length)
 const count = (kind: string) => props.workspace.items.filter((item) => item.kind === kind).length
 
@@ -122,7 +122,7 @@ const stats = computed(() => [
             <h3 class="font-medium">Claude Code &amp; Codex</h3>
             <p class="text-xs text-muted">Sync files on paired computers.</p>
           </div>
-          <SyncButton v-if="machines.length" :workspace-id="workspace.id" @refresh="emit('refresh')" />
+          <SyncButton v-if="machines.length" label="Sync all computers" :workspace-id="workspace.id" @refresh="emit('refresh')" />
           <UiButton v-else class="rounded-full" variant="outline" size="sm" label="Pair computer" @click="emit('go', 'computers')" />
         </li>
       </ul>

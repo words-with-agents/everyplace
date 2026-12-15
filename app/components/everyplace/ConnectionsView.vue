@@ -35,7 +35,6 @@ const current = computed(() => props.workspace.machines.filter((m) => m.revision
 const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
-const assignmentMachine = ref<string>()
 const selectedId = ref(props.itemId)
 const selected = computed(() => filtered.value.find(row => rowId(row) === selectedId.value || row.items.some(item => item.id === selectedId.value)))
 const pendingSetup = (row: ConnectionRow<Item>) => row.app?.status === "pending" || !row.items.length
@@ -292,7 +291,7 @@ const actions = (item: Item) => [
           </h2>
         </header>
         <AgentMatrix
-          v-if="!selected" v-model:machine-id="assignmentMachine" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
+          v-if="!selected" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
           @refresh="emit('refresh')"
         >
           <template #row-head="{ row }">
@@ -322,7 +321,7 @@ const actions = (item: Item) => [
               <p class="text-sm font-medium wrap-anywhere">{{ item.name }}</p>
               <p class="font-mono text-xs text-muted wrap-anywhere">{{ host(item.body) }}</p>
             </div>
-            <UiCopyButton size="sm" variant="outline" label="Copy configuration" :value="connectionConfig([item])" @copy="configCopied([item])" />
+            <UiCopyButton size="sm" variant="outline" label="Copy MCP configuration" :value="connectionConfig([item])" @copy="configCopied([item])" />
             <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
             <UiDropdownMenu v-slot="{ trigger }" :items="actions(item)" :content="{ align: 'end' }">
               <UiButton v-bind="trigger" variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
@@ -333,9 +332,8 @@ const actions = (item: Item) => [
           <p class="text-sm text-dimmed">
             <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
             {{ workspace.machines.length ? `${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer has' : 'computers have'} the latest workspace revision.` : "No computers paired yet." }}
-            Copy the configuration into your agent to use it.
           </p>
-          <UiCopyButton variant="outline" :label="hasInventory ? 'Copy saved' : 'Copy all'" :value="connectionConfig(connections)" @copy="configCopied(connections)" />
+          <UiCopyButton class="h-auto min-h-9 max-w-full whitespace-normal" variant="outline" :label="`Copy MCP configuration (${connections.length} ${connections.length === 1 ? 'address' : 'addresses'})`" :value="connectionConfig(connections)" @copy="configCopied(connections)" />
         </div>
       </section>
 

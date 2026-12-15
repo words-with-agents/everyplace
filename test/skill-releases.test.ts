@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { user } from "../server/databases/default/auth.ts"
-import { initializeWorkspaces, saveItem, getWorkspace } from "../server/utils/everyplace.ts"
+import { initializeWorkspaces, saveItem, getWorkspace, setTargetDefault, setSkillTarget } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
 
@@ -213,4 +213,14 @@ test("an accepted folder requires explicit destinations on existing and future c
   await guest.library.run(target)
   assert.deepEqual((await deviceSync(db, first, poll)).items?.[0]?.files, folder("one").files)
   assert.deepEqual((await deviceSync(db, second, poll)).items, [])
+  const defaults = { itemIds: [local], agent: "claude" as const, enabled: true }
+  await setTargetDefault(db, "luis", guest.id, defaults)
+  const third = await pair("Travel")
+  for (const machine of [first, second, third])
+    assert.deepEqual((await deviceSync(db, machine, poll)).items?.[0]?.disabledAgents, ["codex"])
+  await setTargetDefault(db, "luis", guest.id, { ...defaults, enabled: false })
+  assert.equal((await deviceSync(db, first, poll)).items?.length, 1)
+  assert.deepEqual((await deviceSync(db, second, poll)).items, [])
+  await setSkillTarget(db, "luis", guest.id, first.id, { itemId: local, agent: "claude", enabled: null })
+  assert.deepEqual((await deviceSync(db, first, poll)).items, [])
 })

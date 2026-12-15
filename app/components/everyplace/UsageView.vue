@@ -28,7 +28,15 @@ const now = useClock(60_000)
 const rows = ref<UsageRow[]>()
 const failed = ref(false)
 const loading = ref(false)
-const machineId = ref("")
+const scope = useComputerScope()
+const removedId = ref("")
+const machineId = computed(() => scope.value || removedId.value)
+function selectComputer(id: string) {
+  const paired = props.workspace.machines.some(m => m.id === id)
+  removedId.value = paired ? "" : id
+  scope.value = paired ? id : ""
+}
+watch(scope, id => { if (id) removedId.value = "" })
 const breakdown = ref<"model" | "time">("model")
 const pricesOpen = ref(false)
 const priceFocus = ref<string>()
@@ -42,7 +50,7 @@ async function load() {
   try {
     const data = await $fetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`)
     rows.value = data.rows
-    if (!data.rows.some(row => row.machineId === machineId.value)) machineId.value = ""
+    if (!data.rows.some(row => row.machineId === removedId.value)) removedId.value = ""
   } catch {
     failed.value = true
   } finally {
@@ -71,14 +79,14 @@ const selectedModel = computed(() => merged.value.models.find(m => `${m.provider
 const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "session" : "sessions"}`
 
 const metricOptions = computed<{ value: Metric; label: string }[]>(() => [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }, ...(canSeeLimits.value ? [{ value: "limits" as const, label: "Limits" }] : [])])
-const computerLabel = computed(() => (!machineId.value ? "All computers" : machines.value.find(m => m.id === machineId.value)?.name ?? "All computers"))
+const computerLabel = computed(() => (!machineId.value ? "All computers" : props.workspace.machines.find(m => m.id === machineId.value)?.name ?? "Removed computer"))
 const providerLabel = computed(() => {
   const visible = PROVIDER_ORDER.filter(p => !hidden.value.includes(p))
   return visible.length === PROVIDER_ORDER.length ? "All providers" : visible.length === 0 ? "No providers" : visible.length === 1 ? PROVIDERS[visible[0]!].label : `${visible.length} providers`
 })
 const computerItems = computed(() => [
-  [{ label: "All computers", type: "checkbox" as const, checked: !machineId.value, onUpdateChecked: () => { machineId.value = "" } }],
-  machines.value.map(m => ({ label: m.name, type: "checkbox" as const, checked: machineId.value === m.id, onUpdateChecked: () => { machineId.value = m.id } })),
+  [{ label: "All computers", type: "checkbox" as const, checked: !machineId.value, onUpdateChecked: () => selectComputer("") }],
+  machines.value.map(m => ({ label: m.name, type: "checkbox" as const, checked: machineId.value === m.id, onUpdateChecked: () => selectComputer(m.id) })),
   [{ label: "Model prices", icon: "i-lucide-sliders-horizontal", onSelect: () => { priceFocus.value = undefined; pricesOpen.value = true } }],
 ])
 const providerItems = computed(() => [
@@ -129,7 +137,7 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
     <FleetJobs v-if="showJobs" :workspace="workspace" analytics />
     <div v-if="!showJobs && (hasRows || (!rows && !failed))" :inert="!rows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
       <div class="flex min-w-0 items-center gap-4 text-sm font-medium">
-        <UiDropdownMenu v-slot="{ trigger }" :items="computerItems" :content="{ align: 'start' }">
+        <UiDropdownMenu v-if="metric !== 'limits'" v-slot="{ trigger }" :items="computerItems" :content="{ align: 'start' }">
           <button v-bind="trigger" type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
         </UiDropdownMenu>
         <UiDropdownMenu v-slot="{ trigger }" :items="providerItems" :content="{ align: 'start' }">

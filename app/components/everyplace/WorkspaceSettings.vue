@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { useFileDialog } from "@vueuse/core"
-
 import AgentAccessSelect from "./AgentAccessSelect.vue"
 import type { WorkspaceDetail } from "../Workspace.vue"
 
@@ -8,33 +6,7 @@ const props = defineProps<{ workspace: { id: string; name: string; logo: string 
 const emit = defineEmits<{ saved: []; close: []; access: [] }>()
 const name = ref(props.workspace.name)
 const logo = ref(props.workspace.logo)
-const busy = ref(false)
-const error = ref("")
-const { open: choose, onChange } = useFileDialog({ accept: "image/png,image/jpeg,image/webp,image/svg+xml", multiple: false, reset: true })
-
-onChange(async files => {
-  const file = files?.[0]
-  if (!file) return
-  const image = new Image()
-  image.src = URL.createObjectURL(file)
-  busy.value = true
-  error.value = ""
-  try {
-    await image.decode()
-    const canvas = document.createElement("canvas")
-    canvas.width = canvas.height = 96
-    const scale = 96 / Math.max(image.naturalWidth, image.naturalHeight)
-    const w = image.naturalWidth * scale
-    const h = image.naturalHeight * scale
-    canvas.getContext("2d")!.drawImage(image, (96 - w) / 2, (96 - h) / 2, w, h)
-    logo.value = canvas.toDataURL()
-  } catch {
-    error.value = "Choose a PNG, JPEG, WebP or SVG image."
-  } finally {
-    URL.revokeObjectURL(image.src)
-    busy.value = false
-  }
-})
+const { choose, busy, error } = useImageUpload(image => { logo.value = image })
 
 async function save() {
   if (busy.value || !name.value.trim()) return
@@ -69,7 +41,7 @@ async function save() {
       <section class="mt-6 flex flex-col gap-2 border-t border-default pt-4 text-sm">
         <AgentAccessSelect v-if="agentAccess !== undefined" description-id="workspace-access-help" :workspace-id="workspace.id" :access="agentAccess" @saved="emit('access')" />
         <p v-else role="status" class="text-muted">The current Agent access level is unavailable.</p>
-        <p id="workspace-access-help" class="text-xs text-muted">Access changes apply immediately to all authorized agents. Cancel only discards name and logo edits.</p>
+        <p id="workspace-access-help" class="text-xs text-muted">Read and publish includes changing the library logo and computer images. Access changes apply immediately to all authorized agents. Cancel only discards name and logo edits.</p>
       </section>
     </template>
     <template #footer>

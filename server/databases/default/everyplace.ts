@@ -6,7 +6,7 @@ import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts
 import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
 import type { AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
-import { agentIds } from "../../../shared/agents.ts"
+import { agentIds, type SkillAgent } from "../../../shared/agents.ts"
 import type { SkillIndexEntry } from "vite-hub/skills"
 import { member, user } from "./auth.ts"
 import { type AnySQLiteColumn, blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
@@ -55,6 +55,7 @@ export const everyplaceItems = sqliteTable(
     publisher: text("publisher"),
     grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
     following: integer("following", { mode: "boolean" }).notNull().default(false),
+    targetDefaults: text("target_defaults", { mode: "json" }).$type<Partial<Record<SkillAgent, boolean>>>(),
     optIn: integer("opt_in", { mode: "boolean" }).notNull().default(false),
     readPreference: text("read_preference", { mode: "json" }).$type<ReadPreferenceSelection>(),
     source: text("source").notNull().default(""),
@@ -187,6 +188,7 @@ export const skillExclusions = sqliteTable(
     machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
     itemId: text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" }),
     agent: text("agent", { enum: agentIds }).notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
     automatic: integer("automatic", { mode: "boolean" }).notNull().default(false),
   },
   table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],

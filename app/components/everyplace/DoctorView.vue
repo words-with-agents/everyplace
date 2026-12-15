@@ -4,6 +4,7 @@ import { bytes } from "../../utils/computer"
 import MachineStatus from "./MachineStatus.vue"
 import { agentSetup, diagnose, startupCost } from "../../../shared/doctor"
 import type { Machine, View, WorkspaceDetail } from "../Workspace.vue"
+import ComputerScope from "./ComputerScope.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
 import PairModal from "./PairModal.vue"
@@ -15,13 +16,16 @@ const now = useClock(5000)
 const pairing = ref(false)
 const sending = ref(false)
 const intro = { icon: "i-mingcute-stethoscope-line", text: "Pair a computer to check its disk space, memory and synced files from here." }
-const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
-const startup = computed(() => startupCost(props.workspace))
+const scope = useComputerScope()
+const machines = useScopedMachines(() => props.workspace)
+const report = computed(() => ({ ...props.workspace, machines: machines.value }))
+const findings = computed(() => diagnose(report.value, now.value.getTime()))
+const startup = computed(() => startupCost(report.value))
 const empty = computed(() => !props.workspace.machines.length && !findings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine), result: machine.doctor?.result })))
+const computers = computed(() => machines.value.map(machine => ({ machine, agents: agentSetup(machine), result: machine.doctor?.result })))
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
-const running = computed(() => props.workspace.machines.some(m => waiting(m) && now.value.getTime() - m.lastSeen < 120_000))
+const running = computed(() => machines.value.some(m => waiting(m) && now.value.getTime() - m.lastSeen < 120_000))
 
 function status(m: Machine) {
   const check = m.doctor
@@ -34,7 +38,7 @@ function status(m: Machine) {
 async function run() {
   sending.value = true
   try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/doctor`, { method: "POST" })
+    await $fetch(`/api/workspaces/${props.workspace.id}/doctor`, { method: "POST", query: { machineId: scope.value || undefined } })
     await props.refresh()
   } catch {
     toast.add({ title: "Couldn't start the check", description: "Check your connection and try again.", color: "error" })
@@ -48,6 +52,7 @@ async function run() {
   <div class="flex min-w-0 flex-col gap-6">
     <PageHeader title="Doctor" :intro="empty ? intro : undefined">
       <template v-if="workspace.machines.length">
+        <ComputerScope :workspace="workspace" />
         <CopyPrompt action="doctor" :workspace="workspace" />
         <UiButton icon="i-mingcute-stethoscope-line" :label="running ? 'Checking…' : 'Run checks'" :loading="sending || running" @click="run" />
       </template>

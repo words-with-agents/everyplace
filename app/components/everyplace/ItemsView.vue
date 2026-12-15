@@ -40,7 +40,22 @@ const reported = computed(() => computers.value.some((machine) => machine.agentF
 const intro = computed(() => !items.value.length && !draft.value && !reported.value ? { icon: copy.value.icon, text: copy.value.lead } : undefined)
 const showList = ref(false)
 const selectedId = ref<string | null>(props.itemId ?? items.value[0]?.id ?? null)
-const machineId = ref<string | null>(selectedId.value ? null : computers.value.find((machine) => machine.agentFiles)?.id ?? null)
+const scope = useComputerScope()
+const machineId = ref<string | null>(props.itemId ? null : scope.value || (selectedId.value ? null : computers.value.find(m => m.agentFiles)?.id ?? null))
+let restoringScope = false
+watch(scope, async (id, previous) => {
+  if (restoringScope || props.kind !== "instruction" || id === (machineId.value ?? "")) return
+  const ready = await finishEditing()
+  if (scope.value !== id) return
+  if (!ready) {
+    restoringScope = true
+    scope.value = previous
+    restoringScope = false
+    return
+  }
+  draft.value = null
+  machineId.value = id || null
+}, { flush: "sync" })
 const machine = computed(() => draft.value ? null : computers.value.find((m) => m.id === machineId.value) ?? null)
 const selected = computed(() => draft.value ?? (machine.value ? null : items.value.find((item) => item.id === selectedId.value)) ?? null)
 const updated = (item: Item) => formatTimeAgo(new Date(item.updatedAt))
@@ -66,7 +81,7 @@ async function selectMachine(id: string) {
   showList.value = false
   if (!await finishEditing()) return
   draft.value = null
-  machineId.value = id
+  scope.value = machineId.value = id
 }
 function saved(item: Item) {
   draft.value = null
