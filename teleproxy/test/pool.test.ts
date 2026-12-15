@@ -766,3 +766,94 @@ test("a fresh zero quota reading protects pinned sessions before a request fails
   owner.week = { left: 0, renews: Date.now() + 3600_000 }
   assert.equal(pool.pinnedLimit({}, headers), owner.week.renews)
 })
+
+test("Pool.tick polls Codex accounts concurrently up to 4 and isolates per-account errors", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "subscriptions-parallel-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (let i = 0; i < 6; i++) {
+    writeFileSync(join(dir, `codex-a${i}.json`), JSON.stringify({
+      type: "codex", account_id: `acct-${i}`, access_token: `tok-${i}`, refresh_token: `ref-${i}`,
+      expired: new Date(Date.now() + 3600_000).toISOString(),
+    }), { mode: 0o600 })
+  }
+  let inFlight = 0
+  let maxInFlight = 0
+  let releaseBatch!: () => void
+  const batchReady = new Promise<void>(resolve => { releaseBatch = resolve })
+  const pool = new Pool(dir, {}, async (_url, init) => {
+    const id = new Headers(init?.headers).get("chatgpt-account-id")
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    if (maxInFlight === 4) releaseBatch()
+    await batchReady
+    try {
+      if (id === "acct-1") throw new Error("transient outage")
+      return Response.json(week(Date.now() + 604800_000))
+    } finally {
+      inFlight--
+    }
+  })
+  await pool.tick()
+  assert.equal(maxInFlight, 4)
+  assert.equal(pool.accounts.filter(a => a.checked).length, 5)
+  const failed = pool.accounts.find(a => a.credentials.account_id === "acct-1")!
+  assert.equal(failed.checked, undefined)
+  assert.ok((failed.checkAfter ?? 0) > Date.now())
+})
+
+test("Pool.tick proactively renews expiring OAuth tokens before quotaInterval elapses", async t => {
+  const dir = fixture(t)
+  const calls: string[] = []
+  const exp = Math.floor(Date.now() / 1000) + 7200
+  const token = `fresh.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.sig`
+  const pool = new Pool(dir, { TELEPROXY_CODEX_CLIENT_ID: "test" }, async url => {
+    calls.push(String(url))
+    return Response.json({ access_token: token, refresh_token: "rotated-proactive" })
+  })
+  const [soon, later] = pool.accounts
+  soon.checked = later.checked = Date.now()
+  soon.credentials.expired = new Date(Date.now() + 3 * 60_000).toISOString()
+  await pool.tick()
+  assert.deepEqual(calls, ["https://auth.openai.com/oauth/token"])
+  assert.equal(soon.credentials.access_token, token)
+  assert.equal(soon.expiresAt, exp * 1000)
+  assert.equal(JSON.parse(readFileSync(soon.path, "utf8")).refresh_token, "rotated-proactive")
+
+  const readOnly = new Pool(dir, { TELEPROXY_CODEX_CLIENT_ID: "test", TELEPROXY_POOL_READ_ONLY: "1" }, async () => {
+    assert.fail("read-only pool must not renew")
+  })
+  readOnly.accounts[0].checked = readOnly.accounts[1].checked = Date.now()
+  readOnly.accounts[0].credentials.expired = new Date(Date.now() + 3 * 60_000).toISOString()
+  await readOnly.tick()
+  assert.equal(readOnly.accounts[0].needsLogin, undefined)
+})
+
+test("429 failover overlaps limit-body draining with the retry while settling blockedUntil before returning", { timeout: 5000 }, async t => {
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  let markRetryStarted!: () => void
+  const retryStarted = new Promise<void>(resolve => { markRetryStarted = resolve })
+  let call = 0
+  const pool = new Pool(fixture(t), {}, async () => {
+    if (++call === 1) {
+      const stream = new ReadableStream({
+        async start(controller) {
+          await retryStarted
+          controller.enqueue(Buffer.from(JSON.stringify({ error: { type: "usage_limit_reached", resets_at: reset } })))
+          controller.close()
+        },
+      })
+      return new Response(stream, { status: 429, headers: { "content-type": "application/json" } })
+    }
+    markRetryStarted()
+    return new Response("ok")
+  })
+  const [owner, other] = pool.accounts
+  owner.week = { left: 100, renews: reset * 1000 }
+  other.week = { left: 50, renews: reset * 1000 }
+  const reply = await pool.request("/v1/responses", new URLSearchParams(), new Headers({ "thread-id": "fresh" }),
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(5000))
+  assert.equal(await reply.text(), "ok")
+  assert.equal(call, 2)
+  assert.equal(owner.usageBlockedUntil, reset * 1000)
+  assert.equal(owner.blockedUntil, reset * 1000)
+})

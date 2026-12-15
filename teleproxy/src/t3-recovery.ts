@@ -52,6 +52,7 @@ function command(bin: string, args: string[], input?: string) {
 }
 
 function recover(t3: DatabaseSync, claims: DatabaseSync) {
+  t3.exec("PRAGMA busy_timeout = 5000")
   const since = new Date(Date.now() - 15 * 60_000).toISOString()
   const until = new Date(Date.now() - 10_000).toISOString()
   const window = { 1: since, 2: until }
@@ -81,9 +82,10 @@ function recover(t3: DatabaseSync, claims: DatabaseSync) {
     const result = primary
       ? command("ssh", ["-o", "BatchMode=yes", "--", primary, ".local/bin/everyplace-recover-codex"], input)
       : command("teleproxy-pilot", ["recover-codex"], input)
-    if (result?.ready !== true || !current()) continue
+    if (result?.ready !== true) continue
     const checked = latest.get({ ...window, 3: threadId, 4: runId })
     if (checked?.sessionId !== sessionId || checked.snoozedUntil !== snoozedUntil || checked.recovery !== recovery) continue
+    if (!current()) continue
 
     // A timeout can mean T3 accepted the message. Commit before dispatch and
     // retain the claim even when the response is lost.

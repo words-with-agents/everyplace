@@ -117,3 +117,28 @@ test("require capacity, recheck after the handoff and never retry an ambiguous s
   await run()
   assert.deepEqual(lines(), ["lost"])
 })
+
+test("short-circuit on SQLite state change before spawning the second t3 thread show", async t => {
+  const { add, run, home, lines } = fixture(t)
+  add("stale")
+  writeFileSync(join(home, "t3"), `#!/bin/sh
+set -eu
+cd "$T3CODE_HOME"
+case "$1 $2" in
+  "thread show") echo "$8" >> shows.log; cat "$8" ;;
+  "thread send") echo "$5" >> sent; exit "$SEND_STATUS" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 })
+  writeFileSync(join(home, "teleproxy-pilot"), `#!/usr/bin/env node
+const { DatabaseSync } = require("node:sqlite")
+const { join } = require("node:path")
+const db = new DatabaseSync(join(process.env.T3CODE_HOME, "userdata", "statev2.sqlite"))
+db.exec("UPDATE orchestration_v2_projection_threads SET archived_at = '2099' WHERE thread_id = 'stale'")
+db.close()
+console.log(JSON.stringify({ ready: true }))
+`, { mode: 0o700 })
+  await run()
+  assert.deepEqual(lines(), [])
+  assert.deepEqual(lines("shows.log"), ["stale"])
+})

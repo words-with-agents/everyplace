@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
-import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { spawnSync } from "node:child_process"
 import type { Candidate } from "./routing.ts"
@@ -18,11 +19,22 @@ export type Account = Candidate & {
   provider: "codex"
   path: string
   credentials: Credentials
+  expiresAt: number
+  expiresAtRaw?: string
   refreshing?: Promise<void>
   checked?: number
   checkAfter?: number
   needsLogin?: boolean
   usageBlockedUntil?: number
+}
+
+export function accountExpiresAt(account: Account): number {
+  const raw = account.credentials.expired
+  if (account.expiresAtRaw !== raw) {
+    account.expiresAt = Date.parse(raw)
+    account.expiresAtRaw = raw
+  }
+  return account.expiresAt
 }
 
 function tokenExpiry(token: string): number {
@@ -42,13 +54,15 @@ export function privateDirectory(dir: string) {
   return dir
 }
 
-function read(path: string): Credentials {
-  const stat = lstatSync(path)
+function assertPrivateFile(stat: { isFile(): boolean, uid: number, mode: number }) {
   if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
     throw new Error("Account files must be private regular files")
+}
+
+function parseCredentials(raw: string): Credentials {
   let data
   try {
-    data = JSON.parse(readFileSync(path, "utf8"))
+    data = JSON.parse(raw)
   } catch {
     throw new Error("Unreadable subscription record")
   }
@@ -59,13 +73,23 @@ function read(path: string): Credentials {
   return data
 }
 
+function read(path: string): Credentials {
+  assertPrivateFile(lstatSync(path))
+  return parseCredentials(readFileSync(path, "utf8"))
+}
+
+async function readAsync(path: string): Promise<Credentials> {
+  assertPrivateFile(await lstat(path))
+  return parseCredentials(await readFile(path, "utf8"))
+}
+
 export function readAccounts(dir: string): Account[] {
   return readdirSync(privateDirectory(dir)).sort().filter(file => /^codex-.+\.json$/.test(file)).flatMap(file => {
     const path = join(dir, file)
     const credentials = read(path)
     if (credentials.disabled) return []
     const id = createHash("sha256").update(JSON.stringify([file, credentials.account_id])).digest("hex").slice(0, 16)
-    return [{ path, id, provider: credentials.type, credentials, lastUsed: 0, busy: 0, blockedUntil: 0 }]
+    return [{ path, id, provider: credentials.type, credentials, expiresAt: Date.parse(credentials.expired), expiresAtRaw: credentials.expired, lastUsed: 0, busy: 0, blockedUntil: 0 }]
   })
 }
 
@@ -115,17 +139,24 @@ async function renew(account: Account, clientId: string, http: typeof fetch) {
   const expires = value.expires_in > 0 ? Date.now() + value.expires_in * 1000 : tokenExpiry(value.access_token)
   const next = { ...current, access_token: value.access_token, refresh_token: value.refresh_token || current.refresh_token,
     expired: new Date(expires).toISOString() }
-  if (read(account.path).refresh_token !== current.refresh_token) throw new Error("Subscription changed")
+  if ((await readAsync(account.path)).refresh_token !== current.refresh_token) throw new Error("Subscription changed")
   const tmp = account.path + "." + randomUUID()
-  writeFileSync(tmp, JSON.stringify(next), { flag: "wx", mode: 0o600 })
-  renameSync(tmp, account.path)
+  try {
+    await writeFile(tmp, JSON.stringify(next), { flag: "wx", mode: 0o600 })
+    await rename(tmp, account.path)
+  } catch (error) {
+    await rm(tmp, { force: true })
+    throw error
+  }
   account.credentials = next
+  account.expiresAt = expires
+  account.expiresAtRaw = next.expired
 }
 
-export async function fresh(account: Account, env: NodeJS.ProcessEnv, http: typeof fetch) {
+export async function fresh(account: Account, env: NodeJS.ProcessEnv, http: typeof fetch, marginMs = 60_000) {
   if (account.needsLogin) throw new Error("Sign in again")
-  const expires = Date.parse(account.credentials.expired)
-  if (expires > Date.now() + 60_000) return
+  const expires = accountExpiresAt(account)
+  if (expires > Date.now() + marginMs) return
   const id = env.TELEPROXY_CODEX_CLIENT_ID
   if (!id || env.TELEPROXY_POOL_READ_ONLY === "1") {
     if (expires > Date.now()) return
