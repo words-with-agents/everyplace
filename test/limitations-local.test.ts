@@ -1,0 +1,179 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { PassThrough, Readable } from "node:stream"
+import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { pairingKey } from "../cli/src/files.mjs"
+
+const sample = { feedback_type: "issue", tool_name: "drop.publish", summary: "private-goal", details: "private-workaround", task_completed: false }
+const read = ["--workflows"]
+const write = ["--report-limitations"]
+const share = ["--share-limitations", "--limitation-tool", "drop.publish"]
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "limitations-"))
+  t.after(() => rmSync(home, { force: true, recursive: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const pair = (workspaceId: string) => writeFileSync(join(home, "config.json"), JSON.stringify({
+    workspaceId, machineId: "machine", token: "fake", server: "https://example.test",
+  }))
+  const run = (...args: string[]) => main(["workflows", ...args], { env, log() {} })
+  const mcp = async (flags: string[], name: string, args = {}) => {
+    const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) + "\n"])
+    const output = new PassThrough()
+    let text = ""
+    output.on("data", chunk => text += chunk)
+    await main(["mcp", ...flags], { env, input, output })
+    return JSON.parse(text)
+  }
+  const get = async (details = false) => {
+    const { result } = await mcp(details ? [...read, ...write] : read, "get_limitations", { includeDetails: details })
+    assert.ok(!result.isError)
+    if (!details) assert.doesNotMatch(result.content[0].text, /private-/)
+    return JSON.parse(result.content[0].text).rows
+  }
+  const config = join(home, "config.json")
+  const pairedFile = () => join(home, "workflows", pairingKey(JSON.parse(readFileSync(config, "utf8"))), "workflows.db")
+  const unpair = () => main(["unpair"], { env, log() {} })
+  return { home, pair, run, mcp, get, config, pairedFile, unpair }
+}
+
+test("reports are private to the pairing and require explicit grants for writes and details", async t => {
+  const { home, pair, run, mcp, get } = fixture(t)
+  for (const flags of [[], read]) assert.equal((await mcp(flags, "report_limitation", sample)).error.code, -32602)
+  assert.equal((await mcp(write, "get_limitations")).error.code, -32602)
+  for (const extra of [{ summary: " " }, { details: "token=private-credential" }, { id: "another" }]) {
+    const response = await mcp(write, "report_limitation", { ...sample, ...extra })
+    assert.ok(response.error || response.result.isError)
+    assert.doesNotMatch(JSON.stringify(response), /private-/)
+  }
+  assert.deepEqual(await get(), [])
+  assert.ok(!existsSync(join(home, "workflows")))
+  const saved = await mcp(write, "report_limitation", sample)
+  assert.ok(!saved.result.isError)
+  assert.doesNotMatch(JSON.stringify(saved), /private-/)
+  const db = join(home, "workflows", "local", "workflows.db")
+  assert.equal(statSync(db).mode & 0o777, 0o600)
+  await run("--clear-workflows")
+  assert.equal((await get())[0].blocked, 1)
+  assert.ok((await mcp(read, "get_limitations", { includeDetails: true })).result.isError)
+  assert.equal((await get(true))[0].examples[0].details, sample.details)
+  await run("--clear-limitations")
+  assert.deepEqual(await get(true), [])
+  assert.doesNotMatch(readFileSync(db, "utf8"), /private-/)
+  pair("studio")
+  await mcp(write, "report_limitation", sample)
+  pair("personal")
+  assert.deepEqual(await get(true), [])
+  pair("studio")
+  assert.equal((await get())[0].reports, 1)
+})
+
+test("limitation sharing sends only selected names and counters, and retries failed retractions", async t => {
+  const { home, pair, run, mcp, get } = fixture(t)
+  await assert.rejects(run(...share), /Pair this computer/)
+  pair("studio")
+  const sent: { updatedAt: number, limitations: { version: number, rows: object[] } }[] = []
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, "https://example.test/api/device/limitations")
+    assert.equal(init.redirect, "error")
+    const body = String(init.body)
+    assert.doesNotMatch(body, /private-|summary|details|report_id|task_completed|unlisted/)
+    sent.push(JSON.parse(body))
+    return Response.json({ stored: sent.length !== 3 })
+  })
+  await mcp(write, "report_limitation", sample)
+  await mcp(write, "report_limitation", { ...sample, tool_name: "unlisted.secret", task_completed: true })
+  await run("--share-workflows")
+  await assert.rejects(run("--limitation-tool", "drop.publish"), /--share-limitations/)
+  await assert.rejects(run(...share, "--limitation-tool", "drop.*"), /--limitation-tool/)
+  await assert.rejects(run(...share, "--server", "https://example.test", "--workspace", "wrong"), /does not match/)
+  const workspace = join(home, "workspace")
+  mkdirSync(workspace)
+  writeFileSync(join(workspace, ".everyplace-manifest.json"), '{"skillsOnly":true}')
+  await assert.rejects(run(...share), /full pairing/)
+  rmSync(workspace, { recursive: true })
+  assert.equal(sent.length, 0)
+  await run("--share-limitations")
+  await run(...share)
+  await run(...share)
+  const group = { server: null, tool: null, feedback_type: "issue", reports: 1, completed: 1, blocked: 0 }
+  assert.deepEqual(sent[0]!.limitations, { version: 1, rows: [{ ...group, reports: 2, blocked: 1 }] })
+  assert.deepEqual(sent[1]!.limitations.rows, [{ ...group, server: "drop", tool: "publish", completed: 0, blocked: 1 }, group])
+  await assert.rejects(run("--clear-limitations", "--share-limitations"), /did not store/)
+  assert.deepEqual(await get(), [])
+  await run("--share-limitations")
+  await run("--share-limitations")
+  assert.deepEqual(sent.map(s => s.limitations.rows.length), [1, 2, 0, 0])
+  assert.ok(sent[3]!.updatedAt > sent[2]!.updatedAt)
+})
+
+test("the next write removes report text after 90 UTC days", async t => {
+  const { home, mcp } = fixture(t)
+  const day = 86_400_000
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-03T23:59:00Z") })
+  await mcp(write, "report_limitation", sample)
+  const db = join(home, "workflows", "local", "workflows.db")
+  const next = () => mcp(write, "report_limitation", { feedback_type: "issue", summary: "new" })
+  t.mock.timers.tick(89 * day)
+  await next()
+  assert.match(readFileSync(db, "utf8"), /private-goal/)
+  t.mock.timers.tick(60_000)
+  await next()
+  assert.doesNotMatch(readFileSync(db, "utf8"), /private-/)
+})
+
+for (const status of [204, 401]) {
+  test(`unpair after ${status} erases only this pairing's reports and preserves workflow history`, async t => {
+    const { home, pair, unpair, mcp, get, config, pairedFile } = fixture(t)
+    t.mock.method(globalThis, "fetch", async () => new Response(null, { status }))
+    pair("unused")
+    await unpair()
+    assert.ok(!existsSync(join(home, "workflows")))
+    await mcp(write, "report_limitation", sample)
+    pair("personal")
+    await mcp(write, "report_limitation", sample)
+    pair("studio")
+    await mcp(write, "report_limitation", sample)
+    const file = pairedFile()
+    const db = new DatabaseSync(file)
+    db.exec("INSERT INTO days VALUES (date('now'), 123)")
+    db.close()
+    assert.match(readFileSync(file, "utf8"), /private-goal/)
+    await unpair()
+    assert.ok(!existsSync(config))
+    assert.doesNotMatch(readFileSync(file, "utf8"), /private-/)
+    const history = new DatabaseSync(file, { readOnly: true })
+    assert.equal(history.prepare("SELECT updated FROM days").get()!.updated, 123)
+    history.close()
+    assert.equal((await get(true))[0].examples[0].summary, sample.summary)
+    pair("personal")
+    assert.equal((await get(true))[0].examples[0].summary, sample.summary)
+  })
+}
+
+test("failed erasure keeps the pairing key so unpair can retry after revocation", async t => {
+  const { pair, unpair, mcp, config, pairedFile } = fixture(t)
+  pair("studio")
+  await mcp(write, "report_limitation", sample)
+  const file = pairedFile()
+  const db = new DatabaseSync(file)
+  db.exec("CREATE TRIGGER blocked BEFORE DELETE ON limitations BEGIN SELECT RAISE(ABORT, 'delete failed'); END")
+  db.close()
+  let status = 204
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status }))
+  await assert.rejects(unpair, /delete failed/)
+  assert.equal(pairedFile(), file)
+  const retry = new DatabaseSync(file)
+  retry.exec("DROP TRIGGER blocked")
+  retry.close()
+  status = 401
+  await unpair()
+  assert.ok(!existsSync(config))
+  assert.doesNotMatch(readFileSync(file, "utf8"), /private-/)
+})

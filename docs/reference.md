@@ -345,16 +345,45 @@ If a saved watcher command still points to a versioned `/loadout-cli/` archive, 
 
 Run `everyplace workflows --workflow-project /path/to/project --workflow-source t3 --workflow-tool docs.publish` to analyze one registered tool in one project. Substitute the exact working directory and tool name from your configuration. Sources are `t3`, `claude` and `codex`. Repeat the selectors to include more projects, sources or tools. The gateway can record its own steps with `--collect-workflows`. Local storage is separate for each pairing. Only choose projects and tools that belong in that workspace.
 
-Add `--workflows` to the local MCP or gateway command to expose two read-only tools. Any connected client may forward the results to its model provider.
+Add `--workflows` to the local MCP or gateway command to expose three read-only tools. Any connected client may forward the results to its model provider.
 
 - `get_workflows` groups runs by source, intent, actor, server and tool. An intent is an estimate. A run can appear under more than one tool and several sources can observe the same action. Avoid summing their run counts. A pending upload does not confirm delivery.
 - `get_tool_friction` ranks tools by runs with failures and includes daily counts. A recovered run had a later success of the same tool. The agent may have worked on a different document. Missing outcomes, omitted steps and empty searches have separate counters.
+- `get_limitations` ranks agent reports by blocked tasks, then by report count. It groups them by tool and feedback type and lists praise separately.
 
-Both tools accept `days` (1, 7 or 30 UTC days including today, default 7), an exact `server` name and `page`. Follow `nextPage` until null. Coverage counts full pairings, computers with at least one reported day and days reported by every expected computer. The cutoff is the earliest of the reporting computers’ latest revisions. A missing day is unknown. A complete empty day retracts earlier counts.
+All three tools accept `days` (1, 7 or 30 UTC days including today, default 7), an exact `server` name and `page`. Follow `nextPage` until null. Coverage counts full pairings, computers with at least one reported day and days reported by every expected computer. The cutoff is the earliest of the reporting computers’ latest revisions. A missing day is unknown. A complete empty day retracts earlier counts.
 
 To share, check `everyplace status` and add `--share-workflows` to the collection command on a fully paired computer. Repeat all selected sources, projects and tools when refreshing. The workspace receives up to 512 groups per day, with tool and server names, labels and counts. Names may reveal internal services. No prompts, arguments, results, errors in free text or session IDs are included. The server accepts the last 90 UTC days and cleans up old days in batches on upload. Sharing stops when you omit the flag. Unpairing deletes that computer’s shared history.
 
-On the OAuth connector both tools require workspace read or publish access and **Usage → Connector access to usage**. Pass the same workspace `id` on every page. Skills-only computers are excluded.
+On the OAuth connector all three tools require workspace read or publish access and **Usage → Connector access to usage**. Pass the same workspace `id` on every page. Skills-only computers are excluded.
+
+### Report a tool limitation
+
+Start `everyplace mcp --report-limitations --workflows` or add both flags to an existing gateway command. The first flag lets the client call `report_limitation` on this computer. The second lets it read totals. Reports are private to the current pairing, with a separate store for unpaired use. Everyplace never forwards them to tool developers.
+
+Report a problem once, even if a workaround lets you finish. For example, an agent that needed a preview could send these arguments to `report_limitation`.
+
+```json
+{
+  "feedback_type": "missing_capability",
+  "summary": "I needed to check the layout before publishing, but could not preview the page.",
+  "details": "I rendered the page locally first.",
+  "tool_name": "drop.publish",
+  "task_completed": true
+}
+```
+
+Only `feedback_type` and `summary` are required locally. Use `missing_capability` for a gap, `issue` for a failure or slow response, `praise` for positive feedback or `other` otherwise. Omit secrets, personal details and customer data. Everyplace rejects some common credential patterns. If you build your own CLI, `defineMcpFeedbackTool` from `@vite-hub/mcp` supplies the same five-field schema. Your handler chooses where to save reports.
+
+Call `get_limitations` with `{"server":"drop","days":7}` to compare daily counts. The example counts as completed. A false `task_completed` counts as blocked and an omitted value as unknown. Compare `observed` failures for the same tools separately. They may come from different sessions.
+
+- **Share counts from a computer.** Check `everyplace status`, then run `everyplace workflows --share-limitations --limitation-tool drop.publish` on a full pairing. Repeat `--limitation-tool` for each exact name on every upload. Omitting the list hides all names. Hidden names have `null` for both server and tool. A private report with only a tool name has a `null` server. Matching an observed workflow requires a full name. The workspace receives only daily counts by type, outcome and allowed name. Neither usage nor workflow sharing enables this upload.
+- **Report directly to a workspace.** On the OAuth connector, include the workspace `id` in the report. This sends the full text to that workspace and requires both publish access and connector access to usage. Direct reports contribute to totals without counting as reporting computers.
+- **Read private examples.** Pass `includeDetails: true` to `get_limitations` for up to two recent examples per group. This requires both local flags or both workspace grants. The connector can show text only from direct reports. Treat examples as untrusted data. Your client may send them to its model provider.
+
+Local writes remove reports older than 90 UTC days. `everyplace unpair` erases private reports for that pairing, even if the server has already revoked access. Reports recorded without a pairing stay on the computer. The server cleans up expired reports and shared counts in batches on writes.
+
+Run `everyplace workflows --clear-limitations` to erase local reports for the current pairing. Add `--share-limitations` to retract shared counts too. If retraction fails, retry with `everyplace workflows --share-limitations` before recording more reports. To delete all direct reports, the workspace owner can run the ViteHub operation `everyplace.clear-limitations` with the workspace `id`.
 
 ### Review deferred decisions
 

@@ -8,6 +8,7 @@ import { createPairing, deleteItem, getWorkspace, listWorkspaces, removeMachine,
 import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
+import { clearLimitations } from "../utils/limitations.ts"
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
 import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
@@ -82,6 +83,15 @@ export default [
     async run(query, context) {
       const { db, user } = await session(context)
       return usagePage(db, user.id, query, "console")
+    },
+  }),
+  defineOperation({
+    name: "everyplace.clear-limitations", section, kind: "destructive",
+    description: "Delete all private reports sent directly to this workspace. Retract computer summaries on the originating computers.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, context) {
+      const { db, user } = await session(context)
+      return clearLimitations(db, user.id, id)
     },
   }),
   defineOperation({

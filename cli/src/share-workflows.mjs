@@ -13,13 +13,13 @@ function pick(row) {
   return result
 }
 
-function reserve(db, machine, hash, snapshots, now) {
+function reserve(db, machine, hash, snapshots, now, { name, distinct, pick, key }) {
   const days = new Map()
   for (const { day, complete, rows } of snapshots) {
     if (!complete) continue
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || days.has(day) || rows.length > maxWorkflowRows || !distinctWorkflowRows(rows))
-      throw new Error("Send one complete summary per day with up to 512 distinct workflow groups.")
-    days.set(day, rows.map(pick).sort((a, b) => workflowKey(a).localeCompare(workflowKey(b))))
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || days.has(day) || rows.length > maxWorkflowRows || !distinct(rows))
+      throw new Error(`Send one complete summary per day with up to ${maxWorkflowRows} distinct groups for ${name}.`)
+    days.set(day, rows.map(pick).sort((a, b) => key(a).localeCompare(key(b))))
   }
   const first = new Date(now - 89 * DAY).toISOString().slice(0, 10)
   db.prepare("DELETE FROM shared WHERE day < ?").run(first)
@@ -41,9 +41,13 @@ function reserve(db, machine, hash, snapshots, now) {
   return { changes, updatedAt }
 }
 
-export async function shareWorkflows(data, machineId, read, send, now = Date.now()) {
+export function shareWorkflows(...args) {
+  return shareDays({ name: "workflows", distinct: distinctWorkflowRows, pick, key: workflowKey }, ...args)
+}
+
+export async function shareDays(kind, data, machineId, read, send, now = Date.now()) {
   mkdirSync(data, { recursive: true, mode: 0o700 })
-  const file = join(data, "workflows-shared.db")
+  const file = join(data, `${kind.name}-shared.db`)
   const db = new DatabaseSync(file)
   try {
     chmodSync(file, 0o600)
@@ -57,7 +61,7 @@ export async function shareWorkflows(data, machineId, read, send, now = Date.now
     const hash = hasher(db)
     const machine = hash(machineId)
     const snapshots = read()
-    const { changes, updatedAt } = reserve(db, machine, hash, snapshots, now)
+    const { changes, updatedAt } = reserve(db, machine, hash, snapshots, now, kind)
     db.exec("COMMIT")
 
     const confirm = db.prepare(`UPDATE shared SET confirmed = ? WHERE machine = ? AND revision = ?
@@ -65,8 +69,8 @@ export async function shareWorkflows(data, machineId, read, send, now = Date.now
     let failure
     for (const { day, rows, digest, emptyDays = [] } of changes) {
       try {
-        const response = await send({ day, updatedAt, workflows: { version: 1, rows }, ...(emptyDays.length && { emptyDays }) })
-        if (response?.stored !== true) throw new Error("The server did not store this workflow snapshot.")
+        const response = await send({ day, updatedAt, [kind.name]: { version: 1, rows }, ...(emptyDays.length && { emptyDays }) })
+        if (response?.stored !== true) throw new Error(`The server did not store the snapshot for ${kind.name}.`)
         confirm.run(digest, machine, updatedAt, JSON.stringify([day, ...emptyDays]))
       } catch (error) {
         if (error.status === 401) throw error

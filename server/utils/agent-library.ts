@@ -36,8 +36,10 @@ export function agentLibrary(db: Db, userId: string) {
     return skillLibrary(db, userId, id)
   }
   return {
-    workspaces: () => db.select({ id: spaces.id, name: spaces.name, access: spaces.agentAccess })
-      .from(spaces).where(visible),
+    workspaces: (includeUsage = false) => db.select({
+      id: spaces.id, name: spaces.name, access: spaces.agentAccess,
+      ...includeUsage && { usage: spaces.agentUsageAccess },
+    }).from(spaces).where(visible),
     list: (id: string, kind: "content" | "connections") => db.select(summary)
       .from(items).innerJoin(spaces, eq(spaces.id, items.workspaceId))
       .where(and(inSpace(id), kind === "connections" ? eq(items.kind, "connection") : inArray(items.kind, ["skill", "instruction"])))

@@ -1,4 +1,4 @@
-import { toJsonSchemaDefs, toStandardJsonSchema, type OverrideSchemaContext, type StandardJsonSchema } from "@valibot/to-json-schema"
+import { toJsonSchemaDefs, toStandardJsonSchema, type JsonSchema, type OverrideSchemaContext, type StandardJsonSchema } from "@valibot/to-json-schema"
 import { defineHandler, HTTPError } from "h3"
 import { defineMcpHandler, defineTool } from "h3-mcp"
 import { defineMcpTool, type McpToolCaller, type McpToolDefinition } from "vite-hub/mcp"
@@ -9,9 +9,12 @@ import { agentLibrary } from "./agent-library.ts"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { ProposalBody, SkillFiles } from "./skill-actions.ts"
 import { workflowTools } from "../../cli/src/usage/workflow-report.mjs"
+import { limitationTool, parseFeedback, reportTool } from "../../cli/src/usage/limitations.mjs"
+import { reportLimitation, workspaceLimitations } from "./limitations.ts"
+import type { McpFeedbackReport } from "@vite-hub/mcp"
 import { workspaceWorkflows } from "./workflows.ts"
 import { usagePage } from "./usage.ts"
-import { DeviceIcon, ItemParams, MachineParams, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
+import { DeviceIcon, ItemParams, LimitationQuery, MachineParams, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,
@@ -41,6 +44,30 @@ function schemaFor<T extends v.GenericSchema>(schema: T) {
     } }),
   }
   return { "~standard": { ...standard, jsonSchema } }
+}
+
+// Workspace selection is a transport field. ViteHub validates the remaining report unchanged.
+const feedback: JsonSchema = reportTool.inputSchema
+const reportSchema = () => ({
+  ...feedback,
+  properties: { ...feedback.properties, id: toJsonSchemaDefs({ id: WorkspaceParams.entries.id }).id },
+  required: [...feedback.required!, "id"],
+})
+const reportInput: StandardJsonSchema<unknown, McpFeedbackReport & { id: string }> = {
+  "~standard": {
+    vendor: WorkspaceParams["~standard"].vendor, version: 1,
+    jsonSchema: { input: reportSchema, output: reportSchema },
+    async validate(input) {
+      if (!input || typeof input !== "object" || !("id" in input) || !v.is(WorkspaceParams.entries.id, input.id))
+        return { issues: [{ message: "Pass the intended workspace id." }] }
+      const { id, ...fields } = input
+      try {
+        return { value: { id, ...await parseFeedback(fields) } }
+      } catch {
+        return { issues: [{ message: "Check the report fields and remove credentials and account identifiers." }] }
+      }
+    },
+  },
 }
 
 export function agentMcp(db: Db, caller: McpToolCaller) {
@@ -93,7 +120,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
     return library.publish(args.id, args.name, args.body, edit, args.files)
   }
   return defineHandler(async event => {
-    const workspaces = await library.workspaces()
+    const workspaces = await library.workspaces(true)
     const canPublish = workspaces.some(space => space.access === "publish")
     return defineMcpHandler({
       name: "everyplace", version: "1.0.0",
@@ -106,7 +133,7 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
               ? "Find workspaces enabled for reading. To publish skills, the owner must select Read and publish on the OAuth consent page or under Agent access in Everyplace."
               : "No workspaces are enabled for agents. Choose Read only or Read and publish on the OAuth consent page, or later in Everyplace under Library settings → Agent access.",
           annotations: read, input: schemaFor(v.object({})),
-          handler: () => workspaces,
+          handler: () => workspaces.map(({ id, name, access }) => ({ id, name, access })),
         }),
         tool("search_skills", "Find skills and instructions", {
           description: "Find skills and instructions by name in a workspace. Omit query to list them.",
@@ -151,6 +178,18 @@ export function agentMcp(db: Db, caller: McpToolCaller) {
           annotations: read, input: schemaFor(v.partial(WorkflowQuery, ["id"])),
           handler: query => readUsage(query, id => workspaceWorkflows(db, userId, name, { ...query, id })),
         })),
+        tool(limitationTool.name, "Review reported limitations", {
+          description: limitationTool.description + " Requires connector usage access. Private examples also require publish access.",
+          annotations: read, input: schemaFor(v.partial(LimitationQuery, ["id"])),
+          handler: query => readUsage(query, id => workspaceLimitations(db, userId, { ...query, id })),
+        }),
+        ...(workspaces.some(space => space.access === "publish" && space.usage) ? [
+          tool(reportTool.name, "Report a limitation", {
+            description: reportTool.description + " Sends the report to the selected workspace. Requires publish and connector usage access.",
+            annotations: reportTool.annotations, input: reportInput,
+            handler: ({ id, ...report }) => reportLimitation(db, userId, id, report),
+          }),
+        ] : []),
         ...(canPublish ? [
           tool("set_workspace_logo", "Set workspace logo", {
             description: "After approval, set the workspace logo to a square PNG data URL (up to 65536 characters) or null to remove it. Requires publish access.",

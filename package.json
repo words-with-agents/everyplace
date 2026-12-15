@@ -51,7 +51,7 @@
     "@vite-hub/database": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@8667f8b2417f5fa60d674609910fb27075c59903",
     "@vite-hub/forge": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/forge@8667f8b2417f5fa60d674609910fb27075c59903",
     "@vite-hub/kit": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/kit@8667f8b2417f5fa60d674609910fb27075c59903",
-    "@vite-hub/mcp": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/mcp@8667f8b2417f5fa60d674609910fb27075c59903",
+    "@vite-hub/mcp": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/mcp@4f7127caf33aaaf4bd7bb4265e073182d9466a83",
     "@vite-hub/rate-limit": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8667f8b2417f5fa60d674609910fb27075c59903",
     "@vite-hub/ui": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/ui@8667f8b2417f5fa60d674609910fb27075c59903",
     "@vueuse/core": "^15.1.0",

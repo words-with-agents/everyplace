@@ -3,6 +3,8 @@ import type { ComputerIcon, ComputerSession } from "../../../shared/computer-act
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
+import type { McpFeedbackReport } from "@vite-hub/mcp"
+import type { LimitationRow } from "../../../cli/src/usage/limitations.mjs"
 import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
 import type { AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
@@ -157,6 +159,28 @@ export const everyplaceWorkflows = sqliteTable(
     rows: text("rows", { mode: "json" }).notNull().$type<WorkflowRow[]>(),
   },
   table => [primaryKey({ columns: [table.machineId, table.day] }), index("workflow_days_day_idx").on(table.day)],
+)
+
+export const everyplaceLimitations = sqliteTable(
+  "limitation_days",
+  {
+    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    rows: text("rows", { mode: "json" }).notNull().$type<LimitationRow[]>(),
+  },
+  table => [primaryKey({ columns: [table.machineId, table.day] }), index("limitation_days_day_idx").on(table.day)],
+)
+
+export const directLimitations = sqliteTable(
+  "direct_limitations",
+  {
+    id: integer("id").primaryKey(),
+    workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+    at: integer("at").notNull(),
+    report: text("report", { mode: "json" }).notNull().$type<McpFeedbackReport>(),
+  },
+  table => [index("direct_limitations_workspace_at_idx").on(table.workspaceId, table.at), index("direct_limitations_at_idx").on(table.at)],
 )
 
 export const computerSessions = sqliteTable(
