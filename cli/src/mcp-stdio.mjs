@@ -4,6 +4,41 @@ import { isRecord } from "skillrc/io"
 const error = (code, message) => ({ error: { code, message } })
 const versions = ["2025-11-25", "2025-06-18"]
 
+function writeReply(output, message) {
+  const data = JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n"
+  return new Promise((resolve, reject) => {
+    let flushed = false
+    let drained = false
+    const cleanup = () => {
+      output.off("drain", onDrain)
+      output.off("error", onError)
+      output.off("close", onClose)
+    }
+    const finish = () => {
+      if (!flushed || !drained) return
+      cleanup()
+      resolve()
+    }
+    const onDrain = () => { drained = true; finish() }
+    const onError = err => { cleanup(); reject(err) }
+    const onClose = () => { cleanup(); resolve() }
+    output.once("error", onError)
+    output.once("close", onClose)
+    const ok = output.write(data, err => {
+      // Node emits the stream error after calling back. Keep onError installed until then.
+      if (err) return reject(err)
+      flushed = true
+      finish()
+    })
+    if (ok) {
+      drained = true
+      finish()
+    } else {
+      output.once("drain", onDrain)
+    }
+  })
+}
+
 // `prompts` is optional: { list(), get(name, args) }. Without it the server advertises tools only.
 export async function serveTools(input, output, name, tools, call, { prompts, instructions }) {
   async function handle({ method, params }) {
@@ -36,7 +71,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     try {
       request = JSON.parse(line)
     } catch {
-      output.write(JSON.stringify({ jsonrpc: "2.0", id: null, ...error(-32700, "Parse error") }) + "\n")
+      await writeReply(output, { id: null, ...error(-32700, "Parse error") })
       continue
     }
     const valid = request?.jsonrpc === "2.0" && typeof request.method === "string"
@@ -44,6 +79,6 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     const reply = valid && ["number", "string"].includes(typeof request.id)
       ? { id: request.id, ...await handle(request) }
       : { id: null, ...error(-32600, "Invalid Request") }
-    await new Promise(resolve => output.write(JSON.stringify({ jsonrpc: "2.0", ...reply }) + "\n", resolve))
+    await writeReply(output, reply)
   }
 }

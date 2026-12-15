@@ -1,9 +1,8 @@
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
-import { isExecutorUrl, withCodexMcp } from "./connections.mjs"
+import { createCodexMcpSession, isExecutorUrl } from "./connections.mjs"
 import { plannedInput, use, validUse } from "./gateway-plan.mjs"
-import { profileSkills, skillsTool } from "./gateway-skills.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { rankEntries } from "./shared.mjs"
@@ -38,7 +37,7 @@ const failure = message => ({ result: { isError: true, content: [{ type: "text",
 const endpointMismatch = failure("Could not verify the expected endpoint for the selected tool. No reads were made.")
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
-const skills = attachments => {
+const skills = (skillsTool, attachments) => {
   const { description, inputSchema } = skillsTool(attachments)
   return tool("skills", "Profile skills", description, inputSchema)
 }
@@ -68,10 +67,20 @@ function d1Document(target, input, document) {
   return { ...document, database }
 }
 
+const D1_SECRET_COLUMN = /\b(?:api[_-]?key|secret|token|password|passwd|account[_-]?id)\b/i
+
 function d1OutcomeContainsSecret(outcome) {
   if (!Array.isArray(outcome?.columns) || !Array.isArray(outcome.rows)) return false
-  return outcome.rows.some(row => Array.isArray(row) && outcome.columns.some((column, index) =>
-    typeof column === "string" && containsSecret(JSON.stringify({ [column]: row[index] }))))
+  const indices = []
+  for (let index = 0; index < outcome.columns.length; index++) {
+    const column = outcome.columns[index]
+    if (typeof column === "string" && D1_SECRET_COLUMN.test(column)) indices.push(index)
+  }
+  if (!indices.length) return false
+  return outcome.rows.some(row => Array.isArray(row) && indices.some(index => {
+    const value = row[index]
+    return value != null && value !== "" && containsSecret(JSON.stringify({ [outcome.columns[index]]: value }))
+  }))
 }
 
 function d1StepContainsSecret(step) {
@@ -100,15 +109,39 @@ function readResult(target, input, content, structuredContent) {
     const preview = d1PreviewStep(d1)
     if (isRecord(d1.answer)) preview.answer = d1PreviewStep(d1.answer)
     if (Array.isArray(d1.tables)) preview.tables = d1.tables.slice(0, 20)
-    return { content: [{ type: "text", text: JSON.stringify(preview) }], structuredContent: d1 }
+    const text = JSON.stringify(preview)
+    if (containsSecret(text)) return null
+    return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true }
   }
-  if (target.name !== "read_drop" || !isRecord(structuredContent) || !Object.hasOwn(structuredContent, "watch")) {
-    return { content, structuredContent }
+  if (target.name === "read_drop" && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch")) {
+    // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
+    const document = { ...structuredContent }
+    delete document.watch
+    const text = JSON.stringify(document)
+    if (containsSecret(text)) return null
+    return { result: { content: [{ type: "text", text }], structuredContent: document }, screened: true }
   }
-  // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
-  const document = { ...structuredContent }
-  delete document.watch
-  return { content: [{ type: "text", text: JSON.stringify(document) }], structuredContent: document }
+  return { result: { content, structuredContent }, screened: false }
+}
+
+function isPlainTextBlock(block) {
+  return isRecord(block) && block.type === "text" && typeof block.text === "string" && Object.keys(block).length === 2
+}
+
+function resultContainsSecret({ content, structuredContent }) {
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (isPlainTextBlock(block)) {
+        if (containsSecret(block.text)) return true
+      } else {
+        if (block?.type === "text" && typeof block.text === "string" && containsSecret(block.text)) return true
+        if (containsSecret(JSON.stringify(block))) return true
+      }
+    }
+  } else if (content !== undefined && containsSecret(JSON.stringify(content))) {
+    return true
+  }
+  return structuredContent !== undefined && containsSecret(JSON.stringify(structuredContent))
 }
 
 function watchResult(origin, content) {
@@ -142,12 +175,15 @@ function toolPrompt(path, { description, inputSchema }) {
 }
 
 function promptMessages(target, input, content, structuredContent) {
-  const blocks = readResult(target, input, content, structuredContent)?.content
+  const read = readResult(target, input, content, structuredContent)
+  const blocks = read?.result.content
   if (!Array.isArray(blocks) || !blocks.length || blocks.length > MAX_BLOCKS) return
   if (!blocks.every(block => block?.type === "text" && typeof block.text === "string")) return
   if (blocks.reduce((total, block) => total + block.text.length, 0) > MAX_TEXT) return
   if (target.watch) {
     if (watchResult(target.server.httpOrigin, blocks).result.isError) return
+  } else if (blocks.length === 1) {
+    if (!read.screened && containsSecret(blocks[0].text)) return
   } else {
     const text = blocks.map(block => block.text)
     if (text.some(containsSecret) || containsSecret(text.join("")) || containsSecret(text.join("\n"))) return
@@ -155,17 +191,29 @@ function promptMessages(target, input, content, structuredContent) {
   return blocks.map(({ text }) => ({ role: "user", content: { type: "text", text } }))
 }
 
-function catalog(servers, allowed) {
+function catalog(servers, paths) {
   const available = new Map()
-  for (const path of allowed) {
-    const [alias, name] = path.split(".")
-    const matches = servers.filter(server => server.name === alias)
-    if (matches.length !== 1) continue
-    const [server] = matches
-    if (server.runtimeStatus !== "connected" || server.toolsError || server.authStatus === "notLoggedIn") continue
-    const url = server.httpUrl || server.httpOrigin
-    if (url && isExecutorUrl(new URL(url))) continue
-    const tool = server.tools[name]
+  if (!paths.length) return available
+  const byName = new Map()
+  for (const server of servers) byName.set(server.name, byName.has(server.name) ? null : server)
+  const checked = new Set()
+  for (const path of paths) {
+    if (available.has(path)) continue
+    const dot = path.indexOf(".")
+    const alias = path.slice(0, dot)
+    const name = path.slice(dot + 1)
+    const server = byName.get(alias)
+    if (!server) continue
+    if (!checked.has(alias)) {
+      checked.add(alias)
+      const url = server.httpUrl || server.httpOrigin
+      if (server.runtimeStatus !== "connected" || server.toolsError || server.authStatus === "notLoggedIn"
+          || (url && isExecutorUrl(new URL(url)))) {
+        byName.set(alias, null)
+        continue
+      }
+    }
+    const tool = server.tools?.[name]
     if (tool?.name !== name || tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
     const { description = "", inputSchema } = tool
     if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
@@ -175,6 +223,8 @@ function catalog(servers, allowed) {
   }
   return available
 }
+
+const waitTarget = aliases => aliases.size === 1 ? { waitFor: [...aliases][0] } : { waitForSet: aliases }
 
 // Netlify groups lists with operations that expose environment variables and forms.
 // A scoped gateway accepts exactly these two inputs, including the selected team slug.
@@ -220,26 +270,34 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
     throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
-  // Reply while Codex exits, but never start two app servers for one client.
-  let closing
-  async function connect(waitFor, use) {
-    await closing
-    return withCodexMcp(profile, home, use, { waitFor, deferClose: done => { closing = done } })
-  }
   const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
+  const allowedSet = new Set(allowed)
+  const watchAllowed = allowed.filter(path => path.endsWith(".get_watch_prompt"))
+  const watchAllowedSet = new Set(watchAllowed)
+  const promptGrantSet = new Set(promptGrants)
+  const promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
+  const allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
+  const promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
+  const skillsModule = manifest === undefined ? null : await import("./gateway-skills.mjs")
+  const session = createCodexMcpSession(profile, home)
   // MCP prompts are served from tool calls: Drop's watch tool under --allow, any other tool only under --prompt.
   const prompted = async (read, path) => {
+    const paths = path === undefined
+      ? promptListPaths
+      : watchAllowedSet.has(path) || promptGrantSet.has(path) ? [path] : []
+    const wait = path === undefined
+      ? waitTarget(promptAliases)
+      : paths.length ? { waitFor: path.slice(0, path.indexOf(".")) } : { waitForSet: new Set() }
     try {
-      return await connect(path?.split(".")[0], async (servers, invoke) => {
-        const available = new Map(Array.from(catalog(servers, allowed)).filter(([, target]) => target.watch))
-        for (const [path, target] of catalog(servers, promptGrants)) available.set(path, target)
+      return await session.use(async (servers, invoke) => {
         const listed = new Map()
-        for (const [path, target] of available) {
-          const prompt = toolPrompt(path, target)
-          if (prompt) listed.set(path, { target, prompt })
+        for (const [entryPath, target] of catalog(servers, paths)) {
+          if (!target.watch && !promptGrantSet.has(entryPath)) continue
+          const prompt = toolPrompt(entryPath, target)
+          if (prompt) listed.set(entryPath, { target, prompt })
         }
         return await read(listed, invoke)
-      })
+      }, wait)
     } catch {
       return promptFailure(unavailable)
     }
@@ -254,7 +312,7 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
     }
     return reply
   }
-  const prompts = promptGrants.length || allowed.some(path => path.endsWith(".get_watch_prompt")) ? {
+  const prompts = promptListPaths.length ? {
     list: () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } })),
     get: observe((steps, name, args) => prompted(async (listed, invoke) => {
       const entry = listed.get(name)
@@ -278,74 +336,84 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     return json(matches)
   }
-  const offered = manifest ? [...tools, skills(skillFiles)] : [...tools]
+  const offered = skillsModule ? [...tools, skills(skillsModule.skillsTool, skillFiles)] : [...tools]
   if (workflows?.tools) offered.push(...workflows.tools)
-  await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
-    if (workflows?.tools?.some(tool => tool.name === name)) return workflows.call(name, args)
-    if (name === "skills") return profileSkills(manifest, args, { attachments: skillFiles })
-    const batch = name === "execute"
-    const calls = batch ? args.calls : [args]
-    if (name === "search") {
-      if (args.query !== undefined && typeof args.query !== "string") return invalid
-      if (!allowed.length) return search([], args.query, steps)
-      if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps)
-    } else if (!Array.isArray(calls) || !calls.length || calls.length > limit || !calls.every((call, position) => validCall(call, position, batch))) return invalid
+  const onSignal = signal => {
+    process.off("SIGINT", onSignal)
+    process.off("SIGTERM", onSignal)
+    session.close({ force: true }).finally(() => process.kill(process.pid, signal))
+  }
+  process.on("SIGINT", onSignal)
+  process.on("SIGTERM", onSignal)
+  try {
+    await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
+      if (workflows?.tools?.some(tool => tool.name === name)) return workflows.call(name, args)
+      if (name === "skills") return skillsModule.profileSkills(manifest, args, { attachments: skillFiles })
+      const batch = name === "execute"
+      const calls = batch ? args.calls : [args]
+      if (name === "search") {
+        if (args.query !== undefined && typeof args.query !== "string") return invalid
+        if (!allowed.length) return search([], args.query, steps)
+        if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps)
+      } else if (!Array.isArray(calls) || !calls.length || calls.length > limit || !calls.every((call, position) => validCall(call, position, batch))) return invalid
 
-    searchIndex = undefined
-    const paths = name === "search" ? allowed : calls.map(call => call.path)
-    const aliases = new Set(paths.map(path => path.split(".")[0]))
-    const waitFor = aliases.size === 1 ? [...aliases][0] : undefined
-    try {
-      return await connect(waitFor, async (servers, invoke) => {
-        const available = catalog(servers, allowed)
-        if (lists) {
-          for (const [path, target] of available) {
-            const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
-            if (httpOrigin !== "https://mcp.netlify.com" || (httpUrl != null && httpUrl !== "https://mcp.netlify.com/mcp")
-                || authStatus !== "oAuth" || pluginId != null) available.delete(path)
-            else target.inputSchema = { type: "object", const: lists.get(path) }
+      searchIndex = undefined
+      const paths = name === "search" ? allowed : calls.map(call => call.path).filter(callPath => allowedSet.has(callPath))
+      const wait = name === "search"
+        ? waitTarget(allowedAliases)
+        : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+      try {
+        return await session.use(async (servers, invoke) => {
+          const available = catalog(servers, paths)
+          if (lists) {
+            for (const [path, target] of available) {
+              const { httpOrigin, httpUrl, authStatus, pluginId } = target.server
+              if (httpOrigin !== "https://mcp.netlify.com" || (httpUrl != null && httpUrl !== "https://mcp.netlify.com/mcp")
+                  || authStatus !== "oAuth" || pluginId != null) available.delete(path)
+              else target.inputSchema = { type: "object", const: lists.get(path) }
+            }
           }
-        }
-        if (name === "search") {
-          const entries = Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
-          if (entries.length === allowed.length) searchIndex = { entries, expires: Date.now() + 30_000 }
-          return search(entries, args.query, steps)
-        }
-        if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
-        else for (const call of calls) steps.push(planned(available.get(call.path)))
-        if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed reads.")
-        if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
-          return endpointMismatch
-        if (name === "describe") {
-          steps[0].status = "success"
-          const { description, inputSchema } = available.get(args.path)
-          return json({ path: args.path, description, inputSchema })
-        }
-        if (lists && calls.some(call => call.use !== undefined || !isDeepStrictEqual(call.input, lists.get(call.path))))
-          return failure("Only the configured Netlify lists are available. No reads were made.")
-        if (batch && calls.some(call => available.get(call.path).watch))
-          return failure("Use call for the Drop watch prompt. No reads were made.")
-        const results = []
-        for (const call of calls) {
-          const target = available.get(call.path)
-          const input = plannedInput(call, results)
-          if (!input) return failure(`Read ${results.length + 1} could not use the selected value. No further calls were made.`)
-          const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[results.length])
-          if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
-          if (target.watch) return watchResult(target.server.httpOrigin, content)
-          const result = readResult(target, input, content, structuredContent)
-          if (!result) return sensitive
-          const sensitiveText = Array.isArray(result.content) && result.content.some(block =>
-            block?.type === "text" && typeof block.text === "string" && containsSecret(block.text))
-          if (sensitiveText || containsSecret(JSON.stringify(result))) return sensitive
-          results.push(result)
-        }
-        return name === "call" ? { result: results[0] } : json(results)
-      })
-    } catch {
-      return failure(unavailable)
-    }
-  }), { prompts, instructions: workflows?.instructions })
-  await closing
+          if (name === "search") {
+            const entries = Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
+            if (entries.length === allowedSet.size) searchIndex = { entries, expires: Date.now() + 30_000 }
+            return search(entries, args.query, steps)
+          }
+          if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
+          else for (const call of calls) steps.push(planned(available.get(call.path)))
+          if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed reads.")
+          if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
+            return endpointMismatch
+          if (name === "describe") {
+            steps[0].status = "success"
+            const { description, inputSchema } = available.get(args.path)
+            return json({ path: args.path, description, inputSchema })
+          }
+          if (lists && calls.some(call => call.use !== undefined || !isDeepStrictEqual(call.input, lists.get(call.path))))
+            return failure("Only the configured Netlify lists are available. No reads were made.")
+          if (batch && calls.some(call => available.get(call.path).watch))
+            return failure("Use call for the Drop watch prompt. No reads were made.")
+          const results = []
+          for (const call of calls) {
+            const target = available.get(call.path)
+            const input = plannedInput(call, results)
+            if (!input) return failure(`Read ${results.length + 1} could not use the selected value. No further calls were made.`)
+            const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[results.length])
+            if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
+            if (target.watch) return watchResult(target.server.httpOrigin, content)
+            const read = readResult(target, input, content, structuredContent)
+            if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
+            results.push(read.result)
+          }
+          return name === "call" ? { result: results[0] } : json(results)
+        }, wait)
+      } catch {
+        return failure(unavailable)
+      }
+    }), { prompts, instructions: workflows?.instructions })
+  } finally {
+    process.off("SIGINT", onSignal)
+    process.off("SIGTERM", onSignal)
+    await session.close()
+  }
   return 0
 }

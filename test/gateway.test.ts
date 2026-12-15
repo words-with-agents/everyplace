@@ -8,6 +8,10 @@ import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { containsSecret } from "../cli/src/redaction.mjs"
+// @ts-expect-error plain JavaScript package
+import { serveTools } from "../cli/src/mcp-stdio.mjs"
 
 const read = { path: "my-docs.get-page", input: { page: "hello" } }
 const request = (name: string, args: object = {}) => ({ method: "tools/call", params: { name, arguments: args } })
@@ -19,6 +23,7 @@ function fixture(t: TestContext, slowNeighbor = false) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const env = { PATH: home, CODEX_HOME: "/wrong", EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
   const log = join(home, "calls")
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const assert = require("node:assert/strict")
@@ -31,8 +36,7 @@ const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch 
 }}
 const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",runtimeStatus:"connected",
   authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt}}
-const httpUrl = require("node:fs").readFileSync("docs-url", "utf8") || undefined
-const docs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",httpOrigin:"https://api.mobbin.com",httpUrl,tools:{
+const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",httpOrigin:"https://api.mobbin.com",tools:{
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
@@ -54,6 +58,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   result={thread:{id:"ephemeral"}}
  }else if(method==="mcpServerStatus/list"){
   assert.equal(params.threadId,"ephemeral")
+  if(!params.cursor)require("node:fs").appendFileSync("checks","1")
+  const httpUrl = require("node:fs").readFileSync("docs-url", "utf8") || undefined
+  const docs = {...baseDocs,httpUrl}
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
    {...docs,name:"offline",runtimeStatus:"failed"},
@@ -113,7 +120,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
     return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
   }
   const starts = () => readFileSync(join(home, "starts"), "utf8").length
-  return { run, home, env, setEndpoint, starts, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
+  const checks = () => readFileSync(join(home, "checks"), "utf8").length
+  return { run, home, env, setEndpoint, starts, checks, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
 
 test("a single-server read does not wait for an unrelated connection to refresh", async t => {
@@ -235,7 +243,7 @@ test("search matches every word across the path and description and ranks path m
 })
 
 test("search reuses a complete list briefly, but a read checks the live endpoint", async t => {
-  const { home, env, calls, setEndpoint, starts } = fixture(t)
+  const { home, env, calls, setEndpoint, starts, checks } = fixture(t)
   const input = new PassThrough()
   const output = new PassThrough()
   const gateway = main(["gateway", "--codex-home", home, "--allow", read.path], { env, input, output })
@@ -254,27 +262,34 @@ test("search reuses a complete list briefly, but a read checks the live endpoint
   assert.deepEqual(JSON.parse((await send("search", { query: "unknown" })).content[0].text), [])
   assert.equal(JSON.parse((await send("search", { query: "page" })).content[0].text)[0].path, read.path)
   assert.equal(starts(), 1)
+  assert.equal(checks(), 1)
   t.mock.timers.tick(30_001)
   await send("search", {})
-  assert.equal(starts(), 2)
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 2)
   setEndpoint(mobbinEndpoint + "/other")
   assert.equal((await send("call", { ...read, expectedEndpoint: mobbinEndpoint })).isError, true)
-  assert.equal(starts(), 3)
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 3)
   await send("search", {})
-  assert.equal(starts(), 4)
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 4)
   assert.deepEqual(calls(), [])
 })
 
 test("search retries incomplete discovery and keeps the cache local to one client", async t => {
-  const { home, run, starts } = fixture(t)
+  const { home, run, starts, checks } = fixture(t)
   const search = request("search", {})
   await run([search, search])
-  assert.equal(starts(), 2)
+  assert.equal(starts(), 1)
+  assert.equal(checks(), 2)
   const flags = ["--codex-home", home, "--allow", read.path]
   await run([search, search], flags)
-  assert.equal(starts(), 3)
+  assert.equal(starts(), 2)
+  assert.equal(checks(), 3)
   await run([search], flags)
-  assert.equal(starts(), 4)
+  assert.equal(starts(), 3)
+  assert.equal(checks(), 4)
 })
 
 test("profiles with the same server alias keep separate grants and calls", async t => {
@@ -534,4 +549,174 @@ test("gateway reports stay local and show observed failures without counting the
   assert.equal(rows[0].reports, 1)
   assert.equal(observed.rows[0].failedRuns, 1)
   assert.deepEqual(calls(), ["fail"])
+})
+
+test("gateway reuses one warm Codex process across requests and tears it down on EOF", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-warm-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const spawns = join(home, "spawns")
+  const exits = join(home, "exits")
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+fs.appendFileSync(${JSON.stringify(spawns)}, String(process.pid) + "\\n")
+const tool = { name: "get-page", description: "Read a page", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+const server = { name: "docs", runtimeStatus: "connected", authStatus: "bearerToken", httpOrigin: "https://docs.example", environmentId: "scope", tools: { "get-page": tool } }
+const rl = require("node:readline").createInterface({ input: process.stdin })
+rl.on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  let result = {}
+  if (method === "thread/start") result = { thread: { id: "ephemeral" } }
+  else if (method === "mcpServerStatus/list") result = { data: [server] }
+  else if (method === "mcpServer/tool/call") result = { content: [{ type: "text", text: params.arguments.page }], structuredContent: { page: params.arguments.page } }
+  console.log(JSON.stringify({ id, result }))
+})
+rl.on("close", () => {
+  fs.appendFileSync(${JSON.stringify(exits)}, String(process.pid) + "\\n")
+  process.exit(0)
+})
+`, { mode: 0o700 })
+  const requests = [
+    request("search", { query: "page" }),
+    request("describe", { path: "docs.get-page" }),
+    request("call", { path: "docs.get-page", input: { page: "one" } }),
+    request("execute", { calls: [{ path: "docs.get-page", input: { page: "two" } }, { path: "docs.get-page", input: { page: "three" } }] }),
+  ]
+  const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
+  const output = new PassThrough()
+  let text = ""
+  output.on("data", chunk => text += chunk)
+  assert.equal(await main(["gateway", "--codex-home", home, "--allow", "docs.get-page"], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
+  const replies = text.trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(replies.length, 4)
+  assert.ok(replies.every(reply => !reply.error && !reply.result?.isError))
+  assert.equal(readFileSync(spawns, "utf8").trim().split("\n").length, 1)
+  assert.equal(readFileSync(exits, "utf8").trim().split("\n").length, 1)
+})
+
+test("multi-server search and execute ignore unrelated starting servers via waitForSet", async t => {
+  const home = mkdtempSync(join(tmpdir(), "gateway-waitset-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeFileSync(join(home, "codex"), `#!${process.execPath}
+const tool = { name: "get-page", description: "Read a page", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
+const servers = [
+  { name: "alpha", runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://alpha.example", environmentId: "scope", tools: { "get-page": tool } },
+  { name: "beta", runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://beta.example", environmentId: "scope", tools: { "get-page": tool } },
+  { name: "unrelated", runtimeStatus: "starting", tools: {} },
+]
+let statusCalls = 0
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  let result = {}
+  if (method === "thread/start") result = { thread: { id: "ephemeral" } }
+  else if (method === "mcpServerStatus/list") {
+    statusCalls++
+    if (statusCalls > 2) return console.log(JSON.stringify({ id, error: { message: "unexpected poll" } }))
+    result = { data: params.serverName ? servers.filter(s => s.name === params.serverName) : servers }
+  } else if (method === "mcpServer/tool/call") {
+    result = { content: [{ type: "text", text: params.server }], structuredContent: { server: params.server } }
+  }
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+  const requests = [
+    request("search", {}),
+    request("execute", { calls: [{ path: "alpha.get-page", input: {} }, { path: "beta.get-page", input: {} }] }),
+  ]
+  const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
+  const output = new PassThrough()
+  let text = ""
+  output.on("data", chunk => text += chunk)
+  const flags = ["--codex-home", home, "--allow", "alpha.get-page", "--allow", "beta.get-page"]
+  assert.equal(await main(["gateway", ...flags], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
+  const [search, batch] = text.trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(JSON.parse(search.result.content[0].text).map((item: { path: string }) => item.path), ["alpha.get-page", "beta.get-page"])
+  assert.deepEqual(JSON.parse(batch.result.content[0].text).map((item: { structuredContent: { server: string } }) => item.structuredContent.server), ["alpha", "beta"])
+})
+
+test("stdio server awaits parse-error writes in order under backpressure", async () => {
+  const { Writable } = await import("node:stream")
+  const chunks: string[] = []
+  const output = new Writable({
+    highWaterMark: 16,
+    write(chunk, _encoding, callback) {
+      setTimeout(() => {
+        chunks.push(chunk.toString())
+        callback()
+      }, 5)
+    },
+  })
+  const input = Readable.from(["not json\n", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }) + "\n"])
+  await serveTools(input, output, "test-server", [], async () => ({ result: {} }), {})
+  const replies = chunks.join("").trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(replies, [
+    { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+    { jsonrpc: "2.0", id: 2, result: {} },
+  ])
+})
+
+test("stdio server rejects a failed write without an uncaught stream error", async () => {
+  const { Writable } = await import("node:stream")
+  const output = new Writable({
+    highWaterMark: 1,
+    write(_chunk, _encoding, callback) {
+      callback(new Error("write failed"))
+    },
+  })
+  const input = Readable.from(["not json\n"])
+  await assert.rejects(serveTools(input, output, "test-server", [], async () => ({}), {}), /write failed/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(output.listenerCount("drain"), 0)
+  assert.equal(output.listenerCount("error"), 0)
+})
+
+test("containsSecret matches every secret pattern and preserves case sensitivity", () => {
+  const positives = [
+    ["ep token", `ep_${"a1-".repeat(23)}a1b`],
+    ["EP uppercase token", `EP_${"F0".repeat(36)}`],
+    ["account prefix", "acc_12345678"],
+    ["ACC uppercase", "ACC_abcdefgh"],
+    ["private key", "-----BEGIN RSA PRIVATE KEY-----"],
+    ["plain private key", "-----BEGIN PRIVATE KEY-----"],
+    ["sk prefix", `sk-${"a".repeat(20)}`],
+    ["rk prefix", `rk-${"B".repeat(20)}`],
+    ["pk prefix", `pk-${"9".repeat(20)}`],
+    ["ghp token", `ghp_${"x".repeat(30)}`],
+    ["github_pat token", `github_pat_${"y".repeat(30)}`],
+    ["slack token", `xoxb-${"1".repeat(10)}`],
+    ["AWS access key", "AKIA0123456789ABCDEF"],
+    ["Google API key", `AIza${"A".repeat(35)}`],
+    ["JWT", `eyJ${"a".repeat(10)}.${"b".repeat(10)}.${"c".repeat(10)}`],
+    ["Bearer header", `Bearer ${"z".repeat(20)}`],
+    ["lowercase bearer", `bearer ${"z".repeat(20)}`],
+    ["api_key kv", 'api_key: "12345678"'],
+    ["apiKey kv", '{"apiKey":"12345678"}'],
+    ["password kv", "PASSWORD=supersecret"],
+    ["passwd kv", "passwd: mypassword1"],
+    ["query token", "https://example.com/x?token=abcdef"],
+    ["query connection", "https://example.com/mcp?foo=1&connection=secret1"],
+    ["accountId kv", '{"accountId":"123456"}'],
+    ["account_id kv", "account_id=abc-123"],
+  ] as const
+  for (const [label, sample] of positives) {
+    assert.equal(containsSecret(sample), true, label)
+  }
+
+  const negatives = [
+    ["clean prose", "Read documentation for everyplace gateway tools and accounts."],
+    ["lowercase private key", "-----begin rsa private key-----"],
+    ["uppercase SK prefix", `SK-${"a".repeat(20)}`],
+    ["uppercase GHP prefix", `GHP_${"x".repeat(30)}`],
+    ["lowercase akia", "akia0123456789abcdef"],
+    ["lowercase aiza", `aiza${"A".repeat(35)}`],
+    ["lowercase jwt", `eyj${"a".repeat(10)}.${"b".repeat(10)}.${"c".repeat(10)}`],
+    ["short secret value", "password=short"],
+    ["template placeholder", "token=${MY_TOKEN_VALUE}"],
+    ["short query key", "https://example.com?key=12345"],
+    ["short account id", "account_id=12345"],
+  ] as const
+  for (const [label, sample] of negatives) {
+    assert.equal(containsSecret(sample), false, label)
+  }
 })
