@@ -8,6 +8,7 @@ import { pairingKey } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
+import { decisionReport, decisionTool } from "./decisions.mjs"
 import { workflowReport, workflowTools } from "./workflow-report.mjs"
 
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10)
@@ -110,11 +111,13 @@ export function workflowClient(where, config, values, checkPairing, send) {
       }) : refreshDays()
       return workflowReport("get_workflows", days, { page })
     },
-    tools: values.workflows ? workflowTools : [],
+    tools: [...(values.workflows ? workflowTools : []), ...(values.decisions ? [decisionTool] : [])],
     read(name, args) {
       try {
         checkPairing()
-        const report = workflowReport(name, workflowDays(folder), args)
+        const report = name === decisionTool.name && values.decisions
+          ? decisionReport(where.data, config?.workspaceId)
+          : workflowReport(name, workflowDays(folder), args)
         return { result: { content: [{ type: "text", text: JSON.stringify(report) }] } }
       } catch {
         return { result: { isError: true, content: [{ type: "text", text: "Check the pairing, workflow files and query." }] } }

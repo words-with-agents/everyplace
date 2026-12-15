@@ -356,6 +356,26 @@ To share, check `everyplace status` and add `--share-workflows` to the collectio
 
 On the OAuth connector both tools require workspace read or publish access and **Usage → Connector access to usage**. Pass the same workspace `id` on every page. Skills-only computers are excluded.
 
+### Review deferred decisions
+
+Run `everyplace status` to confirm the paired workspace, then `everyplace decisions` for JSON counts on this computer. To check the destination programmatically, pass both `--workspace <id>` and `--server <url>`. The command reads the entire local decision log for that workspace. A missing log yields zero counts.
+
+Each decision round counts once per observed stage. Among open rounds, `awaitingAnswer` counts delivered rounds without an answer. `awaitingResumption` counts rounds with at least one answer that still needs a matching resumption. An edited answer can replace an earlier revision. Replacing a whole question removes the old round from both pending counts and records it as `superseded`. Only verified results count as `resolved`.
+
+Add `--decisions` to `everyplace mcp` or the local gateway to expose the read-only `get_decisions` tool. It takes no arguments and returns the same counts. Usage and workflow sharing exclude this log. A connected client may forward the counts to its model provider.
+
+A local adapter can append one newline-terminated JSON object per event to `usage/<workspaceId>/decisions.jsonl` in the Everyplace data directory. Keep the file private and use separate data directories for different servers. Use only these fields.
+
+| Field | Value |
+| --- | --- |
+| `decision` | Opaque SHA-256 digest in lowercase hex, stable for one question round |
+| `event` | Unique lowercase SHA-256 digest per observation, reused on retry |
+| `stage` | `delivered`, `answered`, `resumed`, `resolved`, `superseded`, `rescued`, `duplicate` or `missing_context` |
+| `at` | Observation time in Unix milliseconds |
+| `receipt` | Lowercase SHA-256 digest per answer revision. Required on `answered` and its matching `resumed`. Include on `superseded` to retire just that revision. Omit otherwise. |
+
+Record delivery after confirming the item, resumption when the responsible agent accepts the answer and resolution after checking the result. A rescue means a scan recovered a missed item. A duplicate means an attempted duplicate was detected. Use `missing_context` when the reader had to ask for more information. The reader skips invalid records and counts only the first valid occurrence of an event ID. A partial line waits for its newline.
+
 ### Local proxy input
 
 An adapter at the tool executor on the user's chosen host can append one finished call per line to `usage/inbox/*.jsonl` under the Everyplace data directory. Run the CLI there. This is a local input contract. The writer is separate. An inference request or a proposed tool call does not confirm execution. Emit only completed calls observed by the executor. Use private files, rotate them on the producer and never include request bodies or credentials.
