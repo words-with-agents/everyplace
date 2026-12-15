@@ -9,6 +9,7 @@ files:
   - preload.cjs
 icon: assets/icon.png
 mac:
+  identity: "-"
   category: public.app-category.productivity
   target: dmg
   extendInfo:
