@@ -8,6 +8,7 @@ import { pairingKey } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
+import { fleetLimitations, fleetTool } from "./fleet-limitations.mjs"
 import { decisionReport, decisionTool } from "./decisions.mjs"
 import { workflowReport, workflowTools } from "./workflow-report.mjs"
 import {
@@ -97,7 +98,7 @@ export function forgetLimitations(where, config, disconnect) {
   try {
     // Commit the deletion before dropping the pairing key. Keep writers out until they can see the disconnect.
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE")
-    if (hasLimitations(db)) db.exec("DELETE FROM limitation_days")
+    if (hasLimitations(db)) db.exec("DELETE FROM limitation_days; DELETE FROM meta WHERE key = 'limitationSync'")
     db.exec("COMMIT")
     disconnect()
   } finally {
@@ -138,6 +139,8 @@ const limitationSnapshot = {
   },
 }
 
+const syncSetting = db => db?.prepare("SELECT value FROM meta WHERE key = 'limitationSync'").get()?.value
+
 const safe = (server, tool) => label(server) === server && label(tool) === tool
 const safePath = path => /^[\w-]+\.[\w-]+$/.test(path) && safe(...path.split("."))
 
@@ -160,9 +163,55 @@ export function workflowClient(where, config, values, checkPairing, send) {
   if (shareReports && !config) throw new Error("Pair this computer before sharing limitation counts.")
   if ([...allowed].some(path => !safePath(path))) throw new Error("Use --limitation-tool <server.tool> for each name to share.")
   const folder = workflowFolder(where, config)
-  function upload(body) {
-    checkPairing()
-    return send(config, body)
+  const upload = body => send(config, body)
+  async function syncLimitations() {
+    if (!config) return
+    const setting = readSnapshot(folder, syncSetting)
+    if (!setting) return
+    const { withdraw, names } = JSON.parse(setting)
+    const requireCurrent = db => {
+      checkPairing(true)
+      if (syncSetting(db) !== setting) throw new Error("Limitation sharing changed.")
+    }
+    await shareDays({ ...limitationSnapshot, withdraw }, folder, config.machineId, () => {
+      return update(folder, db => {
+        requireCurrent(db)
+        if (!withdraw) {
+          const now = Date.now()
+          db.prepare("INSERT OR IGNORE INTO limitation_days VALUES (?, ?)").run(utcDay(now), now)
+        }
+      }, db => withdraw ? [] : readLimitations(db, { allowed: new Set(names) }))
+    }, body => {
+      // A watch process can outlive a pause or a change to the exact name grants.
+      readSnapshot(folder, requireCurrent)
+      return upload(body)
+    })
+    if (withdraw) update(folder, db => db.prepare("DELETE FROM meta WHERE key = 'limitationSync' AND value = ?").run(setting))
+  }
+  async function configureLimitations() {
+    if (!config) throw new Error("Pair this computer before managing limitation sharing.")
+    checkPairing(values.sync)
+    if (!values.status) {
+      update(folder, db => {
+        checkPairing(values.sync)
+        if (values.pause) {
+          db.exec("DELETE FROM meta WHERE key = 'limitationSync' AND json_extract(value, '$.withdraw') = 0")
+        } else {
+          const setting = { revision: randomUUID(), withdraw: !!values.withdraw, names: [...allowed] }
+          db.prepare("INSERT OR REPLACE INTO meta VALUES ('limitationSync', ?)").run(JSON.stringify(setting))
+        }
+      })
+      if (!values.pause) {
+        try {
+          await syncLimitations()
+        } catch {
+          throw new Error("Could not sync limitation counts. Check the pairing and run everyplace sync to retry.")
+        }
+      }
+    }
+    const setting = readSnapshot(folder, syncSetting)
+    const { names = [], withdraw = false } = setting ? JSON.parse(setting) : {}
+    return { sync: !!setting && !withdraw, tools: names, withdrawalPending: withdraw }
   }
   function refreshLimitations() {
     return update(folder, db => {
@@ -174,7 +223,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
   }
   function refreshDays() {
     if (values["clear-workflows"])
-      return update(folder, db => db.exec("DELETE FROM runs; DELETE FROM meta; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants"), readDays)
+      return update(folder, db => db.exec("DELETE FROM runs; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants"), readDays)
     if (!sources.size && !share) return workflowDays(folder)
     try {
       return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share), readDays)
@@ -186,7 +235,9 @@ export function workflowClient(where, config, values, checkPairing, send) {
   const offered = values.workflows ? [...workflowTools] : []
   if (values.decisions) offered.push(decisionTool)
   if (writeReports) offered.push(reportTool)
+  if (values["fleet-limitations"]) offered.push(fleetTool)
   return {
+    configureLimitations, syncLimitations,
     async refresh() {
       checkPairing()
       const days = share ? await shareWorkflows(folder, config.machineId, refreshDays, upload) : refreshDays()
@@ -199,20 +250,24 @@ export function workflowClient(where, config, values, checkPairing, send) {
       return report
     },
     tools: offered,
-    instructions: writeReports ? reportingInstructions + " Reports stay on this computer." : undefined,
+    instructions: writeReports ? reportingInstructions + " Report text stays on this computer. Only opted-in counts and approved tool names sync." : undefined,
     async call(name, args) {
       try {
         if (name === reportTool.name) {
           const report = await parseFeedback(args)
-          update(folder, db => {
+          const sharing = update(folder, db => {
             checkPairing()
             saveLimitation(db, report)
-          })
+          }, syncSetting)
+          if (sharing) setImmediate(() => syncLimitations().catch(() => {
+            process.stderr.write("Limitation counts will retry on the next sync.\n")
+          }))
           return { result: { content: [{ type: "text", text: "Report saved locally." }] } }
         }
         checkPairing()
-        const report = name === decisionTool.name
-          ? decisionReport(where.data, config?.workspaceId)
+        const report = name === fleetTool.name
+          ? await fleetLimitations(config, checkPairing, args)
+          : name === decisionTool.name ? decisionReport(where.data, config?.workspaceId)
           : workflowReport(name, workflowDays(folder), args)
         return { result: { content: [{ type: "text", text: JSON.stringify(report) }] } }
       } catch {

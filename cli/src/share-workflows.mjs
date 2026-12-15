@@ -13,7 +13,7 @@ function pick(row) {
   return result
 }
 
-function reserve(db, machine, hash, snapshots, now, { name, distinct, pick, key }) {
+function reserve(db, machine, hash, snapshots, now, { name, distinct, pick, key, withdraw }) {
   const days = new Map()
   for (const { day, complete, rows } of snapshots) {
     if (!complete) continue
@@ -24,6 +24,8 @@ function reserve(db, machine, hash, snapshots, now, { name, distinct, pick, key 
   const first = new Date(now - 89 * DAY).toISOString().slice(0, 10)
   db.prepare("DELETE FROM shared WHERE day < ?").run(first)
   const previous = db.prepare("SELECT day, confirmed, revision FROM shared WHERE machine = ?").all(machine)
+  // Retract only days that may have left this computer, including uploads with a lost response.
+  if (withdraw) for (const { day } of previous) days.set(day, [])
   const confirmed = new Map(previous.map(row => [row.day, row.confirmed]))
   const updatedAt = Math.max(now, ...previous.map(row => row.revision + 1))
   const pending = db.prepare("INSERT OR REPLACE INTO shared VALUES (?, ?, ?, NULL)")
