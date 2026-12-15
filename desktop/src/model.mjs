@@ -1,0 +1,90 @@
+// Weekly estimates relative to a 20× account. Pro Max uses relative price.
+const providers = {
+  codex: { name: "Codex", weights: { pro: 1, plus: 0.05, promax: 2.5 } },
+  claude: { name: "Claude", weights: { max20: 1, max5: 0.25, pro: 0.05, team: 0.05 } },
+  antigravity: { name: "Antigravity" },
+  anthropic: { name: "Anthropic API" },
+}
+
+export function stale(account, now) {
+  return now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
+}
+
+function current(limit, now) {
+  return limit && (limit.renews === null || limit.renews > now)
+}
+
+export function ticketsLeft(account, now) {
+  const expired = account.creditExpiries?.filter(time => time <= now).length ?? 0
+  return Math.max(0, account.credits - expired)
+}
+
+function lowestModel(account) {
+  return account.models.reduce((low, model) => !low || model.left < low.left ? model : low, null)
+}
+
+export function groups(snapshot, now) {
+  const result = []
+  for (const [provider, { name, weights }] of Object.entries(providers)) {
+    const accounts = snapshot.accounts.filter(a => a.provider === provider)
+    if (!accounts.length) continue
+
+    let left = null, capacity = 0, renews = null, tickets = null
+    let partial = false, missingTickets = false
+    for (const a of accounts) {
+      const fresh = a.state === "ready" && !stale(a, now)
+      if (provider === "codex") {
+        if (fresh && a.credits != null) tickets = (tickets ?? 0) + ticketsLeft(a, now)
+        else missingTickets = true
+      }
+      const ag = provider === "antigravity"
+      const weight = ag ? 1 : weights?.[a.plan]
+      const limit = ag ? lowestModel(a) : a.week
+      if (!fresh || !weight || !current(limit, now)) {
+        partial = true
+        continue
+      }
+      left = (left ?? 0) + limit.left * weight
+      capacity += 100 * weight
+      if (limit.renews && (!renews || limit.renews < renews)) renews = limit.renews
+    }
+    result.push({ provider, name, accounts, left, capacity, renews, partial, tickets, missingTickets })
+  }
+  return result
+}
+
+export function percent(n) {
+  return n > 0 && n < 1 ? "<1%" : Math.round(n) + "%"
+}
+
+export function trayTitle(snapshot, now) {
+  return groups(snapshot, now).filter(g => g.left !== null)
+    .map(g => g.name + " " + percent(g.left) + (g.partial ? "+" : "")).join(" · ")
+}
+
+function lowLimits(account, now) {
+  const limits = account.provider === "antigravity" ? account.models : [account.week, account.session]
+  return limits.filter(limit => current(limit, now) && limit.left <= 10)
+}
+
+export function alerts(previous, next, now) {
+  if (previous?.status !== "ready" || next.status !== "ready" || next.server !== previous.server
+    || now - next.updatedAt > 600_000) return []
+  const notices = []
+  for (const a of next.accounts) {
+    const old = previous.accounts.find(row => row.provider === a.provider && row.id === a.id)
+    if (!old || stale(a, now) || stale(old, previous.updatedAt)) continue
+    const body = providers[a.provider].name + " · " + a.name
+    if (a.state === "signin" && old.state !== "signin") notices.push({ title: "Sign in again", body })
+    if (a.state !== "ready" || old.state !== "ready") continue
+
+    const before = lowLimits(old, previous.updatedAt)
+    const after = lowLimits(a, now)
+    if (!before.length && after.length) notices.push({ title: "Quota low", body })
+    if (before.length && !after.length && before.every(limit => {
+      const updated = limit === old.week ? a.week : limit === old.session ? a.session : a.models.find(m => m.name === limit.name)
+      return current(updated, now)
+    })) notices.push({ title: "Quota recovered", body })
+  }
+  return notices
+}
