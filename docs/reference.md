@@ -278,6 +278,28 @@ The stock Caddy systemd service starts with `--environ`, which writes environmen
 2. Run `sudo systemctl daemon-reload` and check `systemctl show -p ExecStart -p ExecReload caddy`. Neither command should use `--environ`. Only then create `/etc/caddy/teleproxy.env` as a root-owned file with mode `0600`. Set `CLIPROXY_API_KEY` to the same dedicated client key as in CLIProxyAPI. Do not put the key in the Caddyfile or the unit itself. For installs without systemd, use your service manager’s private environment configuration and disable environment logging before adding the key.
 3. With the site block in place and validated, run `sudo systemctl restart caddy`. Restart whenever you add or rotate the key so the process gets the new environment. Use `sudo systemctl reload caddy` only for Caddyfile changes when the service environment is unchanged.
 
+### GitHub Actions access to Teleproxy
+
+A trusted `workflow_dispatch` job can exchange [GitHub OIDC](https://docs.github.com/en/actions/reference/security/oidc) for a two-hour Teleproxy token. The runner needs no persistent proxy or Cloudflare credentials. Anyone who can change and dispatch the trusted workflow can use the pool. Protect the branch and review every action that runs in the job.
+
+**Set up the server once.** Generate a dedicated Ed25519 key pair. Keep the private key in Everyplace’s server secret store as `EVERYPLACE_TELEPROXY_ACTIONS_PRIVATE_KEY` (base64 of the PKCS#8 PEM). Set the deployment’s HTTPS `VITEHUB_PUBLIC_URL` and allow the workspace owner in `EVERYPLACE_TELEPROXY_USERS`.
+
+Run a separate [Teleproxy upstream listener](../teleproxy/README.md) with its own loopback port, `TELEPROXY_ACTIONS_PUBLIC_KEY` (base64 of the SPKI PEM) and `TELEPROXY_ACTIONS_MACHINE_ID` from the primary. Set `TELEPROXY_UPSTREAM_URL` and `TELEPROXY_UPSTREAM_KEY` for the local model server. Omit the client token, token hashes and pool directory. Route a dedicated HTTPS hostname to this listener with the upstream Host header set to its loopback address and port. Keep the existing Cloudflare Access hostname and rules intact. The Actions hostname authenticates job tokens at Teleproxy and accepts only `GET /v1/models` and `POST /v1/chat/completions`.
+
+**Connect a repository.** Use the [Console](#work-with-an-agent) MCP or the ViteHub CLI from this checkout. Only a workspace owner with Teleproxy access can manage grants.
+
+1. Read `everyplace.actions-access` with the workspace `id`. Check `primaryMachineId` and `signingEnabled`. Include `repositoryId` to check a single grant. An active grant permits token exchange. It does not check connectivity. The CLI equivalent is `pnpm vitehub everyplace actions-access <id> --url https://everyplace.dev`.
+2. Verify the repository before approving `everyplace.grant-actions-access`. Pass `id`, `machineId` and the fields from the command below. IDs are decimal strings. The workflow filename defaults to `pullfrog.yml`. Choose a trusted branch explicitly if it differs from `main`.
+
+   ```sh
+   gh api repos/OWNER/REPO --jq '{repository: .full_name, repositoryId: (.id|tostring), ownerId: (.owner.id|tostring), branch: .default_branch}'
+   ```
+
+3. In the approved job, grant `id-token: write`. Insert the `step` returned by `everyplace.actions-access` before the proxy check and Pullfrog. Set `OPENAI_COMPATIBLE_BASE_URL` to the dedicated HTTPS URL ending in `/v1`. Set `OPENAI_COMPATIBLE_API_KEY` to `${{ steps.teleproxy.outputs.token }}` only on the steps that need it. Remove the Cloudflare Access headers from those calls. Keep the existing model, effort and completion check.
+4. Dispatch the workflow on the approved branch. Check `lastRunId` and `lastUsedAt` with `everyplace.actions-access`. They confirm a token exchange. Check the completion step in GitHub to confirm model access.
+
+To stop new exchanges, approve `everyplace.revoke-actions-access` with `id`, `machineId` and `repositoryId` from the grant. Issued tokens work until expiry, with 30 seconds of clock tolerance. Stop the dedicated listener to cut off all running jobs immediately. Switching primary suspends the old grant. To change the server, workflow or branch, revoke and grant again.
+
 ### Read-only Teleproxy API
 
 Create a key in **Teleproxy settings → Read-only API**. One key per workspace follows the selected primary. Store it privately and use HTTPS. Revoking the key stops access immediately. Send `GET /api/teleproxy/v1/summary` with `Authorization: Bearer <read key>`. Invalid or revoked keys return 401. The key cannot request resets or report data.

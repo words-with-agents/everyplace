@@ -65,6 +65,7 @@
     "h3": "2.0.8",
     "h3-mcp": "0.2.0",
     "is-mcp-ok": "0.3.0",
+    "jose": "6.3.1",
     "nanotar": "^0.3.0",
     "nuxt": "npm:nuxt-nightly@5.0.0-2611241632-f471666",
     "skillrc": "https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f",

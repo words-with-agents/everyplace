@@ -267,3 +267,15 @@ export const teleproxyReaders = sqliteTable("teleproxy_readers", {
   workspaceId: text("workspace_id").primaryKey().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
   tokenHash: text("token_hash").notNull().unique(),
 })
+
+export const teleproxyActions = sqliteTable("teleproxy_actions", {
+  workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+  repositoryId: text("repository_id").notNull(),
+  repository: text("repository").notNull(),
+  ownerId: text("owner_id").notNull(),
+  workflow: text("workflow").notNull(),
+  branch: text("branch").notNull(),
+  lastRunId: text("last_run_id"),
+  lastUsedAt: integer("last_used_at"),
+}, table => [primaryKey({ columns: [table.workspaceId, table.repositoryId] })])

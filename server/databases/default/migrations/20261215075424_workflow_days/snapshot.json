@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "a4e5abbd-0515-4d7c-8bb0-ae76d106f720",
   "prevIds": [
-    "7162392f-35a6-4e80-9743-70a42c8854de"
+    "d75364b3-e706-4562-9f5e-bd865b9e19f1"
   ],
   "ddl": [
     {
@@ -128,6 +128,10 @@
     },
     {
       "name": "skill_tokens",
+      "entityType": "tables"
+    },
+    {
+      "name": "teleproxy_actions",
       "entityType": "tables"
     },
     {
@@ -2983,6 +2987,96 @@
       "entityType": "columns"
     },
     {
+      "table": "teleproxy_actions",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "machine_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "repository_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "repository",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "owner_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "workflow",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "branch",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "last_run_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "last_used_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "teleproxy_readers",
       "name": "workspace_id",
       "type": "text",
@@ -4860,6 +4954,36 @@
       "entityType": "fks"
     },
     {
+      "table": "teleproxy_actions",
+      "name": "fk_teleproxy_actions_workspace_id_loadout_workspaces_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "loadout_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "fk_teleproxy_actions_machine_id_loadout_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "loadout_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "teleproxy_readers",
       "name": "fk_teleproxy_readers_workspace_id_loadout_workspaces_id_fk",
       "columns": [
@@ -4936,6 +5060,16 @@
       "columns": [
         "item_id",
         "version"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "teleproxy_actions",
+      "name": "teleproxy_actions_pk",
+      "columns": [
+        "workspace_id",
+        "repository_id"
       ],
       "nameExplicit": false,
       "entityType": "pks"

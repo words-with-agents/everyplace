@@ -181,6 +181,9 @@ importers:
       is-mcp-ok:
         specifier: 0.3.0
         version: 0.3.0
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
       nanotar:
         specifier: ^0.3.0
         version: 0.3.0
