@@ -1,3 +1,6 @@
+import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
+import { label as usageLabel } from "../../cli/src/usage/label.mjs"
+import { distinctWorkflowRows, maxWorkflowRows, validWorkflowRow } from "../../cli/src/usage/workflow-rows.mjs"
 import { ModelDefaults, ModelReport, ModelTarget } from "../../shared/model-settings.ts"
 import { computerIcons } from "../../shared/computer-activity.ts"
 import { connectionUrlError } from "../../shared/connection-url.ts"
@@ -231,6 +234,27 @@ export const UsageBody = v.strictObject({
     v.check((rows) => new Set(rows.map(r => `${r.kind}\0${r.source ?? ""}\0${r.server}\0${r.name}`)).size === rows.length, "Each row appears once."),
   ),
 })
+
+export const WorkflowQuery = v.strictObject({
+  ...WorkspaceParams.entries,
+  days: v.optional(v.picklist([1, 7, 30])),
+  server: v.optional(v.pipe(v.string(), v.regex(USAGE_NAME), v.check(name => usageLabel(name) === name))),
+  page: UsageQuery.entries.page,
+})
+
+export const WorkflowBody = v.pipe(
+  v.strictObject({
+    day: UsageBody.entries.day,
+    updatedAt: UsageBody.entries.updatedAt,
+    emptyDays: v.optional(v.pipe(v.array(UsageBody.entries.day), v.minLength(1), v.maxLength(89))),
+    workflows: v.strictObject({
+      version: v.literal(1),
+      rows: v.pipe(v.array(v.custom<WorkflowRow>(validWorkflowRow)), v.maxLength(maxWorkflowRows), v.check(distinctWorkflowRows)),
+    }),
+  }),
+  v.check(({ day, emptyDays, workflows }) => !emptyDays
+    || (!workflows.rows.length && new Set([day, ...emptyDays]).size === emptyDays.length + 1)),
+)
 
 const SessionId = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9_-]{1,128}$/))
 const Timestamp = v.pipe(v.number(), v.safeInteger(), v.minValue(0))

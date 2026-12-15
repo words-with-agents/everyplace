@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "631361ed-dc9f-4e2e-8ce1-a749f3feccb5",
   "prevIds": [
-    "d75364b3-e706-4562-9f5e-bd865b9e19f1"
+    "a4e5abbd-0515-4d7c-8bb0-ae76d106f720"
   ],
   "ddl": [
     {
@@ -40,6 +40,10 @@
     },
     {
       "name": "loadout_usage",
+      "entityType": "tables"
+    },
+    {
+      "name": "workflow_days",
       "entityType": "tables"
     },
     {
@@ -964,6 +968,46 @@
     },
     {
       "table": "loadout_usage",
+      "name": "rows",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workflow_days",
+      "name": "machine_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workflow_days",
+      "name": "day",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workflow_days",
+      "name": "updated_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workflow_days",
       "name": "rows",
       "type": "text",
       "notNull": true,
@@ -3785,6 +3829,20 @@
       "entityType": "indexes"
     },
     {
+      "table": "workflow_days",
+      "name": "workflow_days_day_idx",
+      "columns": [
+        {
+          "value": "day",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "loadout_workspaces",
       "name": "loadout_workspaces_user_name_idx",
       "columns": [
@@ -4451,6 +4509,21 @@
       "entityType": "fks"
     },
     {
+      "table": "workflow_days",
+      "name": "fk_workflow_days_machine_id_loadout_machines_id_fk",
+      "columns": [
+        "machine_id"
+      ],
+      "tableTo": "loadout_machines",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "loadout_workspaces",
       "name": "fk_loadout_workspaces_primary_machine_id_loadout_machines_id_fk",
       "columns": [
@@ -4973,6 +5046,16 @@
     {
       "table": "loadout_usage",
       "name": "loadout_usage_pk",
+      "columns": [
+        "machine_id",
+        "day"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "workflow_days",
+      "name": "workflow_days_pk",
       "columns": [
         "machine_id",
         "day"

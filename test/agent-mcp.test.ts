@@ -4,6 +4,7 @@ import { defineHandler } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
+import { saveWorkflows } from "../server/utils/workflows.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { getWorkspace, listWorkspaces, claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
@@ -58,13 +59,13 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   }
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
-    "create_skill", "get_doctor", "get_skill", "get_skill_proposal_base", "get_usage", "list_computers", "list_connections",
+    "create_skill", "get_doctor", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
     "list_workspaces", "propose_skill", "run_doctor", "search_skills", "set_computer_icon", "set_workspace_logo", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  for (const name of ["get_doctor", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage"])
+  for (const name of ["get_doctor", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
   for (const name of ["create_skill", "update_skill", "propose_skill", "run_doctor"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
@@ -137,6 +138,41 @@ test("usage pagination stays with the workspace selected on the first page", asy
   await setAgentUsageAccess(db, "owner", work.id, true)
   assert.equal((await usage({ page: first.nextPage })).isError, true)
   assert.equal((await usage({ id: first.id, page: first.nextPage })).isError, true)
+})
+
+test("workflow tools paginate a granted workspace without exposing machines or accepting arbitrary filters", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const now = Date.now()
+  const rows = Array.from({ length: 21 }, (_, i) => ({
+    source: "gateway" as const, intent: "read" as const, actor: "agent" as const, server: "docs", tool: "read_" + i,
+    runs: 1, attempts: 2, failures: 1, failedRuns: 1, recoveredRuns: 1, unknown: 0, skipped: 0, repeatedRuns: 1,
+    confirmed: 0, pending: 0, unattributed: 0, emptySearches: 0, toolErrors: 1, transportErrors: 0, durationMs: 200,
+  }))
+  await saveWorkflows(db, machineId, { day: new Date(now).toISOString().slice(0, 10), updatedAt: now, workflows: { version: 1, rows } })
+  const rpc = client(db)
+  const call = (name: string, args = {}) => rpc("tools/call", { name, arguments: args })
+  await setAgentAccess(db, "owner", id, "read")
+  for (const name of ["get_workflows", "get_tool_friction"]) {
+    assert.equal((await call(name)).isError, true)
+    await setAgentUsageAccess(db, "owner", id, true)
+    const first = JSON.parse((await call(name, { days: 7, server: "docs" })).content[0].text)
+    assert.equal(first.id, id)
+    assert.equal(first.nextPage, 2)
+    assert.equal(first.rows.length, 20)
+    assert.equal(first.rows[0].recoveredRuns, 1)
+    assert.equal(first.coverage.reportingMachines, 1)
+    assert.ok(!JSON.stringify(first).includes(machineId))
+    assert.equal((await call(name, { page: 2 })).isError, true)
+    assert.equal((await call(name, { machineId })).isError, true)
+    assert.equal((await call(name, { days: 90 })).isError, true)
+    const last = JSON.parse((await call(name, { id, page: 2 })).content[0].text)
+    assert.equal(last.rows.length, 1)
+    assert.equal(last.nextPage, null)
+    await setAgentUsageAccess(db, "owner", id, false)
+    assert.equal((await call(name, { id, page: 2 })).isError, true)
+  }
 })
 
 test("MCP checks the caller and workspace permissions on every call", async () => {
