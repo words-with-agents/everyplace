@@ -65,6 +65,10 @@ function publicCatalog(config, aliases) {
     return endpoints
 }
 
+function useTargetedSet(waitFor, waitForSet) {
+  return waitFor === undefined && waitForSet !== undefined && waitForSet.size > 0 && waitForSet.size <= 8
+}
+
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
 async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs = STARTUP_WAIT_MS, docsAliases, search }) {
   const child = spawn("codex", [...overrides, "app-server", "--stdio"], {
@@ -154,7 +158,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
   try {
     await request("initialize", { clientInfo: { name: "everyplace", version: "1.0" }, capabilities: { experimentalApi: true } }, deadline)
     send({ method: "initialized", params: {} })
-    if (docsAliases) endpoints = publicCatalog((await request("config/read", { cwd }, deadline)).config, docsAliases)
+    if (search && docsAliases) endpoints = publicCatalog((await request("config/read", { cwd }, deadline)).config, docsAliases)
     let config
     if (search && endpoints) {
       config = { mcp_oauth_credentials_store: "disabled", "features.shell_snapshot": false }
@@ -191,8 +195,10 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 
   async function listServers({ waitFor, waitForSet, deadline: reqDeadline }) {
     // An unfiltered status request waits on authentication for servers outside the grants.
-    const list = search && endpoints && waitForSet && waitForSet.size < endpoints.size && waitForSet.size <= 8
-      ? async deadline => (await Promise.all([...waitForSet].map(alias => snapshot(alias, deadline)))).flat()
+    const targetedSet = useTargetedSet(waitFor, waitForSet)
+    const list = targetedSet
+      ? async deadline => (await Promise.all([...waitForSet].map(async alias =>
+        (await snapshot(alias, deadline)).filter(server => server.name === alias)))).flat()
       : deadline => snapshot(waitFor, deadline)
     let servers = await list(reqDeadline)
     const pendingServers = () => servers.some(server => server.runtimeStatus === "starting" && (
@@ -223,10 +229,11 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
     threadId: thread.id, server: server.name, environmentId: server.environmentId, tool, arguments: args,
   }, reqDeadline)
 
+  const publicSearch = Boolean(search && endpoints)
   return {
     get dead() { return dead },
-    publicSearch: Boolean(search && endpoints),
-    canServe: nextSearch => !endpoints || search === nextSearch,
+    publicSearch,
+    canServe: (nextSearch, requirePublic = false) => (!publicSearch || nextSearch) && (!requirePublic || publicSearch),
     listServers,
     callTool,
     close,
@@ -240,6 +247,13 @@ export function createCodexMcpSession(env, cwd, {
   let current = null
   let idleTimer = null
   let closed = false
+  const closing = new Set()
+
+  function trackClose(promise) {
+    const tracked = promise.catch(() => {}).finally(() => closing.delete(tracked))
+    closing.add(tracked)
+    return tracked
+  }
 
   function clearIdle() {
     if (!idleTimer) return
@@ -254,31 +268,35 @@ export function createCodexMcpSession(env, cwd, {
       idleTimer = null
       const stale = current
       current = null
-      stale?.conn.close().catch(() => {})
+      if (stale) trackClose(stale.conn.close())
     }, idleMs)
     idleTimer.unref?.()
   }
 
-  async function evict(options) {
+  async function evict(options, { wait = true } = {}) {
     clearIdle()
     const stale = current
     current = null
-    if (stale) await stale.conn.close(options)
+    if (!stale) return
+    const promise = trackClose(stale.conn.close(options))
+    if (wait) await promise
   }
 
   // Auto storage can use the OS keyring. A thread starts clients even for aliases
   // omitted from a targeted status request, so unseen aliases need a fresh child too.
-  function canReuse({ conn, fileCredentials, reusable }, waitFor, waitForSet, search) {
+  function canReuse({ conn, fileCredentials, reusable }, waitFor, waitForSet, search, publicOnly) {
     // A public catalog thread must never serve a read or a prompt.
-    if (!conn.canServe(search)) return false
+    if (!conn.canServe(search, publicOnly)) return false
     if (fileCredentials) return true
     if (waitFor !== undefined) return reusable.has(waitFor)
     return waitForSet !== undefined && [...waitForSet].every(alias => reusable.has(alias))
   }
 
-  async function ensure(deadline, waitFor, waitForSet, search) {
+  async function ensure(deadline, waitFor, waitForSet, search, publicOnly) {
     const stamp = configStamp(home)
-    if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search))) await evict()
+    if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search, publicOnly))) {
+      void evict(undefined, { wait: false })
+    }
     if (current) return { conn: current.conn, reused: true }
     const conn = await openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, docsAliases, search })
     if (closed) {
@@ -289,11 +307,34 @@ export function createCodexMcpSession(env, cwd, {
     return { conn, reused: false }
   }
 
-  async function use(callback, { waitFor, waitForSet, search = false } = {}) {
+  function recordReusable(state, servers, waitFor, waitForSet) {
+    if (state.fileCredentials) return
+    const targeted = waitFor !== undefined || useTargetedSet(waitFor, waitForSet)
+    const reusableSeen = new Set()
+    const nonReusable = new Set()
+    for (const server of servers) {
+      if (server.authStatus === "bearerToken" || server.authStatus === "unsupported") reusableSeen.add(server.name)
+      else nonReusable.add(server.name)
+    }
+    if (!targeted) {
+      state.reusable.clear()
+      for (const name of reusableSeen) {
+        if (!nonReusable.has(name)) state.reusable.add(name)
+      }
+      return
+    }
+    const aliases = waitFor !== undefined ? [waitFor] : waitForSet
+    for (const alias of aliases) {
+      if (reusableSeen.has(alias) && !nonReusable.has(alias)) state.reusable.add(alias)
+      else state.reusable.delete(alias)
+    }
+  }
+
+  async function use(callback, { waitFor, waitForSet, search = false, publicOnly = false } = {}) {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
-    let { conn, reused } = await ensure(deadline, waitFor, waitForSet, search)
+    let { conn, reused } = await ensure(deadline, waitFor, waitForSet, search, publicOnly)
     let servers
     try {
       try {
@@ -302,15 +343,10 @@ export function createCodexMcpSession(env, cwd, {
         const retryable = reused && error?.code === "CODEX_TRANSPORT"
         await evict({ force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
-        ;({ conn } = await ensure(deadline, waitFor, waitForSet, search))
+        ;({ conn } = await ensure(deadline, waitFor, waitForSet, search, publicOnly))
         servers = await conn.listServers({ waitFor, waitForSet, deadline })
       }
-      if (!current.fileCredentials) {
-        current.reusable.clear()
-        for (const server of servers) {
-          if (server.authStatus === "bearerToken" || server.authStatus === "unsupported") current.reusable.add(server.name)
-        }
-      }
+      if (current) recordReusable(current, servers, waitFor, waitForSet)
       if (search) return await callback(servers, undefined, conn.publicSearch)
       return await callback(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
     } catch (error) {
@@ -327,6 +363,7 @@ export function createCodexMcpSession(env, cwd, {
   async function close(options) {
     closed = true
     await evict(options)
+    while (closing.size) await Promise.all(closing)
   }
 
   return { use, close }

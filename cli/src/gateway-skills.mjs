@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs"
+import fs from "node:fs"
 import { dirname, join } from "node:path"
 import { isRecord, nameKey, segmentProblem } from "skillrc/io"
 import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
@@ -53,11 +53,11 @@ const safePath = rel => typeof rel === "string" && rel.length <= 1024 && !contai
 const revisionOf = (name, entries) => hash(JSON.stringify([name, entries]))
 
 function loadManifest(manifest, store, nowMs) {
-  const stat = lstatSync(manifest, { bigint: true })
-  if (!stat.isFile() || !lstatSync(store).isDirectory()) return
+  const stat = fs.lstatSync(manifest, { bigint: true })
+  if (!stat.isFile() || !fs.lstatSync(store).isDirectory()) return
   const cached = lruGet(manifestCache, manifest)
   if (cached && isSettled(stat, nowMs) && statMatches(cached, stat)) return cached.data
-  const { files } = JSON.parse(readFileSync(manifest, "utf8"))
+  const { files } = JSON.parse(fs.readFileSync(manifest, "utf8"))
   if (!isRecord(files)) return
   const raw = new Map()
   for (const [key, digest] of Object.entries(files)) {
@@ -103,7 +103,7 @@ function checkDirs(store, key, dirCache) {
       return false
     }
     if (seen === true) continue
-    const ok = lstatSync(full, { throwIfNoEntry: false })?.isDirectory() === true
+    const ok = fs.lstatSync(full, { throwIfNoEntry: false })?.isDirectory() === true
     dirCache.set(prefix, ok)
     if (!ok) {
       dirCache.set(dirRel, false)
@@ -113,10 +113,10 @@ function checkDirs(store, key, dirCache) {
   return true
 }
 
-function verifyFile(store, key, digest, dirCache, nowMs, { needText = false, needDescription = false } = {}) {
+function verifyFile(store, key, digest, dirCache, nowMs, { needText = false, needDescription = false, isSkillMd = false } = {}) {
   if (!checkDirs(store, key, dirCache)) return
   const fullPath = join(store, key)
-  const stat = lstatSync(fullPath, { throwIfNoEntry: false, bigint: true })
+  const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false, bigint: true })
   if (!stat?.isFile() || stat.size > MAX_BODY_BIGINT) return
 
   const statKey = `${store}\0${key}\0${digest}`
@@ -134,7 +134,7 @@ function verifyFile(store, key, digest, dirCache, nowMs, { needText = false, nee
     if (hasDesc && hasText) return needText ? { text, meta } : { meta }
   }
 
-  const bytes = readFileSync(fullPath)
+  const bytes = fs.readFileSync(fullPath)
   if (bytes.length > MAX_BODY || hash(bytes) !== digest) {
     statCache.delete(statKey)
     return
@@ -155,7 +155,12 @@ function verifyFile(store, key, digest, dirCache, nowMs, { needText = false, nee
           meta = { valid: false }
         } else {
           text = decoded
-          meta = { valid: true, description: undefined, descriptionSafe: undefined }
+          if (isSkillMd || needDescription) {
+            const description = searchSkills([{ name: "", body: decoded }], "")[0]?.description ?? ""
+            meta = { valid: true, description, descriptionSafe: !containsSecret(description) }
+          } else {
+            meta = { valid: true, description: undefined, descriptionSafe: undefined }
+          }
         }
       }
     }
@@ -205,7 +210,8 @@ export function profileSkills(manifest, args, { attachments = false } = {}) {
     const data = loadManifest(manifest, store, nowMs)
     if (!data) return unavailable
     const dirCache = new Map()
-    const check = (skill, rel, digest, opts) => verifyFile(store, `skills/${skill}/${rel}`, digest, dirCache, nowMs, opts)
+    const check = (skill, rel, digest, opts) => verifyFile(store, `skills/${skill}/${rel}`, digest, dirCache, nowMs,
+      rel === "SKILL.md" ? { ...opts, isSkillMd: true } : opts)
 
     if (name === undefined) {
       if (query === undefined) {
