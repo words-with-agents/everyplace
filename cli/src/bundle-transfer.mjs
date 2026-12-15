@@ -11,6 +11,58 @@ import { destinations, install } from "./bundles.mjs"
 const MACHINE = /^mc_[a-z0-9]{1,40}$/
 const DIGEST = /^[a-f0-9]{64}$/
 const LIMIT = 60 * 1024 * 1024
+const STREAM_CHUNK = 3 * 256 * 1024
+const BACKOFF_MS = [30_000, 60_000, 120_000, 300_000]
+const B64_VALID = new Uint8Array(128)
+for (let c = 48; c <= 57; c++) B64_VALID[c] = 1
+for (let c = 65; c <= 90; c++) B64_VALID[c] = 1
+for (let c = 97; c <= 122; c++) B64_VALID[c] = 1
+B64_VALID[43] = B64_VALID[47] = 1
+const B64_PAD1 = /^[AEIMQUYcgkosw048]$/
+const B64_PAD2 = /^[AQgw]$/
+
+/** Validates standard canonical base64 without allocating a re-encoded copy. */
+export function isCanonicalBase64(data) {
+  if (typeof data !== "string") return false
+  const len = data.length
+  if (len === 0) return true
+  if (len % 4 !== 0) return false
+  let pad = 0
+  if (data.charCodeAt(len - 1) === 61) pad = data.charCodeAt(len - 2) === 61 ? 2 : 1
+  if (pad === 1 && !B64_PAD1.test(data[len - 2])) return false
+  if (pad === 2 && !B64_PAD2.test(data[len - 3])) return false
+  const end = len - pad
+  let i = 0
+  for (; i + 3 < end; i += 4) {
+    const a = data.charCodeAt(i)
+    const b = data.charCodeAt(i + 1)
+    const c = data.charCodeAt(i + 2)
+    const d = data.charCodeAt(i + 3)
+    if ((a | b | c | d) >= 128 || !(B64_VALID[a] & B64_VALID[b] & B64_VALID[c] & B64_VALID[d])) return false
+  }
+  for (; i < end; i++) {
+    const c = data.charCodeAt(i)
+    if (c >= 128 || !B64_VALID[c]) return false
+  }
+  return true
+}
+
+function writeChunk(output, chunk) {
+  if (output.write(chunk) || typeof output.once !== "function") return
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      output.off?.("drain", onDrain)
+      output.off?.("error", onError)
+      output.off?.("close", onClose)
+    }
+    const onDrain = () => { cleanup(); resolve() }
+    const onError = error => { cleanup(); reject(error) }
+    const onClose = () => { cleanup(); resolve() }
+    output.once("drain", onDrain)
+    output.once("error", onError)
+    output.once("close", onClose)
+  })
+}
 
 function pairing(where) {
   const config = JSON.parse(readFileSync(where.config, "utf8"))
@@ -47,21 +99,31 @@ async function serve(where, root, config, { input, output, post }) {
   check()
   const bundle = approved(dir)
   if (bundle.digest !== peer.revision) throw new Error("Review the current revision.")
-  let size = 0
-  for (const { bytes } of bundle.files.values()) size += 4 * Math.ceil(bytes.length / 3)
-  if (size > LIMIT) throw new Error("Split the bundle before transferring.")
-  const files = Array.from(bundle.files, ([path, { bytes, execute }]) => [path, bytes.toString("base64"), execute])
-  const reply = JSON.stringify(files)
-  if (Buffer.byteLength(reply) > LIMIT) throw new Error("Split the bundle before transferring.")
-  output.write(reply)
+  let totalBytes = 2 + Math.max(0, bundle.files.size - 1)
+  for (const [path, { bytes, execute }] of bundle.files) {
+    totalBytes += Buffer.byteLength(JSON.stringify(path)) + 4 * Math.ceil(bytes.length / 3) + String(execute).length + 6
+    if (totalBytes > LIMIT) throw new Error("Split the bundle before transferring.")
+  }
+  await writeChunk(output, "[")
+  let first = true
+  for (const [path, { bytes, execute }] of bundle.files) {
+    await writeChunk(output, (first ? "" : ",") + `[${JSON.stringify(path)},"`)
+    first = false
+    for (let offset = 0; offset < bytes.length; offset += STREAM_CHUNK) {
+      await writeChunk(output, bytes.subarray(offset, offset + STREAM_CHUNK).toString("base64"))
+    }
+    await writeChunk(output, `",${execute}]`)
+  }
+  await writeChunk(output, "]")
   return 0
 }
 
-async function receive(where, config, request, log, signal) {
+async function receive(where, config, request, log, signal, unreachableHosts) {
   const saved = readFileSync(request, "utf8")
   const { name, host, source, revision, target } = JSON.parse(saved)
   if (config.machineId !== target || !SKILL_NAME.test(name) || !MACHINE.test(source) || !DIGEST.test(revision) || hostProblem(host))
     throw new Error("Invalid restore request.")
+  if (unreachableHosts?.has(host)) return -1
   const expires = Date.now() + 60_000
   const proof = createHmac("sha256", hash(config.token)).update(["bundle", source, target, revision, expires].join(":")).digest("hex")
   const input = JSON.stringify({ name, peer: { machineId: target, revision, expires, proof } })
@@ -71,6 +133,7 @@ async function receive(where, config, request, log, signal) {
   const { run } = await (signal ? withExecSignal(signal, runSsh) : runSsh())
   signal?.throwIfAborted()
   if (!run || run.code !== 0 || run.timedOut || run.truncated) {
+    if (unreachableHosts && (!run || run.timedOut || run.code === 255 || run.code === 127)) unreachableHosts.add(host)
     const hint = run?.code === 127
       ? "Check that everyplace runs in the source's noninteractive SSH shell."
       : "Check SSH, device approval and bundle size."
@@ -79,10 +142,9 @@ async function receive(where, config, request, log, signal) {
   }
   const files = new Map()
   for (const [path, data, execute] of JSON.parse(run.stdout)) {
-    const bytes = Buffer.from(data, "base64")
-    if (files.has(path) || bytes.toString("base64") !== data || !Number.isInteger(execute) || (execute & 0o111) !== execute)
+    if (files.has(path) || !isCanonicalBase64(data) || !Number.isInteger(execute) || (execute & 0o111) !== execute)
       throw new Error("Invalid bundle file.")
-    files.set(path, { bytes, execute })
+    files.set(path, { bytes: Buffer.from(data, "base64"), execute })
   }
   const bundle = inspect(files)
   if (readFileSync(request, "utf8") !== saved || bundle.digest !== revision || pairing(where).token !== config.token) throw new Error("Bundle or pairing changed.")
@@ -94,16 +156,36 @@ async function receive(where, config, request, log, signal) {
   return 0
 }
 
-export async function retryBundles(where, config, log, signal) {
+export async function retryBundles(where, config, log, signal, backoff) {
   const pending = join(where.data, "private/bundle-requests")
-  if (!lexists(pending) || linkOnPath(where.data, "private/bundle-requests")) return
-  for (const name of readdirSync(pending)) {
+  if (!lexists(pending) || linkOnPath(where.data, "private/bundle-requests")) {
+    backoff?.clear()
+    return
+  }
+  const names = readdirSync(pending)
+  if (backoff) {
+    const present = new Set(names)
+    for (const key of backoff.keys()) if (!present.has(key)) backoff.delete(key)
+  }
+  const unreachableHosts = new Set()
+  const recordFailure = name => {
+    if (!backoff) return
+    const failures = (backoff.get(name)?.failures ?? 0) + 1
+    const delay = BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]
+    backoff.set(name, { failures, nextAt: Date.now() + delay })
+  }
+  for (const name of names) {
     if (signal.aborted) return
     if (!SKILL_NAME.test(name) || !regularFile(pending, name)) continue
+    if (backoff && backoff.get(name)?.nextAt > Date.now()) continue
     try {
-      await receive(where, config, join(pending, name), log, signal)
+      const code = await receive(where, config, join(pending, name), log, signal, unreachableHosts)
+      if (code === -1) continue
+      if (code === 0) backoff?.delete(name)
+      else recordFailure(name)
     } catch {
       if (signal.aborted) return
+      recordFailure(name)
       log("Could not verify or install " + name + ". Check the restore request.")
     }
   }

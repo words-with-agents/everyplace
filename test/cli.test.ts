@@ -759,3 +759,55 @@ test("a late full-scope poll cannot restore a connection after skills-only clean
   assert.equal(await late, -1)
   assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
 })
+
+test("settings rejects duplicate JSON keys and preserves TOML formatting across multi-key edits", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify({ server: "https://example.com", workspaceId: "ws_one", machineId: "mc_one", token: "pair" }))
+  for (const dir of [".claude", ".codex"]) mkdirSync(join(home, dir), { recursive: true })
+  const codex = join(home, ".codex/config.toml")
+  const claude = join(home, ".claude/settings.json")
+  const toml = [
+    'model = "gpt-5" # keep',
+    "note = '''",
+    'model_reasoning_effort = "high"',
+    "'''",
+    "  'model_reasoning_effort' = 'high' # keep",
+    "  model_context_window = 200_000 # keep",
+    'model_verbosity = "low" # keep',
+    "[profiles.work]",
+    'model_reasoning_effort = "high"',
+    "",
+  ].join("\r\n")
+  writeFileSync(codex, toml)
+  writeFileSync(claude, '{"theme":"dark","theme":"light"}')
+  const publish = (codexVals: object, claudeVals: object) => {
+    const body = JSON.stringify({ laptop: { codex: codexVals, claude: claudeVals } })
+    apply({ items: [item("script", "agent-settings.json", body)], store: where.store, home })
+  }
+  const run = (...args: string[]) => main(["settings", ...args], { env, log() {} })
+  const initial = { model: "gpt-5", model_reasoning_effort: "high", model_context_window: 200_000, model_verbosity: "low" }
+  publish(initial, { theme: "light" })
+  // Duplicate JSON key in Claude settings.json must fail enrollment.
+  assert.equal(await run("enable", "laptop"), 2)
+  writeFileSync(claude, '{"theme":"dark"}')
+  publish(initial, { theme: "dark" })
+  assert.equal(await run("enable", "laptop"), 0)
+  // No-op check succeeds without modifying files.
+  assert.equal(await run("check"), 0)
+  assert.equal(readFileSync(codex, "utf8"), toml)
+  // Multi-key Codex TOML update preserves CRLF, multiline strings, comments, and [profiles.work].
+  publish({ model: "gpt-6", model_reasoning_effort: "medium", model_context_window: 300_000, model_verbosity: "high" }, { theme: "light" })
+  assert.equal(await run("apply"), 0)
+  assert.equal(
+    readFileSync(codex, "utf8"),
+    toml
+      .replace('"gpt-5" # keep', '"gpt-6" # keep')
+      .replace("'high' # keep", '"medium" # keep')
+      .replace("200_000 # keep", "300000 # keep")
+      .replace('"low" # keep', '"high" # keep'),
+  )
+  assert.deepEqual(JSON.parse(readFileSync(claude, "utf8")), { theme: "light" })
+})

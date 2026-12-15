@@ -9,7 +9,7 @@ import { hash } from "../cli/src/files.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
-import { syncModels } from "../cli/src/models.mjs"
+import { refreshProviderModels, syncModels } from "../cli/src/models.mjs"
 import { createPairing, getWorkspace, initializeWorkspaces, saveModelRule } from "../server/utils/everyplace.ts"
 import { ModelReport } from "../shared/model-settings.ts"
 import { deviceServer, testDb } from "./helpers.ts"
@@ -264,4 +264,43 @@ test("watch refreshes the provider behind a managed catalog and retains it offli
   assert.equal(readFileSync(auth, "utf8"), "local only")
   assert.equal(sync({}).status, "off")
   assert.equal(existsSync(join(home, `store/codex-provider-${hash(catalog)}.json`)), false)
+})
+
+test("refreshProviderModels updates the provider snapshot asynchronously and syncModels reuses it without spawning", async t => {
+  const { home, store, source, catalog, sync } = setup(t)
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  const hits = join(home, "hits")
+  const fresh = { models: [astra, { ...sol, context_window: 650000 }] }
+  writeFileSync(join(bin, "codex"), `#!/usr/bin/env node
+const fs = require("node:fs")
+const path = require("node:path")
+fs.appendFileSync(${JSON.stringify(hits)}, "x")
+fs.writeFileSync(path.join(process.env.CODEX_HOME, "models_cache.json"), ${JSON.stringify(JSON.stringify(fresh))})
+console.log(${JSON.stringify(JSON.stringify(fresh))})
+`, { mode: 0o755 })
+  const originalPath = process.env.PATH
+  process.env.PATH = `${bin}:${originalPath ?? ""}`
+  t.after(() => { process.env.PATH = originalPath })
+
+  const old = new Date(Date.now() - 600_000)
+  utimesSync(source, old, old)
+  const prefetched = await refreshProviderModels({ home, store, agentEnv: {} }, rules)
+  assert.deepEqual(prefetched, { refreshed: true })
+  assert.equal(readFileSync(hits, "utf8"), "x")
+  // syncModels uses the refreshed snapshot without spawning codex synchronously.
+  const first = sync(rules)
+  assert.equal(first.status, "applied")
+  assert.equal(readFileSync(hits, "utf8"), "x")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 650000])
+  // Subsequent quiet calls hit the stamp cache and return identical output.
+  assert.deepEqual(sync(rules), first)
+  assert.equal(readFileSync(hits, "utf8"), "x")
+  // Touching models_cache.json invalidates the stamp cache immediately.
+  const updated = { models: [astra, { ...sol, context_window: 720000 }] }
+  writeFileSync(source, JSON.stringify(updated))
+  utimesSync(source, new Date(), new Date())
+  assert.equal(sync(rules).status, "applied")
+  assert.deepEqual(JSON.parse(readFileSync(catalog, "utf8")).models.map((m: typeof astra) => m.context_window), [271000, 720000])
+  assert.equal(existsSync(catalog), true)
 })

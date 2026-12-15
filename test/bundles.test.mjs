@@ -458,3 +458,105 @@ test("keeping a customized snapshot survives a later download and refuses a chan
   writeFileSync(previous, "unexpected")
   await assert.rejects(run("rollback", "tools"), /previous revision changed/)
 })
+
+test("isCanonicalBase64 matches Buffer round-trip across valid and malformed inputs", async () => {
+  const { isCanonicalBase64 } = await import("../cli/src/bundle-transfer.mjs")
+  const cases = [
+    "",
+    "AA==",
+    "AAE=",
+    "AAAA",
+    Buffer.from("hello world").toString("base64"),
+    Buffer.from([0, 1, 2, 255]).toString("base64"),
+    Buffer.from([0, 1, 2, 254, 255]).toString("base64"),
+    "AB==", // non-zero 4 trailing padding bits
+    "AAB=", // non-zero 2 trailing padding bits
+    "AAA ", // trailing space
+    " AAAA", // leading space
+    "AAAA\n", // trailing newline
+    "AA\nAA", // embedded newline
+    "AA-_", // base64url chars
+    "AAA!", // invalid ASCII
+    "AAAé", // non-ASCII
+    "A",
+    "AA",
+    "AAA",
+    "AAA==",
+    "====",
+    "A===",
+    "AA=A",
+    "A=A=",
+  ]
+  for (const input of cases) {
+    const expected = Buffer.from(input, "base64").toString("base64") === input
+    assert.equal(isCanonicalBase64(input), expected, JSON.stringify(input))
+  }
+  for (const bad of [null, undefined, 123, {}, []]) {
+    assert.equal(isCanonicalBase64(bad), false)
+  }
+})
+
+test("bundle update enforces overlapping paths and skillBudget without triple inspect", async t => {
+  const { update } = await import("../cli/src/bundle-update.mjs")
+  const { incoming } = await import("../cli/src/bundle-files.mjs")
+  const { home, folder } = setup(t)
+  writeFileSync(join(folder, "Foo"), "local-upper")
+  const current = { ...incoming(folder), upstream: {} }
+  const vendor = join(home, "vendor-collision")
+  mkdirSync(join(vendor, "notes"), { recursive: true })
+  writeFileSync(join(vendor, "notes", "SKILL.md"), readFileSync(join(folder, "SKILL.md")))
+  writeFileSync(join(vendor, "notes", "foo"), "vendor-lower")
+  assert.throws(() => update(current, vendor, { keep: [], take: [] }, () => {}), /Overlapping bundle paths/)
+
+  // Exceeding skillBudget across kept local + new vendor files still fails.
+  const { SKILL_LIMITS } = await import("skillrc/io")
+  const half = Math.floor(SKILL_LIMITS.files / 2) + 1
+  const bigLocal = join(home, "big-local")
+  mkdirSync(join(bigLocal, "notes"), { recursive: true })
+  writeFileSync(join(bigLocal, "notes", "SKILL.md"), readFileSync(join(folder, "SKILL.md")))
+  for (let i = 0; i < half; i++) writeFileSync(join(bigLocal, "notes", `l${i}.txt`), "a")
+  const curBig = { ...incoming(bigLocal), upstream: {} }
+  const bigVendor = join(home, "big-vendor")
+  mkdirSync(join(bigVendor, "notes"), { recursive: true })
+  writeFileSync(join(bigVendor, "notes", "SKILL.md"), readFileSync(join(folder, "SKILL.md")))
+  for (let i = 0; i < half; i++) writeFileSync(join(bigVendor, "notes", `v${i}.txt`), "b")
+  assert.throws(() => update(curBig, bigVendor, { keep: [], take: [] }, () => {}), /more than \d+ files/)
+})
+
+test("retryBundles skips unreachable hosts within a pass and applies per-request backoff", async t => {
+  const { retryBundles } = await import("../cli/src/bundle-transfer.mjs")
+  const { home, data, env } = setup(t)
+  const pending = join(data, "private/bundle-requests")
+  mkdirSync(pending, { recursive: true })
+  const machineId = "mc_" + "b".repeat(32)
+  const config = { machineId, server: "https://example.test", token: "token" }
+  writeFileSync(join(data, "config.json"), JSON.stringify(config))
+  for (const name of ["alpha", "beta"]) {
+    writeFileSync(join(pending, name), JSON.stringify({ name, host: "offline.example", source: machineId, revision: "a".repeat(64), target: machineId }))
+  }
+  const attempts = join(home, "ssh-attempts")
+  const ssh = join(home, "ssh-offline.mjs")
+  writeFileSync(ssh, `import { appendFileSync } from "node:fs"
+    appendFileSync(${JSON.stringify(attempts)}, "hit\\n")
+    process.exitCode = 255
+  `)
+  const old = process.env.EVERYPLACE_SSH
+  process.env.EVERYPLACE_SSH = ssh
+  t.after(() => {
+    if (old === undefined) delete process.env.EVERYPLACE_SSH
+    else process.env.EVERYPLACE_SSH = old
+  })
+  const backoff = new Map()
+  const where = paths(env)
+  await retryBundles(where, config, () => {}, new AbortController().signal, backoff)
+  // Second request on the same unreachable host was skipped in the same pass.
+  assert.equal(readFileSync(attempts, "utf8"), "hit\n")
+  assert.equal(backoff.get("alpha")?.failures, 1)
+  // Next pass while alpha is backed off skips alpha; beta tries once and backs off.
+  await retryBundles(where, config, () => {}, new AbortController().signal, backoff)
+  assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
+  assert.equal(backoff.get("beta")?.failures, 1)
+  // Immediate third pass skips both because both are in backoff.
+  await retryBundles(where, config, () => {}, new AbortController().signal, backoff)
+  assert.equal(readFileSync(attempts, "utf8"), "hit\nhit\n")
+})

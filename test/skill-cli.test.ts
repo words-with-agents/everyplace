@@ -443,3 +443,50 @@ test("import previews and syncs a personal collection and refuses to replace a d
   assert.equal(await sync(), 0)
   assert.equal(readFileSync(ref, "utf8"), "revision one")
 })
+
+test("parallel importSkills rejects on Phase 1 mismatch before any publish and preserves sorted output", async t => {
+  const { home } = setup(t)
+  const root = join(home, "many")
+  mkdirSync(root)
+  const names = ["zeta", "alpha", "middle", "delta", "beta", "gamma"]
+  for (const name of names) {
+    const dir = join(root, name)
+    mkdirSync(dir)
+    writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${name} desc\n---\nBody ${name}`)
+  }
+  const calls: string[] = []
+  const remote = new Map<string, { itemId: string; version: number; digest: string; body: string; files: Record<string, string> }>([
+    ["zeta", { itemId: "it_zeta", version: 1, digest: "d_zeta", body: "---\nname: zeta\ndescription: zeta desc\n---\nDIFFERENT", files: {} }],
+  ])
+  const { skills } = await import("../cli/src/skills.mjs")
+  const post = async (_server: URL, _path: string, req: any) => {
+    calls.push(`${req.action}:${req.name ?? req.itemId ?? ""}`)
+    await new Promise(resolve => setTimeout(resolve, req.name === "alpha" ? 25 : 5))
+    if (req.action === "list") return { skills: [...remote.entries()].map(([name, s]) => ({ name, itemId: s.itemId, version: s.version })) }
+    if (req.action === "show") {
+      const found = [...remote.values()].find(s => s.itemId === req.itemId)!
+      return { release: { version: found.version, digest: found.digest, body: found.body, files: found.files } }
+    }
+    if (req.action === "publish") {
+      const itemId = `it_${req.name}`
+      remote.set(req.name, { itemId, version: 1, digest: `d_${req.name}`, body: req.body, files: req.files })
+      return { itemId }
+    }
+    throw new Error("unexpected " + req.action)
+  }
+  const env = { EVERYPLACE_SKILLS_TOKEN: "tok" }
+  const runImport = async () => {
+    const lines: string[] = []
+    await skills(["import", root, "--yes", "--workspace", "ws_one", "--server", "https://example.test", "--json"], {
+      command: "skills", env, log: (line: string) => lines.push(line), post,
+    })
+    return JSON.parse(lines.at(-1)!)
+  }
+  await assert.rejects(runImport(), /zeta differs from v1/)
+  assert.equal(calls.some(call => call.startsWith("publish:")), false)
+
+  // Fix zeta to match and verify parallel Phase 2 preserves sorted pin order despite varying RTT.
+  remote.get("zeta")!.body = "---\nname: zeta\ndescription: zeta desc\n---\nBody zeta"
+  const result = await runImport()
+  assert.deepEqual(result.skills.map((s: { name: string }) => s.name), [...names].sort())
+})

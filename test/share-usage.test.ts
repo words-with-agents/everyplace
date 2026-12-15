@@ -108,3 +108,28 @@ test("bounds a day to 256 rows, keeping sessions and totals", async (t) => {
   }
   assert.equal(new Set(rows.map((r: any) => `${r.kind}${r.server}${r.name}`)).size, rows.length)
 })
+
+test("parallel uploads stop scheduling on 401 and persist confirmed days on partial failures", async (t) => {
+  const { data } = setup(t)
+  const summary = Array.from({ length: 12 }, (_, i) => row(`2026-11-${String(i + 1).padStart(2, "0")}`, "tool", "Read", i + 1))
+  let calls = 0
+  await assert.rejects(shareUsage(data, "m1", summary, async () => {
+    calls++
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const err = Object.assign(new Error("Unauthorized"), { status: 401 })
+    throw err
+  }), { status: 401 })
+  assert.ok(calls <= 5, `expected bounded workers to stop scheduling on 401, got ${calls} calls`)
+
+  const retried: string[] = []
+  await assert.rejects(shareUsage(data, "m1", summary, async (body: any) => {
+    await new Promise(resolve => setTimeout(resolve, 5))
+    if (body.day === "2026-11-04" || body.day === "2026-11-09") throw new Error("transient")
+    return { stored: true }
+  }), /transient/)
+  await shareUsage(data, "m1", summary, async (body: any) => {
+    retried.push(body.day)
+    return { stored: true }
+  })
+  assert.deepEqual(retried.sort(), ["2026-11-04", "2026-11-09"])
+})

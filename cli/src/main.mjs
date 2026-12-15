@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, rmdirSync, statfsSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { freemem, homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -181,24 +181,48 @@ async function machineState(home, jobs, env) {
   return { diskFree, memoryFree: freemem(), memoryPressure, jobs: jobs ? await fleetJobs(env) : [] }
 }
 
+function watchFileStamp(file) {
+  const entry = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  return entry ? `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}` : "missing"
+}
+
 /** One poll. Returns the workspace revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env, watchCache }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { machineSetup }, { applySyncRevision }] = await Promise.all([
+  const [{ hash, writeFile }, { agentFiles, managedBlocks }, { machineSetup, skillRootsStamp }, { applySyncRevision }] = await Promise.all([
     import("./files.mjs"),
     import("./agent-files.mjs"),
     import("./setup.mjs"),
     import("./sync-revision.mjs"),
   ])
-  const state = { ...await machineState(home, jobs, env), modelSettings: true, setup: machineSetup(store, home, env), skillTargets: true, connectionTargets: true, skillFiles: true }
+  let cachedSkills
+  let rootStamp
+  if (watchCache) {
+    rootStamp = skillRootsStamp(store, home, env)
+    if (watchCache.skills && watchCache.skills.stamp === rootStamp.stamp && Date.now() - watchCache.skills.at < 300_000) {
+      cachedSkills = watchCache.skills.value
+    }
+  }
+  const setup = machineSetup(store, home, env, cachedSkills)
+  if (watchCache && !cachedSkills && rootStamp?.settled) {
+    watchCache.skills = { stamp: rootStamp.stamp, value: setup.skills, at: Date.now() }
+  }
+  const state = { ...await machineState(home, jobs, env), modelSettings: true, setup, skillTargets: true, connectionTargets: true, skillFiles: true }
   // The agents' files go up when they change, and on the first poll of a run.
   const sentFile = join(where.data, "agent-files-sent")
   const changedAgentFiles = (first) => {
     const files = agentFiles({ home, env: where.agentEnv, share: shareAgentFiles, managed: managedBlocks(store) })
     const digest = hash(JSON.stringify(files))
-    if (!first && existsSync(sentFile) && readFileSync(sentFile, "utf8") === digest) return {}
-    return { agentFiles: files, sent: () => writeFile(sentFile, digest) }
+    const lastSent = where.lastAgentFilesDigest ?? (existsSync(sentFile) ? readFileSync(sentFile, "utf8") : undefined)
+    if (!first && lastSent === digest) return {}
+    return {
+      agentFiles: files,
+      sent: () => {
+        writeFile(sentFile, digest)
+        where.lastAgentFilesDigest = digest
+      },
+    }
   }
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
@@ -213,26 +237,30 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
       log("Couldn't update the Tailscale list. Library sync will continue.")
     }
   }
+  const prefetched = res.modelRules ? await (await import("./models.mjs")).refreshProviderModels(where, res.modelRules) : undefined
   const result = await applySyncRevision(where.data, config, res.revision,
-    () => applySyncResponse({ config, where, res, log, adopt }))
+    () => applySyncResponse({ config, where, res, log, adopt, prefetched }))
   if (!result) return -1
   const { revision, conflict, settings, modelReport, digest, quiet } = result
   if (quiet) return revision
+  if (watchCache && (res.items || res.doctorId)) watchCache.skills = undefined
+  const diskPromise = res.doctorId && !res.skillsOnly ? diskCheck(home, env) : undefined
   const doctor = res.doctorId ? { id: res.doctorId, changed: (await import("./apply.mjs")).checkInstallation(store) } : undefined
   const doctorMcp = doctor ? (await import("./migrate.mjs")).doctorMcp(home, env) : undefined
   const doctorFiles = doctor ? { settings, skills: (await import("./sidecars.mjs")).localSkills(where, config, "check") } : undefined
-  const doctorDisk = doctor && !res.skillsOnly ? await diskCheck(home, env) : undefined
-  const after = changedAgentFiles(false)
-  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: machineSetup(store, home, env), agentFiles: after.agentFiles }, config.token)
+  const doctorDisk = diskPromise ? await diskPromise : undefined
+  const after = res.items ? changedAgentFiles(false) : {}
+  const nextSetup = res.items || settings !== "off" ? machineSetup(store, home, env) : state.setup
+  await post(config.server, "/api/device/sync", { applied: revision, since: res.revision, conflict, doctor, doctorMcp, doctorFiles, doctorDisk, ...state, modelReport, setup: nextSetup, agentFiles: after.agentFiles }, config.token)
   where.lastModelReport = digest
   after.sent?.()
   return revision
 }
 
-async function applySyncResponse({ config, where, res, log, adopt }) {
+async function applySyncResponse({ config, where, res, log, adopt, prefetched }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
-  const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules)
+  const modelReport = res.modelRules && (await import("./models.mjs")).syncModels(where, res.modelRules, prefetched)
   const digest = JSON.stringify(modelReport)
   if (!res.items && !res.doctorId && digest === where.lastModelReport) return { revision: res.revision, quiet: true }
   if (modelReport && !["off", "applied"].includes(modelReport.status)) log(`Codex model settings: ${modelReport.status}`)
@@ -519,7 +547,19 @@ export async function main(argv, { env = process.env, log = console.log, input =
     throw new Error("--allow, --prompt, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
   const makePairingChecks = ({ manifestFile, pairingKey }) => {
-    const isSkillsOnly = () => skillsOnly || readConfig(manifestFile(where.store))?.skillsOnly
+    let manifestStamp
+    let manifestSkillsOnlyValue = false
+    const isSkillsOnly = () => {
+      if (skillsOnly) return true
+      const file = manifestFile(where.store)
+      const stamp = watchFileStamp(file)
+      if (stamp === "missing") return false
+      if (stamp !== manifestStamp) {
+        manifestStamp = stamp
+        manifestSkillsOnlyValue = Boolean(readConfig(file)?.skillsOnly)
+      }
+      return manifestSkillsOnlyValue
+    }
     const checkPairing = (config, full = false) => {
       const current = readConfig(where.config)
       if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
@@ -586,18 +626,30 @@ export async function main(argv, { env = process.env, log = console.log, input =
     throw new Error("Check the workflow selectors and destination.")
   let workflows
   let isSkillsOnly
-  if (command === "workflows" || controls.length || command === "sync" || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"] || values["fleet-limitations"]) {
-    const [{ workflowClient }, files] = await Promise.all([import("./usage/workflows.mjs"), import("./files.mjs")])
-    let checkPairing
-    ;({ isSkillsOnly, checkPairing } = makePairingChecks(files))
-    const config = readConfig(where.config)
-    if (command !== "sync") checkDestination(config, values)
-    if (values["fleet-limitations"]) checkPairing(config, true)
-    workflows = workflowClient(where, config, values, full => checkPairing(config, full), (pairing, body) => {
-      checkPairing(config, true)
+  const loadWorkflows = async (config, files) => {
+    if (workflows) return workflows
+    const [{ workflowClient }, resolvedFiles] = await Promise.all([
+      import("./usage/workflows.mjs"),
+      files ? Promise.resolve(files) : import("./files.mjs"),
+    ])
+    const checks = makePairingChecks(resolvedFiles)
+    isSkillsOnly ??= checks.isSkillsOnly
+    workflows = workflowClient(where, config, values, full => checks.checkPairing(config, full), (pairing, body) => {
+      checks.checkPairing(config, true)
       return post(pairing.server, body.limitations ? "/api/device/limitations" : "/api/device/workflows", body, pairing.token, "error",
         body.limitations ? AbortSignal.timeout(10_000) : undefined)
     })
+    return workflows
+  }
+  const workflowsDbPath = join(where.data, "workflows.db")
+  if (command === "workflows" || controls.length || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"] || values["fleet-limitations"] || (command === "sync" && (scan || existsSync(workflowsDbPath)))) {
+    const files = await import("./files.mjs")
+    const checks = makePairingChecks(files)
+    isSkillsOnly = checks.isSkillsOnly
+    const config = readConfig(where.config)
+    if (command !== "sync") checkDestination(config, values)
+    if (values["fleet-limitations"]) checks.checkPairing(config, true)
+    await loadWorkflows(config, files)
     if (command === "workflows" || controls.length) {
       log(JSON.stringify(controls.length ? await workflows.configureLimitations() : await workflows.refresh()))
       return 0
@@ -852,6 +904,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const files = await import("./files.mjs")
+    isSkillsOnly ??= makePairingChecks(files).isSkillsOnly
     const activity = sharingClient(where, config, "activity", files)
     const jobs = sharingClient(where, config, "jobs", files)
     const consentOnly = (enable || disable || shareJobs || clearJobs) && Object.keys(values).every(key =>
@@ -865,6 +918,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     let failures = 0
     let restoringBundles
     const restoreController = new AbortController()
+    const watchCache = values.watch ? {} : undefined
+    const bundleBackoff = values.watch ? new Map() : undefined
+    let lastLimitationsKey
+    const sharedLimitationsDbPath = join(where.data, "limitations-shared.db")
     let nextRecovery = Date.now() + 30 * 60_000
     while (true) {
       if (Date.now() >= nextRecovery) {
@@ -873,10 +930,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       }
       try {
         if (!consentOnly) {
-          applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt })
+          applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache })
           if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
             restoringBundles = import("./bundle-transfer.mjs")
-              .then(({ retryBundles }) => retryBundles(where, config, log, restoreController.signal))
+              .then(({ retryBundles }) => retryBundles(where, config, log, restoreController.signal, bundleBackoff))
               .catch(() => log("Could not retry private bundle restores."))
               .finally(() => { restoringBundles = undefined })
             if (!values.watch) await restoringBundles
@@ -903,18 +960,25 @@ export async function main(argv, { env = process.env, log = console.log, input =
           log("Couldn't share usage or activity. Run the same command again to retry.")
           reportFailed = true
         }
-        if (!consentOnly && !isSkillsOnly()) {
-          try {
-            await workflows.syncLimitations()
-          } catch (error) {
-            if (error instanceof ApiError && error.status === 401) throw new ApiError(401, "Pairing changed. Sync stopped.")
-            log("Could not sync limitation counts. Check the connection and full pairing.")
-            reportFailed = true
+        if (!consentOnly && !isSkillsOnly() && existsSync(workflowsDbPath)) {
+          const utcDay = new Date().toISOString().slice(0, 10)
+          const limKey = `${watchFileStamp(workflowsDbPath)}|${watchFileStamp(workflowsDbPath + "-wal")}|${watchFileStamp(sharedLimitationsDbPath)}|${utcDay}`
+          if (!values.watch || limKey !== lastLimitationsKey) {
+            try {
+              const client = await loadWorkflows(config, files)
+              await client.syncLimitations()
+              lastLimitationsKey = `${watchFileStamp(workflowsDbPath)}|${watchFileStamp(workflowsDbPath + "-wal")}|${watchFileStamp(sharedLimitationsDbPath)}|${utcDay}`
+            } catch (error) {
+              if (error instanceof ApiError && error.status === 401) throw new ApiError(401, "Pairing changed. Sync stopped.")
+              log("Could not sync limitation counts. Check the connection and full pairing.")
+              reportFailed = true
+            }
           }
         }
         if (scan) {
           try {
-            await workflows.refresh()
+            const client = await loadWorkflows(config, files)
+            await client.refresh()
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error
             log("Could not update workflows. Check the selected projects, sources and full pairing.")

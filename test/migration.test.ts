@@ -510,3 +510,26 @@ for (const source of ["shell", "service"]) {
     assert.ok(!lines[0].includes(SECRETS[0]))
   })
 }
+
+test("migrate deduplicates symlinked skill directory analysis while keeping per-folder name checks", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-migrate-dedup-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const target = join(home, "shared-skills", "shared-one")
+  write(join(target, "SKILL.md"), skill("shared-one"))
+  write(join(target, "scripts", "helper.sh"), "echo ok\n")
+  for (const dir of [join(home, ".claude", "skills"), join(home, ".agents", "skills"), join(home, ".codex", "skills")]) {
+    mkdirSync(dir, { recursive: true })
+    symlinkSync(target, join(dir, "shared-one"))
+  }
+  // An alias symlink pointing to the same real directory with a mismatched folder name must still flag name mismatch.
+  symlinkSync(target, join(home, ".claude", "skills", "wrong-alias"))
+  const { code, text } = await run({ EVERYPLACE_TEST_HOME: home, PATH: "" }, "migrate", "--json")
+  assert.equal(code, 0)
+  const report = JSON.parse(text)
+  const shared = report.skills.find((s: { name: string }) => s.name === "shared-one")
+  const alias = report.skills.find((s: { name: string }) => s.name === "wrong-alias")
+  assert.equal(shared.locations.length, 3)
+  assert.deepEqual(shared.sidecars, ["scripts/helper.sh"])
+  assert.ok(!shared.problems.some((p: string) => p.includes("frontmatter name")))
+  assert.ok(alias.problems.some((p: string) => p.includes("frontmatter name")))
+})

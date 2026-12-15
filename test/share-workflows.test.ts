@@ -98,3 +98,42 @@ test("a lost response leaves the original empty day eligible for retraction afte
   await shareWorkflows(data, "laptop", empty, send, now)
   assert.deepEqual(sent, [now, now + 2].map(updatedAt => ({ day, updatedAt, workflows: { version: 1, rows: [] } })))
 })
+
+test("parallel workflow uploads stop scheduling on 401, persist confirmed days, and skip no-op writes", async t => {
+  const { data } = setup(t)
+  const days = Array.from({ length: 10 }, (_, i) => ({
+    day: `2026-12-${String(i + 1).padStart(2, "0")}`,
+    complete: true,
+    rows: [{ ...row, runs: i + 1 }],
+  }))
+  let calls = 0
+  await assert.rejects(shareWorkflows(data, "laptop", () => days, async () => {
+    calls++
+    await new Promise(resolve => setTimeout(resolve, 10))
+    throw Object.assign(new Error("Unauthorized"), { status: 401 })
+  }, now), { status: 401 })
+  assert.ok(calls <= 5, `expected bounded workers to stop scheduling on 401, got ${calls} calls`)
+
+  await assert.rejects(shareWorkflows(data, "laptop", () => days, async (body: any) => {
+    await new Promise(resolve => setTimeout(resolve, 5))
+    if (body.day === "2026-12-03" || body.day === "2026-12-08") throw new Error("offline")
+    return { stored: true }
+  }, now + 1), /offline/)
+  const retried: string[] = []
+  await shareWorkflows(data, "laptop", () => days, async (body: any) => {
+    retried.push(body.day)
+    return { stored: true }
+  }, now + 2)
+  assert.deepEqual(retried.sort(), ["2026-12-03", "2026-12-08"])
+
+  // Unchanged re-run skips BEGIN IMMEDIATE / writes completely.
+  const { statSync } = await import("node:fs")
+  const dbPath = join(data, "workflows-shared.db")
+  const before = statSync(dbPath, { bigint: true })
+  await shareWorkflows(data, "laptop", () => days, async () => {
+    throw new Error("should not send")
+  }, now + 3)
+  const after = statSync(dbPath, { bigint: true })
+  assert.equal(after.mtimeNs, before.mtimeNs)
+  assert.equal(after.ctimeNs, before.ctimeNs)
+})

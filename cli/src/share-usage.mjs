@@ -58,6 +58,8 @@ function save(file, cache) {
   renameSync(temp, file)
 }
 
+const UPLOAD_CONCURRENCY = 5
+
 export async function shareUsage(data, machineId, summary, send, updatedAt = Date.now()) {
   mkdirSync(data, { recursive: true, mode: 0o700 })
   const file = join(data, "usage-shared.json")
@@ -68,7 +70,7 @@ export async function shareUsage(data, machineId, summary, send, updatedAt = Dat
   const previous = cache.machines[machine] ?? {}
   const first = new Date(updatedAt - (RETENTION_DAYS - 1) * DAY_MS).toISOString().slice(0, 10)
   const sent = Object.fromEntries(Object.entries(previous).filter(([day]) => day >= first && !days.has(day)))
-  let failure
+  const pending = []
   for (const day of [...days.keys()].sort()) {
     const rows = bound(days.get(day)).sort((a, b) => rowKey(a).localeCompare(rowKey(b)))
     const hash = createHmac("sha256", cache.salt).update(JSON.stringify(rows)).digest("hex")
@@ -76,15 +78,29 @@ export async function shareUsage(data, machineId, summary, send, updatedAt = Dat
       sent[day] = hash
       continue
     }
-    try {
-      const response = await send({ day, updatedAt, rows })
-      if (response?.stored !== true) throw new Error("The server did not store this usage snapshot.")
-      sent[day] = hash
-    } catch (error) {
-      if (error.status === 401) throw error
-      failure ??= error
-    }
+    pending.push({ day, rows, hash })
   }
+  let authError
+  let failure
+  let next = 0
+  const workers = Array.from({ length: Math.min(UPLOAD_CONCURRENCY, pending.length) }, async () => {
+    while (!authError && next < pending.length) {
+      const { day, rows, hash } = pending[next++]
+      try {
+        const response = await send({ day, updatedAt, rows })
+        if (response?.stored !== true) throw new Error("The server did not store this usage snapshot.")
+        sent[day] = hash
+      } catch (error) {
+        if (error?.status === 401) {
+          authError ??= error
+          return
+        }
+        failure ??= error
+      }
+    }
+  })
+  await Promise.all(workers)
+  if (authError) throw authError
   if (Object.keys(sent).length !== Object.keys(previous).length || Object.entries(sent).some(([day, hash]) => previous[day] !== hash)) {
     cache.machines[machine] = sent
     save(file, cache)
