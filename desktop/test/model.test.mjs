@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { alerts, groups, trayTitle } from "../src/model.mjs"
+import { alerts, groups, traySummary } from "../src/model.mjs"
 
 const now = Date.UTC(2026, 10, 4)
 const limit = (left, minutes = 60) => ({ left, renews: now + minutes * 60_000 })
@@ -22,7 +22,7 @@ test("weighted totals keep weekly limits, shorter sessions and scoped models sep
   assert.equal(codex.tickets, 4)
   assert.equal(codex.missingTickets, true)
   assert.deepEqual([claude.left, claude.capacity], [119, 125])
-  assert.match(trayTitle(snapshot, now), /225%.*119%/)
+  assert.match(traySummary(snapshot, now).title, /225%.*119%/)
 })
 
 test("a missing plan, stale sample or expired window never becomes a zero", () => {
@@ -98,4 +98,16 @@ test("a Codex report with only tickets has no weekly total", () => {
   const [group] = groups(tickets, now)
   assert.deepEqual([group.tickets, group.partial, group.left], [2, true, null])
   assert.equal(groups(tickets, now + 420_000)[0].tickets, null)
+})
+
+test("menu bar rows keep their provider positions, including partial and missing totals", () => {
+  const claude = { ...account, provider: "claude", plan: "max20" }
+  const ag = { ...account, provider: "antigravity", models: [limit(41)] }
+  const snapshot = report(ag, claude, { ...claude, plan: null }, account, { ...account, week: limit(78) })
+  assert.deepEqual(traySummary(snapshot, now), {
+    title: "Codex 148% · Claude 70%+ · Antigravity 41%", lines: ["148%", "70%+", "41%"],
+  })
+  assert.deepEqual(traySummary(report(ag, account), now).lines, ["70%", "—", "41%"])
+  assert.deepEqual(traySummary(report(), now).lines, [])
+  assert.deepEqual(traySummary(snapshot, now + 660_000).lines, [])
 })

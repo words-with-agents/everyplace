@@ -69,9 +69,12 @@ export function percent(n) {
   return n > 0 && n < 1 ? "<1%" : Math.round(n) + "%"
 }
 
-export function trayTitle(snapshot, now) {
-  return groups(snapshot, now).filter(g => g.left !== null)
-    .map(g => g.name + " " + percent(g.left) + (g.partial ? "+" : "")).join(" · ")
+export function traySummary(snapshot, now) {
+  const totals = new Map(groups(snapshot, now).filter(g => g.left !== null)
+    .map(g => [g.provider, percent(g.left) + (g.partial ? "+" : "")]))
+  const title = Array.from(totals, ([id, value]) => providers[id].name + " " + value).join(" · ")
+  const lines = totals.size ? ["codex", "claude", "antigravity"].map(id => totals.get(id) ?? "—") : []
+  return { title, lines }
 }
 
 function lowLimits(account, now) {
