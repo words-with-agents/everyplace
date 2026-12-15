@@ -50,6 +50,7 @@ async function start() {
   web.setWindowOpenHandler(() => ({ action: "deny" }))
   web.on("will-navigate", event => event.preventDefault())
   let revision = 0
+  let pageReady = false
   let lastToolTip
   let lastPaintKey
   function updateTitle(state) {
@@ -59,7 +60,7 @@ async function start() {
       lastToolTip = toolTip
       tray.setToolTip(toolTip)
     }
-    if (!mac) return
+    if (!mac || !pageReady) return
     const paintKey = lines.length ? lines.map(({ provider, value }) => `${provider}\0${value}`).join("\n") : ""
     if (paintKey === lastPaintKey) return
     lastPaintKey = paintKey
@@ -79,6 +80,7 @@ async function start() {
     file: join(app.getPath("userData"), "workspace.bin"),
     storage: safeStorage,
     parse: data => parse(TeleproxySummary, data),
+    revalidated: updateTitle,
     changed(state) {
       if (panel.isVisible()) web.send("quota:changed", state)
       updateTitle(state)
@@ -157,6 +159,7 @@ async function start() {
   startPolling()
   void reader.refresh()
   await panel.loadFile(page)
+  pageReady = true
   updateTitle(reader.get())
   show()
 }

@@ -36,13 +36,13 @@ function loadMark(logo) {
 }
 
 ipcRenderer.on("quota:paint", async (_event, revision, lines) => {
+  const marks = await Promise.all(lines.map(({ logo }) => loadMark(logo)))
   if (!paintCtx) {
     paintCtx = new OffscreenCanvas(80, 44).getContext("2d")
     paintCtx.font = "600 14px system-ui"
   } else {
     paintCtx.clearRect(0, 0, 80, 44)
   }
-  const marks = await Promise.all(lines.map(({ logo }) => loadMark(logo)))
   for (const [i, { value }] of lines.entries()) {
     paintCtx.drawImage(marks[i], 0, i * 15, 14, 14)
     paintCtx.fillText(value, 18, 12 + i * 15, 62)

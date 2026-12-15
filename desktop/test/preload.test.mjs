@@ -38,14 +38,18 @@ test("quota:paint reuses one OffscreenCanvas and caches decoded SVG logos", asyn
   const painted = []
   ipcRenderer.send = (channel, ...args) => painted.push({ channel, args })
   let canvasCount = 0
-  let clearCount = 0
+  const frames = []
+  let frame = []
   let decodeCount = 0
   const ctx = {
     font: "",
-    clearRect() { clearCount++ },
+    clearRect() { frame = [] },
     drawImage() {},
-    fillText() {},
-    getImageData: () => ({ data: new Uint8ClampedArray(80 * 44 * 4) }),
+    fillText(value) { frame.push(value) },
+    getImageData() {
+      frames.push([...frame])
+      return { data: new Uint8ClampedArray(80 * 44 * 4) }
+    },
   }
   class FakeCanvas {
     constructor() { canvasCount++ }
@@ -60,12 +64,13 @@ test("quota:paint reuses one OffscreenCanvas and caches decoded SVG logos", asyn
     Image: FakeImage,
   })
   const lines = [{ logo: "data:image/svg+xml,a", value: "80%" }, { logo: "data:image/svg+xml,b", value: "60%" }]
-  ipcRenderer.emit("quota:paint", {}, 1, lines)
-  await new Promise(resolve => setTimeout(resolve, 10))
-  ipcRenderer.emit("quota:paint", {}, 2, lines)
-  await new Promise(resolve => setTimeout(resolve, 10))
+  const paint = ipcRenderer.listeners("quota:paint")[0]
+  await Promise.all([
+    paint({}, 1, lines),
+    paint({}, 2, [{ ...lines[0], value: "70%" }, lines[1]]),
+  ])
   assert.equal(canvasCount, 1)
-  assert.equal(clearCount, 1)
+  assert.deepEqual(frames, [["80%", "60%"], ["70%", "60%"]])
   assert.equal(decodeCount, 2)
   assert.equal(painted.length, 2)
   assert.equal(painted[1].args[0], 2)

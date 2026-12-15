@@ -13,7 +13,7 @@ export function serverOrigin(input) {
 const readKey = /^epq_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const empty = { status: "disconnected", server: HOSTED_ORIGIN, accounts: [], updatedAt: null }
 
-export async function createReader({ file, storage, parse, changed }) {
+export async function createReader({ file, storage, parse, changed, revalidated }) {
   let state = empty
   let credentials
   let request
@@ -93,7 +93,10 @@ export async function createReader({ file, storage, parse, changed }) {
       if (response.status === 304 && !save && state.status !== "loading") {
         const nextEtag = response.headers.get("etag")
         if (nextEtag) etag = nextEtag
-        if (state.status === "ready") return state
+        if (state.status === "ready") {
+          revalidated?.(state)
+          return state
+        }
         return update({ ...state, status: "ready", error: undefined })
       }
       if (!response.ok) throw new Error()

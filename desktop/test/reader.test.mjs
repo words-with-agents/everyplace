@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
+import { traySummary } from "../src/model.mjs"
 import { createReader, serverOrigin } from "../reader.mjs"
 
 const site = "https://example.test"
@@ -183,4 +184,20 @@ test("refresh sends If-None-Match and handles 304 Not Modified without reparsing
   assert.equal(parses, 1)
   assert.deepEqual(changes, ["ready", "error", "ready"])
   assert.equal(fetch.mock.callCount(), 4)
+})
+
+test("a ready 304 refreshes the tray when a Codex reading expires", async t => {
+  const { storage, file, fetch } = await setup(t)
+  let now = 1000
+  const account = { provider: "codex", plan: "pro", state: "ready", checkedAt: now, week: { left: 80, renews: null } }
+  fetch.mock.mockImplementationOnce(() => Response.json({ updatedAt: now, accounts: [account] }, { headers: { etag: '"v1"' } }))
+  const titles = []
+  const updateTitle = state => titles.push(traySummary(state, now).title)
+  const reader = await createReader({ file, storage, parse: data => data, changed: updateTitle, revalidated: updateTitle })
+  const snapshot = await reader.connect(site, key)
+  assert.deepEqual(titles, ["Codex 80%"])
+  now += 360_001
+  fetch.mock.mockImplementationOnce(() => new Response(null, { status: 304 }))
+  assert.equal(await reader.refresh(), snapshot)
+  assert.deepEqual(titles, ["Codex 80%", ""])
 })
