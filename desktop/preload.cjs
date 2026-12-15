@@ -19,15 +19,33 @@ contextBridge.exposeInMainWorld("quota", {
 })
 
 // Paint at 2× in the isolated preload so macOS can tint the template for either appearance.
-ipcRenderer.on("quota:paint", async (_event, revision, lines) => {
-  const ctx = new OffscreenCanvas(80, 44).getContext("2d")
-  ctx.font = "600 14px system-ui"
-  for (const [i, { logo, value }] of lines.entries()) {
+let paintCtx
+const markCache = new Map()
+function loadMark(logo) {
+  let promise = markCache.get(logo)
+  if (!promise) {
     const mark = new Image()
     mark.src = logo
-    await mark.decode()
-    ctx.drawImage(mark, 0, i * 15, 14, 14)
-    ctx.fillText(value, 18, 12 + i * 15, 62)
+    promise = mark.decode().then(() => mark).catch(error => {
+      markCache.delete(logo)
+      throw error
+    })
+    markCache.set(logo, promise)
   }
-  ipcRenderer.send("quota:painted", revision, ctx.getImageData(0, 0, 80, 44).data)
+  return promise
+}
+
+ipcRenderer.on("quota:paint", async (_event, revision, lines) => {
+  const marks = await Promise.all(lines.map(({ logo }) => loadMark(logo)))
+  if (!paintCtx) {
+    paintCtx = new OffscreenCanvas(80, 44).getContext("2d")
+    paintCtx.font = "600 14px system-ui"
+  } else {
+    paintCtx.clearRect(0, 0, 80, 44)
+  }
+  for (const [i, { value }] of lines.entries()) {
+    paintCtx.drawImage(marks[i], 0, i * 15, 14, 14)
+    paintCtx.fillText(value, 18, 12 + i * 15, 62)
+  }
+  ipcRenderer.send("quota:painted", revision, paintCtx.getImageData(0, 0, 80, 44).data)
 })

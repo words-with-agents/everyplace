@@ -82,9 +82,18 @@ async function confirmDisconnect(value) {
   target.value?.focus()
 }
 
-function tick() {
-  if (!document.hidden) now.value = Date.now()
-  else confirming.value = false
+let timer
+function syncClock() {
+  if (document.hidden) {
+    if (timer) {
+      clearInterval(timer)
+      timer = undefined
+    }
+    confirming.value = false
+    return
+  }
+  now.value = Date.now()
+  if (!timer) timer = setInterval(() => { now.value = Date.now() }, 10_000)
 }
 watch([setup, field, busy], ([isSetup, invalid, pending], [wasSetup]) => {
   if (pending && isSetup) return
@@ -98,8 +107,8 @@ const unsubscribe = api.onChange(receive)
 const stopRefresh = api.onRefresh(() => {
   if (connected.value) run(api.refresh)
 })
-const timer = setInterval(tick, 10_000)
-document.addEventListener("visibilitychange", tick)
+syncClock()
+document.addEventListener("visibilitychange", syncClock)
 onMounted(async () => {
   await run(api.get)
   if (report.value?.server) server.value = report.value.server
@@ -107,8 +116,8 @@ onMounted(async () => {
 onUnmounted(() => {
   unsubscribe()
   stopRefresh()
-  clearInterval(timer)
-  document.removeEventListener("visibilitychange", tick)
+  if (timer) clearInterval(timer)
+  document.removeEventListener("visibilitychange", syncClock)
 })
 </script>
 

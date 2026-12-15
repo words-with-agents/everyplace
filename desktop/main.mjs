@@ -51,10 +51,20 @@ async function start() {
   web.setWindowOpenHandler(() => ({ action: "deny" }))
   web.on("will-navigate", event => event.preventDefault())
   let revision = 0
+  let pageReady = false
+  let lastToolTip
+  let lastPaintKey
   function updateTitle(state) {
     const { title, lines } = traySummary(state, Date.now())
-    tray.setToolTip(title ? "Everyplace · " + title : "Everyplace")
-    if (!mac) return
+    const toolTip = title ? "Everyplace · " + title : "Everyplace"
+    if (toolTip !== lastToolTip) {
+      lastToolTip = toolTip
+      tray.setToolTip(toolTip)
+    }
+    if (!mac || !pageReady) return
+    const paintKey = lines.length ? lines.map(({ provider, value }) => `${provider}\0${value}`).join("\n") : ""
+    if (paintKey === lastPaintKey) return
+    lastPaintKey = paintKey
     revision++
     if (lines.length) web.send("quota:paint", revision, lines.map(({ provider, value }) => ({ logo: logos[provider], value })))
     else tray.setImage(icon)
@@ -71,8 +81,9 @@ async function start() {
     file: join(app.getPath("userData"), "workspace.bin"),
     storage: safeStorage,
     parse: data => parse(TeleproxySummary, data),
+    revalidated: updateTitle,
     changed(state) {
-      web.send("quota:changed", state)
+      if (panel.isVisible()) web.send("quota:changed", state)
       updateTitle(state)
       if (Notification.isSupported()) {
         for (const notice of alerts(previous, state, Date.now())) {
@@ -105,7 +116,10 @@ async function start() {
     panel.hide()
   })
   panel.on("blur", () => panel.hide())
-  panel.on("show", reader.refresh)
+  panel.on("show", () => {
+    web.send("quota:changed", reader.get())
+    reader.refresh()
+  })
   function refreshFromMenu() {
     if (panel.isVisible()) web.send("quota:refreshRequested")
     else reader.refresh()
@@ -128,9 +142,25 @@ async function start() {
   tray.on("right-click", () => tray.popUpContextMenu(menu))
   app.on("activate", show)
   app.on("second-instance", show)
-  powerMonitor.on("resume", reader.refresh)
-  setInterval(reader.refresh, 30_000)
+  let pollTimer
+  function startPolling() {
+    if (!pollTimer) pollTimer = setInterval(reader.refresh, 30_000)
+  }
+  function stopPolling() {
+    if (!pollTimer) return
+    clearInterval(pollTimer)
+    pollTimer = undefined
+  }
+  powerMonitor.on("suspend", stopPolling)
+  powerMonitor.on("resume", () => {
+    startPolling()
+    reader.refresh()
+  })
+  app.on("before-quit", stopPolling)
+  startPolling()
+  void reader.refresh()
   await panel.loadFile(page)
+  pageReady = true
   updateTitle(reader.get())
   show()
 }

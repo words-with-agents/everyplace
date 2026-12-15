@@ -1,3 +1,9 @@
+<script>
+const plans = { plus: "Plus", pro: "Pro", promax: "Pro Max", max5: "Max 5×", max20: "Max 20×", team: "Team" }
+const states = { signin: "Sign in again", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
+const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+</script>
+
 <script setup>
 import { computed, nextTick, ref } from "vue"
 import { ChevronRight, Ticket } from "@lucide/vue"
@@ -7,13 +13,14 @@ import { hasReading, percent, stale, ticketsLeft } from "./model.mjs"
 
 const props = defineProps({ group: Object, now: Number, updatedAt: Number })
 const maskImage = `url("${logos[props.group.provider]}")`
-const plans = { plus: "Plus", pro: "Pro", promax: "Pro Max", max5: "Max 5×", max20: "Max 20×", team: "Team" }
-const states = { signin: "Sign in again", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
 const ag = props.group.provider === "antigravity"
 const claude = props.group.provider === "claude"
 const codex = props.group.provider === "codex"
-const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-const rows = computed(() => props.group.accounts.map(a => {
+const expanded = ref(false)
+const blocked = computed(() => props.group.accounts.filter(a => hasReading(a) && !stale(a, props.now, props.updatedAt)
+  && a.session?.left === 0 && (!a.session.renews || a.session.renews > props.now)))
+const signins = computed(() => props.group.accounts.filter(a => a.state === "signin").length)
+const rows = computed(() => expanded.value ? props.group.accounts.map(a => {
   const outdated = stale(a, props.now, props.updatedAt)
   return {
     ...a, showLimits: hasReading(a) && !outdated,
@@ -22,17 +29,13 @@ const rows = computed(() => props.group.accounts.map(a => {
     tickets: a.credits == null ? null : ticketsLeft(a, props.now),
     expiries: a.creditExpiries?.filter(time => time > props.now) ?? [],
   }
-}))
-const blocked = computed(() => rows.value.filter(a => a.showLimits
-  && a.session?.left === 0 && (!a.session.renews || a.session.renews > props.now)))
-const signins = computed(() => rows.value.filter(a => a.state === "signin").length)
+}) : [])
 const ticketLabel = computed(() => {
   const { tickets, missingTickets } = props.group
   if (tickets === null) return "Reset count unavailable"
   if (!tickets && missingTickets) return "Reset count incomplete"
   return (missingTickets ? "At least " : "") + tickets + (tickets === 1 ? " saved reset" : " saved resets")
 })
-const expanded = ref(false)
 const exact = ref(false)
 async function reveal({ currentTarget }) {
   expanded.value = currentTarget.open
@@ -57,7 +60,7 @@ async function reveal({ currentTarget }) {
       </span>
       <progress v-if="group.capacity" :value="group.left" :max="group.capacity" :aria-label="group.name + ' remaining'" />
       <span class="line meta">
-        {{ rows.length }} {{ rows.length === 1 ? 'account' : 'accounts' }}
+        {{ group.accounts.length }} {{ group.accounts.length === 1 ? 'account' : 'accounts' }}
         <span v-if="group.partial && group.provider !== 'anthropic'" class="caution">Partial</span>
         <span v-if="group.renews" class="end">{{ ag ? 'Lowest group resets' : 'Next weekly reset' }} in {{ remainingTime(group.renews, now) }}</span>
       </span>
