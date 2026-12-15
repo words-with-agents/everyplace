@@ -22,8 +22,17 @@ const machines = computed(() => new Map(props.workspace.machines.map(m => [m.id,
 const rows = computed(() => props.sessions.filter(s => props.machine ? s.machineId === props.machine.id : machines.value.has(s.machineId)))
 const active = computed(() => rows.value.filter(s => s.status === "running" || s.status === "waiting")
   .sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting")))
+const sessionsByMachine = computed(() => {
+  const byMachine = new Map<string, ComputerSession[]>()
+  for (const session of rows.value) {
+    let list = byMachine.get(session.machineId)
+    if (!list) byMachine.set(session.machineId, list = [])
+    list.push(session)
+  }
+  return byMachine
+})
 const tracks = computed(() => props.workspace.machines.map(machine => ({
-  machine, ...sessionTrack(rows.value.filter(s => s.machineId === machine.id), now.value.getTime()),
+  machine, ...sessionTrack(sessionsByMachine.value.get(machine.id) ?? [], now.value.getTime()),
 })))
 const states = {
   done: { label: "Finished", color: "bg-quiet" },
@@ -55,7 +64,8 @@ const agent = ref("")
 const status = ref("")
 const query = ref("")
 const limit = ref(12)
-const days = computed(() => new Set(windowDays(range.value, now.value.getTime())))
+const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
+const days = computed(() => new Set(windowDays(range.value, todayMs.value)))
 const agents = computed(() => [...new Set(rows.value.map(s => s.agent))].sort())
 const matches = computed(() => {
   const needle = query.value.trim().toLowerCase()

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { discardLimitResponse, observeWebSocketTurnState } from "../src/continuations.ts"
+import { discardLimitResponse, observeWebSocketTurnState, trackResponseIds } from "../src/continuations.ts"
 
 function metadata(state: string) {
   return Buffer.from(JSON.stringify({ type: "response.metadata", headers: { "x-codex-turn-state": state } }))
@@ -70,4 +70,128 @@ test("discarded generic and oversized 429 bodies do not signal subscription exha
   await observe(new Response(body, { status: 429, headers: { "content-type": "application/json" } }))
   assert.equal(cancelled, true)
   assert.deepEqual(resets, [])
+})
+
+function wsTextFrame(payload: Buffer, fin = true, opcode = 1) {
+  const first = (fin ? 0x80 : 0) | opcode
+  if (payload.length < 126) return Buffer.concat([Buffer.from([first, payload.length]), payload])
+  if (payload.length <= 0xffff) {
+    const header = Buffer.from([first, 126, 0, 0])
+    header.writeUInt16BE(payload.length, 2)
+    return Buffer.concat([header, payload])
+  }
+  const header = Buffer.from([first, 127, 0, 0, 0, 0, 0, 0, 0, 0])
+  header.writeBigUInt64BE(BigInt(payload.length), 2)
+  return Buffer.concat([header, payload])
+}
+
+async function readTracked(chunks: Uint8Array[], status: number, contentType: string) {
+  const ids: string[] = []
+  const resets: Array<number | undefined> = []
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk)
+      controller.close()
+    },
+  })
+  const tracked = trackResponseIds(
+    new Response(stream, { status, headers: { "content-type": contentType } }),
+    id => ids.push(id),
+    reset => resets.push(reset),
+  )
+  const out = Buffer.from(await tracked.arrayBuffer())
+  return { ids, resets, out }
+}
+
+test("tracks chunked large SSE events, recovers after >1 MiB events, and preserves CRLF and multi-line data", async () => {
+  const largeDelta = `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "x".repeat(900 * 1024) })}\n\n`
+  const oversized = `data: ${JSON.stringify({ type: "response.created", response: { id: "resp_too_big" }, pad: "y".repeat(1024 * 1024) })}\r\n\r\n`
+  const created = 'event: response.created\r\ndata: {"type":"response.created",\r\ndata: "response":{"id":"resp_after_oversized"}}\r\n\r\n'
+  const completed = 'data: {"type":"response.completed","response":{"id":"resp_done"}}\n\n'
+  const full = Buffer.from(largeDelta + oversized + created + completed)
+
+  // Split at 4 KiB boundaries and also split right inside the \r\n\r\n after the oversized event.
+  const crlfBoundary = Buffer.byteLength(largeDelta + oversized) - 2
+  const chunks: Buffer[] = []
+  for (let offset = 0; offset < full.length;) {
+    const next = offset < crlfBoundary && offset + 4096 > crlfBoundary ? crlfBoundary : Math.min(full.length, offset + 4096)
+    chunks.push(full.subarray(offset, next))
+    offset = next
+  }
+
+  const { ids, resets, out } = await readTracked(chunks, 200, "text/event-stream; charset=utf-8")
+  assert.deepEqual(ids, ["resp_after_oversized", "resp_done"])
+  assert.deepEqual(resets, [])
+  assert.equal(out.equals(full), true)
+})
+
+test("SSE boundary scanner matches CRLF/LF splits across small arbitrary chunk sizes and prefilters !ok responses", async () => {
+  const sse = [
+    'data: {"type":"response.output_text.delta","delta":"ignored"}\n\n',
+    'data: {"type":"response.created",\ndata: "response":{"id":"resp_1"}}\r\n\n',
+    'data: {"type":"error","status":429,"error":{"type":"usage_limit_reached","resets_at":1893456000}}\n\r\n',
+    'data: {"type":"response.completed","response":{"id":"resp_2"}}\r\n\r\n',
+  ].join("")
+  const raw = Buffer.from(sse)
+  for (const step of [1, 2, 3, 5, 7, 13, 64]) {
+    const chunks: Buffer[] = []
+    for (let i = 0; i < raw.length; i += step) chunks.push(raw.subarray(i, i + step))
+    const ok = await readTracked(chunks, 200, "text/event-stream")
+    assert.deepEqual(ok.ids, ["resp_1", "resp_2"], `ok ids step=${step}`)
+    assert.deepEqual(ok.resets, [1893456000000], `ok resets step=${step}`)
+
+    const err = await readTracked(chunks, 429, "text/event-stream")
+    assert.deepEqual(err.ids, [], `429 ids step=${step}`)
+    assert.deepEqual(err.resets, [1893456000000], `429 resets step=${step}`)
+  }
+
+  // Non-SSE JSON responses still bind id across chunks on flush().
+  const json = Buffer.from(JSON.stringify({ id: "resp_json", output: [] }))
+  const jsonResult = await readTracked([json.subarray(0, 10), json.subarray(10)], 200, "application/json")
+  assert.deepEqual(jsonResult.ids, ["resp_json"])
+})
+
+test("unfragmented WS fast path prefilters deltas, observes metadata/limits, and skips single-chunk oversized frames", () => {
+  const states: string[] = []
+  const resets: Array<number | undefined> = []
+  const observe = observeWebSocketTurnState(state => states.push(state), reset => resets.push(reset))
+  const delta = wsTextFrame(Buffer.from(JSON.stringify({ type: "response.output_text.delta", delta: "hi" })))
+  const empty = wsTextFrame(Buffer.alloc(0))
+  const meta = wsTextFrame(metadata("fast_path_state"))
+  const limit = wsTextFrame(Buffer.from(JSON.stringify({ type: "error", status: 429, error: { code: "usage_limit_reached", resets_at: 1893456100 } })))
+  const oversized = wsTextFrame(Buffer.alloc(1024 * 1024 + 1, "a"))
+  const afterOversized = wsTextFrame(metadata("after_oversized"))
+
+  observe(Buffer.concat([delta, empty, meta, limit, oversized, afterOversized]))
+  assert.deepEqual(states, ["fast_path_state", "after_oversized"])
+  assert.deepEqual(resets, [1893456100000])
+})
+
+test("JSON 429 responses report Unicode-escaped limit codes", async () => {
+  const body = Buffer.from('{"error":{"code":"usage\\u005flimit_reached","resets_at":42}}')
+  const { resets, out } = await readTracked([body], 429, "application/json")
+  assert.deepEqual(resets, [42000])
+  assert.deepEqual(out, body)
+})
+
+test("SSE tracks Unicode-escaped event names and limits across chunks", async () => {
+  const body = Buffer.from(
+    'data: {"type":"response\\u002ecreated","response":{"id":"resp_1"}}\n\n'
+    + 'data: {"type":"error","error":{"type":"usage\\u005flimit_reached","resets_at":42}}\n\n',
+  )
+  const split = body.indexOf("\\u") + 1
+  const { ids, resets, out } = await readTracked([body.subarray(0, split), body.subarray(split)], 200, "text/event-stream")
+  assert.deepEqual(ids, ["resp_1"])
+  assert.deepEqual(resets, [42000])
+  assert.deepEqual(out, body)
+})
+
+test("WebSocket tracks Unicode-escaped metadata and limit codes", () => {
+  const states: string[] = []
+  const resets: Array<number | undefined> = []
+  const observe = observeWebSocketTurnState(state => states.push(state), reset => resets.push(reset))
+  observe(wsTextFrame(Buffer.from('{"type":"response\\u002emetadata","headers":{"x-codex-turn-state":"turn"}}')))
+  observe(wsTextFrame(Buffer.from('{"type":"error","error":{"code":"usage\\u005flimit_reached","resets_at":42}}')))
+  assert.deepEqual(states, ["turn"])
+  assert.deepEqual(resets, [42000])
 })

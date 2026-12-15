@@ -3,7 +3,7 @@ import { db } from "vite-hub/database"
 import { requireUser } from "../../../utils/user"
 import { WorkspaceParams } from "../../../utils/everyplace-schemas"
 import { SkillActionBody } from "../../../utils/skill-actions"
-import { skillRequest } from "../../../utils/skill-library"
+import { skillLibrary, skillRequest } from "../../../utils/skill-library"
 import { authorizedSkillToken } from "../../../utils/skill-access"
 
 export default defineValidatedHandler({
@@ -18,6 +18,7 @@ export default defineValidatedHandler({
       return skillRequest(db, token.userId, id, input)
     }
     const user = await requireUser(event)
+    if (input.action === "show") return (await skillLibrary(db, user.id, id)).show(input.itemId, input.version, true)
     return skillRequest(db, user.id, id, input)
   },
 })

@@ -29,10 +29,12 @@ export async function saveJobs(db: Db, machineId: string, body: InferOutput<type
 }
 
 export async function workspaceJobs(db: Db, userId: string, workspaceId: string, now = Date.now()) {
-  await ownWorkspace(db, userId, workspaceId)
-  const rows = await db.select({ jobs }).from(jobs)
-    .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, jobs.machineId))
-    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), gt(jobs.reportedAt, now - 7 * 86_400_000)))
+  const [, rows] = await Promise.all([
+    ownWorkspace(db, userId, workspaceId),
+    db.select({ jobs }).from(jobs)
+      .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, jobs.machineId))
+      .where(and(eq(everyplaceMachines.workspaceId, workspaceId), gt(jobs.reportedAt, now - 7 * 86_400_000))),
+  ])
   return rows.flatMap(({ jobs: { machineId, reportedAt, report } }) =>
     report && reportedAt ? [{ machineId, reportedAt, ...report }] : [])
 }

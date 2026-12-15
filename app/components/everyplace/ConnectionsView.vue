@@ -3,7 +3,7 @@ import LoadError from "./LoadError.vue"
 import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/connection-url"
 import { claudeConnector } from "~~/shared/chat"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, indexCatalog, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
@@ -27,7 +27,8 @@ const props = defineProps<{
 const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: []; search: [event: MouseEvent] }>()
 const toast = useToast()
 
-const connections = computed(() => props.workspace.items.filter((item) => item.kind === "connection"))
+const items = computed(() => props.workspace.items)
+const connections = computed(() => items.value.filter((item) => item.kind === "connection"))
 const query = ref("")
 const term = computed(() => query.value.trim())
 const hasInventory = computed(() => !!props.inventory?.length)
@@ -77,14 +78,20 @@ function changePage(next: number) {
   browse.value?.scrollIntoView({ block: "start" })
 }
 
-function connectedLogo({ items: [item], icon }: { items: Item[]; icon?: number }) {
-  if (icon !== undefined) return logoStyle(icon)
-  if (!item) return
-  const hostname = host(item.body)
-  const app = props.catalog?.find(app => app.url && host(app.url) === hostname)
-    ?? props.catalog?.find(app => app.name === item.name)
-  if (app?.icon !== undefined) return logoStyle(app.icon)
-}
+const catalogIndex = computed(() => props.catalog ? indexCatalog(props.catalog) : undefined)
+const rowLogos = computed(() => {
+  const index = catalogIndex.value
+  const logos = new Map<ConnectionRow<Item>, ReturnType<typeof logoStyle>>()
+  for (const row of props.rows) {
+    const item = row.items[0]
+    const icon = row.icon ?? (item
+      ? (index?.byHost.get(host(item.body)) ?? index?.byName.get(item.name))?.icon
+      : undefined)
+    if (icon !== undefined) logos.set(row, logoStyle(icon))
+  }
+  return logos
+})
+const connectedLogo = (row: ConnectionRow<Item>) => rowLogos.value.get(row)
 
 const busy = ref<string | null>(null)
 const verifying = ref(false)
@@ -192,7 +199,7 @@ onMounted(() => {
   const item = connections.value.find(item => item.id === props.itemId)
   if (item) edit({ item })
 })
-const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, props.catalog))
+const linkedApp = computed(() => linkedConnection(props.linkedAppId, props.rows, catalogIndex.value ?? props.catalog))
 const linkedAppReady = computed(() => !!linkedApp.value && (props.catalogStatus === "success" || !!linkedApp.value.app))
 watch([() => props.linkedAppId, linkedAppReady], ([id, ready]) => {
   if (id === undefined) return

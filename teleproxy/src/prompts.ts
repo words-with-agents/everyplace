@@ -6,13 +6,14 @@ const allowed = new Set([
   "turn.reference", "turn.revision", "turn.permission",
 ])
 
-type Turn = { thread: string; role: "user"; text: string }
+export type PromptTurn = { thread: string; role: "user"; text: string }
+export type PromptInput = Buffer | PromptTurn[]
 type Report = {
   signals: { turn: number; kind: string }[]
   diagnostics: { turn: number; code: string }[]
 }
 
-type Analyzer = (turns: Turn[]) => Report | Promise<Report>
+type Analyzer = (turns: PromptTurn[]) => Report | Promise<Report>
 
 function userText(message: { role?: string; content?: unknown }) {
   if (message?.role !== "user") return ""
@@ -22,14 +23,23 @@ function userText(message: { role?: string; content?: unknown }) {
     .map(part => part.text).join("\n").trim()
 }
 
-function turnsFrom(body: Buffer): Turn[] {
+function turnsFrom(body: Buffer): PromptTurn[] {
   const request = JSON.parse(body.toString("utf8"))
+  if (!request || typeof request !== "object") return []
   const messages = typeof request.input === "string" ? [{ role: "user", content: request.input }] : request.input ?? request.messages
   if (!Array.isArray(messages)) return []
   let last = messages.length - 1
   while (messages[last]?.role === "system" || messages[last]?.role === "developer") last--
   if (last < 0 || !userText(messages[last])) return []
   return messages.slice(Math.max(0, last - 31), last + 1).map(userText).filter(Boolean).map(text => ({ thread: "request", role: "user", text }))
+}
+
+export function extractPromptTurns(body: Buffer): PromptTurn[] {
+  try {
+    return turnsFrom(body)
+  } catch {
+    return []
+  }
 }
 
 export async function promptPlugins(paths: string, record: (signals: Set<string>) => void) {
@@ -40,8 +50,8 @@ export async function promptPlugins(paths: string, record: (signals: Set<string>
     if (typeof analyzeTurns !== "function") throw new Error("Each prompt analyzer must export analyzeTurns.")
     analyzers.push(analyzeTurns)
   }
-  return async (body: Buffer) => {
-    const turns = turnsFrom(body)
+  return async (input: PromptInput) => {
+    const turns = Array.isArray(input) ? input : turnsFrom(input)
     if (!turns.length) return
     const hits = new Set<string>()
     for (const analyze of analyzers) {

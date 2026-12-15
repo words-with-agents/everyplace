@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
@@ -8,6 +8,8 @@ import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
@@ -22,7 +24,7 @@ const mobbinEndpoint = "https://api.mobbin.com/mcp"
 function fixture(t: TestContext, slowNeighbor = false) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const env = { PATH: home, CODEX_HOME: "/wrong", EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const env = { PROFILE_CONFIG: "{}", PATH: home, CODEX_HOME: "/wrong", EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
   writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
   const log = join(home, "calls")
   writeFileSync(join(home, "codex"), `#!${process.execPath}
@@ -49,7 +51,12 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
  const {id,method,params} = JSON.parse(line)
  if(method==="initialized")return
  let result={}
- if(method==="thread/start"){
+ if(method==="config/read"){
+  assert.equal(params.cwd,process.env.CODEX_HOME)
+  result={config:JSON.parse(process.env.PROFILE_CONFIG)}
+ }else if(method==="thread/start"){
+  require("node:fs").appendFileSync("modes",(params.config?.mcp_oauth_credentials_store ?? "profile")+"\\n")
+  require("node:fs").appendFileSync("overrides",JSON.stringify(params.config ?? null)+"\\n")
   require("node:fs").appendFileSync("starts","1")
   assert.equal(params.cwd,process.env.CODEX_HOME)
   assert.equal(params.ephemeral,true)
@@ -59,10 +66,12 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
  }else if(method==="mcpServerStatus/list"){
   assert.equal(params.threadId,"ephemeral")
   if(!params.cursor)require("node:fs").appendFileSync("checks","1")
+  if(!params.cursor)require("node:fs").appendFileSync("targets",(params.serverName ?? "*")+"\\n")
   const httpUrl = require("node:fs").readFileSync("docs-url", "utf8") || undefined
-  const docs = {...baseDocs,httpUrl}
+  const docs = {...baseDocs,authStatus:"unsupported",httpUrl,httpOrigin:httpUrl && new URL(httpUrl).origin}
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
+   {...docs,name:"local",httpOrigin:null,httpUrl:null},
    {...docs,name:"offline",runtimeStatus:"failed"},
    {...docs,name:"logged-out",authStatus:"notLoggedIn"},
    {...docs,name:"masked",httpUrl:"https://mcp.executor.sh/mcp?connection=private"},
@@ -134,6 +143,219 @@ test("a single-server read does not wait for an unrelated connection to refresh"
   assert.deepEqual(direct.result.structuredContent, read.input)
   assert.equal(JSON.parse(batch.result.content[0].text).length, 2)
   assert.deepEqual(calls(), ["hello", "hello", "hello"])
+})
+
+const publicDocs = "https://vitehub.dev/mcp"
+
+test("a cold search skips OAuth discovery for public docs, then reads with the profile settings", async t => {
+  const { home, env, run, setEndpoint, calls } = fixture(t)
+  setEndpoint(publicDocs)
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "auto"\n')
+  env.PROFILE_CONFIG = JSON.stringify({ mcp_oauth_credentials_store: "auto", mcp_servers: {
+    "my-docs": { url: publicDocs },
+    local: { command: "docs" },
+    design: { url: "https://mcp.landingfolio.com/mcp", http_headers_helper: "helper" },
+    disabled: { url: "https://example.test/mcp", enabled: false },
+  } })
+  const flags = ["--codex-home", home, "--allow", read.path, "--allow", "local.get-page", "--prompt", read.path]
+  const [search, describe, direct, batch, again, prompts] = await run([
+    request("search"), request("describe", { path: read.path }), request("call", read),
+    request("execute", { calls: [read] }), request("search"), { method: "prompts/list" },
+  ], flags)
+  assert.deepEqual(JSON.parse(search.result.content[0].text), [
+    { path: read.path, description: "Read a document" },
+    { path: "local.get-page", description: "Read a document" },
+  ])
+  assert.equal(JSON.parse(describe.result.content[0].text).path, read.path)
+  assert.deepEqual(direct.result.structuredContent, read.input)
+  assert.deepEqual(JSON.parse(batch.result.content[0].text)[0].structuredContent, read.input)
+  assert.deepEqual(calls(), ["hello", "hello"])
+  assert.deepEqual(again.result, search.result)
+  assert.equal(prompts.result.prompts[0].name, read.path)
+  const overrides = readFileSync(join(home, "overrides"), "utf8").trim().split("\n").map(line => JSON.parse(line))
+  const searchConfig = { mcp_oauth_credentials_store: "disabled", "features.shell_snapshot": false, "mcp_servers.design.enabled": false }
+  assert.deepEqual(overrides, [searchConfig, null, searchConfig, null])
+})
+
+function publicProfile(t: TestContext) {
+  const profile = fixture(t)
+  const { home, env, setEndpoint } = profile
+  setEndpoint(publicDocs)
+  const script = join(home, "tools.mjs")
+  writeFileSync(script, "")
+  writeFileSync(join(home, "config.toml"), `[mcp_servers.my-docs]
+url = "${publicDocs}"
+[mcp_servers.local]
+command = "node"
+args = [${JSON.stringify(script)}]
+`)
+  env.PROFILE_CONFIG = JSON.stringify({ mcp_oauth_credentials_store: "auto", mcp_servers: {
+    "my-docs": { url: publicDocs }, local: { command: "node", args: [script] }, other: { command: "other" },
+  } })
+  const flags = ["--codex-home", home, "--allow", read.path, "--allow", "local.get-page"]
+  const directory = join(env.EVERYPLACE_HOME, "gateway-search")
+  const index = () => join(directory, readdirSync(directory)[0]!)
+  const prepare = () => main(["gateway", "prepare", ...flags], { env })
+  return { ...profile, flags, script, index, prepare }
+}
+
+test("a live docs search paginates only the granted servers", async t => {
+  const { run, flags, home, calls } = publicProfile(t)
+  const [search] = await run([request("search")], flags)
+  assert.deepEqual(JSON.parse(search.result.content[0].text), [
+    { path: read.path, description: "Read a document" }, { path: "local.get-page", description: "Read a document" },
+  ])
+  assert.equal(readFileSync(join(home, "targets"), "utf8"), "my-docs\nlocal\n")
+  assert.deepEqual(calls(), [])
+})
+
+test("a prepared first search starts no Codex process and never supplies a schema or authorizes a read", async t => {
+  const { prepare, run, flags, index, starts, calls, setEndpoint } = publicProfile(t)
+  assert.equal(await prepare(), 0)
+  assert.equal(statSync(index()).mode & 0o777, 0o600)
+  const saved = readFileSync(index(), "utf8")
+  assert.doesNotMatch(saved, /inputSchema|private|https?:|annotations|environmentId/)
+  const [match, all] = await run([request("search", { query: "local document" }), request("search")], flags)
+  assert.deepEqual(JSON.parse(match.result.content[0].text), [{ path: "local.get-page", description: "Read a document" }])
+  assert.equal(JSON.parse(all.result.content[0].text).length, 2)
+  assert.equal(starts(), 1)
+  setEndpoint(publicDocs + "/changed")
+  const [search, describe, call, batch, again] = await run([
+    request("search"), request("describe", { path: read.path, expectedEndpoint: publicDocs }),
+    request("call", { ...read, expectedEndpoint: publicDocs }),
+    request("execute", { calls: [{ ...read, expectedEndpoint: publicDocs }] }), request("search"),
+  ], flags)
+  assert.deepEqual(search.result, all.result)
+  for (const reply of [describe, call, batch, again]) assert.equal(reply.result.isError, true)
+  assert.deepEqual(calls(), [])
+})
+
+function preparedIndex(t: TestContext) {
+  const { env, home, index } = publicProfile(t)
+  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
+  const entries = [{ label: read.path, keywords: "Read a document" }]
+  open(true).save(entries)
+  return { file: index(), entries, readIndex: () => open(false) }
+}
+
+test("a search index accepts the current millisecond and rejects future timestamps", t => {
+  const { file, entries, readIndex } = preparedIndex(t)
+  const now = Date.UTC(2026, 0, 1)
+  t.mock.method(Date, "now", () => now)
+  utimesSync(file, 0, (now + 0.5) / 1000)
+  assert.deepEqual(readIndex()?.entries, entries)
+  utimesSync(file, 0, (now + 2) / 1000)
+  assert.equal(readIndex(), undefined)
+})
+
+test("a running gateway does not restore a removed search index", t => {
+  const { file, entries, readIndex } = preparedIndex(t)
+  const running = readIndex()
+  assert.deepEqual(running.entries, entries)
+  rmSync(file)
+  running.save(entries)
+  assert.equal(existsSync(file), false)
+})
+
+test("prepared descriptions require unchanged grants, profile files and server entry points", async t => {
+  const { prepare, run, flags, script, starts, home, env } = publicProfile(t)
+  await prepare()
+  const [only] = await run([request("search")], flags.slice(0, 4))
+  assert.equal(JSON.parse(only.result.content[0].text).length, 1)
+  assert.equal(starts(), 2)
+  for (const path of [script, join(home, "auth.json"), join(home, ".credentials.json"), join(env.EVERYPLACE_HOME, "config.json"), join(home, "config.toml")]) {
+    const before = starts()
+    writeFileSync(path, "{}")
+    await run([request("search")], flags)
+    assert.equal(starts(), before + 1)
+    if (!path.endsWith(".toml")) await prepare()
+  }
+})
+
+test("expired, malformed, exposed and substituted indexes fall back to live search", async t => {
+  const { prepare, run, flags, index, starts, home } = publicProfile(t)
+  await prepare()
+  const file = index()
+  const saved = readFileSync(file, "utf8")
+  const copy = join(home, "copy")
+  writeFileSync(copy, saved, { mode: 0o600 })
+  utimesSync(file, 0, 0)
+  await run([request("search")], flags)
+  assert.equal(starts(), 2)
+  await run([request("search")], flags)
+  assert.equal(starts(), 2)
+  for (const change of [
+    () => writeFileSync(file, "{"),
+    () => writeFileSync(file, saved.replace(read.path, "other.get-page")),
+    () => writeFileSync(file, saved.replace("Read a document", "Changed text")),
+    () => writeFileSync(file, saved.replace("Read a document", "token=private-document-value")),
+    () => chmodSync(file, 0o644),
+    () => { rmSync(file); symlinkSync(copy, file) },
+  ]) {
+    writeFileSync(file, saved)
+    change()
+    const before = starts()
+    const [reply] = await run([request("search")], flags)
+    assert.equal(JSON.parse(reply.result.content[0].text).length, 2)
+    assert.equal(starts(), before + 1)
+  }
+})
+
+test("preparation fails closed on partial discovery, an authenticated profile or a changed endpoint", async t => {
+  const { prepare, env, home, flags, setEndpoint, calls, starts, run } = publicProfile(t)
+  await prepare()
+  setEndpoint(mobbinEndpoint)
+  await assert.rejects(prepare)
+  const [changed] = await run([request("search")], flags)
+  assert.equal(changed.result.isError, true)
+  setEndpoint(publicDocs)
+  await assert.rejects(main(["gateway", "prepare", ...flags, "--allow", "local.write"], { env }))
+  env.PROFILE_CONFIG = "{}"
+  await assert.rejects(prepare)
+  const before = starts()
+  await assert.rejects(main(["gateway", "prepare", ...flags, "--prompt", read.path], { env }))
+  writeFileSync(join(home, "config.toml"), `[mcp_servers.my-docs]
+url = "${publicDocs}"
+bearer_token_env_var = "DOCS_ACCESS"
+`)
+  await assert.rejects(prepare)
+  assert.equal(starts(), before)
+  assert.deepEqual(calls(), [])
+})
+
+test("private, mixed and explicitly authenticated profiles retain OAuth discovery", async t => {
+  const { home, env, run, setEndpoint } = fixture(t)
+  setEndpoint(publicDocs)
+  const docs = { url: publicDocs }
+  const configs = [
+    { "my-docs": { url: publicDocs + "/account" } },
+    { "my-docs": { url: publicDocs + "?workspace=other" } },
+    { "my-docs": { ...docs, auth: "oauth" } },
+    { "my-docs": { ...docs, http_headers: { "X-Workspace": "fixture" } } },
+    { "my-docs": { ...docs, enabled: false } },
+    { "my-docs": docs, private: { url: "https://example.test/mcp" } },
+    { "my-docs": docs, other: { command: "local", required: true } },
+    { "my-docs": docs, design: { url: "https://mcp.landingfolio.com/mcp" } },
+    { "my-docs": { command: "local" }, other: docs },
+  ].map(mcp_servers => ({ mcp_oauth_credentials_store: "auto", mcp_servers }))
+  for (const store of ["file", "keyring"]) configs.push({ mcp_oauth_credentials_store: store, mcp_servers: { "my-docs": docs } })
+  for (const config of configs) {
+    env.PROFILE_CONFIG = JSON.stringify(config)
+    const [search, describe] = await run([request("search"), request("describe", { path: read.path })],
+      ["--codex-home", home, "--allow", read.path])
+    assert.equal(search.result.isError, undefined)
+    assert.equal(describe.result.isError, undefined)
+  }
+  assert.equal(readFileSync(join(home, "modes"), "utf8"), "profile\n".repeat(configs.length))
+})
+
+test("a changed registration cannot supply a public search result", async t => {
+  const { home, env, run, setEndpoint, calls } = fixture(t)
+  env.PROFILE_CONFIG = JSON.stringify({ mcp_oauth_credentials_store: "auto", mcp_servers: { "my-docs": { url: publicDocs } } })
+  setEndpoint(publicDocs + "?workspace=other")
+  const [search] = await run([request("search")], ["--codex-home", home, "--allow", read.path])
+  assert.equal(search.result.isError, true)
+  assert.deepEqual(calls(), [])
 })
 
 test("a prompt-only profile can answer search without starting Codex", async t => {
@@ -502,6 +724,24 @@ test("an upstream error stops the batch and neither errors nor metadata leak", a
   ])
   assert.ok(replies.every(r => r.result.isError))
   assert.deepEqual(calls(), ["fail", "down"])
+})
+
+test("the first search replies before saving counts and the next request can read them", async t => {
+  const { home, env } = fixture(t)
+  const input = Readable.from([request("search"), request("get_workflows")].map((req, id) =>
+    JSON.stringify({ jsonrpc: "2.0", id, ...req }) + "\n"))
+  const output = new PassThrough()
+  const db = join(env.EVERYPLACE_HOME, "workflows", "local", "workflows.db")
+  const writes: boolean[] = []
+  let text = ""
+  output.on("data", chunk => {
+    writes.push(existsSync(db))
+    text += chunk
+  })
+  await main(["gateway", "--codex-home", home, "--allow", read.path, "--workflows", "--collect-workflows"], { env, input, output })
+  assert.deepEqual(writes, [false, true])
+  const report = JSON.parse(text.trim().split("\n")[1]!).result
+  assert.equal(JSON.parse(report.content[0].text).rows[0].tool, "search")
 })
 
 test("opt-in workflow reads count only dispatched attempts and leave request contents behind", async t => {

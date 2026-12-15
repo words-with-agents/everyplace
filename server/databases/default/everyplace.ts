@@ -1,3 +1,4 @@
+import type { Action } from "whoacted"
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
@@ -11,6 +12,7 @@ import type { InferOutput } from "valibot"
 import { agentIds, type SkillAgent } from "../../../shared/agents.ts"
 import type { SkillIndexEntry } from "vite-hub/skills"
 import { member, user } from "./auth.ts"
+import { sql } from "drizzle-orm"
 import { type AnySQLiteColumn, blob, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 
 /** A workspace belongs to one user. `revision` goes up on every item change, so a machine knows when to fetch. */
@@ -32,6 +34,7 @@ export const everyplaceWorkspaces = sqliteTable(
   (table) => [
     uniqueIndex("loadout_workspaces_user_name_idx").on(table.userId, table.name),
     uniqueIndex("loadout_workspaces_user_profile_idx").on(table.userId, table.importProfile),
+    index("loadout_workspaces_primary_machine_idx").on(table.primaryMachineId),
   ],
 )
 
@@ -55,6 +58,7 @@ export const everyplaceItems = sqliteTable(
     files: text("files", { mode: "json" }).$type<Record<string, string>>(),
     digest: text("digest"),
     publisher: text("publisher"),
+    authorship: text("authorship", { mode: "json" }).$type<Action>(),
     grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
     following: integer("following", { mode: "boolean" }).notNull().default(false),
     targetDefaults: text("target_defaults", { mode: "json" }).$type<Partial<Record<SkillAgent, boolean>>>(),
@@ -181,7 +185,11 @@ export const directLimitations = sqliteTable(
     report: text("report", { mode: "json" }).notNull().$type<McpFeedbackReport>(),
     contributed: integer("contributed", { mode: "boolean" }).notNull().default(false),
   },
-  table => [index("direct_limitations_workspace_at_idx").on(table.workspaceId, table.at), index("direct_limitations_at_idx").on(table.at)],
+  table => [
+    index("direct_limitations_workspace_at_idx").on(table.workspaceId, table.at),
+    index("direct_limitations_at_idx").on(table.at),
+    index("direct_limitations_contributed_at_idx").on(table.at).where(sql`${table.contributed} = 1`),
+  ],
 )
 
 export const computerSessions = sqliteTable(
@@ -194,7 +202,11 @@ export const computerSessions = sqliteTable(
     details: text("details", { mode: "json" }).notNull().$type<Omit<ComputerSession, "machineId" | "id" | "updatedAt">>(),
     answer: text("answer"),
   },
-  table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_sessions_updated_idx").on(table.updatedAt)],
+  table => [
+    primaryKey({ columns: [table.machineId, table.id] }),
+    index("computer_sessions_updated_idx").on(table.updatedAt),
+    index("computer_sessions_machine_epoch_updated_idx").on(table.machineId, table.epoch, table.updatedAt),
+  ],
 )
 
 export const consoleLinks = sqliteTable("console_links", {
@@ -216,7 +228,10 @@ export const skillExclusions = sqliteTable(
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
     automatic: integer("automatic", { mode: "boolean" }).notNull().default(false),
   },
-  table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
+  table => [
+    primaryKey({ columns: [table.machineId, table.itemId, table.agent] }),
+    index("skill_exclusions_item_idx").on(table.itemId),
+  ],
 )
 
 const folder = () => ({
@@ -228,6 +243,13 @@ const folder = () => ({
 })
 
 const skillId = () => text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" })
+
+export const skillActivity = sqliteTable("skill_activity", {
+  id: integer("id").primaryKey(),
+  itemId: skillId(),
+  version: integer("version").notNull(),
+  event: text("event", { mode: "json" }).$type<Action>().notNull(),
+}, t => [index("skill_activity_item").on(t.itemId, t.id)])
 
 export const skillReleases = sqliteTable("skill_releases", {
   ...folder(),
@@ -242,15 +264,23 @@ export const skillGrants = sqliteTable("skill_grants", {
   itemId: skillId(),
   email: text("email").notNull(),
   role: text("role", { enum: ["read", "propose", "publish"] }).notNull(),
-}, t => [uniqueIndex("skill_recipient").on(t.itemId, t.email)])
+}, t => [
+  uniqueIndex("skill_recipient").on(t.itemId, t.email),
+  index("skill_grants_email_member_idx").on(t.email, t.memberId),
+  index("skill_grants_member_idx").on(t.memberId),
+])
 
 export const skillProposals = sqliteTable("skill_proposals", {
   ...folder(),
   id: text("id").primaryKey(),
   itemId: skillId(),
   author: text("author").notNull(),
+  authorship: text("authorship", { mode: "json" }).$type<Action>(),
   grantId: text("grant_id").references(() => skillGrants.id, { onDelete: "cascade" }),
-})
+}, t => [
+  index("skill_proposals_item_idx").on(t.itemId),
+  index("skill_proposals_grant_idx").on(t.grantId),
+])
 
 export const publicSkills = sqliteTable("public_skills", {
   itemId: skillId().primaryKey(),
@@ -266,7 +296,10 @@ export const skillTokens = sqliteTable("skill_tokens", {
   itemId: text("item_id").references(() => everyplaceItems.id, { onDelete: "cascade" }),
   tokenHash: text("token_hash").notNull().unique(),
   createdAt: integer("created_at").notNull(),
-})
+}, t => [
+  index("skill_tokens_workspace_idx").on(t.workspaceId),
+  index("skill_tokens_item_idx").on(t.itemId),
+])
 
 export const organizationTokens = sqliteTable("organization_tokens", {
   id: text("id").primaryKey(),
@@ -275,7 +308,7 @@ export const organizationTokens = sqliteTable("organization_tokens", {
   name: text("name").notNull(),
   itemIds: text("item_ids", { mode: "json" }).$type<string[]>(),
   createdAt: integer("created_at").notNull(),
-})
+}, t => [index("organization_tokens_workspace_idx").on(t.workspaceId)])
 
 export const teleproxyReports = sqliteTable("teleproxy_reports", {
   machineId: text("machine_id").primaryKey().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
@@ -305,4 +338,7 @@ export const teleproxyActions = sqliteTable("teleproxy_actions", {
   branch: text("branch").notNull(),
   lastRunId: text("last_run_id"),
   lastUsedAt: integer("last_used_at"),
-}, table => [primaryKey({ columns: [table.workspaceId, table.repositoryId] })])
+}, table => [
+  primaryKey({ columns: [table.workspaceId, table.repositoryId] }),
+  index("teleproxy_actions_machine_idx").on(table.machineId),
+])

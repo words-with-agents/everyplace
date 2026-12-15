@@ -25,6 +25,28 @@ export function connectionHost(url: string) {
   }
 }
 
+export interface CatalogIndex {
+  apps: readonly CatalogApp[]
+  byId: Map<string, CatalogApp>
+  byHost: Map<string, CatalogApp>
+  byName: Map<string, CatalogApp>
+}
+
+export function indexCatalog(catalog: readonly CatalogApp[]): CatalogIndex {
+  const byId = new Map<string, CatalogApp>()
+  const byHost = new Map<string, CatalogApp>()
+  const byName = new Map<string, CatalogApp>()
+  for (const app of catalog) {
+    if (!byId.has(app.id)) byId.set(app.id, app)
+    if (app.url) {
+      const host = connectionHost(app.url)
+      if (!byHost.has(host)) byHost.set(host, app)
+    }
+    if (!byName.has(app.name)) byName.set(app.name, app)
+  }
+  return { apps: catalog, byId, byHost, byName }
+}
+
 export function availableConnectionApps(catalog: CatalogApp[], connections: Connection[], inventory: ConnectionInventoryApp[]) {
   const slugs = new Set(inventory.map(app => app.slug))
   const names = new Set(connections.map(connection => connection.name))
@@ -51,11 +73,17 @@ export function recordDirectRead(inventory: Inventory | undefined, slug: string,
 }
 
 export function inventoryDisplay(inventory: Inventory | undefined, items: (Connection & { id: string; version: number })[]): ConnectionInventoryApp[] {
-  const saved = new Map(items.map(item => [item.id, item]))
+  const saved = new Map<string, Connection & { id: string; version: number }>()
+  const byLowerName = new Map<string, string>()
+  for (const item of items) {
+    saved.set(item.id, item)
+    const key = item.name.toLowerCase()
+    if (!byLowerName.has(key)) byLowerName.set(key, item.name)
+  }
   return (inventory?.apps ?? []).map(({ slug, accounts, connection }) => {
     const item = connection && saved.get(connection.itemId)
     const fallback = slug.split("-").map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ")
-    const name = item?.name ?? items.find(entry => entry.name.toLowerCase() === fallback.toLowerCase())?.name ?? fallback
+    const name = item?.name ?? byLowerName.get(fallback.toLowerCase()) ?? fallback
     const url = item && new URL(item.body)
     const direct = item && isDirectConnection(item.body)
     const verified = direct && item.version === connection?.readVersion
@@ -77,26 +105,36 @@ export function canRecordDirectRead(app: ConnectionInventoryApp | undefined, ite
   return !!app && isDirectConnection(item.body)
 }
 
-export function linkedConnection<T extends Connection>(id: string | null | undefined, rows: ConnectionRow<T>[], catalog?: CatalogApp[]) {
+export function linkedConnection<T extends Connection>(id: string | null | undefined, rows: ConnectionRow<T>[], catalog?: readonly CatalogApp[] | CatalogIndex) {
   if (!id) return
   const row = rows.find(row => row.app?.slug === id)
   if (row) return { row, app: row.setup }
-  const app = catalog?.find(app => app.id === id)
+  const app = catalog ? ("byId" in catalog ? catalog.byId.get(id) : catalog.find(entry => entry.id === id)) : undefined
   if (!app) return
   if (!availableConnectionApps([app], rows.flatMap(row => row.items), []).length) return { saved: true }
   return { app }
 }
 
-export function connectionRows<T extends Connection>(items: T[], inventory: ConnectionInventoryApp[] = [], catalog: CatalogApp[]) {
-  const saved = new Set(items.map(item => new URL(item.body).href))
+export function connectionRows<T extends Connection>(items: T[], inventory: ConnectionInventoryApp[] = [], catalog: readonly CatalogApp[] | CatalogIndex) {
+  const hrefs = items.map(item => new URL(item.body).href)
+  const saved = new Set(hrefs)
   const names = new Set(items.map(item => item.name.toLowerCase()))
+  let byId: Map<string, CatalogApp> | undefined
+  if (inventory.length) {
+    if ("byId" in catalog) {
+      byId = catalog.byId
+    } else {
+      byId = new Map<string, CatalogApp>()
+      for (const entry of catalog) if (!byId.has(entry.id)) byId.set(entry.id, entry)
+    }
+  }
   const bySource = new Map<string, ConnectionRow<T>>()
   const byAddress = new Map<string, ConnectionRow<T>>()
   const byName = new Map<string, ConnectionRow<T>>()
   const byExecutorSetupName = new Map<string, ConnectionRow<T>>()
   const rows: ConnectionRow<T>[] = []
   for (const app of inventory) {
-    const suggestion = catalog.find(entry => entry.id === app.slug)
+    const suggestion = byId!.get(app.slug)
     const row: ConnectionRow<T> = { app, catalogName: suggestion?.name, icon: suggestion?.icon, items: [] }
     const url = app.url ?? suggestion?.url
     const name = app.name.toLowerCase()
@@ -117,10 +155,11 @@ export function connectionRows<T extends Connection>(items: T[], inventory: Conn
     byName.set(name, row)
     rows.push(row)
   }
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
     const name = item.name.toLowerCase()
     const setupRow = item.source ? bySource.get(item.source) : undefined
-    const row = setupRow ?? byAddress.get(new URL(item.body).href) ?? byName.get(name) ?? byExecutorSetupName.get(name)
+    const row = setupRow ?? byAddress.get(hrefs[i]!) ?? byName.get(name) ?? byExecutorSetupName.get(name)
     if (row) {
       row.items.push(item)
       if (!row.setup?.url || (setupRow && isDirectConnection(item.body))) row.setup = undefined

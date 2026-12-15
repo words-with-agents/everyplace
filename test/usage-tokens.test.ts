@@ -155,10 +155,22 @@ test("figures read like T3 Code's", () => {
   assert.equal(formatTokens(12_345), "12.3K")
   assert.equal(formatTokens(4_200_000_000), "4.2B")
   assert.equal(formatUsd(1234.5), "$1,234.50")
+  assert.equal(formatUsd(0), "$0.00")
+  assert.equal(formatUsd(-42.1), "-$42.10")
   assert.equal(formatShare(0), "0.0%")
   assert.equal(formatShare(0.00001), "<0.1%")
   assert.equal(formatShare(0.99999), ">99.9%")
   assert.equal(formatShare(0.4567), "45.7%")
+})
+
+test("mergeUsage price memoization stays isolated per call and respects overrides", () => {
+  const rows = [
+    row({ day: "2026-12-11", name: "claude-sonnet-4-5-20250929", tokens: { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0 } }),
+    row({ day: "2026-12-12", name: "claude-sonnet-4-5-20250929", tokens: { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0 } }),
+  ]
+  assert.equal(mergeUsage(rows, { range: 7, now }).costUsd, 6)
+  assert.equal(mergeUsage(rows, { range: 7, now, prices: { "claude-sonnet-4-5-20250929": { input: 5, output: 0, cacheRead: 0, cacheWrite: 0 } } }).costUsd, 10)
+  assert.equal(mergeUsage(rows, { range: 7, now }).costUsd, 6)
 })
 
 test("tokensQuery uses the partial events_model_ts index instead of scanning events", async (t) => {

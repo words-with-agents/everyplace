@@ -13,6 +13,8 @@ const PULL_FIELDS = "{number, title, state, draft, merged, base: {repo: {full_na
 const POSITIVE_INTEGER = { type: "integer", minimum: 1 }
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0
 const MAX_FILE_BYTES = 64 * 1024
+const MAX_GIT_OBJECTS = 256
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 const TOOLS = [
   { name: "github_identity", description: "Show which github.com account the GitHub CLI is signed in as, and whether it is the expected one.", inputSchema: NO_ARGUMENTS, annotations: { title: "GitHub account", ...READ_ONLY } },
@@ -72,7 +74,7 @@ const api = (path, filter) => ["api", "--hostname", "github.com", "--method", "G
 const text = (value, max = 500) => (typeof value === "string" ? value.slice(0, max) : null)
 const gitSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value)
 
-function githubReader(target, run) {
+function githubReader(target, run, objectCache) {
   const read = async (args) => {
     try {
       return JSON.parse(await run(args))
@@ -107,9 +109,24 @@ function githubReader(target, run) {
   }
   const gitObject = async (kind, sha) => {
     if (!gitSha(sha)) throw new Refusal("GitHub returned an unexpected Git object.")
+    const cacheKey = objectCache ? `${kind}/${sha}` : null
+    if (cacheKey && objectCache.has(cacheKey)) {
+      const cached = objectCache.get(cacheKey)
+      objectCache.delete(cacheKey)
+      objectCache.set(cacheKey, cached)
+      return cached
+    }
     const data = await read(api(`repos/${target.repo}/git/${kind}/${sha}`))
     if (data?.sha !== sha) throw new Refusal("GitHub returned an unexpected Git object.")
     checkRepositoryLink(data.url, "api.github.com", "repos/")
+    if (cacheKey) {
+      const cacheableTree = kind === "trees" && !data.truncated && Array.isArray(data.tree)
+      const cacheableBlob = kind === "blobs" && data.encoding === "base64" && typeof data.size === "number" && data.size <= MAX_FILE_BYTES && typeof data.content === "string" && data.content.length <= MAX_FILE_BYTES * 2
+      if (cacheableTree || cacheableBlob) {
+        if (objectCache.size >= MAX_GIT_OBJECTS) objectCache.delete(objectCache.keys().next().value)
+        objectCache.set(cacheKey, data)
+      }
+    }
     return data
   }
   const directory = async (sha) => {
@@ -187,7 +204,7 @@ export async function publishGithubSkill(folder, { login, github: repo, yes, pr,
 export async function serveGithub({ login, repo, files = [], input = process.stdin, output = process.stdout, run = runGh }) {
   const target = parseGithubTarget({ login, repo })
   const paths = parseFiles(files)
-  const { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory } = githubReader(target, run)
+  const { read, identity, verified, checkRepository, checkRepositoryLink, latestCommit, gitObject, directory } = githubReader(target, run, new Map())
   function pullSummary(pull) {
     checkRepository(pull.base?.repo?.full_name)
     return summaryFields(pull)
@@ -262,7 +279,7 @@ export async function serveGithub({ login, repo, files = [], input = process.std
       const bytes = Buffer.from(data.content, "base64")
       if (bytes.length > MAX_FILE_BYTES || bytes.length !== data.size || bytes.includes(0)) throw new Refusal("This file is not small UTF-8 text.")
       try {
-        return { path, size: bytes.length, content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) }
+        return { path, size: bytes.length, content: UTF8_DECODER.decode(bytes) }
       } catch {
         throw new Refusal("This file is not small UTF-8 text.")
       }
@@ -331,17 +348,36 @@ export async function serveGithub({ login, repo, files = [], input = process.std
     }
   }
 
+  const writeLine = (payload) => new Promise((resolve, reject) => {
+    const ok = output.write(JSON.stringify(payload) + "\n", (error) => {
+      if (error) reject(error)
+      else if (ok) resolve()
+    })
+    if (!ok) {
+      const cleanup = () => {
+        output.off("drain", done)
+        output.off("error", fail)
+        output.off("close", done)
+      }
+      const done = () => { cleanup(); resolve() }
+      const fail = (error) => { cleanup(); reject(error) }
+      output.once("drain", done)
+      output.once("error", fail)
+      output.once("close", done)
+    }
+  })
+
   for await (const line of createInterface({ input, crlfDelay: Infinity })) {
     if (!line.trim()) continue
     let message
     try {
       message = JSON.parse(line)
     } catch {
-      output.write(JSON.stringify(failure(null, -32700, "Parse error.")) + "\n")
+      await writeLine(failure(null, -32700, "Parse error."))
       continue
     }
     const reply = await handle(message)
-    if (reply) output.write(JSON.stringify(reply) + "\n")
+    if (reply) await writeLine(reply)
   }
   return 0
 }

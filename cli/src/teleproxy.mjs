@@ -58,7 +58,10 @@ async function codexQuota(proxy, file, row, allowResets) {
 }
 
 async function claudeQuota(proxy, file) {
-  const usage = await providerQuota(proxy, file, "usage")
+  const [usage, profile] = await Promise.all([
+    providerQuota(proxy, file, "usage"),
+    providerQuota(proxy, file, "profile").catch(() => null),
+  ])
   const models = new Map()
   for (const limit of usage.limits ?? []) {
     const model = limit.scope?.model
@@ -66,7 +69,6 @@ async function claudeQuota(proxy, file) {
     const window = quota(limit.percent, limit.resets_at)
     if (limit.kind === "weekly_scoped" && name && label.test(name) && window) models.set(name, { name, ...window })
   }
-  const profile = await providerQuota(proxy, file, "profile").catch(() => null)
   const org = profile?.organization
   const plans = new Map([["default_claude_max_20x", "max20"], ["default_claude_max_5x", "max5"], ["default_claude_pro", "pro"]])
   return {
@@ -156,10 +158,15 @@ export async function quotaReport(proxy, key, allowResets, cache = new Map()) {
     }
     return row
   }
-  const accounts = []
   const supported = files.filter(f => f.provider === "codex" || f.provider === "claude")
-  for (let i = 0; i < supported.length; i += 4)
-    accounts.push(...await Promise.all(supported.slice(i, i + 4).map(account)))
+  const accounts = Array.from({ length: supported.length })
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(4, supported.length) }, async () => {
+    while (next < supported.length) {
+      const index = next++
+      accounts[index] = await account(supported[index])
+    }
+  }))
   return { report: { snapshot: randomUUID(), accounts }, resets }
 }
 
