@@ -17,6 +17,18 @@
 }
 .everyplace-rail .vh-primitive-rail__label { font-size: var(--text-sm); }
 
+@media (height < 25rem) {
+  .vh-primitive-rail__drawer .everyplace-rail .vh-primitive-rail__surface {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .vh-primitive-rail__drawer .everyplace-rail .vh-primitive-rail__body {
+    flex-shrink: 0;
+    overflow: visible;
+    overscroll-behavior: auto;
+  }
+}
+
 .everyplace-nav {
   display: flex;
   align-items: center;
