@@ -2,7 +2,7 @@
 import { formatTimeAgo } from "@vueuse/core"
 import { bytes } from "../../utils/computer"
 import MachineStatus from "./MachineStatus.vue"
-import { agentSetup, diagnose, startupCost } from "../../../shared/doctor"
+import { agentSetup, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../../../shared/doctor"
 import type { Machine, View, WorkspaceDetail } from "../Workspace.vue"
 import ComputerScope from "./ComputerScope.vue"
 import CopyPrompt from "./CopyPrompt.vue"
@@ -18,9 +18,11 @@ const sending = ref(false)
 const intro = { icon: "i-mingcute-stethoscope-line", text: "Pair a computer to check its disk space, memory and synced files from here." }
 const scope = useComputerScope()
 const machines = useScopedMachines(() => props.workspace)
-const report = computed(() => ({ ...props.workspace, machines: machines.value }))
-const findings = computed(() => diagnose(report.value, now.value.getTime()))
-const startup = computed(() => startupCost(report.value))
+const items = computed(() => props.workspace.items)
+const itemFindings = computed(() => diagnoseItems(items.value))
+const machineFindings = computed(() => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: machines.value }, now.value.getTime()))
+const findings = computed(() => mergeFindings(machineFindings.value, itemFindings.value))
+const startup = computed(() => startupCost({ items: items.value }))
 const empty = computed(() => !props.workspace.machines.length && !findings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
 const computers = computed(() => machines.value.map(machine => ({ machine, agents: agentSetup(machine), result: machine.doctor?.result })))

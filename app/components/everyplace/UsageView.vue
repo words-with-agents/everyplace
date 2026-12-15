@@ -6,7 +6,7 @@ import LoadError from "./LoadError.vue"
 import { useEventListener, useLocalStorage } from "@vueuse/core"
 import { formatShare, formatTokens, formatUsd, mergeUsage, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, UsageProvider } from "../../../shared/usage-cost"
-import { machineIds, shortDay, summarize, usageRanges } from "../../../shared/usage-view"
+import { machineIds, shortDay, summarize, usageRanges, utcDay } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import FleetJobs from "./FleetJobs.vue"
@@ -27,7 +27,8 @@ const preferences = useLocalStorage("everyplace:usage", { range: 30 as UsageRang
 const { data: session } = useEveryplaceSession()
 const canSeeLimits = computed(() => session.value?.user?.views.includes("teleproxy"))
 const now = useClock(60_000)
-const rows = ref<UsageRow[]>()
+const todayMs = computed(() => Date.parse(utcDay(now.value.getTime())))
+const rows = shallowRef<UsageRow[]>()
 const failed = ref(false)
 const loading = ref(false)
 const scope = useComputerScope()
@@ -71,7 +72,7 @@ const showAgents = computed(() => tab.value === "agents")
 watch(hasJobs, enabled => { if (!enabled && tab.value === "jobs") tab.value = "agents" })
 const hasRows = computed(() => !!rows.value?.length)
 const machines = computed(() => machineIds(rows.value ?? []).map(id => ({ id, name: props.workspace.machines.find(m => m.id === id)?.name ?? "Removed computer" })))
-const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: now.value.getTime() }))
+const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: todayMs.value }))
 const merged = computed(() => mergeUsage(rows.value ?? [], { ...options.value, hidden: hidden.value, prices: prices.value }))
 const activity = computed(() => summarize(rows.value ?? [], options.value))
 const showing = computed<"cost" | "tokens">(() => (metric.value === "tokens" ? "tokens" : "cost"))

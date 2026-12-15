@@ -16,18 +16,42 @@ const activity = computed(() => !compact.value || activityOnly.value)
 const assignments = computed(() => !compact.value || !activityOnly.value)
 const overrides = computed(() => {
   const names = new Map<string, Set<string>>()
+  if (machine.value) return names
   for (const m of props.workspace.machines) {
     for (const { itemId, agent } of m.overrides) {
-      const key = itemId + agent
-      if (!names.has(key)) names.set(key, new Set())
-      names.get(key)!.add(m.name)
+      const key = `${itemId}\0${agent}`
+      let set = names.get(key)
+      if (!set) names.set(key, set = new Set())
+      set.add(m.name)
     }
   }
   return names
 })
-function exceptions(row: Row, agent: string) {
-  return [...new Set(row.items.flatMap(item => [...(overrides.value.get(item.id + agent) ?? [])]))]
-}
+const matrixRows = computed(() => {
+  const map = overrides.value
+  const showOverrides = !machine.value && map.size > 0
+  return props.rows.map(row => {
+    const key = props.rowKey(row)
+    const name = props.rowName(row)
+    const cells = showOverrides
+      ? agents.map(agent => {
+          let names: Set<string> | undefined
+          for (const item of row.items) {
+            const set = map.get(`${item.id}\0${agent.id}`)
+            if (!set) continue
+            if (row.items.length === 1) {
+              names = set
+              break
+            }
+            names ??= new Set()
+            for (const value of set) names.add(value)
+          }
+          return names?.size ? { count: names.size, text: `Overridden on ${[...names].join(", ")}` } : undefined
+        })
+      : undefined
+    return { row, key, name, overrides: cells }
+  })
+})
 const waiting = computed(() => machine.value && machine.value.revision < props.workspace.revision)
 </script>
 
@@ -66,36 +90,36 @@ const waiting = computed(() => machine.value && machine.value.revision < props.w
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="rowKey(row)" class="group border-t border-default hover:bg-muted">
+      <tr v-for="entry in matrixRows" :key="entry.key" class="group border-t border-default hover:bg-muted">
         <th scope="row" class="pr-2 text-left font-normal">
-          <slot name="row-head" :row="row" />
+          <slot name="row-head" :row="entry.row" />
         </th>
-        <slot v-if="activity" name="lead" :row="row" />
+        <slot v-if="activity" name="lead" :row="entry.row" />
         <template v-if="assignments">
-          <td v-for="agent in agents" :key="agent.id" class="text-center">
-            <span v-if="!row.items.length" class="text-dimmed" aria-hidden="true">—</span>
+          <td v-for="(agent, agentIndex) in agents" :key="agent.id" class="text-center">
+            <span v-if="!entry.row.items.length" class="text-dimmed" aria-hidden="true">—</span>
             <span v-else-if="machine?.skillsOnly && noun === 'connection'" class="text-xs text-muted">Skills only</span>
-            <span v-else-if="machine && !targets.supported(machine, row.items)" class="text-xs text-warning">Update CLI</span>
+            <span v-else-if="machine && !targets.supported(machine, entry.row.items)" class="text-xs text-warning">Update CLI</span>
             <span v-else class="relative inline-flex items-center">
               <label class="inline-grid size-11 place-items-center">
                 <UiCheckbox
-                  :aria-label="`${agent.name} on ${machine?.name ?? 'all computers'}: ${rowName(row)}`"
-                  :model-value="targets.enabled(machine, row.items, agent.id)"
-                  :indeterminate="targets.mixed(machine, row.items, agent.id)"
-                  :disabled="targets.saving(machine, row.items, agent.id)"
-                  @update:model-value="targets.set(machine, row.items, agent.id, !!$event)"
+                  :aria-label="`${agent.name} on ${machine?.name ?? 'all computers'}: ${entry.name}`"
+                  :model-value="targets.enabled(machine, entry.row.items, agent.id)"
+                  :indeterminate="targets.mixed(machine, entry.row.items, agent.id)"
+                  :disabled="targets.saving(machine, entry.row.items, agent.id)"
+                  @update:model-value="targets.set(machine, entry.row.items, agent.id, !!$event)"
                 />
               </label>
-              <UiTooltip v-if="machine && targets.overridden(machine, row.items, agent.id)" v-slot="{ trigger }" text="Use the default again">
+              <UiTooltip v-if="machine && targets.overridden(machine, entry.row.items, agent.id)" v-slot="{ trigger }" text="Use the default again">
                 <button v-bind="trigger" type="button" class="absolute left-full -ml-2 grid size-6 place-items-center rounded text-muted hover:bg-elevated"
-                  :aria-label="`Use default for ${rowName(row)} in ${agent.name}`" :disabled="targets.saving(machine, row.items, agent.id)"
-                  @click="targets.set(machine, row.items, agent.id, null)">
+                  :aria-label="`Use default for ${entry.name} in ${agent.name}`" :disabled="targets.saving(machine, entry.row.items, agent.id)"
+                  @click="targets.set(machine, entry.row.items, agent.id, null)">
                   <UiIcon name="i-lucide-rotate-ccw" />
                 </button>
               </UiTooltip>
-              <UiTooltip v-if="!machine && exceptions(row, agent.id).length" v-slot="{ trigger }" :text="`Overridden on ${exceptions(row, agent.id).join(', ')}`">
+              <UiTooltip v-if="entry.overrides?.[agentIndex]" v-slot="{ trigger }" :text="entry.overrides?.[agentIndex]?.text ?? ''">
                 <span v-bind="trigger" tabindex="0" class="absolute left-full -ml-2 rounded-full bg-elevated px-1.5 text-xs text-muted">
-                  {{ exceptions(row, agent.id).length }}<span class="sr-only"> computer overrides</span>
+                  {{ entry.overrides?.[agentIndex]?.count }}<span class="sr-only"> computer overrides</span>
                 </span>
               </UiTooltip>
               <UiIcon v-if="waiting" name="i-lucide-clock" class="absolute right-full -mr-2 text-muted" aria-label="Waiting for sync" />

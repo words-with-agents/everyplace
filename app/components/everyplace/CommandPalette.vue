@@ -47,7 +47,7 @@ let pendingTarget: Entry["target"] | undefined
 watch(open, visible => { if (visible) query.value = "" })
 const term = computed(() => query.value.trim())
 const allowed = (view: View) => props.pages.some(page => page.view === view)
-const searchingApps = computed(() => !!term.value && allowed("connections"))
+const searchingApps = computed(() => open.value && !!term.value && allowed("connections"))
 watch(searchingApps, active => { if (active && props.catalogStatus === "idle") emit("loadCatalog") })
 
 function retryCatalog() {
@@ -61,7 +61,17 @@ const kinds = [
   { kind: "instruction", view: "instructions", title: "Instructions", icon: "i-mingcute-document-line" },
 ] as const
 
+const emptySources = {
+  pages: [] as Entry[],
+  actions: [] as Entry[],
+  computers: [] as Entry[],
+  connections: [] as Entry[],
+  library: [] as { title: string; entries: Entry[] }[],
+  apps: [] as CatalogApp[],
+}
+
 const sources = computed(() => {
+  if (!open.value) return emptySources
   const items = props.workspace?.items ?? []
   const library = kinds.filter(({ view }) => allowed(view)).map(({ kind, view, title, icon }) => ({
     title,
@@ -104,6 +114,7 @@ const sources = computed(() => {
 
 const appLimit = 5
 const groups = computed(() => {
+  if (!open.value) return []
   const q = term.value
   const { pages, actions, computers, connections, library, apps } = sources.value
   if (!q) return [{ title: "Pages", entries: pages }, { title: "Actions", entries: actions }].filter(group => group.entries.length)

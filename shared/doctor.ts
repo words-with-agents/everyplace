@@ -45,9 +45,24 @@ const hours = (ms: number) => {
   return h < 1 ? `${Math.max(1, Math.round(ms / 60_000))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`
 }
 
-type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills" | "instructions" | "connections" | "scripts"; action: string }
-export function diagnose(workspace: Report, t = Date.now()) {
+export type Finding = { level: "act" | "watch"; icon: string; title: string; detail: string; view: "computers" | "skills" | "instructions" | "connections" | "scripts"; action: string }
+
+export function diagnoseItems(items: Item[]): Finding[] {
   const list: Finding[] = []
+  for (const item of items) {
+    if (item.kind !== "skill") continue
+    if (!skillFields(item.body).description.trim())
+      list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
+    if (item.body.length > 40_000)
+      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(item.body.length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
+  }
+  return list
+}
+
+export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
+  const list: Finding[] = []
+  if (!workspace.machines.length) return list
+  let instructions: Item[] | undefined
   for (const m of workspace.machines) {
     const away = t - m.lastSeen
     const online = away < 120_000
@@ -64,11 +79,25 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Everyplace can read its workspace folder, then run Doctor again.", view: "computers", action: "Open computers" })
     else if (result?.changed && !m.conflict)
       list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} has changes on disk`, detail: `${result.changed} ${result.changed === 1 ? "file or link differs" : "files or links differ"} from the last sync. Back up your edits before syncing again.`, view: "computers", action: "Open computers" })
-    const blocked = m.agentFiles?.filter(file => file.error || (file.instructions?.held &&
-      workspace.items.some(item => item.kind === "instruction" && !m.exclusions.some(e => e.itemId === item.id && e.agent === file.agent))))
-    const affected = agents.filter(({ id }) => blocked?.some(file => file.agent === id))
-    if (affected.length)
-      list.push({ level: "watch", icon: "i-lucide-file-text", title: `Review instructions on ${m.name}`, detail: `Everyplace left these files alone or couldn't read them. Check ${affected.map(row => row.name).join(", ")} before changing anything.`, view: "instructions", action: "Open instructions" })
+    if (m.agentFiles?.length) {
+      let exclusions: Set<string> | undefined
+      const blockedAgents = new Set<string>()
+      for (const file of m.agentFiles) {
+        if (file.error) {
+          blockedAgents.add(file.agent)
+          continue
+        }
+        if (!file.instructions?.held) continue
+        instructions ??= workspace.items.filter(item => item.kind === "instruction")
+        if (!instructions.length) continue
+        exclusions ??= new Set(m.exclusions.map(e => `${e.itemId}\0${e.agent}`))
+        if (instructions.some(item => !exclusions!.has(`${item.id}\0${file.agent}`)))
+          blockedAgents.add(file.agent)
+      }
+      const affected = blockedAgents.size ? agents.filter(({ id }) => blockedAgents.has(id)) : []
+      if (affected.length)
+        list.push({ level: "watch", icon: "i-lucide-file-text", title: `Review instructions on ${m.name}`, detail: `Everyplace left these files alone or couldn't read them. Check ${affected.map(row => row.name).join(", ")} before changing anything.`, view: "instructions", action: "Open instructions" })
+    }
     if (result?.mcp && Object.values(result.mcp).includes(null))
       list.push({ level: "watch", icon: "i-lucide-plug", title: `Couldn’t read MCP settings on ${m.name}`, detail: "Check the agent configuration on this computer and run Doctor again.", view: "connections", action: "Open connections" })
     if (result?.files?.settings === "conflict")
@@ -84,17 +113,23 @@ export function diagnose(workspace: Report, t = Date.now()) {
       list.push({ level: "watch", icon: "i-lucide-memory-stick", title: `${m.name} is short on memory`, detail: `${reading} when it last reported. Jobs there may wait or slow down.`, view: "computers", action: "Open computers" })
     }
   }
-  for (const item of workspace.items) {
-    if (item.kind === "skill" && !skillFields(item.body).description.trim())
-      list.push({ level: "act", icon: "i-lucide-text-cursor-input", title: `${item.name} has no description`, detail: "Agents decide when to load a skill from its description. Without one it may never be used.", view: "skills", action: "Open skills" })
-    if (item.kind === "skill" && item.body.length > 40_000)
-      list.push({ level: "watch", icon: "i-lucide-file-text", title: `${item.name} is long`, detail: `About ${Math.round(estimateTokens(item.body.length) / 1000)}k tokens each time it loads. Move reference material into separate files.`, view: "skills", action: "Open skills" })
-  }
-  return list.sort((a, b) => (a.level === b.level ? 0 : a.level === "act" ? -1 : 1))
+  return list
+}
+
+export function mergeFindings(machineFindings: readonly Finding[], itemFindings: readonly Finding[]): Finding[] {
+  const act: Finding[] = []
+  const watch: Finding[] = []
+  for (const finding of machineFindings) (finding.level === "act" ? act : watch).push(finding)
+  for (const finding of itemFindings) (finding.level === "act" ? act : watch).push(finding)
+  return [...act, ...watch]
+}
+
+export function diagnose(workspace: Report, t = Date.now()) {
+  return mergeFindings(diagnoseMachines(workspace, t), diagnoseItems(workspace.items))
 }
 
 // What every session pays up front: each skill's description, plus instructions in full.
-export function startupCost(workspace: Report) {
+export function startupCost(workspace: Pick<Report, "items">) {
   const rows = workspace.items
     .filter((item) => item.kind === "skill" || item.kind === "instruction")
     .map((item) => ({
