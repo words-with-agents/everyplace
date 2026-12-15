@@ -23,6 +23,7 @@ function fixture(t: TestContext, slowNeighbor = false) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const env = { PATH: home, CODEX_HOME: "/wrong", EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
   const log = join(home, "calls")
   writeFileSync(join(home, "codex"), `#!${process.execPath}
 const assert = require("node:assert/strict")
@@ -559,7 +560,7 @@ test("gateway reuses one warm Codex process across requests and tears it down on
 const fs = require("node:fs")
 fs.appendFileSync(${JSON.stringify(spawns)}, String(process.pid) + "\\n")
 const tool = { name: "get-page", description: "Read a page", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }
-const server = { name: "docs", runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://docs.example", environmentId: "scope", tools: { "get-page": tool } }
+const server = { name: "docs", runtimeStatus: "connected", authStatus: "bearerToken", httpOrigin: "https://docs.example", environmentId: "scope", tools: { "get-page": tool } }
 const rl = require("node:readline").createInterface({ input: process.stdin })
 rl.on("line", line => {
   const { id, method, params } = JSON.parse(line)
@@ -653,6 +654,21 @@ test("stdio server awaits parse-error writes in order under backpressure", async
     { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
     { jsonrpc: "2.0", id: 2, result: {} },
   ])
+})
+
+test("stdio server rejects a failed write without an uncaught stream error", async () => {
+  const { Writable } = await import("node:stream")
+  const output = new Writable({
+    highWaterMark: 1,
+    write(_chunk, _encoding, callback) {
+      callback(new Error("write failed"))
+    },
+  })
+  const input = Readable.from(["not json\n"])
+  await assert.rejects(serveTools(input, output, "test-server", [], async () => ({}), {}), /write failed/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(output.listenerCount("drain"), 0)
+  assert.equal(output.listenerCount("error"), 0)
 })
 
 test("containsSecret matches every secret pattern and preserves case sensitivity", () => {

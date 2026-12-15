@@ -6,6 +6,7 @@ import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
+import { parse as parseToml } from "smol-toml"
 import { containsSecret } from "./redaction.mjs"
 
 const REQUEST_TIMEOUT_MS = 45_000
@@ -25,9 +26,17 @@ function fileStamp(path) {
   return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : ""
 }
 
-function configStamp(env) {
-  const home = env?.CODEX_HOME || join(env?.HOME || homedir(), ".codex")
-  return `${fileStamp(join(home, "config.toml"))}|${fileStamp(join(home, "auth.json"))}`
+function configStamp(home) {
+  return ["config.toml", "auth.json", ".credentials.json"].map(file => fileStamp(join(home, file))).join("|")
+}
+
+function usesFileCredentials(home) {
+  try {
+    const config = parseToml(readFileSync(join(home, "config.toml"), "utf8"), { integersAsBigInt: "asNeeded" })
+    return config.mcp_oauth_credentials_store === "file"
+  } catch {
+    return false
+  }
 }
 
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
@@ -181,6 +190,7 @@ async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs 
 export function createCodexMcpSession(env, cwd, {
   overrides = [], idleMs = DEFAULT_IDLE_MS, timeoutMs = REQUEST_TIMEOUT_MS, startupWaitMs = STARTUP_WAIT_MS,
 } = {}) {
+  const home = env?.CODEX_HOME || join(env?.HOME || homedir(), ".codex")
   let current = null
   let idleTimer = null
   let closed = false
@@ -210,16 +220,24 @@ export function createCodexMcpSession(env, cwd, {
     if (stale) await stale.conn.close(options)
   }
 
-  async function ensure(deadline) {
-    const stamp = configStamp(env)
-    if (current && (current.conn.dead || current.stamp !== stamp)) await evict()
+  // Auto storage can use the OS keyring. A thread starts clients even for aliases
+  // omitted from a targeted status request, so unseen aliases need a fresh child too.
+  function canReuse({ fileCredentials, reusable }, waitFor, waitForSet) {
+    if (fileCredentials) return true
+    if (waitFor !== undefined) return reusable.has(waitFor)
+    return waitForSet !== undefined && [...waitForSet].every(alias => reusable.has(alias))
+  }
+
+  async function ensure(deadline, waitFor, waitForSet) {
+    const stamp = configStamp(home)
+    if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet))) await evict()
     if (current) return { conn: current.conn, reused: true }
     const conn = await openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs })
     if (closed) {
       await conn.close({ force: true })
       throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     }
-    current = { conn, stamp }
+    current = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set() }
     return { conn, reused: false }
   }
 
@@ -227,7 +245,7 @@ export function createCodexMcpSession(env, cwd, {
     if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
     clearIdle()
     const deadline = performance.now() + timeoutMs
-    let { conn, reused } = await ensure(deadline)
+    let { conn, reused } = await ensure(deadline, waitFor, waitForSet)
     let servers
     try {
       try {
@@ -236,8 +254,14 @@ export function createCodexMcpSession(env, cwd, {
         const retryable = reused && error?.code === "CODEX_TRANSPORT"
         await evict({ force: error?.code === "CODEX_TIMEOUT" })
         if (!retryable) throw error
-        ;({ conn } = await ensure(deadline))
+        ;({ conn } = await ensure(deadline, waitFor, waitForSet))
         servers = await conn.listServers({ waitFor, waitForSet, deadline })
+      }
+      if (!current.fileCredentials) {
+        current.reusable.clear()
+        for (const server of servers) {
+          if (server.authStatus === "bearerToken" || server.authStatus === "unsupported") current.reusable.add(server.name)
+        }
       }
       return await callback(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
     } catch (error) {

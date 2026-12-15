@@ -230,7 +230,7 @@ test("warm Codex session reuses one process, recycles on config/auth change, and
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const codexHome = join(root, "codex-home")
   mkdirSync(codexHome)
-  writeFileSync(join(codexHome, "config.toml"), "# initial\n")
+  writeFileSync(join(codexHome, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
   const spawns = join(root, "spawns")
   writeFileSync(join(root, "codex"), `#!${process.execPath}
 const fs = require("node:fs")
@@ -265,7 +265,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(spawnCount(), 1)
 
   // Updating config.toml recycles the warm session on the next request.
-  writeFileSync(join(codexHome, "config.toml"), "# changed config\n")
+  writeFileSync(join(codexHome, "config.toml"), 'mcp_oauth_credentials_store = "file"\n# changed config\n')
   const afterConfig = await call("config")
   assert.notEqual(afterConfig.pid, first.pid)
   assert.equal(spawnCount(), 2)
@@ -294,6 +294,43 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.notEqual(afterIdle.pid, afterTimeout.pid)
   assert.equal(spawnCount(), 6)
 })
+
+for (const store of ["file", "keyring", "auto"]) {
+  test(`warm session respects MCP account replacement and logout with ${store} storage`, async t => {
+    const home = mkdtempSync(join(tmpdir(), "everyplace-account-"))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    writeFileSync(join(home, "config.toml"), `mcp_oauth_credentials_store = "${store}"\n`)
+    writeFileSync(join(home, "auth.json"), "{}")
+    const credentials = store === "file" ? ".credentials.json" : "mock-keyring"
+    writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const store = ${JSON.stringify(credentials)}
+const account = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, "utf8")).account : null
+const server = { name: "docs", runtimeStatus: "connected", authStatus: account ? "oAuth" : "notLoggedIn" }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line)
+  if (method === "initialized") return
+  let result = {}
+  if (method === "thread/start") result = { thread: { id: "t" } }
+  if (method === "mcpServerStatus/list") result = { data: [server] }
+  if (method === "mcpServer/tool/call") result = { account }
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+    const session = createCodexMcpSession({ PATH: home, CODEX_HOME: home }, home)
+    t.after(() => session.close())
+    const read = () => session.use(
+      async ([server]: any[], invoke: any) => server.authStatus === "notLoggedIn" ? null : (await invoke(server, "read", {})).account,
+      { waitFor: "docs" },
+    )
+    writeFileSync(join(home, credentials), '{"account":"A"}')
+    assert.equal(await read(), "A")
+    writeFileSync(join(home, credentials), '{"account":"B"}')
+    assert.equal(await read(), "B")
+    rmSync(join(home, credentials))
+    assert.equal(await read(), null)
+  })
+}
 
 test("startup wait expiry keeps the Codex reader open for subsequent tool calls", async t => {
   const root = mkdtempSync(join(tmpdir(), "everyplace-startup-reader-"))

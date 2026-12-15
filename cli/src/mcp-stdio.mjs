@@ -25,7 +25,8 @@ function writeReply(output, message) {
     output.once("error", onError)
     output.once("close", onClose)
     const ok = output.write(data, err => {
-      if (err) return onError(err)
+      // Node emits the stream error after calling back. Keep onError installed until then.
+      if (err) return reject(err)
       flushed = true
       finish()
     })
