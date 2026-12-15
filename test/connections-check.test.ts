@@ -90,6 +90,30 @@ test("checks exact URLs across pages and separates local servers, without callin
   assert.match((await run()).text, /No tools were called/)
 })
 
+test("two accounts at the same URL keep separate registrations", async t => {
+  const url = "https://app.invalid/mcp"
+  const run = fixture(t, [{ name: "App", url }], [remote("work", url), remote("personal", url)], [[
+    { ...connected("work"), httpUrl: url, authStatus: "bearerToken" },
+    { ...connected("personal"), httpUrl: url },
+  ]])
+  const { code, text } = await run("--json")
+  assert.equal(code, 0)
+  assert.deepEqual(JSON.parse(text).connections, [
+    { origin: "workspace", name: "App", server: "work", status: "discovered", auth: "bearerToken", tools: 1, executor: false },
+    { origin: "workspace", name: "App", server: "personal", status: "discovered", auth: "oAuth", tools: 1, executor: false },
+  ])
+})
+
+test("workspace entries can share one registration", async t => {
+  const url = "https://app.invalid/mcp"
+  const run = fixture(t, [{ name: "Work", url }, { name: "Personal", url }], [remote("app", url)], [[
+    { ...connected("app"), httpUrl: url },
+  ]])
+  const { code, text } = await run("--json")
+  assert.equal(code, 0)
+  assert.deepEqual(report(text).connections.map(row => [row.name, row.status]), [["Work", "discovered"], ["Personal", "discovered"]])
+})
+
 test("same name or origin does not match a different effective URL, including its query", async t => {
   const url = "https://app.invalid/mcp?account=one"
   const run = fixture(t, [{ name: "app", url }], [remote("app", url), remote("other", url)], [[

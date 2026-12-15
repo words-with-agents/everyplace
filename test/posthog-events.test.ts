@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -15,23 +15,25 @@ const QueryTrends = v.strictObject({
   interval: v.optional(v.picklist(["second", "minute", "hour", "day", "week", "month", "quarter", "year"])),
   filterTestAccounts: v.optional(v.boolean()),
 })
-const skill = readFileSync(new URL("../plugins/everyplace/skills/posthog-events/SKILL.md", import.meta.url), "utf8")
-const examples = [...skill.matchAll(/^\s*(\{ "command": .+\})$/gm)].map(match => v.parse(Exec, JSON.parse(match[1]!)))
-const pageviews = examples[0]!
 const series = [{ kind: "EventsNode", event: "$pageview" }]
 const trends = (query: object) => ({
   command: `call --json query-trends ${JSON.stringify({ series, interval: "day", dateRange: { date_from: "-7d" }, ...query })}`,
   context: "count",
 })
 
-test("the skill's queries match PostHog's schema and the bounded local check", () => {
+const pageviews = trends({})
+
+test("project checks and bounded counts use the PostHog command schema", () => {
   assert.deepEqual(v.parse(ProjectGet, JSON.parse(v.parse(Exec, projectGet).command.replace("call --json project-get ", ""))), {})
-  assert.equal(examples.length, 2)
-  for (const input of examples) {
-    assert.match(input.command, /^call --json query-trends /)
+  const weekly = trends({
+    series: [{ ...series[0], math: "dau" }, { kind: "EventsNode", event: "user signed up" }],
+    dateRange: { date_from: "-30d" }, interval: "week", filterTestAccounts: true,
+  })
+  for (const input of [pageviews, weekly]) {
     v.parse(QueryTrends, JSON.parse(input.command.replace("call --json query-trends ", "")))
   }
-  assert.deepEqual(examples.map(input => checkQuery(input).days), [7, 30])
+  assert.equal(checkQuery(pageviews).days, 7)
+  assert.equal(checkQuery(weekly).days, 30)
 })
 
 test("the query validator rejects anything but bounded Trends counts", () => {

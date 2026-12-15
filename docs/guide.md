@@ -161,8 +161,6 @@ In [Connections](/connections), save an HTTPS MCP address for each app. For Exec
 
 Search for Drop, Airtable, PostHog, Cloudflare or Vercel and choose **Direct MCP** to use the hosted server. Check the hostname before saving. For a private Drop installation, use **Add custom MCP** with your own HTTPS address ending in `/mcp`. When you import a custom Drop app from Executor, add its address manually.
 
-The Everyplace plugin includes a `drop-review` skill for writing to Drop through that direct connection. It checks the Codex profile with `everyplace connections check`, publishes private temporary documents, pins each next version to the version it read and replies to review comments. On a version conflict or an access error it stops without retrying. The local gateway stays read-only.
-
 For [Wispr Flow](https://github.com/Wispr-AI/wispr-flow-plugin), check the account and permissions on the consent screen. If you only need to search meetings, check whether the server also offers tools to edit notes or folders before connecting. For [OpenSEO](https://openseo.so/docs/mcp), check the permissions and choose the intended organization. For [ViteHub Console](https://vitehub.dev/docs/console/mcp), check the permissions and pass the intended `team` when making changes. Consent does not choose a team: without `team`, project tools use the team last opened in Console.
 
 If you import a Wispr Flow, OpenSEO or ViteHub app from Executor, choose the hosted server manually in Connections or enter your own address.
