@@ -16,8 +16,10 @@ export function stale(account, now, updatedAt = now) {
 
 // Codex can be unavailable for new turns while still reporting fresh limits.
 export function hasReading(account) {
-  return account.state === "ready" || (account.provider === "codex" && account.state === "unavailable"
-    && (account.week != null || account.session != null || account.credits != null))
+  if (account.state === "ready") return true
+  if (account.provider !== "codex") return false
+  if (account.state === "untracked") return account.credits != null
+  return account.state === "unavailable" && (account.week != null || account.session != null || account.credits != null)
 }
 
 function current(limit, now) {

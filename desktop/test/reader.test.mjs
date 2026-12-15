@@ -94,3 +94,30 @@ test("disconnect supersedes an unfinished connection", async t => {
   assert.equal((await request).status, "disconnected")
   assert.equal(existsSync(file), false)
 })
+
+test("a rejected replacement preserves a locked connection for the next launch", async t => {
+  const { reader, storage, file, restart, fetch } = await setup(t)
+  await reader.connect(site, key)
+  storage.isAsyncEncryptionAvailable = async () => false
+  const locked = await restart()
+  assert.match(locked.get().error, /unlock/i)
+  storage.isAsyncEncryptionAvailable = async () => true
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 401 }))
+  assert.equal((await locked.connect(site, "epq_" + crypto.randomUUID())).status, "unauthorized")
+  assert.equal(existsSync(file), true)
+  assert.equal((await (await restart()).refresh()).status, "ready")
+})
+
+test("manual and scheduled refreshes wait for the same report", async t => {
+  const { reader, fetch } = await setup(t)
+  await reader.connect(site, key)
+  const { resolve, promise } = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => promise)
+  const first = reader.refresh()
+  const second = reader.refresh()
+  resolve(new Response(null, { status: 503 }))
+  assert.equal((await first).status, "error")
+  assert.equal((await second).status, "error")
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal((await reader.refresh()).status, "ready")
+})

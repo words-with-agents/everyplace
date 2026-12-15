@@ -7,7 +7,7 @@ Click the Everyplace icon in the macOS menu bar or Windows notification area. Ex
 1. On the primary server, [share Teleproxy reports](../docs/reference.md#teleproxy) with `everyplace teleproxy share --watch`.
 2. In the app, select **Open Teleproxy**. If you self-host Everyplace, enter your own HTTPS origin first. Only use an address you trust with this workspace’s key.
 3. Sign in through the browser, choose the workspace and open **Teleproxy settings → Read-only API**. Create a key and copy it while it’s visible. If the workspace already has a key, use your saved copy. Revoking a key also disconnects other readers.
-4. Paste the read key into the app and select **Connect**. To switch workspaces, open **Settings → Disconnect** and connect with the other workspace’s key.
+4. Paste the read key into the app and select **Connect**. To switch workspaces, open **Settings → Disconnect**, confirm **Disconnect this device** and connect with the other workspace’s key.
 
 The app reads [the workspace summary](../docs/reference.md#read-only-teleproxy-api). Its key can read aliases, limits and activity. It cannot redeem a ticket. Electron encrypts the connection locally using macOS Keychain or Windows DPAPI. Disconnect removes that local copy. To revoke access on a lost computer, revoke the key in Everyplace.
 

@@ -15,6 +15,7 @@ export async function createReader({ file, storage, parse, changed }) {
   let state = empty
   let credentials
   let request
+  let refreshing
 
   function update(next) {
     state = next
@@ -36,13 +37,14 @@ export async function createReader({ file, storage, parse, changed }) {
       credentials = { server: serverOrigin(server), key }
       state = { ...empty, server, status: "loading" }
     } catch {
-      state = { ...empty, error: "Couldn’t open the saved connection. Unlock your keychain or reconnect." }
+      state = { ...empty, error: "Couldn’t open the saved connection. Unlock your keychain, then quit and restart Everyplace." }
     }
   }
 
   function clear(next) {
     request?.abort()
     request = undefined
+    refreshing = undefined
     credentials = undefined
     try {
       rmSync(file, { force: true })
@@ -63,7 +65,8 @@ export async function createReader({ file, storage, parse, changed }) {
       })
       if (request !== controller) return state
       if (response.status === 401 || response.status === 403) {
-        return clear({ ...empty, server, status: "unauthorized", field: "key", error: "Read key rejected. Check your workspace and connect again." })
+        const rejected = { ...empty, server, status: "unauthorized", field: "key", error: "Read key rejected. Check your workspace and connect again." }
+        return save ? update(rejected) : clear(rejected)
       }
       if (!response.ok) throw new Error()
       const report = parse(await response.json())
@@ -81,7 +84,10 @@ export async function createReader({ file, storage, parse, changed }) {
       if (request !== controller) return state
       return update(save ? { ...empty, server, error: failure } : { ...state, status: "error", error: failure })
     } finally {
-      if (request === controller) request = undefined
+      if (request === controller) {
+        request = undefined
+        refreshing = undefined
+      }
     }
   }
 
@@ -98,7 +104,10 @@ export async function createReader({ file, storage, parse, changed }) {
         return update({ ...empty, server, field: "key", error: "Paste a Teleproxy read key from Everyplace." })
       return sync({ server, key: key.trim() }, true)
     },
-    refresh: () => credentials && !request ? sync(credentials, false) : state,
+    refresh() {
+      if (!credentials) return state
+      return refreshing ??= sync(credentials, false)
+    },
     disconnect: () => clear(empty),
   }
 }

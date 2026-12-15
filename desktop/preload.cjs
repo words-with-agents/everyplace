@@ -6,6 +6,11 @@ contextBridge.exposeInMainWorld("quota", {
   disconnect: () => ipcRenderer.invoke("quota:disconnect"),
   refresh: () => ipcRenderer.invoke("quota:refresh"),
   openEveryplace: server => ipcRenderer.invoke("quota:openEveryplace", server),
+  onRefresh(callback) {
+    const listener = () => callback()
+    ipcRenderer.on("quota:refreshRequested", listener)
+    return () => { ipcRenderer.off("quota:refreshRequested", listener) }
+  },
   onChange(callback) {
     const listener = (_event, state) => callback(state)
     ipcRenderer.on("quota:changed", listener)

@@ -94,17 +94,21 @@ async function start() {
   })
   panel.on("blur", () => panel.hide())
   panel.on("show", reader.refresh)
+  function refreshFromMenu() {
+    if (panel.isVisible()) web.send("quota:refreshRequested")
+    else reader.refresh()
+  }
   web.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return
     if (input.key === "Escape") panel.hide()
-    else if ((input.control || input.meta) && input.key.toLowerCase() === "r") {
+    else if ((mac ? input.meta : input.control) && input.key.toLowerCase() === "r") {
       event.preventDefault()
-      reader.refresh()
+      if (!input.isAutoRepeat) refreshFromMenu()
     }
   })
   const menu = Menu.buildFromTemplate([
     { label: "Show quotas", click: show },
-    { label: "Refresh quotas", click: reader.refresh },
+    { label: "Refresh quotas", click: refreshFromMenu },
     { type: "separator" },
     { role: "quit", label: "Quit Everyplace" },
   ])

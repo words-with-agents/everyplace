@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue"
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue"
 import { ArrowUpRight, CircleAlert, RefreshCw, Settings2, X } from "@lucide/vue"
 import mark from "../../public/favicon.svg"
 import { HOSTED_ORIGIN } from "../../cli/src/origin.mjs"
@@ -12,6 +12,9 @@ const now = ref(Date.now())
 const server = ref(HOSTED_ORIGIN)
 const key = ref("")
 const settings = ref(false)
+const confirming = ref(false)
+const disconnect = ref()
+const cancel = ref()
 const busy = ref(false)
 const warning = ref("")
 const field = ref("")
@@ -38,8 +41,10 @@ function receive(state) {
   report.value = state
   warning.value = state.error
   field.value = state.field ?? ""
-  if (setup.value) settings.value = false
-  else key.value = ""
+  if (setup.value) {
+    settings.value = false
+    confirming.value = false
+  } else key.value = ""
 }
 
 async function run(operation) {
@@ -64,8 +69,16 @@ async function open() {
   }
 }
 
+async function confirmDisconnect(value) {
+  confirming.value = value
+  await nextTick()
+  const target = value ? cancel : disconnect
+  target.value?.focus()
+}
+
 function tick() {
   if (!document.hidden) now.value = Date.now()
+  else confirming.value = false
 }
 watch([setup, field, busy], ([isSetup, invalid, pending], [wasSetup]) => {
   if (pending) return
@@ -76,6 +89,9 @@ watch([setup, field, busy], ([isSetup, invalid, pending], [wasSetup]) => {
     document.querySelector(".icon")?.focus()
 }, { flush: "post" })
 const unsubscribe = api.onChange(receive)
+const stopRefresh = api.onRefresh(() => {
+  if (connected.value) run(api.refresh)
+})
 const timer = setInterval(tick, 10_000)
 document.addEventListener("visibilitychange", tick)
 onMounted(async () => {
@@ -84,6 +100,7 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   unsubscribe()
+  stopRefresh()
   clearInterval(timer)
   document.removeEventListener("visibilitychange", tick)
 })
@@ -96,7 +113,7 @@ onUnmounted(() => {
       <button v-if="!settings" class="icon" aria-label="Refresh quotas" :aria-disabled="busy" @click="run(api.refresh)">
         <RefreshCw :class="{ spinning: busy }" />
       </button>
-      <button class="icon" :aria-label="settings ? 'Close settings' : 'Settings'" :aria-pressed="settings" @click="settings = !settings">
+      <button class="icon" :aria-label="settings ? 'Close settings' : 'Settings'" :aria-pressed="settings" @click="settings = !settings; confirming = false">
         <X v-if="settings" /><Settings2 v-else />
       </button>
     </template>
@@ -127,7 +144,12 @@ onUnmounted(() => {
       <h2>Connection</h2>
       <p>{{ report.server }}</p>
       <p>Disconnecting removes the saved key from this computer. Other devices keep their access.</p>
-      <button class="outline" :disabled="busy" @click="run(api.disconnect)">Disconnect</button>
+      <template v-if="confirming">
+        <p id="disconnect-warning">Keep a copy of the key to reconnect. Everyplace only shows it once.</p>
+        <button ref="cancel" class="outline" aria-describedby="disconnect-warning" @click="confirmDisconnect(false)">Cancel</button>
+        <button class="outline caution" :disabled="busy" aria-describedby="disconnect-warning" @click="run(api.disconnect)">Disconnect this device</button>
+      </template>
+      <button v-else ref="disconnect" class="outline" :disabled="busy" @click="confirmDisconnect(true)">Disconnect</button>
     </section>
 
     <template v-else-if="providers.length">
@@ -144,7 +166,7 @@ onUnmounted(() => {
   </main>
 
   <footer v-if="!setup">
-    <span role="status" :class="{ caution: warning || (!busy && !loading) }">{{ status }}</span>
+    <span role="status" :class="{ caution: warning || (status && !busy && !loading) }">{{ status }}</span>
     <button v-if="connected" class="link" @click="open">Open Everyplace <ArrowUpRight /></button>
   </footer>
 </template>

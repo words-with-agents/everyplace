@@ -92,3 +92,10 @@ test("a Codex cooldown keeps fresh usage, tickets and low/recovered transitions"
     assert.deepEqual([unknown.left, unknown.tickets], [null, null])
   }
 })
+
+test("a Codex report with only tickets has no weekly total", () => {
+  const tickets = change({ state: "untracked", session: null, week: null, credits: 3, creditExpiries: [now - 50, now + 50] })
+  const [group] = groups(tickets, now)
+  assert.deepEqual([group.tickets, group.partial, group.left], [2, true, null])
+  assert.equal(groups(tickets, now + 420_000)[0].tickets, null)
+})

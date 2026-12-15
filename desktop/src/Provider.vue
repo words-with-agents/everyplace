@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue"
+import { computed, nextTick, ref } from "vue"
 import { ChevronRight, Ticket } from "@lucide/vue"
 import { remainingTime } from "../../shared/teleproxy.ts"
 import { hasReading, percent, stale, ticketsLeft } from "./model.mjs"
@@ -33,8 +33,12 @@ const ticketLabel = computed(() => {
   if (!tickets && missingTickets) return "Reset count incomplete"
   return (missingTickets ? "At least " : "") + tickets + (tickets === 1 ? " saved reset" : " saved resets")
 })
-function reveal({ currentTarget }) {
-  if (currentTarget.open) currentTarget.scrollIntoView({ block: "nearest" })
+const expanded = ref(false)
+async function reveal({ currentTarget }) {
+  expanded.value = currentTarget.open
+  if (!expanded.value) return
+  await nextTick()
+  currentTarget.scrollIntoView({ block: "nearest" })
 }
 </script>
 
@@ -56,7 +60,7 @@ function reveal({ currentTarget }) {
       <span class="line meta">
         {{ rows.length }} {{ rows.length === 1 ? 'account' : 'accounts' }}
         <span v-if="group.partial && group.provider !== 'anthropic'" class="caution">Partial</span>
-        <span v-if="group.renews" class="end">{{ ag ? 'Next model reset' : 'Next weekly reset' }} in {{ remainingTime(group.renews, now) }}</span>
+        <span v-if="group.renews" class="end">{{ ag ? 'Lowest group resets' : 'Next weekly reset' }} in {{ remainingTime(group.renews, now) }}</span>
       </span>
       <span v-if="codex" class="line meta"><Ticket />{{ ticketLabel }}</span>
       <span v-if="blocked.length" class="caution">
@@ -65,7 +69,7 @@ function reveal({ currentTarget }) {
       </span>
       <span v-if="signins" class="caution">{{ signins }} {{ signins === 1 ? 'account needs' : 'accounts need' }} sign-in</span>
     </summary>
-    <div class="accounts">
+    <div v-if="expanded" class="accounts">
       <p v-if="ag">Totals use each account’s lowest model group.</p>
       <p v-else-if="group.provider !== 'anthropic'">
         Weekly estimate · Full {{ codex ? 'Pro' : 'Max 20×' }} account = 100%.

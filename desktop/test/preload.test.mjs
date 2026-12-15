@@ -19,11 +19,16 @@ test("the preload exposes only reader actions and never forwards IPC events", ()
       return { contextBridge, ipcRenderer }
     },
   })
-  assert.deepEqual(Object.keys(api).sort(), ["connect", "disconnect", "get", "onChange", "openEveryplace", "refresh"])
+  assert.deepEqual(Object.keys(api).sort(), ["connect", "disconnect", "get", "onChange", "onRefresh", "openEveryplace", "refresh"])
   const values = []
   const remove = api.onChange((...args) => values.push(args))
   ipcRenderer.emit("quota:changed", { sender: ipcRenderer }, "snapshot")
   assert.equal(remove(), undefined)
   assert.deepEqual(values, [["snapshot"]])
   assert.equal(ipcRenderer.listenerCount("quota:changed"), 0)
+  const stop = api.onRefresh((...args) => values.push(args))
+  ipcRenderer.emit("quota:refreshRequested", { sender: ipcRenderer })
+  assert.equal(stop(), undefined)
+  assert.deepEqual(values.at(-1), [])
+  assert.equal(ipcRenderer.listenerCount("quota:refreshRequested"), 0)
 })
