@@ -1,20 +1,28 @@
 :root {
   color-scheme: light dark;
-  --canvas: light-dark(#fff, #131e1b);
-  --surface: light-dark(#e8eeeb, #293833);
-  --ink: light-dark(#172b26, #f3f7f5);
-  --quiet: light-dark(#50635c, #b2c4bd);
+  --canvas: light-dark(oklch(100% 0 0), oklch(20.5% 0 0));
+  --surface: light-dark(oklch(92.2% 0 0), oklch(32% 0 0));
+  --ink: light-dark(oklch(20.5% 0 0), oklch(98.5% 0 0));
+  --quiet: light-dark(oklch(46% 0 0), oklch(80% 0 0));
   --accent-ink: light-dark(#a43e20, #ffab8b);
   font: 13px/1.45 "Geist Variable", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   font-synthesis: none;
-  background: var(--canvas);
   color: var(--ink);
   overflow-wrap: anywhere;
 }
 * { box-sizing: border-box }
 body, h1, h2, p { margin: 0 }
-#app { height: 100dvh; display: flex; flex-direction: column }
+#app {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  border-radius: 8px;
+  background: var(--canvas);
+  outline: 1px solid color-mix(in oklch, var(--ink) 16%, transparent);
+  outline-offset: -1px;
+}
 main { overflow-y: auto; scrollbar-width: thin; flex: 1 }
 header, footer, h1, .line, button, .notice { display: flex; align-items: center; gap: 8px }
 header { min-height: 55px; padding: 5px 4px 5px 18px; border-bottom: 1px solid var(--surface) }
@@ -26,8 +34,9 @@ footer, small, .meta, .accounts { color: var(--quiet); font-size: 12px; font-wei
 footer button { margin-left: auto; flex-shrink: 0 }
 svg { flex-shrink: 0; width: 16px; height: 16px; stroke-width: 1.8 }
 button, summary, input { min-height: 44px; font: inherit; color: inherit; touch-action: manipulation }
+button, input { border-radius: 4px }
 button, summary { user-select: none; cursor: pointer; transition: background-color .12s, transform .12s }
-button { min-width: 44px; border: 0; padding: 0; border-radius: 8px; background: none; justify-content: center; font-weight: 500 }
+button { min-width: 44px; border: 0; padding: 0; background: none; justify-content: center; font-weight: 500 }
 .link { color: var(--ink); gap: 4px }
 .page .link { align-self: flex-start }
 .icon { color: var(--quiet) }
@@ -44,7 +53,7 @@ button:active:enabled:not([aria-disabled=true]), summary:active { transform: sca
 .page p { color: var(--quiet) }
 .page p + .link { margin-block: -12px }
 label { display: grid; gap: 5px; font-weight: 500 }
-input { font-size: 16px; width: 100%; padding: 0 12px; border: 1px solid var(--quiet); background: transparent; border-radius: 8px; font-weight: 400 }
+input { font-size: 16px; width: 100%; padding: 0 12px; border: 1px solid var(--quiet); background: transparent; font-weight: 400 }
 .primary { background: var(--ink); color: var(--canvas) }
 .primary:disabled { background: var(--surface) }
 .primary:focus-visible { outline-offset: 2px }
