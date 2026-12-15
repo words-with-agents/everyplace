@@ -44,6 +44,7 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
 <template>
   <UiApp v-if="entry !== 'redirect'">
     <LazyLandingHome v-if="entry === 'landing'" />
+    <LazyEveryplaceGuide v-else-if="entry === 'privacy' || entry === 'terms'" :page="entry" />
     <LazyEveryplaceGuide v-else-if="path === '/docs'" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">

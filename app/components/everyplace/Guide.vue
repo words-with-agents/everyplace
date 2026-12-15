@@ -2,10 +2,19 @@
 import { Markdown } from "@comark/vue"
 import geistLatin from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url"
 import guide from "~~/docs/guide.md?raw"
+import privacy from "~~/docs/privacy.md?raw"
+import terms from "~~/docs/terms.md?raw"
 import { HOSTED_ORIGIN, isHostedOrigin } from "~~/shared/origin"
 
+const { page = "docs" } = defineProps<{ page?: "docs" | "privacy" | "terms" }>()
+const pages = {
+  docs: ["Documentation", guide],
+  privacy: ["Privacy policy", privacy],
+  terms: ["Terms of service", terms],
+} as const
+const [heading, content] = pages[page]
 useHead({
-  title: "Documentation · Everyplace",
+  title: heading + " · Everyplace",
   link: [{ rel: "preload", as: "font", type: "font/woff2", href: geistLatin, crossorigin: "" }],
 })
 // The guide is readable before it hydrates, so its text and font load ahead of the JS.
@@ -16,12 +25,12 @@ if (import.meta.server) {
 }
 // A self-hosted Everyplace shows its own address in commands and links.
 const origin = useRequestURL().origin
-const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => {
+const sections = content.trim().split(/^## /m).filter(Boolean).flatMap(section => {
   const [title, ...body] = section.split("\n")
   const migration = title === "Switching domains"
   if (migration && !isHostedOrigin(origin)) return []
   const markdown = body.join("\n")
-  return [{ title, id: title!.toLowerCase().replaceAll(" ", "-"), body: migration ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }]
+  return [{ title, id: title!.toLowerCase().replaceAll(" ", "-"), body: page !== "docs" || migration ? markdown : markdown.replaceAll(HOSTED_ORIGIN, origin) }]
 })
 </script>
 
@@ -32,8 +41,8 @@ const sections = guide.trim().split(/^## /m).filter(Boolean).flatMap(section => 
       <a href="/dashboard" class="text-sm">Open Everyplace ↗</a>
     </header>
     <div class="grid gap-6 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-16">
-      <nav class="self-start md:sticky md:top-8" aria-label="Documentation">
-        <h1 class="mb-3 text-sm font-semibold">Documentation</h1>
+      <nav class="self-start md:sticky md:top-8" :aria-label="heading">
+        <h1 class="mb-3 text-sm font-semibold">{{ heading }}</h1>
         <div class="flex flex-wrap gap-x-4 gap-y-2 md:flex-col">
           <a v-for="section in sections" :key="section.id" :href="'#' + section.id" class="text-sm text-muted hover:text-highlighted">{{ section.title }}</a>
         </div>

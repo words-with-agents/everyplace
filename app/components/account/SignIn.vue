@@ -140,7 +140,11 @@ const signUp = () =>
         </template>
         <template v-else-if="providers">Sign in with the GitHub or Google account that received your invitation.</template>
       </p>
-      <p class="mt-4 text-center text-sm text-muted"><a href="/docs" class="underline underline-offset-4">Read the setup guide</a></p>
+      <nav aria-label="Help and policies" class="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-muted underline underline-offset-4">
+        <a href="/docs">Setup guide</a>
+        <a href="/privacy">Privacy policy</a>
+        <a href="/terms">Terms of service</a>
+      </nav>
     </div>
   </main>
 </template>
