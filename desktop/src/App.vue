@@ -85,7 +85,7 @@ watch([setup, field, busy], ([isSetup, invalid, pending], [wasSetup]) => {
   if (invalid) document.getElementById(invalid)?.focus()
   else if (isSetup && document.activeElement === document.body && !matchMedia("(pointer: coarse)").matches)
     document.getElementById("key")?.focus()
-  else if (!isSetup && (wasSetup || document.activeElement === document.body))
+  else if (!isSetup && wasSetup)
     document.querySelector(".icon")?.focus()
 }, { flush: "post" })
 const unsubscribe = api.onChange(receive)
@@ -108,7 +108,7 @@ onUnmounted(() => {
 
 <template>
   <header>
-    <h1><img :src="mark" alt="" width="21" height="21">Everyplace<small v-if="connected">Quota left</small></h1>
+    <h1><img :src="mark" alt="" width="21" height="21">Everyplace</h1>
     <template v-if="connected">
       <button v-if="!settings" class="icon" aria-label="Refresh quotas" :aria-disabled="busy" @click="run(api.refresh)">
         <RefreshCw :class="{ spinning: busy }" />

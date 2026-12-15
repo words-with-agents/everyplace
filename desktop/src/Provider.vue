@@ -68,11 +68,6 @@ async function reveal({ currentTarget }) {
       <span v-if="signins" class="caution">{{ signins }} {{ signins === 1 ? 'account needs' : 'accounts need' }} sign-in</span>
     </summary>
     <div v-if="expanded" class="accounts">
-      <p v-if="ag">Totals use each account’s lowest model group.</p>
-      <p v-else-if="group.provider !== 'anthropic'">
-        Weekly estimate · Full {{ codex ? 'Pro' : 'Max 20×' }} account = 100%.
-        <template v-if="group.partial">Only fresh readings with a known plan count.</template>
-      </p>
       <section v-for="a in rows" :key="a.id">
         <h2 class="line">{{ a.name }}<small class="end">{{ a.label }}</small></h2>
         <template v-if="a.showLimits">
@@ -95,6 +90,11 @@ async function reveal({ currentTarget }) {
           </template>
         </template>
       </section>
+      <p v-if="ag">Totals use each account’s lowest model group.</p>
+      <p v-else-if="group.provider !== 'anthropic'">
+        Weekly estimate · Full {{ codex ? 'Pro' : 'Max 20×' }} account = 100%.
+        <template v-if="group.partial">Only fresh readings with a known plan count.</template>
+      </p>
     </div>
   </details>
 </template>
