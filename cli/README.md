@@ -16,6 +16,12 @@ In the organization, choose **CLI** to create a token. Preview a directory of sk
 npx everyplace skills import ./skills --org design
 ```
 
+## Check a migration
+
+Run `everyplace triage` on each computer. Use `--json` for an agent or `--guide` for the
+[offline migration guide](MIGRATION.md). The check reads local configuration without
+pairing, starting agents or sending data. Exit 2 means review the findings before switching.
+
 ## Read a release on the server
 
 Set `EVERYPLACE_SKILL_TOKEN` to a read-only agent token for the selected skills. Pin the exact version returned by the CLI.
