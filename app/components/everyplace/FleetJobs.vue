@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadError from "./LoadError.vue"
 import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { jobUsage, type MachineJobs } from "../../../shared/jobs"
 import { formatDuration, shortDay } from "../../../shared/usage-view"
@@ -47,7 +48,7 @@ const timestamp = (time: number) => new Date(time).toLocaleString("en", { month:
         <option v-for="m in workspace.machines" :key="m.id" :value="m.id">{{ m.name }}</option>
       </select>
     </header>
-    <div v-if="error" role="alert">Couldn't load jobs. <UiButton label="Try again" variant="ghost" @click="refresh()" /></div>
+    <LoadError v-if="error" title="Job reports unavailable" label="Retry jobs" :loading="status === 'pending'" @retry="refresh()" />
     <p v-else-if="!data" role="status">Loading jobs…</p>
     <p v-else-if="!reports.length" class="text-muted">No job reports available.</p>
     <template v-else>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadError from "./LoadError.vue"
 import { useIntervalFn, useTimeAgo } from "@vueuse/core"
 import { limitingQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
@@ -144,13 +145,13 @@ async function applyReset() {
         <UiButton v-if="detail" variant="ghost" icon="i-lucide-arrow-left" :aria-label="`Back to ${page}`" @click="open()" />
         <h1 class="min-w-0 flex-1 truncate text-lg font-semibold">{{ detail?.name ?? page }}</h1>
         <span v-if="report" class="hidden text-xs text-muted sm:inline">Reported {{ checked }}</span>
-        <UiButton icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="loading" @click="reload()" />
+        <UiButton v-if="!error" icon="i-lucide-refresh-cw" variant="ghost" aria-label="Reload report" :loading="loading" @click="reload()" />
         <UiButton v-if="primary" icon="i-lucide-plus" aria-label="Add account" size="sm" variant="outline" @click="settings = true">
           <span class="hidden sm:inline">Add account</span>
         </UiButton>
       </header>
       <div :key="detail?.id ?? page" class="min-h-0 flex-1 space-y-6 overflow-auto p-4 lg:p-7">
-        <p v-if="error" role="alert" class="text-error">Couldn't load Teleproxy. Reload the report to try again.</p>
+        <LoadError v-if="error" title="Teleproxy report unavailable" label="Reload report" :loading="loading" @retry="reload()" />
         <p v-else-if="!data && loading" role="status">Loading accounts…</p>
         <div v-else-if="!accounts.length" class="everyplace-empty">
           <h2 class="text-xl font-semibold">{{ !primary ? 'Choose your primary server' : report ? 'No accounts reported' : 'Waiting for the first report' }}</h2>

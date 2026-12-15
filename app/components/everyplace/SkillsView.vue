@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadError from "./LoadError.vue"
 import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
 import { estimateTokens } from "@loadsheet/core"
@@ -66,7 +67,7 @@ async function accepted(itemId: string) {
 const groups = computed(() => Array.from(Map.groupBy(skills.value, skill => skill.group.key).values(), items => ({
   ...items[0]!.group, items,
 })))
-const { data, error } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
+const { data, error, refresh: refreshUsage, status } = useLazyFetch<{ rows: UsageRow[] }>(`/api/workspaces/${props.workspace.id}/usage`, { server: false })
 const now = useClock(60_000)
 const summary = computed(() => summarize(data.value?.rows ?? [], {
   range: 30, machineId: scope.value || undefined, now: now.value.getTime(), skillNames: skills.value.map(skill => skill.name),
@@ -225,9 +226,9 @@ function deleted() {
         </template>
       </AgentMatrix>
       <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all activity</button></p>
-      <p v-if="error || !data || summary.empty" class="mt-4 text-xs text-muted" role="status">
-        <template v-if="error">Usage unavailable.</template>
-        <template v-else-if="!data">Loading usage…</template>
+      <LoadError v-if="error" title="Skill usage unavailable" label="Retry usage" :loading="status === 'pending'" @retry="refreshUsage()" />
+      <p v-else-if="!data || summary.empty" class="mt-4 text-xs text-muted" role="status">
+        <template v-if="!data">Loading usage…</template>
         <template v-else>No shared activity in the last 30 days. Open Usage to set up sharing.</template>
       </p>
     </section>

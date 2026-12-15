@@ -12,6 +12,7 @@ import ComputerSync from "./ComputerSync.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
 import JobMap from "./JobMap.vue"
+import LoadError from "./LoadError.vue"
 import PairModal from "./PairModal.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; refresh: () => Promise<void>; machineId?: string; linkedMachineId?: string | null }>()
@@ -164,10 +165,10 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
                 </div>
               </div>
             </div>
-            <div v-if="error && tab !== 'capacity'" role="alert" class="flex flex-wrap items-center gap-2 text-sm text-muted">
-              Activity didn't load.
-              <UiButton variant="outline" label="Try again" @click="refreshActivity()" />
-            </div>
+            <LoadError
+              v-if="error && tab !== 'capacity'" title="Computer activity unavailable" label="Retry activity"
+              :loading="status === 'pending'" @retry="refreshActivity()"
+            />
             <p v-else-if="!data && tab !== 'capacity'" role="status" class="text-sm text-muted">Loading activity…</p>
             <ComputerActivity
               v-else :key="machine?.id" :workspace="workspace" :machine="machine" :sessions="sessions" :tab="tab" :needs-input="needsInput"
