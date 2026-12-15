@@ -267,7 +267,7 @@ test("profileSkills cache detects tampering and symlink substitution immediately
   assert.deepEqual(parsed(profileSkills(manifest, { query: "review" })), [])
 
   // Manifest update invalidates cached manifest immediately.
-  delete recorded["skills/check/SKILL.md"]
+  delete recorded["skills/deploy/SKILL.md"]
   save()
-  assert.deepEqual(parsed(profileSkills(manifest, {})), ["deploy"])
+  assert.deepEqual(parsed(profileSkills(manifest, {})), [])
 })

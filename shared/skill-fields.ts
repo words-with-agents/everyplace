@@ -8,7 +8,7 @@ const MAX_CACHED_HEADER = 4096
 type Field = "name" | "description"
 type ParsedFields = { name: string; description: string; editable: { name: boolean; description: boolean } }
 
-const fieldCache = new Map<string, ParsedFields>()
+const fieldCache = new Map<string, { header: string; fields: ParsedFields }>()
 
 function draftHeader(body: string, front: RegExpMatchArray | null) {
   if (!front && OPEN_FRONT.test(body)) return
@@ -26,9 +26,10 @@ function parseFrontmatter(header: string): ParsedFields {
   const cached = fieldCache.get(header)
   if (cached) {
     fieldCache.delete(header)
-    fieldCache.set(header, cached)
-    return cached
+    fieldCache.set(cached.header, cached)
+    return cached.fields
   }
+  if (header.length <= MAX_CACHED_HEADER) header = header.split("").join("")
   const doc = parseDocument(header, { logLevel: "silent" })
   const valid = !doc.errors.length && (!doc.contents || isMap(doc.contents)) ? doc : undefined
   const editable = { name: canEditField(valid, "name"), description: canEditField(valid, "description") }
@@ -48,7 +49,7 @@ function parseFrontmatter(header: string): ParsedFields {
   const result: ParsedFields = { name, description, editable }
   if (header.length <= MAX_CACHED_HEADER) {
     if (fieldCache.size >= MAX_FIELD_CACHE) fieldCache.delete(fieldCache.keys().next().value!)
-    fieldCache.set(header, result)
+    fieldCache.set(header, { header, fields: result })
   }
   return result
 }
