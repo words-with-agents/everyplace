@@ -47,17 +47,47 @@ function hookPlugin(home, launcher) {
   return root
 }
 
-function installHooks(home, args, flags) {
+function installHookScript(home) {
   const launcher = join(home, "rotation-hook.mjs")
   const source = readFileSync(import.meta.filename, "utf8")
   if (readRegularFile(launcher) !== source) replaceFile(launcher, source, 0o700)
+  return launcher
+}
+
+function updateStatusLine(home, settings) {
+  const line = settings.statusLine
+  if (line?.type !== "command" || line.command !== quote(join(home, "launch.mjs")) + " --teleproxy-status-line") return false
+  line.command = quote(join(home, "rotation-hook.mjs")) + " --teleproxy-status-line"
+  return true
+}
+
+export function refreshStatusLine(home) {
+  const path = join(home, "settings.json")
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return
+  let settings
+  try {
+    settings = JSON.parse(readRegularFile(path))
+  } catch {
+    // An unrelated profile with invalid settings must not block launcher upgrades.
+    return
+  }
+  if (settings?.statusLine?.type !== "command") return
+  const changed = updateStatusLine(home, settings)
+  if (settings.statusLine?.command !== quote(join(home, "rotation-hook.mjs")) + " --teleproxy-status-line") return
+  installHookScript(home)
+  if (changed) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
+}
+
+function installHooks(home, args, flags) {
+  const launcher = installHookScript(home)
   const path = join(home, "settings.json")
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     const plugin = hookPlugin(home, launcher)
     return [...flags, "--plugin-dir", plugin, ...args.slice(flags.length)]
   }
   const settings = JSON.parse(readRegularFile(path) ?? "{}")
-  if (addHooks(settings, launcher)) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
+  const changed = updateStatusLine(home, settings)
+  if (addHooks(settings, launcher) || changed) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
   return args
 }
 

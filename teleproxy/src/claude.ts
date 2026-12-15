@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
-import { claudeEnvironment, quota, quote, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
+import { claudeEnvironment, quota, quote, refreshStatusLine, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
 
 const label = /^[a-z0-9][a-z0-9_-]{0,47}$/
@@ -58,7 +58,11 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
   }
   const run = action === "claude"
   if (run && second === "--launcher" && args.length === 2) {
-    console.log(autoLauncher(privateDirectory(join(privateDirectory(dir), "claude"))))
+    const launcher = autoLauncher(privateDirectory(join(privateDirectory(dir), "claude")))
+    if (env.TELEPROXY_POOL_READ_ONLY !== "1") {
+      for (const { home } of claudeProfiles(dir)) refreshStatusLine(home)
+    }
+    console.log(launcher)
     return 0
   }
   if (run && (!second || second.startsWith("-")))
