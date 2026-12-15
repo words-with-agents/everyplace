@@ -1,6 +1,8 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../cli/src/origin.mjs"
 
 export function serverOrigin(input) {
@@ -8,6 +10,23 @@ export function serverOrigin(input) {
   if (url?.protocol !== "https:" || url.username || url.password || url.href !== url.origin + "/")
     throw new Error("Enter the HTTPS address of your Everyplace server.")
   return url.origin
+}
+
+const alias = v.pipe(v.string(), v.trim(), v.maxLength(48), v.regex(/^[^\p{Cc}]*$/u))
+const day = v.optional(v.pipe(v.string(), v.isoDate(), v.check(s => Number.isFinite(Date.parse(s)) && new Date(s).toISOString().startsWith(s))))
+const tier = v.optional(v.pipe(v.string(), v.trim(), v.nonEmpty(), v.maxLength(48)))
+const details = v.object({
+  email: v.optional(v.pipe(v.string(), v.email(), v.maxLength(254))),
+  tier, renewsOn: day, endsOn: day, changesOn: day, nextTier: tier,
+  benefits: v.optional(v.pipe(v.array(v.pipe(v.string(), v.trim(), v.nonEmpty(), v.maxLength(160))), v.maxLength(24))),
+})
+
+function readOptional(file) {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) ?? {}
+  } catch {
+    return {}
+  }
 }
 
 const readKey = /^epq_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -19,26 +38,56 @@ export async function createReader({ file, storage, parse, changed }) {
   let request
   let refreshing
 
+  const dir = dirname(file)
+  let aliases = {}
+  let aliasFile
+
+  function loadAliases() {
+    const scope = credentials ? createHash("sha256").update(credentials.server + credentials.key).digest("hex") : "local"
+    aliasFile = join(dir, `aliases-${scope}.json`)
+    aliases = v.parse(v.fallback(v.record(v.string(), alias), {}), readOptional(aliasFile))
+  }
+
+  function setAlias(id, value) {
+    if (!state.accounts.some(a => a.id === id)) throw new Error("Unknown account")
+    const next = { ...aliases }
+    const label = v.parse(alias, value)
+    if (label) next[id] = label
+    else delete next[id]
+    writeFileSync(aliasFile + ".new", JSON.stringify(next), { mode: 0o600 })
+    renameSync(aliasFile + ".new", aliasFile)
+    aliases = next
+    update(state)
+  }
+
   function update(next) {
-    state = next
+    const accounts = next.accounts.map(({ alias: _previous, ...a }) =>
+      aliases[a.id] ? { ...a, alias: aliases[a.id] } : a)
+    state = { ...next, accounts }
     changed(state)
     return state
   }
 
-  const local = join(dirname(file), "local-summary.json")
+  const local = join(dir, "local-summary.json")
   if (!existsSync(file) && existsSync(local)) {
+    loadAliases()
     state = { ...empty, local: true, status: "loading" }
     async function readSummary() {
       try {
         const report = parse(JSON.parse(await readFile(local, "utf8")))
-        return update({ ...report, server: HOSTED_ORIGIN, local: true, status: "ready" })
+        const extra = readOptional(join(dir, "account-details.json"))
+        const accounts = report.accounts.map(a => {
+          const info = v.safeParse(details, extra[a.id])
+          return info.success ? { ...a, details: info.output } : a
+        })
+        return update({ ...report, accounts, server: HOSTED_ORIGIN, local: true, status: "ready" })
       } catch {
         return update({ ...state, status: "error", error: "Couldn’t read the local quota report." })
       } finally {
         refreshing = undefined
       }
     }
-    return { get: () => state, refresh: () => refreshing ??= readSummary() }
+    return { get: () => state, setAlias, refresh: () => refreshing ??= readSummary() }
   }
 
   async function unlocked() {
@@ -53,6 +102,7 @@ export async function createReader({ file, storage, parse, changed }) {
       const { server, key } = JSON.parse(result)
       if (!readKey.test(key)) throw new Error()
       credentials = { server: serverOrigin(server), key }
+      loadAliases()
       state = { ...empty, server, status: "loading" }
     } catch {
       state = { ...empty, error: "Couldn’t open the saved connection. Unlock your keychain, then quit and restart Everyplace." }
@@ -95,6 +145,7 @@ export async function createReader({ file, storage, parse, changed }) {
         if (request !== controller) return state
         writeFileSync(file, encrypted, { mode: 0o600 })
         credentials = { server, key }
+        loadAliases()
       }
       if (request !== controller) return state
       return update({ status: "ready", server, ...report })
@@ -111,6 +162,7 @@ export async function createReader({ file, storage, parse, changed }) {
 
   return {
     get: () => state,
+    setAlias,
     connect(server, key) {
       if (request || credentials) return state
       try {

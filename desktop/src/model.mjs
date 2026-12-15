@@ -102,3 +102,34 @@ export function alerts(previous, next, now) {
   }
   return notices
 }
+
+const inbox = /@(?:gmail|googlemail|outlook|hotmail|live|msn|yahoo|icloud|me|mac|aol|protonmail)\.com$|@proton\.me$/i
+
+function shortName(account) {
+  return account.alias || account.details?.email?.replace(inbox, "") || account.name
+}
+
+export function accountName(account, peers) {
+  const name = shortName(account)
+  if (account.alias || !account.details?.email) return name
+  return peers.some(peer => peer !== account && shortName(peer).toLowerCase() === name.toLowerCase())
+    ? account.details.email : name
+}
+
+const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" })
+
+export function billingEvent(details, now) {
+  const day = details?.endsOn || details?.changesOn || details?.renewsOn
+  if (!day) return null
+  const local = new Date(now)
+  const today = Date.UTC(local.getFullYear(), local.getMonth(), local.getDate())
+  const days = (Date.parse(day) - today) / 86_400_000
+  const date = calendar.format(Date.parse(day))
+  if (days < 0) {
+    const label = details.endsOn ? "Ended " + date : details.changesOn ? "Tier unconfirmed" : "Renewal unconfirmed"
+    return { label, date, past: true }
+  }
+  const action = details.endsOn ? "Ends" : details.changesOn ? (details.nextTier ? "Switches to " + details.nextTier : "Plan changes") : "Renews"
+  const when = days === 0 ? "today" : days === 1 ? "tomorrow" : "in " + days + " days"
+  return { label: action + " " + when, date, exact: action + " " + date }
+}

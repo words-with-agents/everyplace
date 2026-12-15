@@ -19,6 +19,27 @@ The app reads [the workspace summary](../docs/reference.md#read-only-teleproxy-a
 
 If you already collect quotas privately, write the same JSON as the [summary endpoint](../docs/reference.md#read-only-teleproxy-api) to `local-summary.json` in the app’s user data directory (`~/Library/Application Support/@everyplace/desktop` on macOS, `%APPDATA%\@everyplace\desktop` on Windows). Replace it atomically, restrict access to your user and keep credentials out of the report. With no saved workspace, the app reads this file on launch and refreshes it locally. A saved workspace takes precedence.
 
+### Identify accounts and subscriptions
+
+Expand a provider and select the pencil beside an account to give it a name on this device. Press Enter to save or Escape to cancel. Save an empty field to restore the default. Aliases live in the app’s user data directory, separately for the local collector and each server and read key. They stay out of shared reports and notifications.
+
+A local collector can write an optional `account-details.json` alongside `local-summary.json`, with the same file permissions and atomic replacement. Key each entry by the account’s exact report ID. For example, a collector could supply this account.
+
+```json
+{
+  "0123456789abcdef0123456789abcdef": {
+    "email": "alex@example.org",
+    "tier": "Pro",
+    "renewsOn": "2027-01-10",
+    "benefits": ["Cloud storage", "Monthly API credit"]
+  }
+}
+```
+
+All fields are optional. The panel shortens common email addresses such as Gmail and Outlook unless the names collide within a provider. Custom domains stay visible. Hover over the name for the original address and report name.
+
+Use one verified billing date in `YYYY-MM-DD` format. Supply `renewsOn` for automatic renewal, `endsOn` for the last day of access or `changesOn` with `nextTier` for a scheduled switch. Update the file when billing changes. The panel counts calendar days separately from quota resets. Expand **Included** to see plan benefits. These describe what the plan includes and do not track the remaining balance.
+
 ## Read the numbers
 
 The weekly total adds account percentages relative to a full Codex Pro or Claude Max 20× account. Two full accounts of the same size show 200% out of 200%. These are capacity estimates. Codex Plus counts as 0.05 of Pro and Pro Max as 2.5 by price. Claude Pro and Team count as 0.05 of Max 20× and Max 5× as 0.25. Antigravity uses the lowest model group per account. Model limits within a weekly quota never add to that quota.
