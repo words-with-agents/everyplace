@@ -8,8 +8,9 @@ const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric"
 import { computed, nextTick, ref } from "vue"
 import { ChevronRight, Ticket } from "@lucide/vue"
 import { remainingTime } from "../../shared/teleproxy.ts"
+import AccountName from "./AccountName.vue"
 import { logos } from "./brands.mjs"
-import { hasReading, percent, stale, ticketsLeft } from "./model.mjs"
+import { accountName, billingEvent, hasReading, percent, stale, ticketsLeft } from "./model.mjs"
 
 const props = defineProps({ group: Object, now: Number, updatedAt: Number })
 const maskImage = `url("${logos[props.group.provider]}")`
@@ -22,9 +23,15 @@ const blocked = computed(() => props.group.accounts.filter(a => hasReading(a) &&
 const signins = computed(() => props.group.accounts.filter(a => a.state === "signin").length)
 const rows = computed(() => expanded.value ? props.group.accounts.map(a => {
   const outdated = stale(a, props.now, props.updatedAt)
+  const billing = billingEvent(a.details, props.now)
+  const tier = billing?.past ? null : a.details?.tier
+  const status = states[a.state] || (outdated ? "Out of date" : "")
   return {
     ...a, showLimits: hasReading(a) && !outdated,
-    label: states[a.state] || (outdated ? "Out of date" : plans[a.plan] || (ag ? "" : "Plan unknown")),
+    displayName: accountName(a, props.group.accounts),
+    label: status || tier || plans[a.plan] || (ag ? "" : "Plan unknown"),
+    billing, benefits: billing?.past ? null : a.details?.benefits,
+    statusTier: status && tier,
     limits: ag ? a.models : [{ name: "Weekly", ...a.week }, { name: "5-hour", ...a.session }, ...a.models],
     tickets: a.credits == null ? null : ticketsLeft(a, props.now),
     expiries: a.creditExpiries?.filter(time => time > props.now) ?? [],
@@ -73,7 +80,18 @@ async function reveal({ currentTarget }) {
     </summary>
     <div v-if="expanded" class="accounts">
       <section v-for="a in rows" :key="a.id">
-        <h2 class="line">{{ a.name }}<small class="end">{{ a.label }}</small></h2>
+        <AccountName :account="a" />
+        <p v-if="a.statusTier">{{ a.statusTier }}</p>
+        <details v-if="a.benefits?.length" class="benefits">
+          <summary class="line">
+            <span class="line">Included <ChevronRight class="chevron" /></span>
+            <span v-if="a.billing" class="end" :title="a.billing.date">{{ exact ? a.billing.exact : a.billing.label }}</span>
+          </summary>
+          <ul>
+            <li v-for="benefit in a.benefits" :key="benefit">{{ benefit }}</li>
+          </ul>
+        </details>
+        <p v-else-if="a.billing" :title="a.billing.date">{{ exact && !a.billing.past ? a.billing.exact : a.billing.label }}</p>
         <template v-if="a.showLimits">
           <div v-for="(limit, index) in a.limits" :key="index" class="line">
             <span>{{ limit.name }}</span>
@@ -101,7 +119,7 @@ async function reveal({ currentTarget }) {
           </template>
         </template>
       </section>
-      <button v-if="rows.some(row => row.showLimits && (row.expiries.length || row.limits.some(limit => limit.left != null && limit.renews > now)))"
+      <button v-if="rows.some(row => row.billing?.exact || (row.showLimits && (row.expiries.length || row.limits.some(limit => limit.left != null && limit.renews > now))))"
         class="link" @click="exact = !exact">{{ exact ? 'Show countdowns' : 'Show local times' }}</button>
       <p v-if="ag">Totals use each account’s lowest model group.</p>
       <p v-else-if="group.provider !== 'anthropic'">

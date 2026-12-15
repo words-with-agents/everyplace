@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron")
 
 contextBridge.exposeInMainWorld("quota", {
   get: () => ipcRenderer.invoke("quota:get"),
+  setAlias: (id, value) => ipcRenderer.invoke("quota:setAlias", id, value),
   connect: (server, key) => ipcRenderer.invoke("quota:connect", server, key),
   disconnect: () => ipcRenderer.invoke("quota:disconnect"),
   refresh: () => ipcRenderer.invoke("quota:refresh"),
@@ -16,6 +17,11 @@ contextBridge.exposeInMainWorld("quota", {
     ipcRenderer.on("quota:changed", listener)
     return () => { ipcRenderer.off("quota:changed", listener) }
   },
+})
+
+window.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat)
+    ipcRenderer.invoke("quota:hide")
 })
 
 // Paint at 2× in the isolated preload so macOS can tint the template for either appearance.

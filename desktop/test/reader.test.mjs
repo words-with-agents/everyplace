@@ -142,6 +142,35 @@ test("local reports stay offline, recover from bad data and never replace a save
   assert.equal(calls.length, 2)
 })
 
+test("private details and aliases follow local account IDs across refresh and restart", async t => {
+  const { reader, file, restart } = await setup(t)
+  const details = { email: "row@example.org", tier: "Ultra", endsOn: "2027-01-04", benefits: ["API credit"] }
+  const metadata = join(dirname(file), "account-details.json")
+  writeFileSync(join(dirname(file), "local-summary.json"), JSON.stringify(report))
+  writeFileSync(metadata, JSON.stringify({ sample: { ...details, secret: key } }))
+  const offline = await restart()
+  assert.deepEqual((await offline.refresh()).accounts[0].details, details)
+  offline.setAlias("sample", "  Home  ")
+  assert.equal(offline.get().accounts[0].alias, "Home")
+  assert.equal((await offline.refresh()).accounts[0].alias, "Home")
+  assert.throws(() => offline.setAlias("unknown", "Other"))
+  assert.throws(() => offline.setAlias("sample", "x".repeat(49)))
+  const reopened = await restart()
+  assert.equal((await reopened.refresh()).accounts[0].alias, "Home")
+  reopened.setAlias("sample", "")
+  assert.equal(reopened.get().accounts[0].alias, undefined)
+  for (const invalid of ["{", '{"sample":{"email":123}}']) {
+    writeFileSync(metadata, invalid)
+    assert.deepEqual((await reopened.refresh()).accounts, report.accounts)
+  }
+  writeFileSync(metadata, JSON.stringify({ sample: details }))
+  assert.deepEqual((await reader.connect(site, key)).accounts, report.accounts)
+  reader.setAlias("sample", "Work")
+  assert.equal((await (await restart()).refresh()).accounts[0].alias, "Work")
+  reader.disconnect()
+  assert.deepEqual((await reader.connect(site, "epq_" + crypto.randomUUID())).accounts, report.accounts)
+})
+
 test("refresh sends If-None-Match and handles 304 Not Modified without reparsing or emitting", async t => {
   const dir = mkdtempSync(join(tmpdir(), "everyplace-desktop-etag-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

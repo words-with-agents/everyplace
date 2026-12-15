@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { alerts, groups, traySummary } from "../src/model.mjs"
+import { accountName, alerts, billingEvent, groups, traySummary } from "../src/model.mjs"
 
 const now = Date.UTC(2026, 10, 4)
 const limit = (left, minutes = 60) => ({ left, renews: now + minutes * 60_000 })
@@ -124,4 +124,25 @@ test("menu bar rows keep their provider positions, including partial and missing
   assert.deepEqual(traySummary(report(ag, account), now).lines[1], { provider: "claude", value: "—" })
   assert.deepEqual(traySummary(report(), now).lines, [])
   assert.deepEqual(traySummary(snapshot, now + 660_000).lines, [])
+})
+
+test("account names shorten common inboxes unless they collide", () => {
+  const row = (email, alias) => ({ name: "shared", details: { email }, alias })
+  const a = row("riley@Gmail.com")
+  const b = row("riley@outlook.com")
+  assert.equal(accountName(a, [a]), "riley")
+  assert.equal(accountName(a, [a, b]), "riley@Gmail.com")
+  assert.equal(accountName(row("riley@custom.org"), []), "riley@custom.org")
+  assert.equal(accountName(row("riley@gmail.com", "Work"), []), "Work")
+  assert.equal(accountName(account, []), "One")
+})
+
+test("billing dates count local calendar days separately from quota resets", () => {
+  const clock = new Date(2026, 11, 30, 23, 59).getTime()
+  assert.equal(billingEvent({}, clock), null)
+  assert.equal(billingEvent({ renewsOn: "2026-12-31" }, clock).label, "Renews tomorrow")
+  assert.equal(billingEvent({ endsOn: "2027-01-03" }, clock).label, "Ends in 4 days")
+  assert.equal(billingEvent({ changesOn: "2026-12-30", nextTier: "Pro" }, clock).label, "Switches to Pro today")
+  assert.match(billingEvent({ endsOn: "2026-12-28" }, clock).label, /^Ended /)
+  assert.match(billingEvent({ renewsOn: "2026-12-28" }, clock).label, /unconfirmed/)
 })

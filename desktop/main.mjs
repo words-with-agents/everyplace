@@ -98,6 +98,7 @@ async function start() {
 
   const actions = {
     ...reader,
+    hide: () => panel.hide(),
     openEveryplace: server => shell.openExternal(serverOrigin(server ?? reader.get().server) + viewPath("teleproxy")),
   }
   for (const [name, action] of Object.entries(actions)) {
@@ -126,8 +127,7 @@ async function start() {
   }
   web.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return
-    if (input.key === "Escape") panel.hide()
-    else if ((mac ? input.meta : input.control) && input.key.toLowerCase() === "r") {
+    if ((mac ? input.meta : input.control) && input.key.toLowerCase() === "r") {
       event.preventDefault()
       if (!input.isAutoRepeat) refreshFromMenu()
     }
