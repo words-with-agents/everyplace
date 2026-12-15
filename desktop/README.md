@@ -17,7 +17,7 @@ The weekly total adds account percentages relative to a full Codex Pro or Claude
 
 **Partial** means a reading or plan is missing, expired or out of date. The total and capacity include only known contributions. A saved ticket may have no expiry date if the primary could only read the count.
 
-Everyplace refreshes when opened, every five minutes and after wake. It notifies you when an account reaches 10% or less, recovers or needs sign-in. Press Escape to hide the panel, ⌘R or Ctrl+R to refresh, or right-click the icon to quit.
+The app checks for new reports every 30 seconds, when opened and after wake. The primary server still publishes a report every five minutes. It notifies you when an account reaches 10% or less, recovers or needs sign-in. Press Escape to hide the panel, ⌘R or Ctrl+R to refresh, or right-click the icon to quit.
 
 ## Build and test
 
