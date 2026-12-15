@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
+import { traySummary } from "../src/model.mjs"
 import { createReader, serverOrigin } from "../reader.mjs"
 
 const site = "https://example.test"
@@ -168,4 +169,64 @@ test("private details and aliases follow local account IDs across refresh and re
   assert.equal((await (await restart()).refresh()).accounts[0].alias, "Work")
   reader.disconnect()
   assert.deepEqual((await reader.connect(site, "epq_" + crypto.randomUUID())).accounts, report.accounts)
+})
+
+test("refresh sends If-None-Match and handles 304 Not Modified without reparsing or emitting", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-desktop-etag-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, "reader")
+  let parses = 0
+  const changes = []
+  const calls = []
+  const storage = {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => "gnome_libsecret",
+    encryptStringAsync: async value => Buffer.from(Buffer.from(value).toString("base64")),
+    decryptStringAsync: async data => ({ result: Buffer.from(data.toString(), "base64").toString() }),
+  }
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options })
+    if (calls.length === 1) return Response.json(report, { headers: { etag: 'W/"v1"' } })
+    if (calls.length === 2) return new Response(null, { status: 304, headers: { etag: 'W/"v1"' } })
+    if (calls.length === 3) return new Response(null, { status: 503 })
+    return new Response(null, { status: 304, headers: { etag: 'W/"v1"' } })
+  })
+  const reader = await createReader({
+    file, storage,
+    parse: input => { parses++; return input },
+    changed: snapshot => changes.push(snapshot.status),
+  })
+  assert.equal((await reader.connect(site, key)).status, "ready")
+  assert.equal(parses, 1)
+  assert.deepEqual(changes, ["ready"])
+
+  // Matching 304 while ready skips parse and changed notification.
+  assert.equal((await reader.refresh()).status, "ready")
+  assert.equal(calls[1].options.headers["If-None-Match"], 'W/"v1"')
+  assert.equal(parses, 1)
+  assert.deepEqual(changes, ["ready"])
+
+  // Transient error followed by 304 recovers to ready without reparsing.
+  assert.equal((await reader.refresh()).status, "error")
+  assert.equal((await reader.refresh()).status, "ready")
+  assert.equal(calls[3].options.headers["If-None-Match"], 'W/"v1"')
+  assert.equal(parses, 1)
+  assert.deepEqual(changes, ["ready", "error", "ready"])
+  assert.equal(fetch.mock.callCount(), 4)
+})
+
+test("a ready 304 refreshes the tray when a Codex reading expires", async t => {
+  const { storage, file, fetch } = await setup(t)
+  let now = 1000
+  const account = { provider: "codex", plan: "pro", state: "ready", checkedAt: now, week: { left: 80, renews: null } }
+  fetch.mock.mockImplementationOnce(() => Response.json({ updatedAt: now, accounts: [account] }, { headers: { etag: '"v1"' } }))
+  const titles = []
+  const updateTitle = state => titles.push(traySummary(state, now).title)
+  const reader = await createReader({ file, storage, parse: data => data, changed: updateTitle, revalidated: updateTitle })
+  const snapshot = await reader.connect(site, key)
+  assert.deepEqual(titles, ["Codex 80%"])
+  now += 360_001
+  fetch.mock.mockImplementationOnce(() => new Response(null, { status: 304 }))
+  assert.equal(await reader.refresh(), snapshot)
+  assert.deepEqual(titles, ["Codex 80%", ""])
 })
