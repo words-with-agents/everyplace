@@ -23,10 +23,10 @@ function userText(message: { role?: string; content?: unknown }) {
     .map(part => part.text).join("\n").trim()
 }
 
-function turnsFrom(body: Buffer): PromptTurn[] {
-  const request = JSON.parse(body.toString("utf8"))
+function turnsFromParsed(request: unknown): PromptTurn[] {
   if (!request || typeof request !== "object") return []
-  const messages = typeof request.input === "string" ? [{ role: "user", content: request.input }] : request.input ?? request.messages
+  const body = request as { input?: unknown; messages?: unknown }
+  const messages = typeof body.input === "string" ? [{ role: "user", content: body.input }] : body.input ?? body.messages
   if (!Array.isArray(messages)) return []
   let last = messages.length - 1
   while (messages[last]?.role === "system" || messages[last]?.role === "developer") last--
@@ -34,12 +34,22 @@ function turnsFrom(body: Buffer): PromptTurn[] {
   return messages.slice(Math.max(0, last - 31), last + 1).map(userText).filter(Boolean).map(text => ({ thread: "request", role: "user", text }))
 }
 
-export function extractPromptTurns(body: Buffer): PromptTurn[] {
+function turnsFrom(body: Buffer): PromptTurn[] {
+  return turnsFromParsed(JSON.parse(body.toString("utf8")))
+}
+
+export function parsePromptTurns(body: Buffer): { parsed: unknown; valid: boolean; turns: PromptTurn[] } {
+  let parsed: unknown
   try {
-    return turnsFrom(body)
+    parsed = JSON.parse(body.toString("utf8"))
   } catch {
-    return []
+    return { parsed: undefined, valid: false, turns: [] }
   }
+  return { parsed, valid: true, turns: turnsFromParsed(parsed) }
+}
+
+export function extractPromptTurns(body: Buffer): PromptTurn[] {
+  return parsePromptTurns(body).turns
 }
 
 export async function promptPlugins(paths: string, record: (signals: Set<string>) => void) {

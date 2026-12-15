@@ -510,3 +510,54 @@ test("quotaReport uses sliding concurrency of 4 and fetches Claude usage and pro
   assert.equal(claude.report.accounts[0].plan, "max20")
   assert.equal(claude.report.accounts[0].week.left, 70)
 })
+
+test("claudeQuota caches plan for 6 hours and skips /api/oauth/profile on warm usage refreshes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: now * 1000 })
+  const cache = new Map()
+  let usageCalls = 0
+  let profileCalls = 0
+  let tier = "default_claude_max_5x"
+  const proxy = async (path: string, input?: { url?: string }) => {
+    if (path === "auth-files") return { files: [files[1]] }
+    if (input?.url === "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1") {
+      usageCalls++
+      return { status_code: 200, body: JSON.stringify({
+        cedar_ember: { eligible: true, grants: [{ resets_left: usageCalls, clears: ["seven_day"] }] },
+        five_hour: { utilization: 10, resets_at: now + 3600 },
+        seven_day: { utilization: 20, resets_at: now + 86400 },
+      }) }
+    }
+    if (input?.url === "https://api.anthropic.com/api/oauth/profile") {
+      profileCalls++
+      return { status_code: 200, body: JSON.stringify({ organization: { rate_limit_tier: tier } }) }
+    }
+    throw new Error("Unexpected request: " + input?.url)
+  }
+
+  // Cold cache fetches both usage and profile
+  const first = await quotaReport(proxy, "machine", false, cache)
+  assert.ok(safeParse(DeviceQuotaBody, { action: "report", ...first.report }).success)
+  assert.equal(first.report.accounts[0].plan, "max5")
+  assert.equal(first.report.accounts[0].credits, 1)
+  assert.equal(usageCalls, 1)
+  assert.equal(profileCalls, 1)
+
+  // Warm refresh after 15m refreshes usage only and keeps cached plan without leaking planCheckedAt
+  tier = "default_claude_max_20x"
+  t.mock.timers.tick(900_000)
+  const second = await quotaReport(proxy, "machine", false, cache)
+  assert.ok(safeParse(DeviceQuotaBody, { action: "report", ...second.report }).success)
+  assert.equal(second.report.accounts[0].plan, "max5")
+  assert.equal(second.report.accounts[0].credits, 2)
+  assert.equal(second.report.accounts[0].creditKind, "Weekly")
+  assert.equal(usageCalls, 2)
+  assert.equal(profileCalls, 1)
+
+  // After 6h TTL, profile is fetched again and updates plan
+  t.mock.timers.tick(6 * 3600_000)
+  const third = await quotaReport(proxy, "machine", false, cache)
+  assert.ok(safeParse(DeviceQuotaBody, { action: "report", ...third.report }).success)
+  assert.equal(third.report.accounts[0].plan, "max20")
+  assert.equal(usageCalls, 3)
+  assert.equal(profileCalls, 2)
+})

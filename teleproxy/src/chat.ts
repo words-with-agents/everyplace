@@ -1,4 +1,4 @@
-import { readResponsesStream, type ResponsesInputItem, type ResponsesResponse } from "ai-protocols/responses"
+import { TruncatedStreamError, type ResponsesInputItem, type ResponsesResponse, type ResponsesStreamEvent } from "ai-protocols/responses"
 
 type Call = { type: "function", id: string, function: { name: string, arguments: string } }
 type Message = {
@@ -20,20 +20,28 @@ type Chat = {
   reasoning_effort?: string
 }
 
+const encoder = new TextEncoder()
+const doneLine = "data: [DONE]\n\n"
+const doneChunk = encoder.encode(doneLine)
 const fields = new Set(["model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens",
   "tools", "tool_choice", "parallel_tool_calls", "reasoning_effort", "temperature", "top_p"])
+const roles = new Set(["developer", "system", "user", "assistant", "tool"])
+const messageKeys = new Set(["role", "content", "tool_calls", "tool_call_id"])
+const modelPattern = /^([\w.-]+)(?:\((low|medium|high|xhigh)\))?$/
+const terminalEventNames = new Set(["response.completed", "response.incomplete", "response.failed", "error"])
 
 export function chatRequest(chat: Chat, alias?: string) {
   if (!Array.isArray(chat?.messages) || !chat.messages.length || typeof chat.model !== "string"
-    || Object.keys(chat).some(k => !fields.has(k)) || (chat.stream !== undefined && typeof chat.stream !== "boolean")
+    || (chat.stream !== undefined && typeof chat.stream !== "boolean")
     || (chat.tools && (!Array.isArray(chat.tools) || chat.tools.some(t => t?.type !== "function" || !t.function?.name)))) return
-  const match = /^([\w.-]+)(?:\((low|medium|high|xhigh)\))?$/.exec(chat.model)
+  for (const k in chat) if (!fields.has(k)) return
+  const match = modelPattern.exec(chat.model)
   const model = match?.[1] === "pullfrog" ? alias : match?.[1]
   if (!model || (chat.max_tokens != null && chat.max_completion_tokens != null)) return
   const input: ResponsesInputItem[] = []
   for (const m of chat.messages) {
-    if (!m || !["developer", "system", "user", "assistant", "tool"].includes(m.role)
-      || Object.keys(m).some(k => !["role", "content", "tool_calls", "tool_call_id"].includes(k))) return
+    if (!m || !roles.has(m.role)) return
+    for (const k in m) if (!messageKeys.has(k)) return
     let content = m.content
     if (Array.isArray(content)) {
       if (content.some(part => part?.type !== "text" || typeof part.text !== "string")) return
@@ -75,68 +83,213 @@ function usage({ usage }: ResponsesResponse) {
   return usage && { prompt_tokens: usage.input_tokens, completion_tokens: usage.output_tokens, total_tokens: usage.total_tokens }
 }
 
-async function* chunks(body: ReadableStream<Uint8Array>, includeUsage: boolean) {
-  const encoder = new TextEncoder()
-  const calls = new Map<number, number>()
-  let meta: { id: string, object: string, created: number, model: string } | undefined
-  for await (const event of readResponsesStream(body)) {
-    if (event.type === "error" || event.type === "response.failed") throw new Error("Chat generation failed")
-    if (event.type === "response.created") {
-      const { id, created_at, model } = event.response
-      meta = { id, object: "chat.completion.chunk", created: created_at, model }
-    }
-    if (!meta) continue
-    const chunk = (delta: object, finish_reason: string | null = null) =>
-      encoder.encode("data: " + JSON.stringify({ ...meta, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n")
-    if (event.type === "response.created") yield chunk({ role: "assistant", content: "" })
-    if (event.type === "response.output_text.delta") yield chunk({ content: event.delta })
-    if (event.type === "response.refusal.delta") yield chunk({ refusal: event.delta })
-    if (event.type === "response.output_item.added" && event.item.type === "function_call") {
-      const index = calls.size
-      calls.set(event.output_index, index)
-      yield chunk({ tool_calls: [{ index, id: event.item.call_id, type: "function",
-        function: { name: event.item.name, arguments: event.item.arguments } }] })
-    }
-    if (event.type === "response.function_call_arguments.delta") {
-      const index = calls.get(event.output_index)
-      if (index === undefined) throw new Error("Missing function call")
-      yield chunk({ tool_calls: [{ index, function: { arguments: event.delta } }] })
-    }
-    if (event.type === "response.completed" || event.type === "response.incomplete") {
-      yield chunk({}, finish(event.response))
-      if (includeUsage) yield encoder.encode("data: " + JSON.stringify({ ...meta, choices: [], usage: usage(event.response) }) + "\n\n")
-      yield encoder.encode("data: [DONE]\n\n")
+function createSseScanner(onEvent: (data: string, eventName: string) => void) {
+  let line = ""
+  let data: string | undefined
+  let eventName = ""
+  let skipLineFeed = false
+  let started = false
+
+  function processLine(current: string) {
+    if (current === "") {
+      if (data === undefined) {
+        eventName = ""
+        return
+      }
+      const payload = data
+      const name = eventName
+      data = undefined
+      eventName = ""
+      if (payload !== "[DONE]") onEvent(payload, name)
       return
     }
+    if (current.charCodeAt(0) === 58) return
+    const colon = current.indexOf(":")
+    const field = colon === -1 ? current : current.slice(0, colon)
+    let value = colon === -1 ? "" : current.slice(colon + 1)
+    if (value.charCodeAt(0) === 32) value = value.slice(1)
+    if (field === "data") data = data === undefined ? value : data + "\n" + value
+    else if (field === "event") eventName = value
   }
-  throw new Error("Missing completion")
+
+  return {
+    feed(text: string) {
+      if (!text) return
+      let start = 0
+      if (!started) {
+        started = true
+        if (text.charCodeAt(0) === 0xfeff) start = 1
+      }
+      if (skipLineFeed && text.charCodeAt(start) === 10) start++
+      skipLineFeed = false
+      let lf = text.indexOf("\n", start)
+      let cr = text.indexOf("\r", start)
+      while (lf !== -1 || cr !== -1) {
+        const end = cr !== -1 && (lf === -1 || cr < lf) ? cr : lf
+        const current = line ? line + text.slice(start, end) : text.slice(start, end)
+        line = ""
+        processLine(current)
+        start = end + 1
+        if (end === cr) {
+          skipLineFeed = start === text.length
+          if (lf === start) start++
+          cr = text.indexOf("\r", start)
+        }
+        if (lf !== -1 && lf < start) lf = text.indexOf("\n", start)
+      }
+      if (start < text.length) line += text.slice(start)
+    },
+    finish() {
+      if (data !== undefined || (line.length > 0 && line.charCodeAt(0) !== 58)) {
+        throw new TruncatedStreamError("Event stream ended in the middle of an event")
+      }
+    },
+  }
+}
+
+function parseSseEvent(data: string, eventName: string): ResponsesStreamEvent {
+  let value: unknown
+  try {
+    value = JSON.parse(data)
+  } catch (cause) {
+    throw new SyntaxError(`Invalid JSON in ${eventName || "message"} event`, { cause })
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`Expected a JSON object in ${eventName || "message"} event`)
+  }
+  const event = value as Record<string, unknown>
+  if (event.type === undefined && eventName) event.type = eventName
+  return event as unknown as ResponsesStreamEvent
 }
 
 export async function chatReply(stream: Response, streaming: boolean, includeUsage: boolean) {
   if (!stream.ok || !stream.body) return stream
   if (streaming) {
-    const iterator = chunks(stream.body, includeUsage)
-    return new Response(new ReadableStream({
-      async pull(controller) {
-        const { done, value } = await iterator.next()
-        if (done) controller.close()
-        else controller.enqueue(value)
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    const calls = new Map<number, number>()
+    let metaPrefix = ""
+    let usagePrefix = ""
+    let emptyChoicesLine = ""
+    let completed = false
+    let out = ""
+
+    const scanner = createSseScanner((data, eventName) => {
+      if (completed) return
+      const event = parseSseEvent(data, eventName)
+      if (event.type === "error" || event.type === "response.failed") throw new Error("Chat generation failed")
+      if (event.type === "response.created") {
+        const { id, created_at, model } = event.response
+        const metaJson = JSON.stringify({ id, object: "chat.completion.chunk", created: created_at, model })
+        const stem = "data: " + metaJson.slice(0, -1)
+        metaPrefix = stem + ',"choices":[{"index":0,"delta":'
+        usagePrefix = stem + ',"choices":[],"usage":'
+        emptyChoicesLine = stem + ',"choices":[]}\n\n'
+        out += metaPrefix + '{"role":"assistant","content":""},"finish_reason":null}]}\n\n'
+        return
+      }
+      if (!metaPrefix) return
+      switch (event.type) {
+        case "response.output_text.delta":
+          out += metaPrefix + '{"content":' + JSON.stringify(event.delta) + '},"finish_reason":null}]}\n\n'
+          break
+        case "response.refusal.delta":
+          out += metaPrefix + '{"refusal":' + JSON.stringify(event.delta) + '},"finish_reason":null}]}\n\n'
+          break
+        case "response.output_item.added":
+          if (event.item.type === "function_call") {
+            const index = calls.size
+            calls.set(event.output_index, index)
+            out += metaPrefix + JSON.stringify({ tool_calls: [{ index, id: event.item.call_id, type: "function",
+              function: { name: event.item.name, arguments: event.item.arguments } }] }) + ',"finish_reason":null}]}\n\n'
+          }
+          break
+        case "response.function_call_arguments.delta": {
+          const index = calls.get(event.output_index)
+          if (index === undefined) throw new Error("Missing function call")
+          out += metaPrefix + '{"tool_calls":[{"index":' + index + ',"function":{"arguments":' + JSON.stringify(event.delta) + '}}]},"finish_reason":null}]}\n\n'
+          break
+        }
+        case "response.completed":
+        case "response.incomplete": {
+          out += metaPrefix + '{},"finish_reason":' + JSON.stringify(finish(event.response)) + '}]}\n\n'
+          if (includeUsage) {
+            const u = usage(event.response)
+            out += u !== undefined ? usagePrefix + JSON.stringify(u) + "}\n\n" : emptyChoicesLine
+          }
+          out += doneLine
+          completed = true
+          break
+        }
+      }
+    })
+
+    const body = stream.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        out = ""
+        scanner.feed(decoder.decode(chunk, { stream: true }))
+        if (out) controller.enqueue(out === doneLine ? doneChunk : encoder.encode(out))
+        if (completed) controller.terminate()
       },
-      async cancel() { await iterator.return(undefined) },
-    }), { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
+      flush(controller) {
+        if (completed) return
+        out = ""
+        scanner.feed(decoder.decode())
+        if (!completed) scanner.finish()
+        if (out) controller.enqueue(out === doneLine ? doneChunk : encoder.encode(out))
+        if (!completed) throw new TruncatedStreamError("responses stream ended before its final event")
+      },
+    }))
+    return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
   }
-  for await (const event of readResponsesStream(stream.body)) {
-    if (event.type !== "response.completed" && event.type !== "response.incomplete") continue
+
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let reply: Response | undefined
+  let sawTerminalError = false
+
+  const scanner = createSseScanner((data, eventName) => {
+    if (reply) return
+    const relevant = terminalEventNames.has(eventName)
+      || data.includes("response.completed")
+      || data.includes("response.incomplete")
+      || data.includes("response.failed")
+      || data.includes('"error"')
+      || data.includes("\\u")
+    if (!relevant) return
+    const event = parseSseEvent(data, eventName)
+    if (event.type === "response.failed" || event.type === "error") {
+      sawTerminalError = true
+      return
+    }
+    if (event.type !== "response.completed" && event.type !== "response.incomplete") return
     const { id, created_at, model, output } = event.response
     const content = output.flatMap(item => item.type === "message"
       ? item.content.map(part => part.type === "output_text" ? part.text : part.refusal) : []).join("")
     const calls = output.flatMap(item => item.type === "function_call"
       ? [{ id: item.call_id, type: "function", function: { name: item.name, arguments: item.arguments } }] : [])
     const message = { role: "assistant", content: content || null, tool_calls: calls.length ? calls : undefined }
-    return Response.json({
+    reply = Response.json({
       id, object: "chat.completion", created: created_at, model,
       choices: [{ index: 0, message, finish_reason: finish(event.response) }], usage: usage(event.response),
     })
+  })
+
+  const reader = stream.body.getReader()
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      scanner.feed(decoder.decode(value, { stream: true }))
+      if (reply) {
+        await reader.cancel().catch(() => {})
+        return reply
+      }
+    }
+    scanner.feed(decoder.decode())
+    if (reply) return reply
+    scanner.finish()
+  } finally {
+    reader.releaseLock()
   }
-  throw new Error("Missing completion")
+  if (sawTerminalError) throw new Error("Missing completion")
+  throw new TruncatedStreamError("responses stream ended before its final event")
 }

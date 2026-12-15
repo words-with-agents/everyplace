@@ -1,5 +1,9 @@
 import { existsSync, readFileSync } from "node:fs"
+import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from "node:http"
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https"
 import { join } from "node:path"
+import { pipeline, Readable } from "node:stream"
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
@@ -13,15 +17,400 @@ const hour = 3600_000
 const quotaInterval = 15 * 60_000
 const refreshLead = 5 * 60_000
 const pollConcurrency = 4
+const keyModel = Buffer.from("model")
+const keyPromptCache = Buffer.from("prompt_cache_key")
+const keyPrevResponse = Buffer.from("previous_response_id")
 type Tick = { at: number, renewal: number | null }
 type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_id?: string }
+export type RequestBody = Buffer | ReadableStream<Uint8Array> | undefined
+
+const keepAliveHttpAgent = new HttpAgent({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  scheduling: "lifo",
+})
+const keepAliveHttpsAgent = new HttpsAgent({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  maxCachedSessions: 100,
+  scheduling: "lifo",
+})
+
+function appendHeader(target: Record<string, string | string[]>, key: string, value: string) {
+  const name = key.toLowerCase()
+  if (name === "host") return
+  const existing = target[name]
+  if (existing === undefined) target[name] = value
+  else if (Array.isArray(existing)) existing.push(value)
+  else target[name] = [existing, value]
+}
+
+export const keepAliveFetch: typeof fetch = async (input, init) => {
+  const fromRequest = input instanceof Request ? input : undefined
+  const url = input instanceof Request ? new URL(input.url) : input instanceof URL ? input : new URL(input)
+  const method = (init?.method ?? fromRequest?.method ?? "GET").toUpperCase()
+  const redirect = init?.redirect ?? fromRequest?.redirect ?? "follow"
+  const signal = init?.signal ?? fromRequest?.signal ?? undefined
+  if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+
+  const reqHeaders: Record<string, string | string[]> = {}
+  const rawHeaders = init?.headers ?? fromRequest?.headers
+  if (rawHeaders instanceof Headers) {
+    for (const [key, value] of rawHeaders) appendHeader(reqHeaders, key, value)
+  } else if (Array.isArray(rawHeaders)) {
+    for (const [key, value] of rawHeaders) appendHeader(reqHeaders, key, value)
+  } else if (rawHeaders) {
+    for (const key in rawHeaders) appendHeader(reqHeaders, key, rawHeaders[key])
+  }
+
+  reqHeaders["accept-encoding"] ??= "identity"
+  const rawBody = init?.body !== undefined ? init.body : fromRequest?.body
+  let bodyBuf: Buffer | undefined
+  let bodyStream: ReadableStream<Uint8Array> | undefined
+  if (rawBody != null) {
+    if (typeof rawBody === "string") bodyBuf = Buffer.from(rawBody, "utf8")
+    else if (Buffer.isBuffer(rawBody)) bodyBuf = rawBody
+    else if (ArrayBuffer.isView(rawBody)) bodyBuf = Buffer.from(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength)
+    else if (rawBody instanceof ArrayBuffer) bodyBuf = Buffer.from(rawBody)
+    else if (rawBody instanceof URLSearchParams) {
+      bodyBuf = Buffer.from(rawBody.toString(), "utf8")
+      if (!("content-type" in reqHeaders)) reqHeaders["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8"
+    } else if (typeof (rawBody as ReadableStream<Uint8Array>).getReader === "function") {
+      bodyStream = rawBody as ReadableStream<Uint8Array>
+    } else {
+      bodyBuf = Buffer.from(await new Response(rawBody).arrayBuffer())
+    }
+  }
+  if (bodyBuf !== undefined && !("content-length" in reqHeaders)) {
+    reqHeaders["content-length"] = String(bodyBuf.byteLength)
+  }
+
+  const isHttps = url.protocol === "https:"
+  const requestFn = isHttps ? httpsRequest : httpRequest
+  const agent = isHttps ? keepAliveHttpsAgent : keepAliveHttpAgent
+
+  return new Promise<Response>((resolve, reject) => {
+    let settled = false
+    let incoming: IncomingMessage | undefined
+    const nodeReq = requestFn(url, { method, headers: reqHeaders, agent })
+
+    const cleanupAbort = () => {
+      signal?.removeEventListener("abort", onAbort)
+    }
+    const onAbort = () => {
+      const reason = signal?.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError")
+      // A queued request may not emit error until the agent assigns a socket.
+      if (!settled) {
+        settled = true
+        reject(reason)
+      }
+      nodeReq.destroy(reason)
+      if (incoming && !incoming.complete) incoming.destroy()
+    }
+    if (signal) signal.addEventListener("abort", onAbort, { once: true })
+
+    nodeReq.on("error", error => {
+      cleanupAbort()
+      if (!settled) {
+        settled = true
+        reject(error)
+      }
+    })
+
+    nodeReq.on("response", res => {
+      incoming = res
+      res.once("end", cleanupAbort)
+      res.once("close", cleanupAbort)
+      const status = res.statusCode ?? 502
+      if (status >= 300 && status < 400 && redirect === "error") {
+        cleanupAbort()
+        res.destroy()
+        if (!settled) {
+          settled = true
+          reject(new TypeError("redirect refused"))
+        }
+        return
+      }
+      const resHeaders = new Headers()
+      for (let i = 0; i < res.rawHeaders.length; i += 2) {
+        resHeaders.append(res.rawHeaders[i], res.rawHeaders[i + 1])
+      }
+      if (settled) return
+      settled = true
+      if (status === 101 || status === 204 || status === 205 || status === 304 || method === "HEAD") {
+        res.resume()
+        resolve(new Response(null, { status, statusText: res.statusMessage, headers: resHeaders }))
+        return
+      }
+      const encoding = resHeaders.get("content-encoding")?.toLowerCase()
+      const decoder = encoding === "gzip" || encoding === "x-gzip" ? createGunzip()
+        : encoding === "deflate" ? createInflate()
+        : encoding === "br" ? createBrotliDecompress() : undefined
+      if (decoder) {
+        resHeaders.delete("content-encoding")
+        resHeaders.delete("content-length")
+        // Pipeline propagates errors and downstream cancellation in both directions.
+        pipeline(res, decoder, () => {})
+      }
+      const webBody = Readable.toWeb(decoder ?? res) as ReadableStream<Uint8Array>
+      resolve(new Response(webBody, { status, statusText: res.statusMessage, headers: resHeaders }))
+    })
+
+    if (bodyBuf !== undefined) {
+      nodeReq.end(bodyBuf)
+    } else if (bodyStream !== undefined) {
+      const reader = bodyStream.getReader()
+      void (async () => {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) {
+              nodeReq.end()
+              return
+            }
+            if (nodeReq.destroyed) {
+              await reader.cancel().catch(() => {})
+              return
+            }
+            if (!nodeReq.write(value)) {
+              await new Promise<void>(resolveDrain => {
+                const onDone = () => {
+                  nodeReq.off("drain", onDone)
+                  nodeReq.off("close", onDone)
+                  nodeReq.off("error", onDone)
+                  resolveDrain()
+                }
+                nodeReq.once("drain", onDone)
+                nodeReq.once("close", onDone)
+                nodeReq.once("error", onDone)
+              })
+            }
+          }
+        } catch (error) {
+          nodeReq.destroy(error instanceof Error ? error : new Error(String(error)))
+        }
+      })()
+    } else {
+      nodeReq.end()
+    }
+  })
+}
 
 function bodyView(body: Buffer | undefined) {
   return body && new Uint8Array(body.buffer as ArrayBuffer, body.byteOffset, body.byteLength)
 }
 
-function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfrogModel?: string) {
+function skipWs(buf: Buffer, i: number, len: number): number {
+  while (i < len) {
+    const b = buf[i]
+    if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) break
+    i++
+  }
+  return i
+}
+
+// Subtraction sets a high bit for a byte below the threshold. Mask out
+// bytes whose high bit was already set (UTF-8 continuation and lead bytes).
+function hasByteBelow(word: number, threshold: number) {
+  return (word - threshold) & ~word & 0x80808080
+}
+
+function skipString(buf: Buffer, pos: number): number {
+  const len = buf.length
+  for (let i = pos + 1; i < len; i++) {
+    // Skip four bytes unless one is a control, quote, or backslash.
+    while (i + 4 <= len) {
+      const word = buf.readUInt32LE(i)
+      if (hasByteBelow(word, 0x20202020) || hasByteBelow(word ^ 0x22222222, 0x01010101)
+        || hasByteBelow(word ^ 0x5c5c5c5c, 0x01010101)) break
+      i += 4
+    }
+    if (i === len) return -1
+    const ch = buf[i]
+    if (ch === 0x22) return i + 1
+    if (ch < 0x20) return -1
+    if (ch !== 0x5c) continue
+    const escape = buf[++i]
+    if (escape === 0x75) {
+      for (let n = 0; n < 4; n++) {
+        const digit = buf[++i]
+        if (!(digit >= 48 && digit <= 57) && !((digit | 32) >= 97 && (digit | 32) <= 102)) return -1
+      }
+    } else if (!'"\\/bfnrt'.includes(String.fromCharCode(escape))) return -1
+  }
+  return -1
+}
+
+function skipNumber(buf: Buffer, pos: number, len: number): number {
+  let i = pos
+  if (buf[i] === 0x2d) i++
+  if (i >= len) return -1
+  if (buf[i] === 0x30) {
+    i++
+  } else if (buf[i] >= 0x31 && buf[i] <= 0x39) {
+    i++
+    while (i < len && buf[i] >= 0x30 && buf[i] <= 0x39) i++
+  } else {
+    return -1
+  }
+  if (i < len && buf[i] === 0x2e) {
+    i++
+    if (i >= len || buf[i] < 0x30 || buf[i] > 0x39) return -1
+    while (i < len && buf[i] >= 0x30 && buf[i] <= 0x39) i++
+  }
+  if (i < len && (buf[i] === 0x65 || buf[i] === 0x45)) {
+    i++
+    if (i < len && (buf[i] === 0x2b || buf[i] === 0x2d)) i++
+    if (i >= len || buf[i] < 0x30 || buf[i] > 0x39) return -1
+    while (i < len && buf[i] >= 0x30 && buf[i] <= 0x39) i++
+  }
+  return i
+}
+
+function skipValue(buf: Buffer, pos: number, len: number, depth = 0): number {
+  if (pos >= len) return -1
+  const b = buf[pos]
+  if (b === 0x22) return skipString(buf, pos)
+  if (b === 0x7b || b === 0x5b) {
+    // Bound recursion and let JSON.parse handle unusually deep payloads.
+    if (depth >= 128) return -1
+    const object = b === 0x7b
+    const close = object ? 0x7d : 0x5d
+    let i = skipWs(buf, pos + 1, len)
+    if (buf[i] === close) return i + 1
+    for (;;) {
+      if (object) {
+        if (buf[i] !== 0x22) return -1
+        i = skipString(buf, i)
+        if (i < 0) return -1
+        i = skipWs(buf, i, len)
+        if (buf[i] !== 0x3a) return -1
+        i = skipWs(buf, i + 1, len)
+      }
+      i = skipValue(buf, i, len, depth + 1)
+      if (i < 0) return -1
+      i = skipWs(buf, i, len)
+      if (buf[i] === close) return i + 1
+      if (buf[i] !== 0x2c) return -1
+      i = skipWs(buf, i + 1, len)
+    }
+  }
+  if (b === 0x74) return pos + 4 <= len && buf[pos + 1] === 0x72 && buf[pos + 2] === 0x75 && buf[pos + 3] === 0x65 ? pos + 4 : -1
+  if (b === 0x66) return pos + 5 <= len && buf[pos + 1] === 0x61 && buf[pos + 2] === 0x6c && buf[pos + 3] === 0x73 && buf[pos + 4] === 0x65 ? pos + 5 : -1
+  if (b === 0x6e) return pos + 4 <= len && buf[pos + 1] === 0x75 && buf[pos + 2] === 0x6c && buf[pos + 3] === 0x6c ? pos + 4 : -1
+  if (b === 0x2d || (b >= 0x30 && b <= 0x39)) return skipNumber(buf, pos, len)
+  return -1
+}
+
+function matchTopLevelKey(buf: Buffer, keyStart: number, keyEnd: number): number {
+  const rawStart = keyStart + 1
+  const rawEnd = keyEnd - 1
+  const rawLen = rawEnd - rawStart
+  if (rawLen < 5 || rawLen > 120) return 0
+  let escaped = false
+  for (let k = rawStart; k < rawEnd; k++) {
+    const b = buf[k]
+    if (b < 0x20) return -1
+    if (b === 0x5c) {
+      escaped = true
+      break
+    }
+  }
+  if (escaped) {
+    let decoded: unknown
+    try {
+      decoded = JSON.parse(buf.toString("utf8", keyStart, keyEnd))
+    } catch {
+      return -1
+    }
+    if (decoded === "model") return 1
+    if (decoded === "prompt_cache_key") return 2
+    if (decoded === "previous_response_id") return 3
+    return 0
+  }
+  if (rawLen === 5 && buf.compare(keyModel, 0, 5, rawStart, rawEnd) === 0) return 1
+  if (rawLen === 16 && buf.compare(keyPromptCache, 0, 16, rawStart, rawEnd) === 0) return 2
+  if (rawLen === 20 && buf.compare(keyPrevResponse, 0, 20, rawStart, rawEnd) === 0) return 3
+  return 0
+}
+
+function scanResponsesBody(buf: Buffer): ModelBody | undefined {
+  const len = buf.length
+  let i = skipWs(buf, 0, len)
+  if (i >= len || buf[i] !== 0x7b) return undefined
+  i = skipWs(buf, i + 1, len)
+  if (i >= len || buf[i] === 0x7d) return undefined
+
+  let model: string | undefined
+  let promptCacheKey: string | undefined
+  let previousResponseId: string | undefined
+  let prevInvalid = false
+
+  for (;;) {
+    if (i >= len || buf[i] !== 0x22) return undefined
+    const keyStart = i
+    const keyEnd = skipString(buf, i)
+    if (keyEnd < 0) return undefined
+    const field = matchTopLevelKey(buf, keyStart, keyEnd)
+    if (field < 0) return undefined
+    i = skipWs(buf, keyEnd, len)
+    if (i >= len || buf[i] !== 0x3a) return undefined
+    i = skipWs(buf, i + 1, len)
+    if (i >= len) return undefined
+    const valStart = i
+    const valEnd = skipValue(buf, valStart, len)
+    if (valEnd < 0) return undefined
+    if (field === 1) {
+      if (buf[valStart] === 0x22) {
+        try { model = JSON.parse(buf.toString("utf8", valStart, valEnd)) } catch { return undefined }
+      } else {
+        model = undefined
+      }
+    } else if (field === 2) {
+      if (buf[valStart] === 0x22) {
+        try { promptCacheKey = JSON.parse(buf.toString("utf8", valStart, valEnd)) } catch { return undefined }
+      } else {
+        promptCacheKey = undefined
+      }
+    } else if (field === 3) {
+      if (buf[valStart] === 0x22) {
+        try { previousResponseId = JSON.parse(buf.toString("utf8", valStart, valEnd)); prevInvalid = false } catch { return undefined }
+      } else if (buf[valStart] === 0x6e && valEnd - valStart === 4) {
+        previousResponseId = undefined
+        prevInvalid = false
+      } else {
+        previousResponseId = undefined
+        prevInvalid = true
+      }
+    }
+    i = skipWs(buf, valEnd, len)
+    if (i >= len) return undefined
+    const sep = buf[i]
+    if (sep === 0x2c) {
+      i = skipWs(buf, i + 1, len)
+      continue
+    }
+    if (sep === 0x7d) {
+      i = skipWs(buf, i + 1, len)
+      if (i !== len) return undefined
+      break
+    }
+    return undefined
+  }
+  if (model === undefined || prevInvalid) return undefined
+  return { model, prompt_cache_key: promptCacheKey, previous_response_id: previousResponseId }
+}
+
+export function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfrogModel?: string) {
   if (!body) return { payload: {} as ModelBody, streaming: false, includeUsage: false }
+  if (!chat) {
+    const scanned = scanResponsesBody(body)
+    if (scanned) return { payload: scanned, streaming: false, includeUsage: false }
+  }
   let data
   try {
     data = JSON.parse(body.toString("utf8"))
@@ -46,6 +435,44 @@ function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfrogModel
     previous_response_id: typeof data.previous_response_id === "string" ? data.previous_response_id : undefined,
   }
   return { payload, streaming, includeUsage, body: rewritten }
+}
+
+function isEventStream(headers: Headers) {
+  return headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === "text/event-stream"
+}
+
+function holdBusy(response: Response, release: () => void, signal: AbortSignal): Response {
+  if (!response.ok || !response.body || !isEventStream(response.headers)) {
+    release()
+    return response
+  }
+  if (signal.aborted) {
+    release()
+    return response
+  }
+  signal.addEventListener("abort", release, { once: true })
+  const reader = response.body.getReader()
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          release()
+          controller.close()
+        } else {
+          controller.enqueue(value)
+        }
+      } catch (error) {
+        release()
+        controller.error(error)
+      }
+    },
+    async cancel(reason) {
+      release()
+      await reader.cancel(reason).catch(() => {})
+    },
+  })
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
 function codexSession(headers: Headers) {
@@ -76,12 +503,14 @@ export class Pool {
   readonly http: typeof fetch
   readonly #anthropicKey?: string
   readonly #owners = new Map<string, { account: Account, at: number }>()
+  readonly #wsOwners = new Map<string, { account: Account, at: number }>()
   readonly #claudeChecks = new Map<string, number>()
   readonly #creditRetryAt = new WeakMap<Account, number>()
+  readonly #quotaInFlight = new Map<Account, Promise<unknown>>()
   readonly warmHours?: Set<number>
   readonly history: Record<string, Tick>
   readonly stateFile: string
-  constructor(dir: string, env: NodeJS.ProcessEnv, http: typeof fetch = fetch) {
+  constructor(dir: string, env: NodeJS.ProcessEnv, http: typeof fetch = keepAliveFetch) {
     this.dir = dir
     // A proxy must not reuse a Claude Code subscription or silently enable API billing.
     this.#anthropicKey = env.TELEPROXY_ANTHROPIC_API_KEY
@@ -107,7 +536,24 @@ export class Pool {
     this.history = existsSync(this.stateFile) ? JSON.parse(readFileSync(this.stateFile, "utf8")) : {}
   }
 
+  get anthropicEnabled() {
+    return !!this.#anthropicKey
+  }
+
   async quota(account: Account, operation = "usage", requestId?: string) {
+    if (operation === "usage") {
+      const existing = this.#quotaInFlight.get(account)
+      if (existing) return existing
+      const pending = this.#fetchQuota(account, operation, requestId).finally(() => {
+        this.#quotaInFlight.delete(account)
+      })
+      this.#quotaInFlight.set(account, pending)
+      return pending
+    }
+    return this.#fetchQuota(account, operation, requestId)
+  }
+
+  async #fetchQuota(account: Account, operation: string, requestId?: string) {
     const credits = operation === "rate-limit-reset-credits"
     const reset = operation === "rate-limit-reset-credits/consume"
     if (reset && (!requestId || !this.resetsEnabled)) throw new Error("Reset disabled")
@@ -136,6 +582,16 @@ export class Pool {
       account.week = limits.week
       account.models = limits.models
       account.checked = now
+      const typed = account as Account & { plan?: "pro" | "promax" | "plus", resetCredits?: { available: number, applicable: number } }
+      typed.plan = value.plan_type === "pro" || value.plan_type === "promax" || value.plan_type === "plus" ? value.plan_type : undefined
+      const rc = value.rate_limit_reset_credits
+      if (rc && typeof rc === "object") {
+        const available = Number.isSafeInteger(rc.available_count) && rc.available_count >= 0 ? rc.available_count : undefined
+        const applicable = Number.isSafeInteger(rc.applicable_available_count) && rc.applicable_available_count >= 0 ? rc.applicable_available_count : undefined
+        typed.resetCredits = available !== undefined || applicable !== undefined ? { available: available ?? 0, applicable: applicable ?? 0 } : undefined
+      } else {
+        typed.resetCredits = undefined
+      }
     }
     if (reset && value.outcome === "reset") {
       account.blockedUntil = 0
@@ -151,16 +607,28 @@ export class Pool {
 
   #owner(kind: string, value: string) {
     const key = affinityKey("codex", kind, value)
-    const entry = key && this.#owners.get(key)
-    if (entry && entry.at + affinityTtl > Date.now()) return entry.account
+    if (!key) return
+    const map = kind === "websocket-session" ? this.#wsOwners : this.#owners
+    const entry = map.get(key)
+    if (!entry) return
+    if (entry.at + affinityTtl <= Date.now()) {
+      map.delete(key)
+      return
+    }
+    if (kind === "websocket-session") {
+      map.delete(key)
+      map.set(key, entry)
+    }
+    return entry.account
   }
 
   #bind(kind: string, value: string, account: Account) {
     const key = affinityKey("codex", kind, value)
     if (!key) return
-    this.#owners.delete(key)
-    if (this.#owners.size >= 4096) this.#owners.delete(this.#owners.keys().next().value!)
-    this.#owners.set(key, { account, at: Date.now() })
+    const map = kind === "websocket-session" ? this.#wsOwners : this.#owners
+    map.delete(key)
+    if (map.size >= 4096) map.delete(map.keys().next().value!)
+    map.set(key, { account, at: Date.now() })
   }
 
   usageLimit(headers: Headers | undefined, account: Account, resetAt?: number) {
@@ -255,7 +723,7 @@ export class Pool {
     return { target, headers }
   }
 
-  async request(endpoint: string, query: URLSearchParams, input: Headers, body: Buffer | undefined, signal: AbortSignal) {
+  async request(endpoint: string, query: URLSearchParams, input: Headers, body: RequestBody, signal: AbortSignal) {
     if (endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens") {
       if (!this.#anthropicKey) return Response.json({
         type: "error", error: { type: "permission_error", message: "Anthropic API access is disabled. Use Claude Code directly for subscription access." },
@@ -266,17 +734,23 @@ export class Pool {
       headers.delete("authorization")
       headers.set("x-api-key", this.#anthropicKey)
       headers.set("anthropic-version", headers.get("anthropic-version") || "2023-06-01")
-      return this.http(target, { method: "POST", headers, body: bodyView(body), redirect: "manual", signal })
+      const reqBody = Buffer.isBuffer(body) ? bodyView(body) : body
+      const requestInit: RequestInit & { duplex?: "half" } = {
+        method: "POST", headers, body: reqBody, redirect: "manual", signal,
+        ...(reqBody instanceof ReadableStream ? { duplex: "half" } : {}),
+      }
+      return this.http(target, requestInit)
     }
     const version = this.env.TELEPROXY_CODEX_CATALOG_VERSION
     const list = endpoint === "/v1/models" && version && !query.has("client_version")
     if (list) query = new URLSearchParams({ client_version: version })
     const chat = endpoint === "/v1/chat/completions"
-    const parsed = parseRequestBody(body, chat, this.env.TELEPROXY_PULLFROG_MODEL)
+    let bufferedBody = Buffer.isBuffer(body) ? body : undefined
+    const parsed = parseRequestBody(bufferedBody, chat, this.env.TELEPROXY_PULLFROG_MODEL)
     if (parsed instanceof Response) return parsed
     const { payload, streaming, includeUsage } = parsed
     if (parsed.body) {
-      body = parsed.body
+      bufferedBody = parsed.body
       endpoint = "/v1/responses"
       input.set("accept", "text/event-stream")
     }
@@ -294,28 +768,49 @@ export class Pool {
         }
         const { target, headers } = this.upstream(account, endpoint, input, query)
         account.busy++
+        let held = true
+        const release = () => {
+          if (!held) return
+          held = false
+          account.busy--
+          signal.removeEventListener("abort", release)
+        }
         let result: Response
         try {
-          result = await this.http(target, { method: body ? "POST" : "GET", headers, body: bodyView(body), redirect: "manual", signal })
-        } finally {
-          account.busy--
+          result = await this.http(target, { method: bufferedBody ? "POST" : "GET", headers, body: bodyView(bufferedBody), redirect: "manual", signal })
+        } catch (error) {
+          release()
+          throw error
         }
         const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
         if (result.status === 401) account.needsLogin = true
         if (result.status !== 429) {
           if (list && result.ok) {
-            const catalog: { models: { slug: string }[] } = await result.json()
-            const ids = new Set(catalog.models.map(m => m.slug))
-            if (this.env.TELEPROXY_PULLFROG_MODEL) ids.add("pullfrog")
-            return Response.json({ object: "list", data: [...ids].map(id => ({ id, object: "model", owned_by: "openai" })) })
+            try {
+              const catalog: { models: { slug: string }[] } = await result.json()
+              const ids = new Set(catalog.models.map(m => m.slug))
+              if (this.env.TELEPROXY_PULLFROG_MODEL) ids.add("pullfrog")
+              return Response.json({ object: "list", data: [...ids].map(id => ({ id, object: "model", owned_by: "openai" })) })
+            } finally {
+              release()
+            }
           }
-          if (chat) return await chatReply(result, streaming, includeUsage)
+          if (chat) {
+            try {
+              const reply = await chatReply(result, streaming, includeUsage)
+              return holdBusy(reply, release, signal)
+            } catch (error) {
+              release()
+              throw error
+            }
+          }
           if (result.ok && endpoint === "/v1/responses") {
             this.bindTurnState(result.headers.get(turnStateHeader), account)
-            return trackResponseIds(result, id => this.#bind("response", id, account), limited)
+            return holdBusy(trackResponseIds(result, id => this.#bind("response", id, account), limited), release, signal)
           }
-          return result
+          return holdBusy(result, release, signal)
         }
+        release()
         account.blockedUntil = Math.max(account.blockedUntil, retryAt(result.headers.get("retry-after"), Date.now()))
         excluded.add(account.id)
         // No replay of a continuation, a network failure, or a started stream.
