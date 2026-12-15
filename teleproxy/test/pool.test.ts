@@ -452,6 +452,29 @@ test("native pool chat ignores unsupported sampling options", async t => {
   }
 })
 
+for (const status of [401, 429]) {
+  test(`an optional credit lookup returning ${status} leaves Codex usage available`, async t => {
+    let lookups = 0
+    const usage = week(Date.now() + 604800000)
+    const pool = new Pool(fixture(t), {}, async url => {
+      if (String(url).endsWith("/usage")) return Response.json(usage)
+      lookups++
+      return new Response(null, { status, headers: { "retry-after": "120" } })
+    })
+    const a = pool.accounts[0]
+    const credits = () => pool.quota(a, "rate-limit-reset-credits")
+    assert.deepEqual(await pool.quota(a), usage)
+    await assert.rejects(credits(), /Quota unavailable/)
+    assert.ok(!a.needsLogin)
+    assert.deepEqual(await pool.quota(a), usage)
+    if (status === 429) {
+      await assert.rejects(credits(), /cooling down/)
+      await assert.rejects(pool.quota(pool.accounts[1], "rate-limit-reset-credits"), /Quota unavailable/)
+      assert.equal(lookups, 2)
+    }
+  })
+}
+
 test("read-only trials cannot mutate subscriptions, renew, spend a credit or send a ping", async t => {
   const dir = fixture(t)
   let calls = 0

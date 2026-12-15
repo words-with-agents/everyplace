@@ -1,0 +1,123 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { createReader, serverOrigin } from "../reader.mjs"
+
+const site = "https://example.test"
+const key = "epq_" + crypto.randomUUID()
+const report = { updatedAt: 123, accounts: [{ id: "sample" }] }
+
+async function setup(t) {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-desktop-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, "reader")
+  const calls = []
+  const storage = {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => "gnome_libsecret",
+    encryptStringAsync: async value => Buffer.from(Buffer.from(value).toString("base64")),
+    decryptStringAsync: async data => ({ result: Buffer.from(data.toString(), "base64").toString() }),
+  }
+  const restart = () => createReader({
+    file, storage,
+    parse: input => { assert.deepEqual(input, report); return input },
+    changed: snapshot => { assert.equal(JSON.stringify(snapshot).includes(key), false) },
+  })
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options })
+    return Response.json(report)
+  })
+  return { reader: await restart(), restart, storage, file, calls, fetch }
+}
+
+test("only an HTTPS origin and a scoped read key reach the summary endpoint", async t => {
+  const { reader, calls, file, restart } = await setup(t)
+  for (const value of ["http://example.test", "file:///tmp", "https://x@host", site + "/path", site + "?foo", site + "#x"]) {
+    assert.throws(() => serverOrigin(value))
+    const rejected = await reader.connect(value, key)
+    assert.equal(rejected.status, "disconnected")
+    assert.equal(rejected.field, "server")
+  }
+  assert.equal((await reader.connect(site, "provider-secret")).status, "disconnected")
+  assert.equal(reader.get().field, "key")
+  assert.equal(calls.length, 0)
+  assert.equal((await reader.connect(site + "/", key)).status, "ready")
+  assert.equal(calls.length, 1)
+  const { url, options } = calls[0]
+  assert.equal(url, site + "/api/teleproxy/v1/summary")
+  assert.equal(options.headers.Authorization, "Bearer " + key)
+  assert.equal(options.redirect, "error")
+  assert.equal(options.method ?? "GET", "GET")
+  assert.equal(readFileSync(file).includes(key), false)
+  const restored = await restart()
+  assert.deepEqual((await restored.refresh()).accounts, report.accounts)
+  assert.equal((await restored.disconnect()).status, "disconnected")
+  assert.equal(existsSync(file), false)
+  await restored.refresh()
+  assert.equal(calls.length, 2)
+})
+
+test("a rejected key is never saved and a failed refresh keeps only previously valid data", async t => {
+  const { reader, file, fetch } = await setup(t)
+  fetch.mock.mockImplementationOnce(async () => new Response(key, { status: 401 }))
+  assert.equal((await reader.connect(site, key)).status, "unauthorized")
+  assert.equal(existsSync(file), false)
+  await reader.connect(site, key)
+  fetch.mock.mockImplementationOnce(async () => Response.json({ secret: key }))
+  const bad = await reader.refresh()
+  assert.equal(bad.status, "error")
+  assert.deepEqual(bad.accounts, report.accounts)
+  assert.equal((await reader.refresh()).status, "ready")
+  fetch.mock.mockImplementationOnce(async () => new Response("", { status: 403 }))
+  assert.deepEqual((await reader.refresh()).accounts, [])
+  assert.equal(reader.get().status, "unauthorized")
+  assert.equal(reader.get().field, "key")
+  assert.equal(existsSync(file), false)
+})
+
+test("locked storage cannot fall back to plaintext", async t => {
+  const { reader, storage, file } = await setup(t)
+  storage.isAsyncEncryptionAvailable = async () => false
+  assert.equal((await reader.connect(site, key)).status, "disconnected")
+  assert.equal(existsSync(file), false)
+})
+
+test("disconnect supersedes an unfinished connection", async t => {
+  const { reader, fetch, file } = await setup(t)
+  const { resolve, promise } = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => promise)
+  const request = reader.connect(site, key)
+  await reader.disconnect()
+  resolve(Response.json(report))
+  assert.equal((await request).status, "disconnected")
+  assert.equal(existsSync(file), false)
+})
+
+test("a rejected replacement preserves a locked connection for the next launch", async t => {
+  const { reader, storage, file, restart, fetch } = await setup(t)
+  await reader.connect(site, key)
+  storage.isAsyncEncryptionAvailable = async () => false
+  const locked = await restart()
+  assert.match(locked.get().error, /unlock/i)
+  storage.isAsyncEncryptionAvailable = async () => true
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 401 }))
+  assert.equal((await locked.connect(site, "epq_" + crypto.randomUUID())).status, "unauthorized")
+  assert.equal(existsSync(file), true)
+  assert.equal((await (await restart()).refresh()).status, "ready")
+})
+
+test("manual and scheduled refreshes wait for the same report", async t => {
+  const { reader, fetch } = await setup(t)
+  await reader.connect(site, key)
+  const { resolve, promise } = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => promise)
+  const first = reader.refresh()
+  const second = reader.refresh()
+  resolve(new Response(null, { status: 503 }))
+  assert.equal((await first).status, "error")
+  assert.equal((await second).status, "error")
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal((await reader.refresh()).status, "ready")
+})

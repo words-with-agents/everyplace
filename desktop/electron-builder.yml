@@ -1,0 +1,18 @@
+appId: dev.everyplace.desktop
+productName: Everyplace
+directories:
+  output: release
+files:
+  - bundle/**
+  - dist/**
+  - assets/**
+  - preload.cjs
+icon: assets/icon.png
+mac:
+  identity: "-"
+  category: public.app-category.productivity
+  target: dmg
+  extendInfo:
+    LSUIElement: true
+win:
+  target: nsis

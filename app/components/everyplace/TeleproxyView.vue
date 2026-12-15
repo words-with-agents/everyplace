@@ -13,6 +13,7 @@ const providers = {
   codex: { label: "Codex", icon: "i-simple-icons-openai" },
   claude: { label: "Claude Code", icon: "i-simple-icons-claude" },
   anthropic: { label: "Anthropic API", icon: "i-simple-icons-anthropic" },
+  antigravity: { label: "Antigravity", icon: "i-simple-icons-google" },
 }
 const states = { ready: "Available", signin: "Sign in", paused: "Paused", unavailable: "Unavailable", untracked: "No quota data", metered: "Metered" }
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
@@ -53,7 +54,7 @@ function state(a: ProxyAccount) {
   if (stale(a)) return "Out of date"
   const limit = limitingQuota(a)
   if (limit?.renews && limit.renews <= now.value) return "Updating"
-  if (limit?.left === 0) return limit === a.week ? "Weekly limit" : "5h limit"
+  if (a.provider !== "antigravity" && limit?.left === 0) return limit === a.week ? "Weekly limit" : "5h limit"
   const blocked = a.models.find(m => m.left === 0)
   return blocked ? blocked.name + " limited" : states.ready
 }
@@ -117,7 +118,7 @@ async function applyReset() {
                 {{ a.name }}
                 <span v-if="a.models.some(m => m.left === 0)" class="block truncate text-xs text-warning">{{ state(a) }}</span>
               </button>
-              <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
+              <button v-if="quota" class="flex min-h-10 items-center gap-1.5 rounded-md px-2 text-right text-xs hover:bg-accented" :class="quota.left === 0 && 'font-medium text-warning'" :aria-label="`${a.name}, ${a.provider === 'antigravity' ? 'model group' : quota === a.week ? 'weekly' : '5-hour'} limit, ${quota.left}% left, view limits`" @click="peek = a.id">
                 <template v-if="!stale(a) && (!quota.renews || quota.renews > now)">
                   <span class="w-9">{{ formatPercent(quota.left / 100) }}
                     <span class="mt-0.5 block h-0.5 overflow-hidden rounded-full bg-accented"><span class="block h-full bg-success" :style="{ width: quota.left + '%' }" /></span>
@@ -162,7 +163,7 @@ async function applyReset() {
           </p>
           <template v-if="detail">
             <p class="font-medium">{{ providers[detail.provider].label }} · {{ state(detail) }}</p>
-            <TeleproxyLimits v-if="limitingQuota(detail)" :account="detail" :now="now" />
+            <TeleproxyLimits v-if="limitingQuota(detail) || detail.models.length" :account="detail" :now="now" />
             <p v-if="detail.credits != null" class="flex items-center gap-3">
               {{ detail.credits }} saved resets
               <UiButton v-if="canReset(detail) && report" label="Use reset" size="sm" variant="outline" @click="confirmation = { account: detail, snapshot: report.snapshot }" />
@@ -209,7 +210,7 @@ async function applyReset() {
     <UiModal v-model:open="settings" title="Teleproxy settings" hide-description description="Choose a primary server, share quotas or add an account.">
       <template #body><TeleproxySettings :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
     </UiModal>
-    <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" description="The sidebar shows the lower of the 5-hour and weekly quotas." @update:open="peek = ''">
+    <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" :description="limits?.provider === 'antigravity' ? 'The sidebar shows the lowest model group quota.' : 'The sidebar shows the lower of the 5-hour and weekly quotas.'" @update:open="peek = ''">
       <template #body><TeleproxyLimits v-if="limits" :account="limits" :now="now" /></template>
       <template #footer><UiButton v-if="limits" label="Open account" @click="open(limits.id)" /></template>
     </UiModal>

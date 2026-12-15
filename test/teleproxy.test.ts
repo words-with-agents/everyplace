@@ -13,7 +13,7 @@ import { test } from "node:test"
 import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { quotaReport, applyReset } from "../cli/src/teleproxy.mjs"
-import { limitingQuota, remainingTime, TeleproxyReport, type ProxyReport } from "../shared/teleproxy.ts"
+import { limitingQuota, remainingTime, TeleproxyReport, TeleproxySummary, type ProxyReport } from "../shared/teleproxy.ts"
 import { machineFromToken, claimPairing, createPairing, createWorkspace, removeMachine, setPrimary } from "../server/utils/everyplace.ts"
 import { deviceQuota, DeviceQuotaBody, queueReset, readTeleproxy } from "../server/utils/teleproxy.ts"
 import { teleproxyReports } from "../server/databases/default/everyplace.ts"
@@ -57,6 +57,17 @@ function service(remaining = 0, onConsume: () => unknown = () => ({ outcome: "re
     }
   }
 }
+test("Claude model-only usage is ready without an account-wide weekly estimate", async () => {
+  const limits = [{ kind: "weekly_scoped", scope: { model: { id: "opus" } }, percent: 40, resets_at: now + 3600 }]
+  const proxy = async (path: string) => path === "auth-files" ? { files: [files[1]] }
+    : { status_code: 200, body: JSON.stringify({ limits }) }
+  const { report } = await quotaReport(proxy, "machine", false)
+  const [account] = report.accounts
+  assert.equal(account.state, "ready")
+  assert.equal(account.week, null)
+  assert.deepEqual(account.models, [{ name: "opus", left: 60, renews: (now + 3600) * 1000 }])
+})
+
 const makeReport = async (): Promise<ProxyReport> => (await quotaReport(service(), "machine", true)).report
 
 test("the primary sends aliases and aggregate counts, keeping reset inputs and provider identifiers local", async () => {
@@ -75,6 +86,11 @@ test("the primary sends aliases and aggregate counts, keeping reset inputs and p
   const readOnly = await quotaReport(service(), "machine", false)
   assert.equal(readOnly.resets.size, 0)
   assert.equal(readOnly.report.accounts[0].eligible, false)
+  assert.deepEqual(readOnly.report.accounts[0].creditExpiries, [(now + 9000) * 1000])
+  const older = { ...a }
+  delete older.creditExpiries
+  assert.ok(safeParse(TeleproxyReport, { ...report, accounts: [older] }).success)
+  assert.equal(safeParse(TeleproxyReport, { ...report, accounts: [{ ...a, creditExpiries: ["private"] }] }).success, false)
   for (const row of [{ ...a, email: "private" }, { ...a, session: { left: -1, renews: null } }, { ...a, activity: files[0]!.recent_requests }])
     assert.equal(safeParse(TeleproxyReport, { ...report, accounts: [row] }).success, false)
   assert.equal(safeParse(TeleproxyReport, { ...report, accounts: [a, a] }).success, false)
@@ -232,14 +248,20 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
       queueMicrotask(() => request.emit("error", Object.assign(new Error(code), { code })))
       return request
     }
-    const response = Object.assign(Readable.from([JSON.stringify({ files: [{ ...files[0], disabled: true }] })]), {
+    const response = Object.assign(Readable.from([JSON.stringify({ files: [
+      { ...files[0], disabled: true },
+      { id: "local", provider: "claude", note: "alias: Work", localQuota: {} },
+      { id: "second", provider: "claude", note: "alias: Lab", localQuota: { plan: "pro" } },
+    ] })]), {
       statusCode: 200, headers: { "x-cpa-version": "v8.1.23" },
     })
     queueMicrotask(() => respond(response))
     return request
   })
   writeFileSync(join(home, "config.json"), JSON.stringify({ machineId: "mc_a", server: "https://example.test", token: "lo_test" }))
-  const env = { EVERYPLACE_HOME: home, EVERYPLACE_TELEPROXY_KEY_FILE: file }
+  const feed = join(home, "antigravity.json")
+  const env = { EVERYPLACE_HOME: home, EVERYPLACE_TELEPROXY_KEY_FILE: file, EVERYPLACE_ANTIGRAVITY_QUOTAS: feed,
+    EVERYPLACE_CLAUDE_PLANS: JSON.stringify({ Work: "max20", Lab: "max5" }) }
   const lines: string[] = []
   const run = (id: string, ...args: string[]) => main(["teleproxy", "share", "--machine", id, ...args], { env, log: (msg: string) => lines.push(msg) })
   let uploads = 0
@@ -252,6 +274,23 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
     assert.ok(safeParse(DeviceQuotaBody, body).success)
     assert.equal(body.accounts[0].eligible, false)
     assert.doesNotMatch(String(init.body), /private/)
+    assert.deepEqual(body.accounts.slice(1, 3).map((a: { plan: string }) => a.plan), ["max20", "pro"])
+    if (!uploads) {
+      assert.equal(body.accounts.length, 5)
+      const [studio, spare] = body.accounts.slice(3)
+      assert.equal(studio.provider, "antigravity")
+      assert.equal(studio.name, "Studio")
+      assert.equal(studio.week, null)
+      assert.equal(studio.session, null)
+      assert.equal(studio.checkedAt, now * 1000)
+      assert.deepEqual(studio.models, [
+        { name: "Gemini", left: 40, renews: (now + 90) * 1000 },
+        { name: "Claude", left: 0, renews: (now + 70) * 1000 },
+      ])
+      assert.equal(limitingQuota(studio), studio.models[1])
+      assert.equal(spare.state, "signin")
+      assert.deepEqual(spare.models, [])
+    } else assert.equal(body.accounts.length, 3)
     uploads++
     const status = responses.shift()
     if (status) return Response.json({ message: `Upload failed (${status})` }, { status })
@@ -260,8 +299,21 @@ test("the CLI reads the local proxy and uploads a read-only report by default", 
   await assert.rejects(run("mc_old"), /primary server/)
   assert.equal(uploads, 0)
   assert.equal(local.mock.callCount(), 0)
+  const model = (remainingFraction: number | undefined, seconds: number, modelProvider = "MODEL_PROVIDER_GOOGLE") => ({
+    displayName: "private", modelProvider, quotaInfo: { remainingFraction, resetTime: new Date((now + seconds) * 1000) },
+  })
+  const checkedAt = now * 1000
+  writeFileSync(feed, JSON.stringify({
+    Studio: { checkedAt, project: "private", models: {
+      a: model(0.9, 60), b: model(0.4, 90), c: model(undefined, 70, "MODEL_PROVIDER_ANTHROPIC"),
+      d: model(-1, 120), e: model(0, 60, "private"), f: { ...model(0, 75), displayName: null },
+    } },
+    Spare: { checkedAt, state: "signin" },
+    "private@example.test": { checkedAt, state: "signin" },
+  }))
   assert.equal(await run("mc_a"), 0)
   assert.equal(uploads, 1)
+  writeFileSync(feed, "invalid private data")
   assert.doesNotMatch(lines.join(""), /private|lo_test/)
   localFailure = "ECONNREFUSED"
   await assert.rejects(run("mc_a"), /ECONNREFUSED/)
@@ -357,7 +409,10 @@ test("a read key follows the workspace primary and cannot act as a device or exp
   const report = await makeReport()
   await deviceQuota(db, machineId, { action: "report", ...report })
   const result = await read()
+  assert.ok(safeParse(TeleproxySummary, result).success)
+  assert.equal(safeParse(TeleproxySummary, { ...result, accounts: report.accounts }).success, false)
   assert.equal(result.accounts[0]?.credits, 2)
+  assert.deepEqual(result.accounts[0]?.creditExpiries, [(now + 9000) * 1000])
   assert.ok(result.updatedAt)
   assert.doesNotMatch(JSON.stringify(result), /eligible|snapshot|machineId|private|epq_/)
   await setPrimary(db, "owner", id, null, machineId)

@@ -47,17 +47,47 @@ function hookPlugin(home, launcher) {
   return root
 }
 
-function installHooks(home, args, flags) {
+function installHookScript(home) {
   const launcher = join(home, "rotation-hook.mjs")
   const source = readFileSync(import.meta.filename, "utf8")
   if (readRegularFile(launcher) !== source) replaceFile(launcher, source, 0o700)
+  return launcher
+}
+
+function updateStatusLine(home, settings) {
+  const line = settings.statusLine
+  if (line?.type !== "command" || line.command !== quote(join(home, "launch.mjs")) + " --teleproxy-status-line") return false
+  line.command = quote(join(home, "rotation-hook.mjs")) + " --teleproxy-status-line"
+  return true
+}
+
+export function refreshStatusLine(home) {
+  const path = join(home, "settings.json")
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return
+  let settings
+  try {
+    settings = JSON.parse(readRegularFile(path))
+  } catch {
+    // An unrelated profile with invalid settings must not block launcher upgrades.
+    return
+  }
+  if (settings?.statusLine?.type !== "command") return
+  const changed = updateStatusLine(home, settings)
+  if (settings.statusLine?.command !== quote(join(home, "rotation-hook.mjs")) + " --teleproxy-status-line") return
+  installHookScript(home)
+  if (changed) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
+}
+
+function installHooks(home, args, flags) {
+  const launcher = installHookScript(home)
   const path = join(home, "settings.json")
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     const plugin = hookPlugin(home, launcher)
     return [...flags, "--plugin-dir", plugin, ...args.slice(flags.length)]
   }
   const settings = JSON.parse(readRegularFile(path) ?? "{}")
-  if (addHooks(settings, launcher)) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
+  const changed = updateStatusLine(home, settings)
+  if (addHooks(settings, launcher) || changed) replaceFile(path, JSON.stringify(settings, null, 2) + "\n", 0o600)
   return args
 }
 
@@ -83,15 +113,23 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked, models } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, sessionChecked, weekChecked, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
+    // Older snapshots only recorded the account check time.
+    const observation = (at = checked) => Number.isSafeInteger(at) && at <= checked ? at : 0
     const active = {}
+    /** @type {Record<string, number>} */
+    const observed = {}
     for (const [name, value] of Object.entries(models ?? {})) {
       const current = activeQuotaWindow(value?.left, value?.renews, now)
-      if (current) active[name] = current
+      if (!current) continue
+      active[name] = current
+      observed[name] = observation(modelChecked?.[name])
     }
     return { session: activeQuotaWindow(session?.left, session?.renews, now), week: activeQuotaWindow(week?.left, week?.renews, now),
-      models: Object.keys(active).length ? active : undefined, checked }
+      sessionChecked: observation(sessionChecked), weekChecked: observation(weekChecked),
+      models: Object.keys(active).length ? active : undefined, modelChecked: observed, checked,
+      plan: ["pro", "team", "max5", "max20"].includes(plan) ? plan : undefined }
   } catch {
     return {}
   }
@@ -112,7 +150,11 @@ function statusLine(home) {
   const week = read(limits?.seven_day)
   if (session || week) {
     const previous = quota(home, checked)
-    replaceFile(snapshot(home), JSON.stringify({ ...previous, session: session ?? previous.session, week: week ?? previous.week, checked }), 0o600)
+    replaceFile(snapshot(home), JSON.stringify({
+      ...previous, checked,
+      session: session ?? previous.session, sessionChecked: session ? checked : previous.sessionChecked,
+      week: week ?? previous.week, weekChecked: week ? checked : previous.weekChecked,
+    }), 0o600)
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }

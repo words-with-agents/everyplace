@@ -36,6 +36,7 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 
 ## More guides
 
+- [Check quotas in the macOS menu bar or Windows notification area](desktop/README.md)
 - [Bring a ChatGPT review to Claude Code](docs/reference.md#from-chatgpt-to-claude-code)
 - Choose **Personal → New organization** and [invite teammates](docs/organization-skills.md). Preview a team library with `everyplace skills import ./skills --org quiver`. Review the preview before adding `--yes` to publish.
 - [Share a skill with your team](docs/skill-releases.md)

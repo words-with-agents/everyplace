@@ -1,0 +1,30 @@
+{
+  "name": "@everyplace/desktop",
+  "version": "0.1.0",
+  "description": "Teleproxy quotas in the macOS menu bar and Windows notification area",
+  "author": "Words With Agents",
+  "license": "BUSL-1.1",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.18.0",
+  "engines": { "node": ">=24.15" },
+  "main": "bundle/main.mjs",
+  "scripts": {
+    "dev": "pnpm build && pnpm start",
+    "start": "electron .",
+    "build": "vite build && vite build --ssr main.mjs",
+    "test": "node --test test/*.test.mjs",
+    "package": "pnpm build && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "@fontsource-variable/geist": "5.3.1",
+    "@iconify-json/simple-icons": "1.2.104",
+    "@lucide/vue": "1.91.0",
+    "@vitejs/plugin-vue": "6.1.1",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "valibot": "1.5.0",
+    "vite": "8.4.3",
+    "vue": "3.5.46"
+  }
+}
