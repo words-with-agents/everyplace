@@ -118,7 +118,9 @@ node dist/src/cli.js
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TELEPROXY_CLIENT_TOKEN` | required | Token clients send as `Authorization: Bearer` or `x-api-key`. At least 32 characters. |
+| `TELEPROXY_ACTIONS_PUBLIC_KEY` | disabled | Base64 of the dedicated Ed25519 public key in SPKI PEM format. |
+| `TELEPROXY_ACTIONS_MACHINE_ID` | disabled | Primary machine ID that job tokens must address. Set both Actions variables together. |
+| `TELEPROXY_CLIENT_TOKEN` | required outside Actions | Token clients send as `Authorization: Bearer` or `x-api-key`. At least 32 characters. |
 | `TELEPROXY_UPSTREAM_URL` | required | Where the pilot sends requests, not the client base URL. The pilot appends `/v1/...` to this URL, so omit a trailing `/v1`. Use HTTPS, or HTTP on a loopback host, with no credentials, query or fragment. |
 | `TELEPROXY_UPSTREAM_KEY` | required | Credential sent upstream. Must differ from the client token. |
 | `TELEPROXY_UPSTREAM_AUTH` | `bearer` | `bearer` or `x-api-key`. |
@@ -128,7 +130,9 @@ node dist/src/cli.js
 | `TELEPROXY_MAX_TOKENS` | `4096` | `max_tokens` for Responses requests routed to Messages without one. |
 | `TELEPROXY_TIMEOUT_MS` | `120000` | Time allowed for upstream response headers. Streams can run longer. |
 
-Use the client token as the API key and choose the base URL for your SDK:
+For [GitHub Actions](../docs/reference.md#github-actions-access-to-teleproxy), run a separate listener on a different port with both Actions variables. Leave the client token, token hashes and pool directory unset. This listener accepts short-lived job tokens only for model lists and Chat Completions. Its request logs include the repository and run IDs.
+
+For other clients, use the client token as the API key and choose the base URL for your SDK.
 
 - **OpenAI-compatible SDKs:** `http://127.0.0.1:8318/v1`. The SDK appends paths such as `/responses`.
 - **Anthropic SDKs:** `http://127.0.0.1:8318`. The SDK includes `/v1` in paths such as `/v1/messages`.

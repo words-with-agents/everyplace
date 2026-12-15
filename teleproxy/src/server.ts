@@ -1,3 +1,4 @@
+import { jwtVerify } from "jose"
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { Readable } from "node:stream"
@@ -16,7 +17,7 @@ export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
 type SelectUpstream = ReturnType<typeof createUpstreamRouter>
-type RequestInfo = { path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
+type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
 
 export interface RequestMetrics {
   endpoint: Endpoint
@@ -52,7 +53,7 @@ class HttpError extends Error {
 
 /**
  * Creates the pilot server. Call `listen` on the result yourself.
- * `log` receives one JSON line per request with method, path, route, status and duration only.
+ * Logs include request metadata and, for GitHub Actions, repository and run IDs.
  */
 export function createTeleproxy(
   config: TeleproxyConfig,
@@ -72,7 +73,7 @@ export function createTeleproxy(
       const status = res.statusCode
       const ms = Math.round(performance.now() - started)
       const complete = res.writableFinished
-      log(JSON.stringify({ event: "request", id, method: req.method, path, route, status, ms, complete }))
+      log(JSON.stringify({ event: "request", id, ...entry.actions, method: req.method, path, route, status, ms, complete }))
       if (onRequest && bytes !== undefined && path !== "-") {
         try {
           onRequest({ endpoint: path, route, bytes, durationMs: ms, failed: !complete || status >= 400 || entry.streamFailed === true })
@@ -101,6 +102,7 @@ export function createTeleproxy(
     socket.on("error", () => socket.destroy())
     socket.once("end", () => socket.destroy())
     try {
+      if (config.actions) return finish(403)
       validateClient(req, tokenDigests)
       if (path === "-") return finish(404)
       if (req.method !== "GET") return finish(405)
@@ -134,12 +136,16 @@ export function createTeleproxy(
   return server
 }
 
-function validateClient(req: IncomingMessage, tokenDigests: Buffer[]): void {
+function validateOrigin(req: IncomingMessage): void {
   const port = req.socket.localPort
   if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]).has(req.headers.host ?? "")) {
     throw new HttpError(421, "invalid_request_error", "unexpected host")
   }
   if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
+}
+
+function validateClient(req: IncomingMessage, tokenDigests: Buffer[]): void {
+  validateOrigin(req)
   if (!authorized(req, tokenDigests)) throw new HttpError(401, "authentication_error", "invalid client token")
 }
 
@@ -165,7 +171,22 @@ async function handle(
   entry: RequestInfo,
   analyze?: (body: Buffer) => Promise<void>,
 ): Promise<void> {
-  validateClient(req, tokenDigests)
+  if (config.actions) {
+    validateOrigin(req)
+    const path = req.url?.split("?", 1)[0]
+    if (!(path === "/v1/chat/completions" && req.method === "POST" || path === "/v1/models" && req.method === "GET"))
+      throw new HttpError(403, "permission_error", "route unavailable for Actions")
+    const token = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1]
+    const invalid = new HttpError(401, "authentication_error", "invalid job token")
+    if (!token) throw invalid
+    const { payload } = await jwtVerify(token, config.actions.key, {
+      issuer: "everyplace-actions", audience: config.actions.machineId, algorithms: ["EdDSA"],
+      typ: "teleproxy+jwt", requiredClaims: ["exp", "iat"], maxTokenAge: "2h", clockTolerance: 30,
+    }).catch(() => { throw invalid })
+    const { repositoryId, runId } = payload
+    if (typeof repositoryId !== "string" || typeof runId !== "string") throw invalid
+    entry.actions = { repositoryId, runId }
+  } else validateClient(req, tokenDigests)
   const url = new URL(req.url ?? "/", "http://pilot")
   if (!Object.hasOwn(endpoints, url.pathname)) throw new HttpError(404, "not_found_error", "path not allowed")
   const endpoint = url.pathname as Endpoint
