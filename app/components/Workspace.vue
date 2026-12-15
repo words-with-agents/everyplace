@@ -37,7 +37,7 @@ import SkillsView from "./everyplace/SkillsView.vue"
 import ItemsView from "./everyplace/ItemsView.vue"
 import ConnectionsView from "./everyplace/ConnectionsView.vue"
 import ModelsView from "./everyplace/ModelsView.vue"
-import ComputerScope from "./everyplace/ComputerScope.vue"
+import ComputerMenu from "./everyplace/ComputerMenu.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
 import UsageView from "./everyplace/UsageView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
@@ -45,7 +45,7 @@ import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
 const props = defineProps<{ user: SessionUser; providers: AuthProviders | null }>()
-const emit = defineEmits<{ account: []; logout: [] }>()
+const emit = defineEmits<{ account: [section?: "Profile"]; logout: [] }>()
 const skillsView = ref<InstanceType<typeof SkillsView>>()
 const itemsView = useTemplateRef("itemsView")
 const finishEditing = () => skillsView.value?.finishEditing() ?? itemsView.value?.finishEditing() ?? Promise.resolve(true)
@@ -75,10 +75,7 @@ const confirmUpdate = ref(false)
 const { data: list, refresh: refreshList } = await useAsyncData(`everyplace-workspaces-${props.user.id}`, () =>
   requestFetch<Omit<OrganizationList, "cliTokens"> & { workspaces: { id: string; name: string; logo: string | null; personal: boolean }[] }>("/api/workspaces"),
 )
-const workspaces = computed(() => (list.value?.workspaces ?? []).map(w => ({
-  ...w,
-  image: w.logo ?? (w.personal ? props.user.image ?? undefined : undefined),
-})))
+const workspaces = computed(() => list.value?.workspaces ?? [])
 const savedId = useCookie<string | null>("everyplace-workspace", { sameSite: "lax", maxAge: 60 * 60 * 24 * 365 })
 const linkedId = computed(() => workspaces.value.find((w) => w.id === route.query.workspace)?.id)
 watch(linkedId, (id) => { if (id) savedId.value = id }, { immediate: true })
@@ -124,7 +121,8 @@ const {
 
 const workspace = computed(() => !organization.value && detail.value?.id === workspaceId.value ? detail.value : null)
 
-provideComputerScope(workspace)
+const computerId = provideComputerScope(workspace)
+const selectedComputer = computed(() => workspace.value?.machines.find(m => m.id === computerId.value))
 const view = computed(() => organization.value ? "home" : workspaceView(route.path, props.user.views))
 const itemId = computed(() => resolvePromptItemId(workspace.value, route.query.workspace, route.query.item, view.value))
 const linkedMachineId = computed(() => linkedTargetId(workspace.value?.id, route.query.workspace, route.query.machineId))
@@ -317,13 +315,14 @@ const editWorkspace = { label: "Library settings", icon: "i-lucide-pencil", onSe
 const newOrganization = { label: "New organization", icon: "i-mingcute-add-line", onSelect: () => showDialog("create") }
 const cli = { label: "Organization CLI", icon: "i-lucide-terminal", onSelect: () => showDialog("cli") }
 const organizationAccess = { label: "Verify email for organizations", icon: "i-lucide-mail", onSelect: showOrganizationAccess }
+const profile = { label: "Profile", icon: "i-mingcute-user-3-line", onSelect: () => emit("account", "Profile") }
 const settings = { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") }
 const workspaceItems = computed(() => [
   [
     { label: "Private", type: "label" as const },
     ...workspaces.value.map((w) => ({
       label: w.name,
-      image: w.image,
+      image: w.logo,
       icon: w.personal ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
       checked: !organization.value && w.id === workspaceId.value,
       type: "checkbox" as const,
@@ -370,6 +369,7 @@ const searchActions = computed(() => [
     label: "Switch to " + org.slug + " · Organization", icon: "i-lucide-building-2", onSelect: () => openOrganization(org.slug),
   })),
   ...(props.user.emailVerified ? [newOrganization, cli] : [organizationAccess]),
+  profile,
   settings,
   theme.value,
   changelog.value,
@@ -377,8 +377,9 @@ const searchActions = computed(() => [
 ])
 const accountMenu = computed(() => [
   [
-    { label: "Account", type: "label" as const },
+    profile,
     settings,
+    ...activity.value.filter(link => link.view === "usage"),
     props.user.emailVerified ? cli : organizationAccess,
   ],
   [
@@ -407,24 +408,31 @@ const accountMenu = computed(() => [
       class="everyplace-rail"
       :class="desktop && (computers ? 'max-[661px]:hidden' : 'max-lg:hidden')"
     >
-      <template #header="{ expanded }">
-        <UiDropdownMenu v-slot="{ trigger }" v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
-          <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch account or organization, ${title}`">
-            <UiIcon v-if="organization" name="i-lucide-building-2" />
-            <UiAvatar v-else-if="current.image" :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
-            <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
-              <UiIcon :name="current.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
-            </span>
-            <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
-            <template #label>
-              <span class="flex items-center gap-2">
-                <span class="truncate font-semibold">{{ title }}</span>
-                <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
+      <template #header>
+        <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+          <template #default="{ trigger }">
+            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch workspace or organization, ${title}`">
+              <UiIcon v-if="organization" name="i-lucide-building-2" />
+              <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg" />
+              <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
+                <UiIcon :name="current.personal ? 'i-mingcute-home-3-line' : 'i-mingcute-briefcase-line'" />
               </span>
-            </template>
-          </PrimitiveRailItem>
+              <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
+              <template #label>
+                <span class="flex items-center gap-2 ps-2">
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate font-semibold text-default">{{ title }}</span>
+                    <span v-if="selectedComputer" class="block truncate text-xs text-muted">{{ selectedComputer.name }}</span>
+                  </span>
+                  <UiIcon name="i-lucide-chevrons-up-down" class="shrink-0 text-muted" />
+                </span>
+              </template>
+            </PrimitiveRailItem>
+          </template>
+          <template #footer>
+            <ComputerMenu v-if="workspace?.machines.length" :workspace="workspace" :desktop="desktop" />
+          </template>
         </UiDropdownMenu>
-        <ComputerScope v-if="workspace?.machines.length" :collapsed="!expanded" :workspace="workspace" />
       </template>
       <PrimitiveRailItem ref="railSearch" label="Search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" @click="openSearch">
         <UiIcon name="i-lucide-search" />
@@ -461,20 +469,19 @@ const accountMenu = computed(() => [
           <UiIcon name="i-mingcute-refresh-2-line" />
         </PrimitiveRailItem>
         <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
-          <template #header>
-            <div class="flex items-center gap-2.5 p-3">
-              <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" aria-hidden="true" />
-              <span class="min-w-0">
-                <span class="block truncate text-sm font-medium text-highlighted">{{ user.name }}</span>
-                <span class="block truncate text-xs text-muted">{{ user.email }}</span>
-              </span>
-            </div>
-          </template>
           <template #default="{ trigger }">
-            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop label="Settings and help">
-              <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" />
-              <template #label>{{ user.name }}</template>
-              <span v-if="desktop && unread" class="absolute ml-4 -mt-4 size-1.5 rounded-full bg-action" />
+            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="`Profile and settings, ${user.name}`">
+              <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" class="ring-1 ring-default" />
+              <template #label>
+                <span class="flex items-center gap-2 ps-2">
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate font-medium text-default">{{ user.name }}</span>
+                    <span class="block truncate text-xs text-muted">{{ user.email }}</span>
+                  </span>
+                  <UiIcon name="i-lucide-ellipsis" class="shrink-0 text-muted" />
+                </span>
+              </template>
+              <span v-if="desktop && unread" class="absolute ml-5 -mt-5 size-1.5 rounded-full bg-action" />
             </PrimitiveRailItem>
           </template>
         </UiDropdownMenu>

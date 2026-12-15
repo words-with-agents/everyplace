@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { InlineEdit } from "vite-hub/ui"
 const open = defineModel<boolean>("open", { default: false })
-const { user, providers } = defineProps<{ user: SessionUser; providers?: AuthProviders | null }>()
+const { user, providers, initialSection } = defineProps<{ user: SessionUser; providers?: AuthProviders | null; initialSection?: "Profile" | "Account" }>()
 const emit = defineEmits<{ logout: [] }>()
 
 const $auth = useAuthClient()
 const toast = useToast()
 const colorMode = useColorMode()
 const sections = [
-  { title: "Account", icon: "i-mingcute-user-3-line" },
+  { title: "Profile", icon: "i-mingcute-user-3-line" },
+  { title: "Account", icon: "i-lucide-key-round" },
   { title: "Appearance", icon: "i-mingcute-palette-line" },
 ]
 const section = ref("Account")
@@ -40,7 +41,7 @@ const { data, pending, refresh } = useAsyncData(
 )
 watch(open, (isOpen) => {
   if (!isOpen) return
-  section.value = "Account"
+  section.value = initialSection ?? "Account"
   refresh()
 }, { immediate: true })
 
@@ -104,18 +105,19 @@ const added = (date?: string | Date | null) =>
 <template>
   <UiModal v-model:open="open" title="Settings" description="Your account and appearance." hide-description>
     <template #navigation>
-      <nav aria-label="Settings" class="flex gap-1 px-3 pb-3 md:flex-col">
+      <nav aria-label="Settings" class="flex flex-wrap gap-1 px-3 pb-3 md:flex-col">
         <button
           v-for="item in sections" :key="item.title" type="button"
-          class="everyplace-nav max-md:!w-auto" :aria-current="section === item.title ? 'page' : undefined"
+          class="everyplace-nav max-md:!w-auto max-md:!px-2" :aria-current="section === item.title ? 'page' : undefined"
           @click="section = item.title"
         >
-          <UiIcon :name="item.icon" /> {{ item.title }}
+          <UiIcon :name="item.icon" class="max-md:hidden" /> {{ item.title }}
         </button>
       </nav>
     </template>
     <template #body>
       <h2 class="mb-6 text-lg font-semibold text-highlighted">{{ section }}</h2>
+      <AccountProfile v-if="open" v-show="section === 'Profile'" :user="user" />
       <div v-if="section === 'Appearance'" class="flex flex-wrap items-center justify-between gap-4">
         <div class="text-sm">
           <h3 class="font-medium">Theme</h3>
@@ -129,15 +131,8 @@ const added = (date?: string | Date | null) =>
           >{{ theme.label }}</button>
         </div>
       </div>
-      <template v-else>
-        <div class="flex items-center gap-3">
-          <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="lg" class="rounded-lg" />
-          <div class="min-w-0">
-            <p class="truncate text-sm font-medium text-highlighted">{{ user.name }}</p>
-            <p class="truncate text-sm text-muted">{{ user.email }}</p>
-          </div>
-        </div>
-
+      <template v-else-if="section === 'Account'">
+        <p class="truncate text-sm text-muted">{{ user.email }}</p>
         <section class="mt-6">
           <div class="flex items-center justify-between gap-3">
             <h3 class="text-sm font-semibold text-highlighted">Passkeys</h3>

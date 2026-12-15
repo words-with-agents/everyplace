@@ -15,14 +15,14 @@ const providers = computed(() => session.value?.providers ?? null)
 const entry = entryRoute(url, Boolean(user.value))
 if (entry === "redirect") await navigateTo("/dashboard" + url.search, { redirectCode: 302, replace: true })
 
-const accountOpen = ref(false)
+const accountOpen = ref<"Account" | "Profile">()
 const workspace = ref<InstanceType<typeof Workspace>>()
 
 // Connecting GitHub or Google from Account comes back to /?account=1, so the dialog reopens where it was.
 onMounted(() => {
   const url = new URL(location.href)
   if (!url.searchParams.has("account") && !url.searchParams.has("auth_error")) return
-  if (user.value && url.searchParams.has("account")) accountOpen.value = true
+  if (user.value && url.searchParams.has("account")) accountOpen.value = "Account"
   if (url.searchParams.has("auth_error") && user.value)
     useToast().add({ title: "That account didn't connect. It may belong to another Everyplace user.", color: "error" })
   url.searchParams.delete("account")
@@ -31,7 +31,7 @@ onMounted(() => {
 })
 
 async function logout() {
-  accountOpen.value = false
+  accountOpen.value = undefined
   if (workspace.value && !await workspace.value.finishEditing()) return
   await $auth.signOut()
   await refresh()
@@ -47,8 +47,8 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
     <LazyEveryplaceGuide v-else-if="path === '/docs'" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">
-      <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = true" @logout="logout" />
-      <LazyAccountSettings v-model:open="accountOpen" :user="user" :providers="providers" @logout="logout" />
+      <LazyWorkspace ref="workspace" :user="user" :providers="providers" @account="accountOpen = $event ?? 'Account'" @logout="logout" />
+      <LazyAccountSettings :open="!!accountOpen" :initial-section="accountOpen" @update:open="accountOpen = undefined" :user="user" :providers="providers" @logout="logout" />
     </template>
     <AccountSignIn v-else :providers="providers" @signed-in="refresh" @passkey-intent="preloadWorkspace" />
   </UiApp>
