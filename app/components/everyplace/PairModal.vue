@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
-import { useClipboard, useIntervalFn } from "@vueuse/core"
+import { useCopy } from "vite-hub/ui"
+import { useIntervalFn } from "@vueuse/core"
 import { pairedSyncCommand, pairingCommand, supportsTailscalePairing } from "../../utils/action-prompt"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 
@@ -8,7 +9,8 @@ const open = defineModel<boolean>("open", { required: true })
 const props = defineProps<{ workspace: WorkspaceDetail; target?: { peer: TailscalePeer; source: string } }>()
 const emit = defineEmits<{ refresh: []; joined: [id: string] }>()
 const toast = useToast()
-const { copy, copied, text: copiedText } = useClipboard({ legacy: true, copiedDuring: 1500 })
+const { copy, copied, failed: copyFailed } = useCopy({ duration: 1500 })
+const copiedCode = ref("")
 const origin = useRequestURL().origin
 const supportsTailscale = supportsTailscalePairing(origin)
 
@@ -126,17 +128,18 @@ const commands = computed(() => [
           <button
             v-else-if="pairing"
             type="button"
-            class="cursor-pointer rounded-lg px-2 font-mono text-3xl font-semibold tracking-[0.2em] tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inverted"
+            class="cursor-pointer select-all rounded-lg px-2 font-mono text-3xl font-semibold tracking-[0.2em] tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-inverted"
             :class="expired && 'text-dimmed line-through'"
             :disabled="expired"
             :aria-label="`Copy code ${pairing.code}`"
-            @click="copy(pairing.code)"
+            @click="copiedCode = pairing.code; copy(pairing.code)"
           >
             {{ pairing.code }}
           </button>
           <p class="text-xs text-muted" aria-live="polite">
             <template v-if="expired">This code expired.</template>
-            <template v-else-if="pairing">{{ copied && copiedText === pairing.code ? "Copied" : `Works once, for ${clock}` }}</template>
+            <template v-else-if="copyFailed && pairing?.code === copiedCode">Select and copy the code manually.</template>
+            <template v-else-if="pairing">{{ copied && copiedCode === pairing.code ? "Copied" : `Works once, for ${clock}` }}</template>
           </p>
           <UiButton
             v-if="!pairing || expired"
@@ -155,13 +158,7 @@ const commands = computed(() => [
             <p class="text-sm font-medium">{{ index + 1 }}. {{ step.label }}</p>
             <div class="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
               <code class="min-w-0 flex-1 overflow-x-auto font-mono text-xs whitespace-nowrap">{{ step.command }}</code>
-              <UiButton
-                variant="ghost"
-                size="sm"
-                :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'"
-                :aria-label="`Copy: ${step.label}`"
-                @click="copy(step.command)"
-              />
+              <CopyButton :value="step.command" :copy-label="`Copy: ${step.label}`" :duration="1500" />
             </div>
           </li>
         </ol>

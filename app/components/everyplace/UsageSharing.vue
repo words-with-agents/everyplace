@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { WorkspaceDetail } from "../Workspace.vue"
-import { useClipboard } from "@vueuse/core"
 import { cliPrefix, usageShareCommand } from "../../utils/action-prompt"
 
 const props = defineProps<{ workspace: WorkspaceDetail; open: boolean }>()
@@ -8,7 +7,6 @@ const emit = defineEmits<{ refresh: [] }>()
 const origin = useRequestURL().origin
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const cli = cliPrefix(origin, archive)
-const { copy, copied, text: copiedText } = useClipboard({ legacy: true })
 const commands = [
   { title: "Review local history", command: `${cli} usage` },
   { title: "Share the last 30 days", command: usageShareCommand(origin, props.workspace.id, archive) },
@@ -43,7 +41,7 @@ async function changeAccess() {
           <h2 class="font-medium">{{ step.title }}</h2>
           <div class="flex items-center gap-2 rounded-md bg-elevated p-2">
             <code class="min-w-0 flex-1 text-xs wrap-anywhere">{{ step.command }}</code>
-            <UiButton size="sm" variant="ghost" :icon="copied && copiedText === step.command ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy command to ${step.title.toLowerCase()}`" @click="copy(step.command)" />
+            <CopyButton :value="step.command" :copy-label="`Copy command to ${step.title.toLowerCase()}`" />
           </div>
         </div>
         <p class="text-xs text-muted">Add <code>--usage-days 90</code> to include older totals. This workspace shows up to 90 days of names, counts, errors and timings across all projects, including activity before pairing.</p>

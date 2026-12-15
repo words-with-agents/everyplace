@@ -75,8 +75,8 @@ watchEffect(() => {
       <tr>
         <th scope="col" class="text-left font-medium">Computer</th>
         <th v-for="agent in agents" :key="agent.id" scope="col" class="w-20 font-medium sm:w-28">
-          <UiTooltip :text="agent.hint">
-            <span tabindex="0" class="inline-flex flex-col items-center gap-1 sm:flex-row">
+          <UiTooltip v-slot="{ trigger }" :text="agent.hint">
+            <span v-bind="trigger" tabindex="0" class="inline-flex flex-col items-center gap-1 sm:flex-row">
               <UiIcon :name="agent.icon" class="text-base" />{{ agent.name }}
             </span>
           </UiTooltip>

@@ -6,12 +6,9 @@ interface Notification {
 }
 
 export function useToast() {
-  const messages = useState<(Notification & { id: string })[]>("notifications", () => [])
-  function add(message: Notification) {
-    messages.value.push({ ...message, id: crypto.randomUUID() })
+  const { $toaster } = useNuxtApp()
+  function add({ title, description, color, icon }: Notification) {
+    $toaster(title, { description, type: color, data: icon, duration: description ? 8000 : 5000 })
   }
-  function dismiss(id: string) {
-    messages.value = messages.value.filter(message => message.id !== id)
-  }
-  return { messages, add, dismiss }
+  return { add }
 }

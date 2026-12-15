@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useClipboard } from "@vueuse/core"
 import { syncCommand } from "../../utils/action-prompt"
 import type { WorkspaceDetail } from "../Workspace.vue"
 
@@ -8,7 +7,6 @@ const origin = useRequestURL().origin
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const kind = computed(() => props.jobs ? "jobs" : "activity")
 const command = computed(() => syncCommand(kind.value, origin, props.workspace.id, archive))
-const { copy, copied } = useClipboard({ legacy: true })
 </script>
 
 <template>
@@ -25,7 +23,7 @@ const { copy, copied } = useClipboard({ legacy: true })
     </p>
     <div class="flex items-center gap-2 rounded-md bg-muted p-2">
       <code class="min-w-0 flex-1 text-xs select-all">{{ command }}</code>
-      <UiButton size="sm" variant="ghost" :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="`Copy ${kind} command`" @click="copy(command)" />
+      <CopyButton :key="command" :value="command" :copy-label="`Copy ${kind} command`" />
     </div>
     <p>To stop sharing and delete this computer’s shared {{ kind }}, replace <code>--share-{{ kind }}</code> with <code>--no-share-{{ kind }}</code> and run it again.</p>
   </details>

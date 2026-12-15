@@ -332,7 +332,7 @@ const workspaceItems = computed(() => [
       icon: w.personal ? "i-mingcute-home-3-line" : "i-mingcute-briefcase-line",
       checked: !organization.value && w.id === workspaceId.value,
       type: "checkbox" as const,
-      onSelect: () => go("home", w.id),
+      onUpdateChecked: () => go("home", w.id),
     })),
     ...(desktop.value && current.value && !organization.value ? [editWorkspace] : []),
   ],
@@ -340,7 +340,7 @@ const workspaceItems = computed(() => [
     { label: "Organizations", type: "label" as const },
     ...organizations.value.map(org => ({
       label: org.slug, icon: "i-lucide-building-2", type: "checkbox" as const,
-      checked: org.slug === organization.value?.slug, onSelect: () => openOrganization(org.slug),
+      checked: org.slug === organization.value?.slug, onUpdateChecked: () => openOrganization(org.slug),
     })),
     ...invitations.value.map(invite => ({
       label: "Join " + invite.slug, icon: "i-lucide-mail", onSelect: () => showDialog(invite),
@@ -406,9 +406,8 @@ const accountMenu = computed(() => [
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
     <PrimitiveRail v-if="desktop" label="Main" :class="computers ? 'max-[661px]:hidden' : 'max-lg:hidden'">
       <template #header>
-        <!-- Reka opens on click. Keep the label under the pointer until then. -->
-        <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
-          <PrimitiveRailItem @pointerdown.stop :label="title" :aria-label="`Switch account or organization, ${title}`">
+        <UiDropdownMenu v-slot="{ trigger }" v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+          <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch account or organization, ${title}`">
             <UiIcon v-if="organization" name="i-lucide-building-2" />
             <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
             <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
@@ -458,11 +457,13 @@ const accountMenu = computed(() => [
               </span>
             </div>
           </template>
-          <PrimitiveRailItem @pointerdown.stop label="Settings and help">
-            <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" />
-            <template #label>{{ user.name }}</template>
-            <span v-if="unread" class="absolute ml-4 -mt-4 size-1.5 rounded-full bg-action" />
-          </PrimitiveRailItem>
+          <template #default="{ trigger }">
+            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop label="Settings and help">
+              <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" />
+              <template #label>{{ user.name }}</template>
+              <span v-if="unread" class="absolute ml-4 -mt-4 size-1.5 rounded-full bg-action" />
+            </PrimitiveRailItem>
+          </template>
         </UiDropdownMenu>
       </template>
     </PrimitiveRail>
@@ -485,8 +486,8 @@ const accountMenu = computed(() => [
       <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="everyplace-mark size-5" />
         <span class="text-lg font-semibold tracking-[-0.05em]">Everyplace</span>
-        <UiTooltip text="What's new">
-          <button
+        <UiTooltip v-slot="{ trigger }" text="What's new">
+          <button v-bind="trigger"
             ref="versionButton"
             type="button"
             class="group rounded-md font-mono text-xs text-muted hover:text-highlighted"
@@ -509,8 +510,8 @@ const accountMenu = computed(() => [
 
       <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3" aria-label="Main">
         <div v-if="current" class="mb-2 flex items-center gap-1 border-b border-default pb-2">
-          <UiDropdownMenu :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
-            <button type="button" class="everyplace-nav min-h-11 min-w-0 flex-1" :aria-label="`Switch account or organization, ${title}`">
+          <UiDropdownMenu v-slot="{ trigger }" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
+            <button v-bind="trigger" type="button" class="everyplace-nav min-h-11 min-w-0 flex-1" :aria-label="`Switch account or organization, ${title}`">
               <UiIcon v-if="organization" name="i-lucide-building-2" />
               <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
               <span class="truncate font-medium text-default">{{ title }}</span>
@@ -567,8 +568,8 @@ const accountMenu = computed(() => [
         </button>
         <UpdateReady />
         <div class="flex items-center gap-1">
-          <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
-            <button
+          <UiDropdownMenu v-slot="{ trigger }" :items="accountMenu" :content="{ align: 'start', side: 'top' }">
+            <button v-bind="trigger"
               type="button"
               class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented active:bg-accented"
             >
