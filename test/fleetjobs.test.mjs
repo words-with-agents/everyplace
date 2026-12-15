@@ -149,3 +149,39 @@ test("job sharing checks the pairing, persists independently, and clears without
   await run()
   assert.equal(reports.length, 4)
 })
+
+test("incremental active jobs.jsonl reading handles appends, partial lines, truncation and rotation", async t => {
+  const { appendFileSync } = await import("node:fs")
+  const home = mkdtempSync(join(tmpdir(), "everyplace-job-inc-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = join(home, "log")
+  const file = join(dir, "jobs.jsonl")
+  mkdirSync(dir)
+  writeFileSync(join(home, "fj"), `#!/bin/sh\necho '{"schema":"fleetjobs/status@1","jobs":[]}'`, { mode: 0o700 })
+  const env = { PATH: home, FLEETJOBS_DIR: home }
+  const first = { ...job, id: "1", exit: 0, attempts: [{ where: "local", seconds: 2, exit: 0 }] }
+  const second = { ...job, id: "2", exit: 0, endedAt: end + 1, attempts: [{ where: "local", seconds: 3, exit: 0 }] }
+  const third = { ...job, id: "3", exit: 0, endedAt: end + 2, attempts: [{ where: "local", seconds: 4, exit: 0 }] }
+  const secondLine = JSON.stringify(second)
+  // Start with one complete line plus a partial second line.
+  writeFileSync(file, JSON.stringify(first) + "\n" + secondLine.slice(0, 20))
+  assert.equal((await jobReport(home, env, now)).recent.length, 1)
+  // Unchanged cache hit returns the same count.
+  assert.equal((await jobReport(home, env, now)).recent.length, 1)
+  // Completing the partial line + appending a third line parses both incrementally.
+  appendFileSync(file, secondLine.slice(20) + "\n" + JSON.stringify(third) + "\n")
+  assert.equal((await jobReport(home, env, now)).recent.length, 3)
+  // Truncating resets the cached offset cleanly.
+  writeFileSync(file, JSON.stringify(first) + "\n")
+  assert.equal((await jobReport(home, env, now)).recent.length, 1)
+  // Replacing in-place on the same inode with larger, different content resets instead of keeping old rows.
+  const replacementA = { ...job, id: "rep-a", cwd: "/private/path/beta", exit: 0, endedAt: end + 3, attempts: [{ where: "local", seconds: 2, exit: 0 }] }
+  const replacementB = { ...job, id: "rep-b", cwd: "/private/path/gamma", exit: 0, endedAt: end + 4, attempts: [{ where: "local", seconds: 3, exit: 0 }] }
+  writeFileSync(file, [replacementA, replacementB].map(row => JSON.stringify(row)).join("\n") + "\n")
+  const replaced = await jobReport(home, env, now)
+  assert.deepEqual(replaced.recent.map(r => r.project).sort(), ["beta", "gamma"])
+  // Rotating to a rolled file and recreating active keeps both without duplication.
+  renameSync(file, `${file}.${end}-1`)
+  writeFileSync(file, JSON.stringify(third) + "\n")
+  assert.equal((await jobReport(home, env, now)).recent.length, 3)
+})

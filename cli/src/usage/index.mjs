@@ -2,7 +2,6 @@ import { readFileSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { MAX_BODY, regularFile, SKILL_NAME } from "../files.mjs"
-import { initLogger, log } from "evlog"
 import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
 import { readNew, walk } from "./read.mjs"
 import { DAY, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, tokensQuery, writer } from "./store.mjs"
@@ -17,25 +16,40 @@ const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const CODEX_CURSOR_VERSION = 2
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 
-export async function collect({ home, data, now = Date.now() }) {
+let evlogLog
+let currentDrain
+async function getLogger() {
+  if (!evlogLog) {
+    const { initLogger, log } = await import("evlog")
+    initLogger({
+      env: { service: "everyplace-usage", environment: "local" },
+      silent: true,
+      pretty: false,
+      redact: SAFE_REDACTION,
+      drain: (ctx) => currentDrain?.(ctx),
+    })
+    evlogLog = log
+  }
+  return evlogLog
+}
+
+async function collectWith({ home, data, now = Date.now() }, onDb) {
   const db = open(data)
   const hash = hasher(db)
   const write = writer(db)
   const stats = { files: 0, lines: 0, records: 0 }
   let batch = []
-  let sanitized
-  initLogger({
-    env: { service: "everyplace-usage", environment: "local" },
-    silent: true,
-    pretty: false,
-    redact: SAFE_REDACTION,
-    drain: ({ event }) => { sanitized = event.usage },
-  })
+  let logger
 
   function flush() {
     if (!batch.length) return
-    sanitized = undefined
-    log.info({ usage: batch })
+    let sanitized
+    currentDrain = ({ event }) => { sanitized = event.usage }
+    try {
+      logger.info({ usage: batch })
+    } finally {
+      currentDrain = undefined
+    }
     // evlog catches drain errors. Write outside the drain so a failure rolls the cursor back too.
     if (sanitized?.length !== batch.length) throw new Error("Usage batch was not delivered.")
     for (const record of sanitized) write({
@@ -47,12 +61,23 @@ export async function collect({ home, data, now = Date.now() }) {
     batch = []
   }
 
+  const sessionIds = new Map()
+  const sessionHash = (source, session) => {
+    const key = `${source}\0${session}`
+    let sid = sessionIds.get(key)
+    if (sid === undefined) {
+      sid = hash(source, "session", session)
+      sessionIds.set(key, sid)
+    }
+    return sid
+  }
+
   const sessions = new Map()
   function emit({ key, invocationKey, session, ...record }) {
     const at = record.ts ?? record.endTs
     if (at < 0 || at > now + 300_000) return
     if (record.kind === "session") {
-      const sid = hash(record.source, "session", session)
+      const sid = sessionHash(record.source, session)
       if (record.status) record.stateAt = at
       const current = sessions.get(sid)
       if (current) {
@@ -68,7 +93,7 @@ export async function collect({ home, data, now = Date.now() }) {
       sessions.set(sid, record)
       return
     }
-    const sid = session ? hash(record.source, "session", session) : null
+    const sid = session ? sessionHash(record.source, session) : null
     batch.push({
       ...record, id: hash(record.source, sid, "call", key), session: sid,
       invocationId: invocationKey ? hash(record.source, sid, "call", invocationKey) : null,
@@ -78,18 +103,21 @@ export async function collect({ home, data, now = Date.now() }) {
 
   try {
     db.exec("BEGIN IMMEDIATE")
-    const getCursor = db.prepare("SELECT cursor FROM files WHERE id = ?")
+    const fileCursors = new Map()
+    for (const row of db.prepare("SELECT id, cursor FROM files").all()) fileCursors.set(row.id, row.cursor)
     const putCursor = db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)")
     for (const source of SOURCES) {
       for (const path of walk(source.root(home, data), source.match, source.depth)) {
         const stat = statSync(path, { throwIfNoEntry: false })
         if (!stat) continue
         const id = hash("file", path)
-        const row = getCursor.get(id)
-        const cursor = row && JSON.parse(row.cursor)
+        const raw = fileCursors.get(id)
+        const cursor = raw && JSON.parse(raw)
         const codex = source.parse === codexLine
-        const rollout = codex && ROLLOUT_ID.exec(path)?.[1]
         const resume = !codex || cursor?.parserVersion === CODEX_CURSOR_VERSION ? cursor : undefined
+        if (resume && resume.ino === String(stat.ino) && resume.size === stat.size && resume.mtime === stat.mtimeMs) continue
+        logger ??= await getLogger()
+        const rollout = codex && ROLLOUT_ID.exec(path)?.[1]
         const next = readNew(path, stat, resume, (line, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
@@ -108,7 +136,9 @@ export async function collect({ home, data, now = Date.now() }) {
         }
         sessions.clear()
         if (codex) next.parserVersion = CODEX_CURSOR_VERSION
-        putCursor.run(id, JSON.stringify(next), stat.mtimeMs)
+        const serialized = JSON.stringify(next)
+        putCursor.run(id, serialized, stat.mtimeMs)
+        fileCursors.set(id, serialized)
         stats.files++
         if (stats.files % 100 === 0) {
           flush()
@@ -119,15 +149,19 @@ export async function collect({ home, data, now = Date.now() }) {
     }
     flush()
     db.exec("COMMIT")
-    return stats
+    return onDb ? onDb(db) : stats
   } finally {
     db.close()
   }
 }
 
-const read = (data, fn) => {
+export async function collect(where) {
+  return collectWith(where)
+}
+
+const read = (data, fn, empty = []) => {
   const db = open(data, { create: false })
-  if (!db) return []
+  if (!db) return empty
   try {
     return fn(db)
   } finally {
@@ -135,12 +169,24 @@ const read = (data, fn) => {
   }
 }
 
-export function summary(data, { now = Date.now(), start = 0, end = Math.floor(now / DAY) * DAY + DAY, limit = -1, offset = 0 } = {}) {
-  return read(data, (db) => db.prepare(summaryQuery).all(start, end, limit, offset).map((r) => ({ ...r })))
+const querySummary = (db, { now = Date.now(), start = 0, end = Math.floor(now / DAY) * DAY + DAY, limit = -1, offset = 0 } = {}) =>
+  db.prepare(summaryQuery).all(start, end, limit, offset).map((r) => ({ ...r }))
+
+const queryTokens = (db, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY } = {}) =>
+  db.prepare(tokensQuery).all(start, end).map((r) => ({ ...r }))
+
+const queryRecent = (db, limit = 50, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY, offset = 0 } = {}) =>
+  db.prepare(recentQuery).all(start, end, Math.max(1, Math.min(1000, Math.floor(limit) || 50)), offset).map((r) => ({
+    at: new Date(r.at).toISOString(), source: r.source, kind: r.kind, name: r.name, server: r.server ?? "",
+    session: r.session, durationMs: r.dur ?? null, error: r.error === 1,
+  }))
+
+export function summary(data, opts) {
+  return read(data, (db) => querySummary(db, opts))
 }
 
-export function tokenSummary(data, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY } = {}) {
-  return read(data, (db) => db.prepare(tokensQuery).all(start, end).map((r) => ({ ...r })))
+export function tokenSummary(data, opts) {
+  return read(data, (db) => queryTokens(db, opts))
 }
 
 export function activitySessions(data, now = Date.now()) {
@@ -155,19 +201,16 @@ export function activitySessions(data, now = Date.now()) {
 export function sharedSummary(data, now = Date.now(), days = 30) {
   const end = Math.floor(now / DAY) * DAY + DAY
   const range = { start: end - days * DAY, end }
-  const models = tokenSummary(data, range).map(({ calls, input, cacheRead, cacheWrite, output, ...row }) => ({
-    ...row, kind: "model", server: "", calls, errors: 0, timed: 0, durationMs: 0, tokens: { input, cacheRead, cacheWrite, output },
-  }))
-  return [...summary(data, range), ...models]
+  return read(data, (db) => {
+    const models = queryTokens(db, range).map(({ calls, input, cacheRead, cacheWrite, output, ...row }) => ({
+      ...row, kind: "model", server: "", calls, errors: 0, timed: 0, durationMs: 0, tokens: { input, cacheRead, cacheWrite, output },
+    }))
+    return [...querySummary(db, range), ...models]
+  })
 }
 
-export function recent(data, limit = 50, { start = 0, end = Math.floor(Date.now() / DAY) * DAY + DAY, offset = 0 } = {}) {
-  return read(data, (db) =>
-    db.prepare(recentQuery).all(start, end, Math.max(1, Math.min(1000, Math.floor(limit) || 50)), offset).map((r) => ({
-      at: new Date(r.at).toISOString(), source: r.source, kind: r.kind, name: r.name, server: r.server ?? "",
-      session: r.session, durationMs: r.dur ?? null, error: r.error === 1,
-    })),
-  )
+export function recent(data, limit = 50, opts) {
+  return read(data, (db) => queryRecent(db, limit, opts))
 }
 
 function dayStart(value) {
@@ -201,30 +244,37 @@ function assess(row) {
   return row.end_ts == null ? "unconfirmed" : "completed"
 }
 
-export async function localUsage(where, { from, to, page, sampleSkills = false } = {}) {
+export async function localUsage(where, { from, to, page, sampleSkills = false, skipCollect = false } = {}) {
   const start = from === undefined ? 0 : dayStart(from)
   const end = to === undefined ? Math.floor(Date.now() / DAY) * DAY + DAY : dayStart(to) + DAY
   if (start >= end) throw new Error("Choose an end date on or after the start date.")
   if (page !== undefined && (!Number.isInteger(page) || page < 1 || page > 1_000_000))
     throw new Error("Choose a page between 1 and 1000000.")
   if (typeof sampleSkills !== "boolean") throw new Error("Use a boolean for sampleSkills.")
-  await collect(where)
   const size = 50
   const range = { start, end, offset: ((page ?? 1) - 1) * size }
+  const runQuery = (db) => {
+    if (sampleSkills) return db.prepare(skillSamplesQuery).all(start, end, size + 1, range.offset)
+    return {
+      days: querySummary(db, { ...range, limit: page ? size + 1 : -1 }),
+      events: queryRecent(db, page ? size + 1 : size, range),
+    }
+  }
+  const result = skipCollect
+    ? read(where.data, runQuery, sampleSkills ? [] : { days: [], events: [] })
+    : await collectWith(where, runQuery)
   if (sampleSkills) {
-    const samples = read(where.data, db => db.prepare(skillSamplesQuery).all(start, end, size + 1, range.offset))
-    const visible = samples.slice(0, size)
+    const visible = result.slice(0, size)
     return {
       ...(where.skillAuditor && { currentSkills: await auditCurrentSkills(where, visible) }),
       samples: visible.map(r => ({
         at: new Date(r.at).toISOString(), source: r.source, name: r.name, session: r.session,
         assessment: assess(r), error: r.error === 1, durationMs: r.dur, previous: r.previous, next: r.next,
       })),
-      nextPage: samples.length > size ? (page ?? 1) + 1 : null,
+      nextPage: result.length > size ? (page ?? 1) + 1 : null,
     }
   }
-  const days = summary(where.data, { ...range, limit: page ? size + 1 : -1 })
-  const events = recent(where.data, page ? size + 1 : size, range)
+  const { days, events } = result
   if (!page) return { days, recent: events }
   const nextPage = days.length > size || events.length > size ? page + 1 : null
   return { days: days.slice(0, size), recent: events.slice(0, size), nextPage }

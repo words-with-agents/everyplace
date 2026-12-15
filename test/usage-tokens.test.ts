@@ -172,3 +172,15 @@ test("mergeUsage price memoization stays isolated per call and respects override
   assert.equal(mergeUsage(rows, { range: 7, now, prices: { "claude-sonnet-4-5-20250929": { input: 5, output: 0, cacheRead: 0, cacheWrite: 0 } } }).costUsd, 10)
   assert.equal(mergeUsage(rows, { range: 7, now }).costUsd, 6)
 })
+
+test("tokensQuery uses the partial events_model_ts index instead of scanning events", async (t) => {
+  const { open, tokensQuery } = await import("../cli/src/usage/store.mjs")
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "p", "a.jsonl"), jsonl(claude))
+  await collect({ home, data, now: NOW })
+  const db = open(data, { create: false })
+  t.after(() => db.close())
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${tokensQuery}`).all(0, NOW + 86_400_000).map((r: { detail: string }) => r.detail).join(" | ")
+  assert.match(plan, /SEARCH events USING INDEX events_model_ts/)
+  assert.doesNotMatch(plan, /SCAN events/)
+})

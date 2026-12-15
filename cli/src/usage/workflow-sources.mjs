@@ -4,6 +4,9 @@ import { DatabaseSync } from "node:sqlite"
 import { readNew, walk } from "./read.mjs"
 import { claudeMessages, codexMessages, sessionSteps, t3Steps } from "./workflow-library.mjs"
 
+const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
+const CODEX_CALL_EVENTS = new Set(["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"])
+
 // A changed file is replayed one turn at a time. No prompt or unresolved tool
 // output needs to be checkpointed to join a late result with its original call.
 function transcript(home, source, path, stat, projects, record) {
@@ -55,11 +58,13 @@ function transcript(home, source, path, stat, projects, record) {
       }
     }
     if (!session) return
-    if (["task_complete", "turn_aborted", "task_failed"].includes(event?.type)) {
+    if (TERMINAL_EVENTS.has(event?.type)) {
       flush()
       pendingTurn = undefined
       return
     }
+    const taskStarted = event?.type === "task_started"
+    if (!taskStarted && !projects.has(cwd)) return
     const at = Date.parse(row.timestamp)
     if (!Number.isFinite(at)) return
     const child = context.source.child || state.child || row.isSidechain
@@ -67,12 +72,11 @@ function transcript(home, source, path, stat, projects, record) {
       at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
       actor: child ? "agent" : undefined, records: [],
     })
-    if (event?.type === "task_started") {
+    if (taskStarted) {
       flush()
       pendingTurn = start(p.turn_id)
       return
     }
-    if (!projects.has(cwd)) return
     const currentTurn = key => {
       turn ??= pendingTurn ?? start(key)
       pendingTurn = undefined
@@ -91,11 +95,10 @@ function transcript(home, source, path, stat, projects, record) {
       }
     }
     const content = row.message?.content
-    const call = claude ? Array.isArray(content) && content.some(block => ["tool_use", "tool_result"].includes(block?.type))
-      : row.type === "response_item" && p.type === "function_call"
-        || ["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"].includes(event?.type)
+    const call = claude ? Array.isArray(content) && content.some(block => block?.type === "tool_use" || block?.type === "tool_result")
+      : row.type === "response_item" && p.type === "function_call" || CODEX_CALL_EVENTS.has(event?.type)
     if (call) currentTurn().records.push(row)
-  }, true)
+  }, { strict: true, returnCursor: false })
   flush()
   if (cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
 }
@@ -108,7 +111,7 @@ export function scanTranscripts(home, source, projects, visit, archived) {
   for (const root of roots) {
     for (const path of walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true)) {
       const stat = statSync(path)
-      visit(path, [stat.ino, stat.size, stat.ctimeMs], record => transcript(home, source, path, stat, projects, record))
+      visit(path, [stat.ino, stat.size, stat.mtimeMs], record => transcript(home, source, path, stat, projects, record))
     }
   }
   return roots.includes(archive)
@@ -153,21 +156,41 @@ export function scanT3(home, projects, visit) {
   const db = new DatabaseSync(join(home, ".t3", "userdata", "statev2.sqlite"), { readOnly: true })
   try {
     db.exec("BEGIN")
-    const threads = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
+    const projectList = JSON.stringify([...projects])
+    const matched = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
       FROM orchestration_v2_projection_threads t JOIN projection_projects p USING (project_id)
-      WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.workspace_root = ?`)
-    const tools = "FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool'"
-    const users = "FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'user'"
-    const itemRevision = db.prepare(`SELECT json_group_array(json_array(turn_item_id, run_id, ordinal, status, updated_at)) AS revision ${tools}`)
-    const messageRevision = db.prepare(`SELECT json_group_array(json_array(message_id, run_id, updated_at)) AS revision ${users}`)
-    const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json ${tools} ORDER BY ordinal, turn_item_id`)
-    const messages = db.prepare(`SELECT run_id, created_at, payload_json ${users} ORDER BY created_at, message_id`)
-    for (const project of projects) {
-      for (const thread of threads.iterate(project)) {
-        const id = thread.thread_id
-        const revision = [thread.updated_at, itemRevision.get(id), messageRevision.get(id)]
-        visit(id, revision, record => readThread(thread, items, messages, record))
-      }
+      WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.workspace_root IN (SELECT value FROM json_each(?))`).all(projectList)
+    if (!matched.length) return
+    const itemRevisions = new Map()
+    for (const row of db.prepare(`SELECT i.thread_id,
+      json_group_array(json_array(i.turn_item_id, i.run_id, i.ordinal, i.status, i.updated_at) ORDER BY i.ordinal, i.turn_item_id) AS revision
+      FROM orchestration_v2_projection_turn_items i
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      JOIN projection_projects p USING (project_id)
+      WHERE i.type = 'dynamic_tool' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND p.workspace_root IN (SELECT value FROM json_each(?))
+      GROUP BY i.thread_id`).all(projectList)) {
+      itemRevisions.set(row.thread_id, row.revision)
+    }
+    const messageRevisions = new Map()
+    for (const row of db.prepare(`SELECT m.thread_id,
+      json_group_array(json_array(m.message_id, m.run_id, m.updated_at) ORDER BY m.created_at, m.message_id) AS revision
+      FROM orchestration_v2_projection_messages m
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+      JOIN projection_projects p USING (project_id)
+      WHERE m.role = 'user' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND p.workspace_root IN (SELECT value FROM json_each(?))
+      GROUP BY m.thread_id`).all(projectList)) {
+      messageRevisions.set(row.thread_id, row.revision)
+    }
+    const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
+      FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)
+    const messages = db.prepare(`SELECT run_id, created_at, payload_json
+      FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'user' ORDER BY created_at, message_id`)
+    for (const thread of matched) {
+      const id = thread.thread_id
+      const revision = [thread.updated_at, { revision: itemRevisions.get(id) ?? "[]" }, { revision: messageRevisions.get(id) ?? "[]" }]
+      visit(id, revision, record => readThread(thread, items, messages, record))
     }
   } finally {
     db.close()
