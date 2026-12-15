@@ -329,6 +329,6 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
     } catch {
       return failure(unavailable)
     }
-  }), prompts)
+  }), { prompts, instructions: workflows?.instructions })
   return 0
 }

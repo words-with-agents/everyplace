@@ -23,30 +23,54 @@ function fixture(t: TestContext) {
     workspaceId, machineId: "machine", token: "fake", server: "https://example.test",
   }))
   const run = (...args: string[]) => main(["workflows", ...args], { env, log() {} })
-  const mcp = async (flags: string[], name: string, args = {}) => {
-    const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) + "\n"])
+  const rpc = async (command: string[], requests: object[]) => {
+    const input = Readable.from(requests.map((req, id) => JSON.stringify({ jsonrpc: "2.0", id, ...req }) + "\n"))
     const output = new PassThrough()
     let text = ""
     output.on("data", chunk => text += chunk)
-    await main(["mcp", ...flags], { env, input, output })
-    return JSON.parse(text)
+    await main(command, { env, input, output })
+    return text.trim().split("\n").map(line => JSON.parse(line))
   }
-  const get = async (details = false) => {
-    const { result } = await mcp(details ? [...read, ...write] : read, "get_limitations", { includeDetails: details })
-    assert.ok(!result.isError)
-    if (!details) assert.doesNotMatch(result.content[0].text, /private-/)
-    return JSON.parse(result.content[0].text).rows
+  const mcp = async (flags: string[], name: string, args = {}) =>
+    (await rpc(["mcp", ...flags], [{ method: "tools/call", params: { name, arguments: args } }]))[0]
+  const get = async (details = false, ...flags: string[]) => {
+    const lines: string[] = []
+    await main(["limitations", ...flags, ...(details ? ["--include-details"] : [])], { env, log: (line: string) => lines.push(line) })
+    if (!details) assert.doesNotMatch(lines.join(""), /private-/)
+    return JSON.parse(lines[0]!).rows
   }
   const config = join(home, "config.json")
   const pairedFile = () => join(home, "workflows", pairingKey(JSON.parse(readFileSync(config, "utf8"))), "workflows.db")
   const unpair = () => main(["unpair"], { env, log() {} })
-  return { home, pair, run, mcp, get, config, pairedFile, unpair }
+  return { home, pair, run, rpc, mcp, get, config, pairedFile, unpair }
 }
+
+test("MCP and gateway only guide enabled writers and never expose the product query", async t => {
+  const { home, rpc } = fixture(t)
+  for (const command of [["mcp"], ["gateway", "--codex-home", home, "--allow", "docs.read"]]) {
+    for (const flags of [[], read, ["--decisions"], [...read, "--decisions"]]) {
+      for (const reporting of [false, true]) {
+        const [init, list, guessed] = await rpc([...command, ...flags, ...(reporting ? write : [])], [
+          { method: "initialize" },
+          { method: "tools/list" },
+          { method: "tools/call", params: { name: "get_limitations", arguments: {} } },
+        ])
+        const names = list.result.tools.map((tool: { name: string }) => tool.name)
+        assert.equal(names.includes("report_limitation"), reporting)
+        assert.equal(names.includes("get_tool_friction"), flags.includes("--workflows"))
+        assert.equal(names.includes("get_decisions"), flags.includes("--decisions"))
+        assert.ok(!names.includes("get_limitations"))
+        assert.equal(guessed.error.code, -32602)
+        if (reporting) assert.match(init.result.instructions, /report_limitation.*once per problem.*workaround.*secrets.*continue/i)
+        else assert.equal(init.result.instructions, undefined)
+      }
+    }
+  }
+})
 
 test("reports are private to the pairing and require explicit grants for writes and details", async t => {
   const { home, pair, run, mcp, get } = fixture(t)
   for (const flags of [[], read]) assert.equal((await mcp(flags, "report_limitation", sample)).error.code, -32602)
-  assert.equal((await mcp(write, "get_limitations")).error.code, -32602)
   for (const extra of [{ summary: " " }, { details: "token=private-credential" }, { id: "another" }]) {
     const response = await mcp(write, "report_limitation", { ...sample, ...extra })
     assert.ok(response.error || response.result.isError)
@@ -61,7 +85,12 @@ test("reports are private to the pairing and require explicit grants for writes 
   assert.equal(statSync(db).mode & 0o777, 0o600)
   await run("--clear-workflows")
   assert.equal((await get())[0].blocked, 1)
-  assert.ok((await mcp(read, "get_limitations", { includeDetails: true })).result.isError)
+  assert.equal((await mcp([...read, ...write], "get_limitations", { includeDetails: true })).error.code, -32602)
+  assert.deepEqual(await get(true, "--limitation-server", "other"), [])
+  assert.deepEqual(await get(false, "--page", "2"), [])
+  await assert.rejects(get(false, "--days", "2"), /1, 7 or 30/)
+  await assert.rejects(get(true, "--share-limitations"))
+  await assert.rejects(get(true, "--server", "https://example.test", "--workspace", "wrong"), /does not match/)
   assert.equal((await get(true))[0].examples[0].details, sample.details)
   await run("--clear-limitations")
   assert.deepEqual(await get(true), [])

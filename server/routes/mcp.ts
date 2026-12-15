@@ -13,8 +13,9 @@ export default defineHandler(async event => {
     } })
   }
   const { user } = caller
-  if (!isMember({ email: user.email ?? "", emailVerified: user.emailVerified === true }, useServerEnv(event)))
+  const env = useServerEnv(event)
+  if (!isMember({ email: user.email ?? "", emailVerified: user.emailVerified === true }, env))
     throw new HTTPError({ status: 403, message: "Account unavailable." })
 
-  return agentMcp(db, caller)(event)
+  return agentMcp(db, caller, env.everyplace.productAdmins.unseal())(event)
 })

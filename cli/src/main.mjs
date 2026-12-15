@@ -37,6 +37,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace decisions [--workspace <id> --server <url>]         count deferred decisions locally in the paired workspace
+  everyplace limitations [--days 1|7|30] [--limitation-server <name>] [--page N] [--include-details] [--workspace <id> --server <url>]  review local reports
   everyplace workflows [--page N]                             show local workflows for the last seven UTC days
   everyplace workflows --workflow-project <dir> --workflow-source <t3|claude|codex> --workflow-tool <server.tool> [--share-workflows]
   everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
@@ -61,8 +62,8 @@ Gateway --skill-files shares eligible synced files with this local MCP client, i
 via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.
 
 Gateway --collect-workflows records selected reads locally. Use --workflows with gateway or mcp to grant
-get_workflows, get_tool_friction and get_limitations access to the current pairing's totals. Add
---report-limitations to allow local reports and, with --workflows, access to private report details.
+get_workflows and get_tool_friction access to the current pairing's totals. Add --report-limitations
+to let agents report problems locally. Use everyplace limitations to review reports on this computer.
 Only --share-limitations sends counts for these reports. Repeat --limitation-tool for each name to include.
 Repeat --workflow-project, --workflow-source and --workflow-tool on workflows or sync to select history.
 Only --share-workflows uploads daily workflow counts and names to the paired workspace.
@@ -398,6 +399,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
       decisions: { type: "boolean" },
       workflows: { type: "boolean" },
       "report-limitations": { type: "boolean" },
+      days: { type: "string" },
+      "limitation-server": { type: "string" },
+      "include-details": { type: "boolean" },
       "share-limitations": { type: "boolean" },
       "clear-limitations": { type: "boolean" },
       "limitation-tool": { type: "string", multiple: true },
@@ -490,6 +494,20 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "gateway" && (values.allow || values.prompt || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
     throw new Error("--allow, --prompt, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
+  if (command === "limitations") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["days", "limitation-server", "include-details", "page", "workspace", "server", "json"].includes(key)))
+      throw new Error("Check the limitation filters and destination.")
+    const { localLimitations } = await import("./usage/workflows.mjs")
+    const config = readConfig(where.config)
+    checkDestination(config, values)
+    log(JSON.stringify(localLimitations(where, config, {
+      days: Number(values.days ?? 7), page: Number(values.page ?? 1),
+      server: values["limitation-server"], includeDetails: values["include-details"],
+    })))
+    return 0
+  }
+  if (values.days !== undefined || values["limitation-server"] !== undefined || values["include-details"])
+    throw new Error("Use --days, --limitation-server and --include-details with limitations.")
   if (command === "decisions") {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["workspace", "server", "json"].includes(key)))
       throw new Error("Run everyplace decisions [--workspace <id> --server <url>].")

@@ -110,7 +110,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
     assert.ok(!/private|ephemeral|https?:/.test(expectedUrl ? text.replace(expectedUrl, "") : text))
     return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
   }
-  return { run, home, setEndpoint, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
+  return { run, home, env, setEndpoint, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
 
 test("a single-server read does not wait for an unrelated connection to refresh", async t => {
@@ -415,7 +415,7 @@ test("opt-in workflow reads count only dispatched attempts and leave request con
 })
 
 test("gateway reports stay local and show observed failures without counting the report as a call", async t => {
-  const { run, home, calls } = fixture(t)
+  const { run, home, env, calls } = fixture(t)
   const flags = ["--codex-home", home, "--allow", read.path, "--workflows", "--collect-workflows"]
   const report = request("report_limitation", { feedback_type: "issue", tool_name: read.path, summary: "private-goal" })
   const [denied] = await run([report], flags)
@@ -425,7 +425,11 @@ test("gateway reports stay local and show observed failures without counting the
   ], [...flags, "--report-limitations"])
   assert.ok(failed.result.isError)
   assert.ok(!saved.result.isError)
-  const { rows, observed } = JSON.parse(summary.result.content[0].text)
+  assert.equal(summary.error.code, -32602)
+  const lines: string[] = []
+  await main(["limitations", "--days", "1", "--limitation-server", "my-docs"], { env, log: (line: string) => lines.push(line) })
+  assert.doesNotMatch(lines[0]!, /private-goal/)
+  const { rows, observed } = JSON.parse(lines[0]!)
   assert.equal(rows[0].reports, 1)
   assert.equal(observed.rows[0].failedRuns, 1)
   assert.deepEqual(calls(), ["fail"])

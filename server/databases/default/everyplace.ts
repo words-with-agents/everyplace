@@ -179,6 +179,7 @@ export const directLimitations = sqliteTable(
     workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
     at: integer("at").notNull(),
     report: text("report", { mode: "json" }).notNull().$type<McpFeedbackReport>(),
+    contributed: integer("contributed", { mode: "boolean" }).notNull().default(false),
   },
   table => [index("direct_limitations_workspace_at_idx").on(table.workspaceId, table.at), index("direct_limitations_at_idx").on(table.at)],
 )

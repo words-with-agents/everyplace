@@ -20,8 +20,12 @@ const member = access.newRole({
 })
 const operator = access.newRole({ dashboard: [...member.statements.dashboard, "teleproxy"] })
 
+export function isListedUser(userId: string, users: string) {
+  return !!userId && users.split(",").some(id => id.trim() === userId)
+}
+
 export function dashboardRole(userId: string, teleproxyUsers: string) {
-  return userId && teleproxyUsers.split(",").some(id => id.trim() === userId) ? operator : member
+  return isListedUser(userId, teleproxyUsers) ? operator : member
 }
 
 export function canUseTeleproxy(userId: string, users: string) {

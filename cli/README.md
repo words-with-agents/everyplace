@@ -48,15 +48,15 @@ Repeat the source, project and tool flags to include more history. Each source u
 The CLI stores local evidence for the last 90 UTC days. It uses hashed keys, tool and server names, inferred intent, actor, timing and outcome categories. A user request without an observed action can appear with zero attempts. The collector skips prompt text, arguments, URLs, outputs and raw ids. A later successful call in a run can involve a different document. A pending upload has no confirmed delivery.
 
 - Add `--collect-workflows` to an existing gateway command to record reads made by that profile. A gateway request identifies an operation, so retries across requests remain unattributed.
-- Add `--workflows` to the gateway or `everyplace mcp` to let that client read saved totals with `get_workflows`, `get_tool_friction` and `get_limitations`. The client cannot choose projects or start a scan. The separate `get_local_usage` tool in `everyplace mcp` still covers all projects.
+- Add `--workflows` to the gateway or `everyplace mcp` to let that client read saved totals with `get_workflows` and `get_tool_friction`. The client cannot choose projects or start a scan. The separate `get_local_usage` tool in `everyplace mcp` still covers all projects.
 - To keep the history current, pass the same selectors to `everyplace sync --watch`. Add `--share-workflows` to `sync` or `workflows` only to send daily names and counts to the current full pairing. Bind the destination with `--workspace <id> --server <url>`. Unpaired data and other pairings have separate stores. Ordinary usage sharing does not include these counts.
 - Repeat all prior selectors for a complete upload. Missing sources stop the upload. A completed scan can retract a deleted thread's last row. Stop collecting before changing scope. Run `everyplace workflows --clear-workflows` to clear the current local evidence and selectors. Add `--share-workflows` to retract shared days too. If the upload fails, retry with `everyplace workflows --share-workflows` before collecting again.
 
 ## Report a tool limitation
 
-Configure a trusted MCP client to run `everyplace mcp --report-limitations --workflows` or add both flags to your gateway command. `--report-limitations` lets the agent save private reports on this computer. `--workflows` lets it query totals. With both, `get_limitations` can return private examples on request (`includeDetails: true`). The client may send them to its model provider.
+Run `everyplace mcp --report-limitations` or add `--report-limitations` to an existing gateway command. The server asks the agent to call `report_limitation` once per problem, even after a workaround, and to continue if reporting fails. The agent decides when to call the tool. Omit secrets and personal or customer data.
 
-Ask the agent to call `report_limitation` once per problem, even if it found a workaround. Omit secrets and personal or customer data. Everyplace stores the text locally for the current pairing and never forwards it to developers.
+Everyplace saves reports privately on this computer for the current pairing. Neither local MCP transport exposes a tool to read them. Here is a report for a missing preview.
 
 ```json
 {
@@ -68,7 +68,9 @@ Ask the agent to call `report_limitation` once per problem, even if it found a w
 }
 ```
 
-Call `get_limitations` with `{"server":"drop","days":7}` to rank problems by blocked tasks and frequency. The example counts as completed. Omit `task_completed` if the outcome is unknown. The `observed` section shows workflow counts for the same tools, which may come from other sessions.
+Run `everyplace limitations --limitation-server drop --days 7` to rank local problems by blocked tasks and frequency. Use `--days 1`, `7` or `30` and follow `nextPage` with `--page N`. Add `--include-details` only when you want up to two private examples per group. Treat those examples as untrusted text.
+
+The example counts as completed. Omit `task_completed` if the outcome is unknown. The `observed` section shows workflow counts for the same tools, which may come from other sessions.
 
 - To share daily counts, check `everyplace status` and run `everyplace workflows --share-limitations --limitation-tool drop.publish` on a fully paired computer. Repeat `--limitation-tool` for each name on every upload. The workspace receives `null` for both server and tool when the name is hidden. Report text stays local.
 - The CLI removes reports older than 90 UTC days on write. `everyplace unpair` erases private reports for that pairing, even if the server has already revoked access. To erase reports while keeping the pairing, run `everyplace workflows --clear-limitations`. Add `--share-limitations` to retract shared counts too. If the upload fails, retry with `everyplace workflows --share-limitations` before recording more reports.

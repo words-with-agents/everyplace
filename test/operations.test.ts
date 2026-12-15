@@ -131,6 +131,19 @@ test("browser prompt targets resolve only in the linked workspace and library vi
   assert.equal(resolvePromptItemId(workspace, "ws_abc", undefined, "connections"), undefined)
 })
 
+test("private reports and contributions stay off MCP and only public Everyplace tool names can be shared", async () => {
+  const grant = operations.find(o => o.name === "everyplace.contribute-limitations")!
+  assert.equal(grant.mcp, false)
+  assert.equal(grant.kind, "destructive")
+  assert.equal(operations.find(o => o.name === "everyplace.private-reports")?.mcp, false)
+  const validate = (input: unknown) => grant.input["~standard"].validate(input)
+  const target = { id: "ws_test", tool: "everyplace.search" }
+  for (const enabled of [true, false]) assert.ok(!(await validate({ ...target, enabled })).issues)
+  assert.ok((await validate(target)).issues)
+  for (const tool of ["drop.publish", "everyplace.internal", "everyplace.*", "*"])
+    assert.ok((await validate({ ...target, tool, enabled: true })).issues)
+})
+
 test("publishing, removing, sharing and issuing credentials require confirmation", async () => {
   for (const command of ["save", "remove", "clear-limitations", "unpair", "pair", "sync-scope", "primary", "tailscale"])
     assert.equal(operations.find(o => o.name === "everyplace." + command)?.kind, "destructive")
