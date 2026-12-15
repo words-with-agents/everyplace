@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { defineSkill } from "vite-hub/skills"
 import { startupCost } from "../shared/doctor.ts"
 import { skillName } from "../shared/skill-import.ts"
-import { skillFields, withField } from "../shared/skill-fields.ts"
+import { skillDescription, skillFields, withField } from "../shared/skill-fields.ts"
 
 const notes = "---\nname: notes # team\ndescription: >-\n  Summarize the conversation\n  and highlight pending decisions.\n---\n\nBody"
 
@@ -56,4 +56,23 @@ test("a non-string tag requires Markdown rather than discarding visual edits", (
   const body = "---\nname: notes\ndescription: !!int 4\n---\nBody"
   assert.equal(withField(body, "description", "New instructions"), body)
   assert.equal(skillFields(body).editable.description, false)
+})
+
+test("skillDescription matches skillFields across valid, aliased, malformed and plain bodies", () => {
+  const cases = [
+    notes,
+    "---\nmetadata:\n  usage: &u Reusable description\nname: notes\ndescription: *u\n---\nBody",
+    "---\ndescription: [unfinished\n---\nDeploy",
+    "---\nname: notes\nBody without closing fence",
+    "---\nname: notes\ndescription: !!int 4\n---\nBody",
+    "Plain Markdown body without frontmatter",
+    "\uFEFF---\r\nname: notes\r\ndescription: \"Line 1\\nLine 2\"\r\n---\r\nBody",
+  ]
+  for (const body of cases) {
+    assert.equal(skillDescription(body), skillFields(body).description)
+  }
+  assert.equal(skillDescription("---\ndescription: [unfinished\n---\nDeploy"), "")
+  assert.equal(skillDescription("---\nmetadata:\n  usage: &u Reusable description\nname: notes\ndescription: *u\n---\nBody"), "Reusable description")
+  assert.equal(skillFields("Plain Markdown body").editable.description, true)
+  assert.equal(skillFields("---\nname: notes\nBody").editable.description, false)
 })

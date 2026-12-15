@@ -230,3 +230,44 @@ test("the gateway serves files only with --skill-files and never runs them", asy
   await assert.rejects(main(["gateway", "--codex-home", root, "--allow", "docs.read", "--skill-files"],
     { env: { PATH: root }, input: Readable.from([]), output: new PassThrough() }), /--skill-files requires --skills-from/)
 })
+
+test("profileSkills cache detects tampering and symlink substitution immediately after files settle", async t => {
+  const { root, manifest, recorded, save } = store(t, {
+    ...skill,
+    "skills/check/SKILL.md": "---\nname: check\ndescription: Deploy and review changes\n---\nInstructions",
+  })
+  // Wait past the racy-mtime window so manifest and file stat caches become active.
+  await new Promise(resolve => setTimeout(resolve, 150))
+
+  // Warm list, search, and attachment caches.
+  assert.deepEqual(parsed(profileSkills(manifest, {})), ["check", "deploy"])
+  assert.deepEqual(parsed(profileSkills(manifest, { query: "review" })), [{ name: "check", description: "Deploy and review changes" }])
+  const opened = parsed(profileSkills(manifest, { name: "deploy" }, { attachments: true }))
+  assert.equal(parsed(profileSkills(manifest, { name: "deploy", file: "references/steps.md", revision: opened.revision }, { attachments: true })).content, skill["skills/deploy/references/steps.md"])
+
+  // Second warm pass hits manifest, stat, digest, and text caches.
+  assert.deepEqual(parsed(profileSkills(manifest, {})), ["check", "deploy"])
+  assert.deepEqual(parsed(profileSkills(manifest, { query: "review" })), [{ name: "check", description: "Deploy and review changes" }])
+  assert.equal(parsed(profileSkills(manifest, { name: "deploy", file: "references/steps.md", revision: opened.revision }, { attachments: true })).content, skill["skills/deploy/references/steps.md"])
+
+  // Same-size on-disk tamper on a settled file invalidates immediately.
+  const originalSteps = skill["skills/deploy/references/steps.md"]
+  const tamperedSteps = originalSteps.replace("Build", "Break")
+  assert.equal(tamperedSteps.length, originalSteps.length)
+  writeFileSync(join(root, "skills/deploy/references/steps.md"), tamperedSteps)
+  assert.ok(failed(profileSkills(manifest, { name: "deploy", file: "references/steps.md", revision: opened.revision }, { attachments: true })))
+
+  // Symlink substitution of a previously cached skill directory invalidates immediately.
+  const decoy = join(root, "decoy-check")
+  mkdirSync(decoy)
+  writeFileSync(join(decoy, "SKILL.md"), "---\nname: check\ndescription: Deploy and review changes\n---\nInstructions")
+  rmSync(join(root, "skills/check"), { recursive: true, force: true })
+  symlinkSync(decoy, join(root, "skills/check"))
+  assert.deepEqual(parsed(profileSkills(manifest, {})), ["deploy"])
+  assert.deepEqual(parsed(profileSkills(manifest, { query: "review" })), [])
+
+  // Manifest update invalidates cached manifest immediately.
+  delete recorded["skills/check/SKILL.md"]
+  save()
+  assert.deepEqual(parsed(profileSkills(manifest, {})), ["deploy"])
+})
