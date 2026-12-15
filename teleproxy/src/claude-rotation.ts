@@ -1,8 +1,9 @@
 import { chmodSync, lstatSync, readdirSync } from "node:fs"
+import { lstat, readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
+import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { hash } from "./claude-launch.mjs"
-import { claudeProfiles } from "./claude.ts"
+import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import type { Router } from "./routing.ts"
 
 export interface ClaudeSelection {
@@ -18,100 +19,436 @@ export interface ClaudeSelection {
   event?: "started" | "limited"
 }
 
-function transcriptPath(home: string, key: string) {
+export interface ClaudeSelectionResult {
+  name?: string
+  registration?: string
+  transcript?: string
+  error?: string
+}
+
+const RACY_MS = 20
+const STORE_IDLE_MS = 60_000
+const UUID_JSONL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i
+
+interface FolderIndex {
+  ino: number
+  mtimeMs: number
+  ctimeMs: number
+  scannedAt: number
+  entries: Map<string, string[]>
+}
+
+interface HomeTranscriptIndex {
+  ino: number
+  mtimeMs: number
+  ctimeMs: number
+  scannedAt: number
+  folders: Map<string, FolderIndex>
+}
+
+interface RotationStore {
+  dir: string
+  path: string
+  ino: number
+  db: DatabaseSync
+  closed: boolean
+  idleTimer: NodeJS.Timeout
+  bind: StatementSync
+  limit: StatementSync
+  remember: StatementSync
+  continuation: StatementSync
+  owner: StatementSync
+  handoff: StatementSync
+  states: StatementSync
+  recordHandoff: StatementSync
+  recordSelection: StatementSync
+  idleStmt: StatementSync
+}
+
+const transcriptIndex = new Map<string, HomeTranscriptIndex>()
+const stores = new Map<string, RotationStore>()
+
+function isFreshDir(
+  stat: { ino: number, mtimeMs: number, ctimeMs: number },
+  cached: { ino: number, mtimeMs: number, ctimeMs: number, scannedAt: number },
+) {
+  return stat.ino === cached.ino
+    && stat.mtimeMs === cached.mtimeMs
+    && stat.ctimeMs === cached.ctimeMs
+    && cached.scannedAt - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_MS
+}
+
+function buildFolderIndex(
+  folderPath: string,
+  stat: { ino: number, mtimeMs: number, ctimeMs: number },
+  files: string[],
+  scannedAt: number,
+): FolderIndex {
+  const entries = new Map<string, string[]>()
+  for (const file of files) {
+    if (!UUID_JSONL.test(file)) continue
+    const k = hash("session", file.slice(0, -6))
+    const full = join(folderPath, file)
+    const list = entries.get(k)
+    if (list) list.push(full)
+    else entries.set(k, [full])
+  }
+  return { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, scannedAt, entries }
+}
+
+function syncRootIndex(
+  home: string,
+  rootStat: { ino: number, mtimeMs: number, ctimeMs: number },
+  projectNames: string[],
+  scannedAt: number,
+): HomeTranscriptIndex {
+  const existing = transcriptIndex.get(home)
+  const nextNames = new Set(projectNames)
+  if (existing) {
+    for (const name of existing.folders.keys()) {
+      if (!nextNames.has(name)) existing.folders.delete(name)
+    }
+    for (const name of nextNames) {
+      if (!existing.folders.has(name)) {
+        existing.folders.set(name, { ino: -1, mtimeMs: -1, ctimeMs: -1, scannedAt: 0, entries: new Map() })
+      }
+    }
+    existing.ino = rootStat.ino
+    existing.mtimeMs = rootStat.mtimeMs
+    existing.ctimeMs = rootStat.ctimeMs
+    existing.scannedAt = scannedAt
+    return existing
+  }
+  if (transcriptIndex.size > 64) transcriptIndex.clear()
+  const folders = new Map<string, FolderIndex>()
+  for (const name of nextNames) {
+    folders.set(name, { ino: -1, mtimeMs: -1, ctimeMs: -1, scannedAt: 0, entries: new Map() })
+  }
+  const created: HomeTranscriptIndex = {
+    ino: rootStat.ino,
+    mtimeMs: rootStat.mtimeMs,
+    ctimeMs: rootStat.ctimeMs,
+    scannedAt,
+    folders,
+  }
+  transcriptIndex.set(home, created)
+  return created
+}
+
+function validTranscriptStat(stat: { isFile(): boolean, size: number, nlink: number, uid: number } | undefined) {
+  return Boolean(stat && stat.isFile() && stat.size && stat.nlink === 1 && stat.uid === process.getuid?.())
+}
+
+async function lstatSafe(path: string) {
+  try {
+    return await lstat(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined
+    throw error
+  }
+}
+
+async function readdirSafe(path: string) {
+  try {
+    return await readdir(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined
+    throw error
+  }
+}
+
+async function transcriptPathAsync(home: string, key: string) {
   const root = join(home, "projects")
-  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return
-  let match
-  for (const project of readdirSync(root, { withFileTypes: true })) {
-    if (!project.isDirectory()) continue
-    const folder = join(root, project.name)
-    for (const file of readdirSync(folder)) {
-      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i.test(file) || hash("session", file.slice(0, -6)) !== key) continue
-      const path = join(folder, file)
-      const stat = lstatSync(path)
-      if (match || !stat.isFile() || !stat.size || stat.nlink !== 1 || stat.uid !== process.getuid?.()) return
-      match = path
+  const rootStat = await lstatSafe(root)
+  if (!rootStat?.isDirectory()) {
+    transcriptIndex.delete(home)
+    return undefined
+  }
+  let index = transcriptIndex.get(home)
+  if (!index || !isFreshDir(rootStat, index)) {
+    const scannedAt = Date.now()
+    const dirents = await readdir(root, { withFileTypes: true })
+    index = syncRootIndex(home, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
+  }
+  let match: string | undefined
+  for (const [name, folder] of index.folders) {
+    const folderPath = join(root, name)
+    const stat = await lstatSafe(folderPath)
+    if (!stat?.isDirectory()) {
+      index.folders.delete(name)
+      continue
+    }
+    let current = folder
+    if (!isFreshDir(stat, folder)) {
+      const scannedAt = Date.now()
+      const files = await readdirSafe(folderPath)
+      if (!files) {
+        index.folders.delete(name)
+        continue
+      }
+      current = buildFolderIndex(folderPath, stat, files, scannedAt)
+      index.folders.set(name, current)
+    }
+    const found = current.entries.get(key)
+    if (found) {
+      if (found.length > 1 || match) return undefined
+      match = found[0]
     }
   }
-  return match
+  if (!match) return undefined
+  return validTranscriptStat(await lstatSafe(match)) ? match : undefined
+}
+
+function transcriptPathSync(home: string, key: string) {
+  const root = join(home, "projects")
+  const rootStat = lstatSync(root, { throwIfNoEntry: false })
+  if (!rootStat?.isDirectory()) {
+    transcriptIndex.delete(home)
+    return undefined
+  }
+  let index = transcriptIndex.get(home)
+  if (!index || !isFreshDir(rootStat, index)) {
+    const scannedAt = Date.now()
+    const dirents = readdirSync(root, { withFileTypes: true })
+    index = syncRootIndex(home, rootStat, dirents.filter(d => d.isDirectory()).map(d => d.name), scannedAt)
+  }
+  let match: string | undefined
+  for (const [name, folder] of index.folders) {
+    const folderPath = join(root, name)
+    const stat = lstatSync(folderPath, { throwIfNoEntry: false })
+    if (!stat?.isDirectory()) {
+      index.folders.delete(name)
+      continue
+    }
+    let current = folder
+    if (!isFreshDir(stat, folder)) {
+      const scannedAt = Date.now()
+      const files = readdirSync(folderPath)
+      current = buildFolderIndex(folderPath, stat, files, scannedAt)
+      index.folders.set(name, current)
+    }
+    const found = current.entries.get(key)
+    if (found) {
+      if (found.length > 1 || match) return undefined
+      match = found[0]
+    }
+  }
+  if (!match) return undefined
+  return validTranscriptStat(lstatSync(match, { throwIfNoEntry: false })) ? match : undefined
+}
+
+function closeStoreInstance(store: RotationStore) {
+  if (store.closed) return
+  store.closed = true
+  clearTimeout(store.idleTimer)
+  if (stores.get(store.dir) === store) stores.delete(store.dir)
+  store.db.close()
+}
+
+function createStore(dir: string): RotationStore {
+  const path = join(dir, "claude-rotation.db")
+  const db = new DatabaseSync(path)
+  try {
+    chmodSync(path, 0o600)
+    db.exec(`PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+      CREATE TABLE IF NOT EXISTS selections (profile TEXT PRIMARY KEY, turn INTEGER);
+      CREATE TABLE IF NOT EXISTS cooldowns (profile TEXT PRIMARY KEY, cooldown INTEGER, known INTEGER);
+      CREATE TABLE IF NOT EXISTS owners (key TEXT PRIMARY KEY, profile TEXT);
+      CREATE TABLE IF NOT EXISTS continuations (directory TEXT PRIMARY KEY, session TEXT);
+      CREATE TABLE IF NOT EXISTS handoffs (session TEXT PRIMARY KEY, profile TEXT);`)
+    const ino = lstatSync(path).ino
+    const store: RotationStore = {
+      dir,
+      path,
+      ino,
+      db,
+      closed: false,
+      idleTimer: setTimeout(() => closeStoreInstance(store), STORE_IDLE_MS),
+      bind: db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)"),
+      limit: db.prepare(`INSERT INTO cooldowns VALUES (?, ?, ?)
+        ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
+        WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`),
+      remember: db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)"),
+      continuation: db.prepare("SELECT session FROM continuations WHERE directory = ?"),
+      owner: db.prepare("SELECT profile FROM owners WHERE key = ?"),
+      handoff: db.prepare("SELECT profile FROM handoffs WHERE session = ?"),
+      states: db.prepare(`SELECT profile, turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile)
+        UNION ALL SELECT profile, NULL, cooldown FROM cooldowns WHERE profile NOT IN (SELECT profile FROM selections)`),
+      recordHandoff: db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)"),
+      recordSelection: db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections"),
+      idleStmt: db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
+        UNION ALL SELECT 1 FROM cooldowns WHERE profile = ? AND cooldown > ?`),
+    }
+    store.idleTimer.unref()
+    return store
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+function openStore(dir: string): RotationStore {
+  const existing = stores.get(dir)
+  if (existing && !existing.closed) {
+    const stat = lstatSync(existing.path, { throwIfNoEntry: false })
+    if (stat?.ino === existing.ino) {
+      existing.idleTimer.refresh()
+      return existing
+    }
+    closeStoreInstance(existing)
+  }
+  if (stores.size >= 32) {
+    const oldest = stores.values().next().value
+    if (oldest) closeStoreInstance(oldest)
+  }
+  const store = createStore(dir)
+  stores.set(dir, store)
+  return store
+}
+
+export function closeClaudeRotation(dir: string) {
+  const store = stores.get(dir)
+  if (store) closeStoreInstance(store)
+  const prefix = join(dir, "claude") + "/"
+  for (const home of transcriptIndex.keys()) {
+    if (home.startsWith(prefix)) transcriptIndex.delete(home)
+  }
+}
+
+function runInTransaction(db: DatabaseSync, fn: () => void) {
+  db.exec("BEGIN IMMEDIATE")
+  try {
+    fn()
+    db.exec("COMMIT")
+  } catch (error) {
+    try { db.exec("ROLLBACK") } catch {}
+    throw error
+  }
 }
 
 export function claudeIdle(dir: string, registration: string, since: number) {
   const path = join(dir, "claude-rotation.db")
   if (!lstatSync(path, { throwIfNoEntry: false })) return true
-  const db = new DatabaseSync(path, { readOnly: true })
-  try {
-    return !db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
-      UNION ALL SELECT 1 FROM cooldowns WHERE profile = ? AND cooldown > ?`).get(registration, since, registration, Date.now())
-  } finally {
-    db.close()
+  const store = openStore(dir)
+  return !store.idleStmt.get(registration, since, registration, Date.now())
+}
+
+type SelectionPlan =
+  | { done: ClaudeSelectionResult }
+  | {
+    needsTranscript: boolean
+    sourceHome?: string
+    session?: string
+    selected: { name: string, registration: string }
+    probe: boolean
+  }
+
+function validateInput(input: ClaudeSelection) {
+  for (const id of [input.key, input.registration, input.directory, input.interactiveDirectory]) {
+    if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))) throw new Error("Invalid routing key")
   }
 }
 
-export function selectClaude(dir: string, router: Router, input: ClaudeSelection) {
+function planSelection(
+  store: RotationStore,
+  router: Router,
+  profiles: ClaudeProfile[],
+  input: ClaudeSelection,
+  now: number,
+): SelectionPlan {
   const { key, resume, probe, registration, directory, interactiveDirectory, event } = input
-  for (const id of [key, registration, directory, interactiveDirectory]) {
-    if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))) throw new Error("Invalid routing key")
+  if (event) {
+    if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown profile")
+    if (event === "limited") {
+      const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
+      const known = Number.isSafeInteger(reset) && reset > now
+      store.limit.run(registration, known ? reset : now + 15 * 60_000, Number(known), now)
+    } else if (event === "started" && key && directory) {
+      runInTransaction(store.db, () => {
+        store.bind.run(key, registration)
+        store.remember.run(directory, key)
+        if (interactiveDirectory) store.remember.run(interactiveDirectory, key)
+      })
+    } else throw new Error("Invalid Claude event")
+    return { done: {} }
   }
-  const profiles = claudeProfiles(dir)
-  if (probe && !resume) return { name: profiles[0]?.name }
-  const now = Date.now()
-  const path = join(dir, "claude-rotation.db")
-  const db = new DatabaseSync(path)
-  try {
-    chmodSync(path, 0o600)
-    db.exec(`CREATE TABLE IF NOT EXISTS selections (profile TEXT PRIMARY KEY, turn INTEGER);
-      CREATE TABLE IF NOT EXISTS cooldowns (profile TEXT PRIMARY KEY, cooldown INTEGER, known INTEGER);
-      CREATE TABLE IF NOT EXISTS owners (key TEXT PRIMARY KEY, profile TEXT);
-      CREATE TABLE IF NOT EXISTS continuations (directory TEXT PRIMARY KEY, session TEXT);
-      CREATE TABLE IF NOT EXISTS handoffs (session TEXT PRIMARY KEY, profile TEXT);`)
-    const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
-    if (event) {
-      if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown profile")
-      if (event === "limited") {
-        const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
-        const known = Number.isSafeInteger(reset) && reset > now
-        db.prepare(`INSERT INTO cooldowns VALUES (?, ?, ?)
-          ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
-          WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
-          .run(registration, known ? reset : now + 15 * 60_000, Number(known), now)
-      } else if (event === "started" && key && directory) {
-        bind.run(key, registration)
-        const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
-        remember.run(directory, key)
-        if (interactiveDirectory) remember.run(interactiveDirectory, key)
-      } else throw new Error("Invalid Claude event")
-      return {}
+  const session = key && String(store.continuation.get(key)?.session ?? key)
+  const owner = session && store.owner.get(session)?.profile
+  const source = profiles.find(p => p.registration === owner)
+  const active = session && store.handoff.get(session)?.profile
+  if ((owner || resume) && !source) return { done: { error: "unknown_session" } }
+  if (active && !resume) return { done: { error: "unknown_session" } }
+  if (active && !input.handoff) return { done: { error: "session_limited" } }
+  const stateByProfile = new Map<string, { turn: number, cooldown: number }>()
+  for (const row of store.states.all() as Array<{ profile: string, turn: number | null, cooldown: number | null }>) {
+    stateByProfile.set(row.profile, { turn: Number(row.turn ?? 0), cooldown: Number(row.cooldown ?? 0) })
+  }
+  const model = input.model?.toLowerCase() ?? ""
+  const candidates = profiles.map(p => {
+    const state = stateByProfile.get(p.registration)
+    return {
+      ...p, provider: "claude" as const, id: p.name, busy: 0,
+      blockedUntil: state?.cooldown ?? 0, lastUsed: state?.turn ?? 0,
     }
-    const session = key && String(db.prepare("SELECT session FROM continuations WHERE directory = ?").get(key)?.session ?? key)
-    const owner = session && db.prepare("SELECT profile FROM owners WHERE key = ?").get(session)?.profile
-    const source = profiles.find(p => p.registration === owner)
-    const active = session && db.prepare("SELECT profile FROM handoffs WHERE session = ?").get(session)?.profile
-    if ((owner || resume) && !source) return { error: "unknown_session" }
-    if (active && !resume) return { error: "unknown_session" }
-    if (active && !input.handoff) return { error: "session_limited" }
-    const last = db.prepare("SELECT turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile) WHERE profile = ?")
-    const model = input.model?.toLowerCase() ?? ""
-    const candidates = profiles.map(p => {
-      const state = last.get(p.registration)
-      return { ...p, provider: "claude" as const, id: p.name, busy: 0,
-        blockedUntil: Number(state?.cooldown ?? 0), lastUsed: Number(state?.turn ?? 0) }
+  })
+  const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
+  const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
+  const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
+  if (!selected) return { done: { error: owner ? "session_limited" : "no_capacity" } }
+  const needsTranscript = Boolean(session && source && (!preferred || active))
+  return { needsTranscript, sourceHome: source?.home, session: session || undefined, selected, probe: Boolean(probe) }
+}
+
+function commitSelection(
+  store: RotationStore,
+  plan: Exclude<SelectionPlan, { done: ClaudeSelectionResult }>,
+  now: number,
+  transcript: string | undefined,
+): ClaudeSelectionResult {
+  if (plan.needsTranscript && !transcript) return { error: "session_limited" }
+  if (plan.probe) return { registration: plan.selected.registration, transcript }
+  if (plan.needsTranscript || plan.session) {
+    runInTransaction(store.db, () => {
+      if (plan.needsTranscript) store.recordHandoff.run(plan.session!, plan.selected.registration)
+      store.recordSelection.run(plan.selected.registration, now)
+      if (plan.session) store.bind.run(plan.session, plan.selected.registration)
     })
-    const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
-    const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
-    const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
-    if (!selected) return { error: owner ? "session_limited" : "no_capacity" }
-    let transcript
-    if (session && source && (!preferred || active)) {
-      transcript = transcriptPath(source.home, session)
-      if (!transcript) return { error: "session_limited" }
-      if (!probe) db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)").run(session, selected.registration)
-    }
-    if (probe) return { registration: selected.registration, transcript }
-    db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections").run(selected.registration, now)
-    if (session) bind.run(session, selected.registration)
-    return { name: selected.name, registration: selected.registration, transcript }
+  } else {
+    store.recordSelection.run(plan.selected.registration, now)
+  }
+  return { name: plan.selected.name, registration: plan.selected.registration, transcript }
+}
+
+export function selectClaude(dir: string, router: Router, input: ClaudeSelection): ClaudeSelectionResult {
+  validateInput(input)
+  const profiles = claudeProfiles(dir)
+  if (input.probe && !input.resume) return { name: profiles[0]?.name }
+  const now = Date.now()
+  const store = openStore(dir)
+  const plan = planSelection(store, router, profiles, input, now)
+  if ("done" in plan) return plan.done
+  const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!) : undefined
+  return commitSelection(store, plan, now, transcript)
+}
+
+export async function selectClaudeAsync(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
+  validateInput(input)
+  const profiles = claudeProfiles(dir)
+  if (input.probe && !input.resume) return { name: profiles[0]?.name }
+  const now = Date.now()
+  const store = openStore(dir)
+  const plan = planSelection(store, router, profiles, input, now)
+  if ("done" in plan) return plan.done
+  const transcript = plan.needsTranscript ? await transcriptPathAsync(plan.sourceHome!, plan.session!) : undefined
+  if (!store.closed) return commitSelection(store, plan, now, transcript)
+  const ephemeral = createStore(dir)
+  try {
+    return commitSelection(ephemeral, plan, now, transcript)
   } finally {
-    db.close()
+    closeStoreInstance(ephemeral)
   }
 }

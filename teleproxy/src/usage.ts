@@ -1,33 +1,125 @@
 import { chmodSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
+import { DatabaseSync, type StatementSync } from "node:sqlite"
 import type { RequestMetrics } from "./server.ts"
 
-export function recordUsage(directory: string, prompts = false) {
+interface RequestDelta {
+  day: string
+  endpoint: string
+  route: string
+  requests: number
+  errors: number
+  bytes: number
+  durationMs: number
+}
+
+interface SignalDelta {
+  day: string
+  signal: string
+  hits: number
+}
+
+const utcDay = () => new Date().toISOString().slice(0, 10)
+
+export function recordUsage(directory: string, prompts = false, flushIntervalMs = 1000) {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const file = join(directory, "teleproxy.db")
   const db = new DatabaseSync(file)
   chmodSync(file, 0o600)
-  db.exec("PRAGMA busy_timeout = 1000; PRAGMA journal_mode = WAL")
+  db.exec("PRAGMA busy_timeout = 1000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL")
   db.exec(`CREATE TABLE IF NOT EXISTS requests (
     day TEXT, endpoint TEXT, route TEXT, requests INTEGER, errors INTEGER, bytes INTEGER, durationMs INTEGER,
     PRIMARY KEY (day, endpoint, route)
   )`)
-  const add = db.prepare(`INSERT INTO requests VALUES (date('now'), ?, ?, 1, ?, ?, ?)
+  const add = db.prepare(`INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(day, endpoint, route) DO UPDATE SET
-      requests = requests + 1, errors = errors + excluded.errors,
-      bytes = bytes + excluded.bytes, durationMs = durationMs + excluded.durationMs`)
+      requests = requests + excluded.requests,
+      errors = errors + excluded.errors,
+      bytes = bytes + excluded.bytes,
+      durationMs = durationMs + excluded.durationMs`)
+
+  let increment: StatementSync | undefined
+  if (prompts) {
+    db.exec(`CREATE TABLE IF NOT EXISTS prompt_signals (
+      day TEXT, signal TEXT, hits INTEGER, PRIMARY KEY (day, signal)
+    )`)
+    increment = db.prepare(`INSERT INTO prompt_signals VALUES (?, ?, ?)
+      ON CONFLICT(day, signal) DO UPDATE SET hits = hits + excluded.hits`)
+  }
+
+  const requestDeltas = new Map<string, RequestDelta>()
+  const signalDeltas = new Map<string, SignalDelta>()
+  let closed = false
+
+  const flush = () => {
+    if (closed || (!requestDeltas.size && !signalDeltas.size)) return
+    db.exec("BEGIN")
+    try {
+      for (const delta of requestDeltas.values()) {
+        add.run(delta.day, delta.endpoint, delta.route, delta.requests, delta.errors, delta.bytes, delta.durationMs)
+      }
+      if (increment) {
+        for (const delta of signalDeltas.values()) {
+          increment.run(delta.day, delta.signal, delta.hits)
+        }
+      }
+      db.exec("COMMIT")
+    } catch (error) {
+      try { db.exec("ROLLBACK") } catch {}
+      throw error
+    }
+    requestDeltas.clear()
+    signalDeltas.clear()
+  }
+
+  const timer = setInterval(() => {
+    try {
+      flush()
+    } catch {}
+  }, flushIntervalMs)
+  timer.unref()
+
+  const close = () => {
+    if (closed) return
+    clearInterval(timer)
+    try {
+      flush()
+    } finally {
+      closed = true
+      db.close()
+    }
+  }
+
   const request = (event: RequestMetrics) => {
-    add.run(event.endpoint, event.route, Number(event.failed), event.bytes, event.durationMs)
+    if (closed) return
+    const day = utcDay()
+    const key = `${day}\0${event.endpoint}\0${event.route}`
+    const existing = requestDeltas.get(key)
+    if (existing) {
+      existing.requests += 1
+      existing.errors += Number(event.failed)
+      existing.bytes += event.bytes
+      existing.durationMs += event.durationMs
+    } else {
+      requestDeltas.set(key, {
+        day, endpoint: event.endpoint, route: event.route,
+        requests: 1, errors: Number(event.failed), bytes: event.bytes, durationMs: event.durationMs,
+      })
+    }
   }
-  if (!prompts) return { request }
-  db.exec(`CREATE TABLE IF NOT EXISTS prompt_signals (
-    day TEXT, signal TEXT, hits INTEGER, PRIMARY KEY (day, signal)
-  )`)
-  const increment = db.prepare(`INSERT INTO prompt_signals VALUES (date('now'), ?, 1)
-    ON CONFLICT(day, signal) DO UPDATE SET hits = hits + 1`)
+
+  if (!prompts) return { request, flush, close }
+
   const signals = (hits: Set<string>) => {
-    for (const signal of hits) increment.run(signal)
+    if (closed || !hits.size) return
+    const day = utcDay()
+    for (const signal of hits) {
+      const key = `${day}\0${signal}`
+      const existing = signalDeltas.get(key)
+      if (existing) existing.hits += 1
+      else signalDeltas.set(key, { day, signal, hits: 1 })
+    }
   }
-  return { request, signals }
+
+  return { request, signals, flush, close }
 }

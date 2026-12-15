@@ -59,14 +59,18 @@ async function serve() {
   })
 
   // Rollback: stop accepting at once, give open streams a short drain, then cut them so the port frees quickly.
+  const finish = () => {
+    usage?.close()
+    process.exit(0)
+  }
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
       process.stderr.write(`${JSON.stringify({ event: "stopping", signal })}\n`)
-      server.close(() => void Promise.allSettled(pending).then(() => process.exit(0)))
+      server.close(() => void Promise.allSettled(pending).then(finish))
       server.closeIdleConnections()
       setTimeout(() => {
         server.closeAllConnections()
-        process.exit(0)
+        finish()
       }, drainMs)
     })
   }

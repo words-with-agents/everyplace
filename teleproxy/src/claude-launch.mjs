@@ -16,8 +16,9 @@ export function replaceFile(file, content, mode) {
   try {
     writeFileSync(tmp, content, { flag: "wx", mode })
     renameSync(tmp, file)
-  } finally {
+  } catch (error) {
     rmSync(tmp, { force: true })
+    throw error
   }
 }
 
@@ -210,16 +211,21 @@ const directoryKey = (cwd, headless) => hash(headless ? "cwd:all" : "cwd:interac
 const exec = promisify(execFile)
 const minimumHandoffPatch = 302
 
-async function supportsHandoff(env) {
-  try {
-    const { stdout } = await exec("claude", ["--version"], { env, timeout: 5000 })
-    const version = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(stdout.trim())
-    if (!version) return false
-    const [major, minor, patch] = version.slice(1).map(Number)
-    return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= minimumHandoffPatch)))
-  } catch {
-    return false
+const handoffSupport = new Map()
+
+function supportsHandoff(env) {
+  const key = env?.PATH ?? ""
+  let pending = handoffSupport.get(key)
+  if (!pending) {
+    pending = exec("claude", ["--version"], { env, timeout: 5000 }).then(({ stdout }) => {
+      const version = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(stdout.trim())
+      if (!version) return false
+      const [major, minor, patch] = version.slice(1).map(Number)
+      return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= minimumHandoffPatch)))
+    }, () => false)
+    handoffSupport.set(key, pending)
   }
+  return pending
 }
 
 function started(dir, registration, id, cwd, headless) {
@@ -245,13 +251,17 @@ async function observe(home) {
   terminalEvent(home, event)
 }
 
-function terminalEvent(home, event) {
+export function terminalEvent(home, event) {
   const marker = process.env.EVERYPLACE_CLAUDE_TERMINAL
   if (!marker || !/^[a-f0-9-]{36}$/.test(marker) || event.agent_id) return
   const path = join(home, ".rotation-" + marker)
   const prompt = event.prompt_id && hash("prompt", event.prompt_id)
   if (event.hook_event_name === "UserPromptSubmit") replaceFile(path, prompt || "", 0o600)
-  if (event.hook_event_name === "PreToolUse") replaceFile(path, "", 0o600)
+  if (event.hook_event_name === "PreToolUse") {
+    const file = lstatSync(path, { throwIfNoEntry: false })
+    if (!file || (file.isFile() && file.size === 0)) return
+    replaceFile(path, "", 0o600)
+  }
   if (event.hook_event_name === "StopFailure" && event.error === "rate_limit" && prompt && event.session_id
     && readRegularFile(path) === prompt)
     replaceFile(path, "limited:" + hash("session", event.session_id), 0o600)
@@ -260,8 +270,11 @@ function terminalEvent(home, event) {
 const handoffSelection = (key, model) => ({ resume: true, handoff: true, key, model })
 
 async function canResume(dir, key, env, model) {
-  const next = await route(dir, { ...handoffSelection(key, model), probe: true })
-  return next.transcript && next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION && await supportsHandoff(env)
+  const [next, supported] = await Promise.all([
+    route(dir, { ...handoffSelection(key, model), probe: true }),
+    supportsHandoff(env),
+  ])
+  return Boolean(next.transcript && next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION && supported)
 }
 
 async function terminalClaude(dir, args, env, model) {
@@ -543,10 +556,13 @@ export async function runPoolClaude(dir, args, env) {
   // The service may already have recorded the selection when a reply is slow.
   let result = await route(dir, selection, 20_000)
   if (result.error === "session_limited" && selection.resume && handoff) {
-    const next = await route(dir, { ...selection, handoff: true, probe: true })
+    const [next, supported] = await Promise.all([
+      route(dir, { ...selection, handoff: true, probe: true }),
+      supportsHandoff(claudeEnvironment(join(dir, "claude"), env)),
+    ])
     if (next.error) result = next
     else {
-      if (next.transcript && !await supportsHandoff(claudeEnvironment(join(dir, "claude"), env)))
+      if (next.transcript && !supported)
         throw new Error(`Cross-profile resume requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
       result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
     }
