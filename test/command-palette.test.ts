@@ -41,6 +41,15 @@ test("short queries match word starts in descriptions and substrings in names", 
   assert.deepEqual(labels(rankEntries(entries, "UI")), ["builder", "layout"])
 })
 
+test("names containing every query term rank above description matches", () => {
+  const entries = [
+    { label: "audit", description: "Review changes" },
+    { label: "review-changes" },
+    { label: "Review changes" },
+  ]
+  assert.deepEqual(labels(rankEntries(entries, "review changes")), ["Review changes", "review-changes", "audit"])
+})
+
 test("the limit applies after ranking", () => {
   const entries = [{ label: "Linear issues" }, { label: "Linear" }, { label: "Linear docs" }]
   assert.deepEqual(labels(rankEntries(entries, "linear", 2)), ["Linear", "Linear issues"])

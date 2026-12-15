@@ -12,12 +12,12 @@ function startsWord(text: string, term: string) {
   return false
 }
 
-function labelScore(label: string, query: string) {
+function labelScore(label: string, query: string, terms: string[]) {
   if (label === query) return 0
   if (label.startsWith(query)) return 1
   if (label.split(/[\s\-_/.]+/).some(word => word.startsWith(query))) return 2
   if (label.includes(query)) return 3
-  return 4
+  return terms.every(term => label.includes(term)) ? 4 : 5
 }
 
 /** Entries that contain every word of the query, best label matches first. An empty query keeps the order. */
@@ -35,8 +35,9 @@ export function rankEntries<T extends PaletteEntry>(entries: readonly T[], query
 
 export function rankMatches<T extends PaletteEntry>(matches: readonly T[], query: string, limit: number): T[] {
   const normalized = query.trim().toLowerCase().replace(/\s+/g, " ")
+  const terms = normalized.split(" ")
   return matches
-    .map(entry => ({ entry, rank: labelScore(entry.label.toLowerCase(), normalized) }))
+    .map(entry => ({ entry, rank: labelScore(entry.label.toLowerCase(), normalized, terms) }))
     .sort((a, b) => a.rank - b.rank)
     .slice(0, limit)
     .map(({ entry }) => entry)
