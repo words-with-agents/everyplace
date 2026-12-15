@@ -39,6 +39,23 @@ The result includes the revision and every file in the release. You can pass `{ 
 
 The `everyplace/vitehub` export is pending a compatible ViteHub release with [`skillSource` support](https://github.com/vite-hub/vitehub/pull/6991). The CLI and `readSkill` do not require ViteHub.
 
+## Grant a gateway write
+
+The gateway serves reads by default. To let a profile save drafts, pass `--writes-from /absolute/path/writes.json` to `everyplace gateway`. Keep the file under your control, outside the project. Restart the gateway after changing it.
+
+```json
+{
+  "cms.run_operation": {
+    "endpoint": "https://console.example.org/mcp/account",
+    "match": { "team": "example", "id": "staging", "operation": "content.save" }
+  }
+}
+```
+
+Each key names one tool on an authenticated HTTPS connection. The gateway checks the full endpoint and requires the tool to declare both `readOnlyHint: false` and `destructiveHint: false`. Use a tool that enforces its own permissions. The gateway compares each top-level field in `match` exactly and forwards the remaining fields to the tool. Keep secrets out of the file because `describe` returns the matching fields.
+
+Use `search` to find paths marked with `method: "write"`, then `describe` to read the schema and required values. Call `write` with that path and one input. Reads, batches and prompts cannot invoke the write. If the result is uncertain, read back the current state before retrying.
+
 ## Find repeated tool failures
 
 Run this from a project you want to measure. It reads T3 Code's local projection for that exact project root and prints seven UTC days of workflow totals as JSON. No account is needed.
