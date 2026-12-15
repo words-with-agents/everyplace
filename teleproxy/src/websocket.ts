@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
 import { Readable, type Duplex } from "node:stream"
-import { observeWebSocketTurnState, trackResponseIds, turnStateHeader, type OnLimit } from "./continuations.ts"
+import { discardLimitResponse, observeWebSocketTurnState, turnStateHeader, type OnLimit } from "./continuations.ts"
 
 const websocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -55,8 +55,7 @@ export function upgradeResponses(
       const body = new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
         status, headers: { "content-type": "application/json" },
       })
-      const tracked = trackResponseIds(body, () => {}, options.onLimit)
-      await tracked.body!.pipeTo(new WritableStream()).catch(() => {})
+      await discardLimitResponse(body, options.onLimit)
     }
     response.destroy()
     settle(status >= 400 && status < 600 ? status : 502)

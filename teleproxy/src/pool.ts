@@ -4,7 +4,7 @@ import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { fresh, readAccounts, type Account } from "./accounts.ts"
-import { trackResponseIds, turnStateHeader } from "./continuations.ts"
+import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, parseLimits, remaining, Router, type Window } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
@@ -122,12 +122,12 @@ export class Pool {
     this.#owners.set(key, { account, at: Date.now() })
   }
 
-  usageLimit(headers: Headers, account: Account, resetAt?: number) {
+  usageLimit(headers: Headers | undefined, account: Account, resetAt?: number) {
     const now = Date.now()
     const until = resetAt && Number.isFinite(resetAt) && resetAt > now ? resetAt : now + quotaInterval
     account.usageBlockedUntil = Math.max(account.usageBlockedUntil ?? 0, until)
     account.blockedUntil = Math.max(account.blockedUntil, account.usageBlockedUntil)
-    const session = codexSession(headers)
+    const session = headers && codexSession(headers)
     if (session) this.#bind("usage-limit", session, account)
     return account.usageBlockedUntil
   }
@@ -295,7 +295,10 @@ export class Pool {
         && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
         return endpoint === "/v1/responses" ? trackResponseIds(result, () => {}, limited) : result
       }
-      await result.body?.cancel()
+      // A retry can still succeed, so record exhaustion only for the account.
+      if (endpoint === "/v1/responses")
+        await discardLimitResponse(result, resetAt => this.usageLimit(undefined, account, resetAt))
+      else await result.body?.cancel()
     }
   }
 

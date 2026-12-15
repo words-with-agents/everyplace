@@ -135,3 +135,15 @@ export function trackResponseIds(response: Response, bind: (id: string) => void,
   }))
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
+
+export async function discardLimitResponse(response: Response, onLimit: OnLimit) {
+  const tracked = trackResponseIds(response, () => {}, onLimit)
+  if (tracked === response) return response.body?.cancel()
+  let bytes = 0
+  await tracked.body!.pipeTo(new WritableStream<Uint8Array>({
+    write(chunk, controller) {
+      bytes += chunk.byteLength
+      if (bytes > maxObservedBytes) controller.error()
+    },
+  })).catch(() => {})
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { observeWebSocketTurnState } from "../src/continuations.ts"
+import { discardLimitResponse, observeWebSocketTurnState } from "../src/continuations.ts"
 
 function metadata(state: string) {
   return Buffer.from(JSON.stringify({ type: "response.metadata", headers: { "x-codex-turn-state": state } }))
@@ -54,4 +54,20 @@ test("only complete terminal usage errors report a limit, even across control fr
     observe(Buffer.concat([Buffer.from([128, data.length - 2]), data.subarray(2)]))
   }
   assert.deepEqual(resets, [1893456000000])
+})
+
+test("discarded generic and oversized 429 bodies do not signal subscription exhaustion", async () => {
+  const resets: Array<number | undefined> = []
+  const observe = (response: Response) => discardLimitResponse(response, reset => resets.push(reset))
+  await observe(Response.json({ error: { type: "rate_limit_exceeded" } }, { status: 429 }))
+  let cancelled = false
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Buffer.alloc(1024 * 1024 + 1, " "))
+    },
+    cancel() { cancelled = true },
+  })
+  await observe(new Response(body, { status: 429, headers: { "content-type": "application/json" } }))
+  assert.equal(cancelled, true)
+  assert.deepEqual(resets, [])
 })

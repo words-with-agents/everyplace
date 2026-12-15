@@ -612,6 +612,35 @@ test("the private socket rotates only a recently limited session, without replay
   assert.equal(calls, 1)
 })
 
+test("HTTP failover preserves the account reset without authorizing recovery for the successful session", async t => {
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  const error = { type: "usage_limit_reached", resets_at: reset }
+  const calls: Array<string | null> = []
+  const pool = new Pool(fixture(t), {}, async (_, options) => {
+    calls.push(new Headers(options!.headers).get("chatgpt-account-id"))
+    return calls.length === 1 ? Response.json({ error }, { status: 429 }) : new Response("ok")
+  })
+  const [owner, other] = pool.accounts
+  for (const account of pool.accounts) {
+    account.checked = Date.now()
+    account.week = { left: account === owner ? 100 : 50, renews: reset * 1000 }
+  }
+  pool.acceptWebSocket(new Headers({ "thread-id": "sibling" }), undefined, owner)
+  const model = "test"
+  const post = (sessionId: string) => pool.request("/v1/responses", new URLSearchParams(),
+    new Headers({ "thread-id": sessionId }), Buffer.from(JSON.stringify({ model })), AbortSignal.timeout(1000))
+  assert.equal(await (await post("fresh")).text(), "ok")
+  const recover = (sessionId: string) => pool.recoverCodex({ sessionId, failedAt: new Date().toISOString(), model })
+  assert.deepEqual(calls, [owner.credentials.account_id, other.credentials.account_id])
+  assert.equal(recover("fresh"), false)
+  const sibling = await post("sibling")
+  assert.equal(sibling.status, 429)
+  assert.equal((await sibling.json()).error.resets_at, reset)
+  assert.equal(owner.blockedUntil, reset * 1000)
+  assert.equal(recover("sibling"), true)
+  assert.equal(await pool.select({}, new Headers({ "thread-id": "sibling" })), other)
+})
+
 test("HTTP continuation limits require an explicit subscription error", async t => {
   const pool = new Pool(fixture(t), {}, async () => Response.json({ error: { type: code } }, { status: 429 }))
   const [owner, other] = pool.accounts
