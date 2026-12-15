@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue"
-import geistLatin from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url"
 import guide from "~~/docs/guide.md?raw"
 import privacy from "~~/docs/privacy.md?raw"
 import terms from "~~/docs/terms.md?raw"
@@ -13,16 +12,9 @@ const pages = {
   terms: ["Terms of service", terms],
 } as const
 const [heading, content] = pages[page]
-useHead({
-  title: heading + " · Everyplace",
-  link: [{ rel: "preload", as: "font", type: "font/woff2", href: geistLatin, crossorigin: "" }],
-})
-// The guide is readable before it hydrates, so its text and font load ahead of the JS.
-if (import.meta.server) {
-  injectHead().hooks?.hook("tags:afterResolve", ({ tags }) => {
-    for (const tag of tags) if (tag.tag === "link" && tag.props.rel === "modulepreload") tag.props.fetchpriority = "low"
-  })
-}
+useHead({ title: heading + " · Everyplace" })
+if (import.meta.server) prioritizeText(injectHead())
+
 // A self-hosted Everyplace shows its own address in commands and links.
 const origin = useRequestURL().origin
 const sections = content.trim().split(/^## /m).filter(Boolean).flatMap(section => {
