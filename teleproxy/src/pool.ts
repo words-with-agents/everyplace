@@ -309,7 +309,7 @@ export class Pool {
             if (this.env.TELEPROXY_PULLFROG_MODEL) ids.add("pullfrog")
             return Response.json({ object: "list", data: [...ids].map(id => ({ id, object: "model", owned_by: "openai" })) })
           }
-          if (chat) return chatReply(result, streaming, includeUsage)
+          if (chat) return await chatReply(result, streaming, includeUsage)
           if (result.ok && endpoint === "/v1/responses") {
             this.bindTurnState(result.headers.get(turnStateHeader), account)
             return trackResponseIds(result, id => this.#bind("response", id, account), limited)

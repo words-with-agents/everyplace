@@ -857,3 +857,20 @@ test("429 failover overlaps limit-body draining with the retry while settling bl
   assert.equal(owner.usageBlockedUntil, reset * 1000)
   assert.equal(owner.blockedUntil, reset * 1000)
 })
+
+test("a failed chat retry stays handled while the 429 response drains", async t => {
+  let calls = 0
+  const pool = new Pool(fixture(t), {}, async () => {
+    if (++calls === 1) {
+      const body = new ReadableStream({
+        start(controller) { setImmediate(() => controller.close()) },
+      })
+      return new Response(body, { status: 429, headers: { "content-type": "application/json" } })
+    }
+    return new Response("", { headers: { "content-type": "text/event-stream" } })
+  })
+  const body = Buffer.from(JSON.stringify({ model: "test", messages: [{ role: "user", content: "hello" }] }))
+  await assert.rejects(pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(), body,
+    AbortSignal.timeout(5000)), /Missing completion/)
+  assert.equal(calls, 2)
+})

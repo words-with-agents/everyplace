@@ -83,9 +83,12 @@ function recover(t3: DatabaseSync, claims: DatabaseSync) {
       ? command("ssh", ["-o", "BatchMode=yes", "--", primary, ".local/bin/everyplace-recover-codex"], input)
       : command("teleproxy-pilot", ["recover-codex"], input)
     if (result?.ready !== true) continue
-    const checked = latest.get({ ...window, 3: threadId, 4: runId })
-    if (checked?.sessionId !== sessionId || checked.snoozedUntil !== snoozedUntil || checked.recovery !== recovery) continue
-    if (!current()) continue
+    const eligible = () => {
+      const checked = latest.get({ ...window, 3: threadId, 4: runId })
+      return checked?.sessionId === sessionId && checked.snoozedUntil === snoozedUntil && checked.recovery === recovery
+    }
+    // The CLI lookup can take seconds and does not report auto-resume permission.
+    if (!eligible() || !current() || !eligible()) continue
 
     // A timeout can mean T3 accepted the message. Commit before dispatch and
     // retain the claim even when the response is lost.
