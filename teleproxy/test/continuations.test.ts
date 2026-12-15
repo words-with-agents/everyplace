@@ -166,3 +166,32 @@ test("unfragmented WS fast path prefilters deltas, observes metadata/limits, and
   assert.deepEqual(states, ["fast_path_state", "after_oversized"])
   assert.deepEqual(resets, [1893456100000])
 })
+
+test("JSON 429 responses report Unicode-escaped limit codes", async () => {
+  const body = Buffer.from('{"error":{"code":"usage\\u005flimit_reached","resets_at":42}}')
+  const { resets, out } = await readTracked([body], 429, "application/json")
+  assert.deepEqual(resets, [42000])
+  assert.deepEqual(out, body)
+})
+
+test("SSE tracks Unicode-escaped event names and limits across chunks", async () => {
+  const body = Buffer.from(
+    'data: {"type":"response\\u002ecreated","response":{"id":"resp_1"}}\n\n'
+    + 'data: {"type":"error","error":{"type":"usage\\u005flimit_reached","resets_at":42}}\n\n',
+  )
+  const split = body.indexOf("\\u") + 1
+  const { ids, resets, out } = await readTracked([body.subarray(0, split), body.subarray(split)], 200, "text/event-stream")
+  assert.deepEqual(ids, ["resp_1"])
+  assert.deepEqual(resets, [42000])
+  assert.deepEqual(out, body)
+})
+
+test("WebSocket tracks Unicode-escaped metadata and limit codes", () => {
+  const states: string[] = []
+  const resets: Array<number | undefined> = []
+  const observe = observeWebSocketTurnState(state => states.push(state), reset => resets.push(reset))
+  observe(wsTextFrame(Buffer.from('{"type":"response\\u002emetadata","headers":{"x-codex-turn-state":"turn"}}')))
+  observe(wsTextFrame(Buffer.from('{"type":"error","error":{"code":"usage\\u005flimit_reached","resets_at":42}}')))
+  assert.deepEqual(states, ["turn"])
+  assert.deepEqual(resets, [42000])
+})

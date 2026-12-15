@@ -1,6 +1,9 @@
 export const turnStateHeader = "x-codex-turn-state"
 
 const maxObservedBytes = 1024 * 1024
+// JSON can encode any character in an event name or limit code as a Unicode escape.
+const unicodeEscape = "\\u"
+const wsEscapeNeedle = Buffer.from(unicodeEscape)
 const wsMetadataNeedle = Buffer.from("response.metadata")
 const wsLimitNeedle = Buffer.from("usage_limit_reached")
 
@@ -30,7 +33,10 @@ export function observeWebSocketTurnState(bind: (state: string) => void, onLimit
   let size = 0
 
   function inspect(complete: Buffer) {
-    if (!complete.includes(wsMetadataNeedle) && !(onLimit && complete.includes(wsLimitNeedle))) return
+    const relevant = complete.includes(wsMetadataNeedle)
+      || (onLimit && complete.includes(wsLimitNeedle))
+      || complete.includes(wsEscapeNeedle)
+    if (!relevant) return
     let event
     try {
       event = JSON.parse(decoder.decode(complete))
@@ -169,6 +175,7 @@ export function trackResponseIds(response: Response, bind: (id: string) => void,
     if (event.length > maxObservedBytes) return
     const relevant = (onLimit && event.includes("usage_limit_reached"))
       || (ok && (event.includes("response.created") || event.includes("response.completed")))
+      || ((ok || onLimit) && event.includes(unicodeEscape))
     if (!relevant) return
     record(event.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n"))
   }
@@ -264,7 +271,7 @@ export function trackResponseIds(response: Response, bind: (id: string) => void,
         }
         if (pendingLen <= maxObservedBytes) {
           const data = chunks.length === 1 ? chunks[0] : chunks.join("")
-          if (ok || (onLimit && data.includes("usage_limit_reached"))) record(data)
+          if (ok || (onLimit && (data.includes("usage_limit_reached") || data.includes(unicodeEscape)))) record(data)
         }
       }
     },
