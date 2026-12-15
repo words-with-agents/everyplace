@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
-import { checkToolListFile, MAX_TOOL_LIST_BYTES, type ToolListCheck } from "~/utils/connection-diagnostics"
+import type { McpReport } from "is-mcp-ok"
+import { checkToolListFile } from "~/utils/connection-diagnostics"
 import type { Item } from "../Workspace.vue"
+
+const McpClient = defineAsyncComponent(async () => {
+  const [client] = await Promise.all([import("is-mcp-ok/console"), import("is-mcp-ok/console.css")])
+  return client.McpClient
+})
 
 const props = defineProps<{ connections: Item[] }>()
 const server = ref(props.connections[0]?.name ?? "")
@@ -9,11 +15,11 @@ const { open: choose, onChange } = useFileDialog({ accept: ".json,application/js
 const file = ref("")
 const failure = ref("")
 const busy = ref(false)
-const result = shallowRef<ToolListCheck>()
+const report = shallowRef<McpReport>()
 watch(server, () => {
   file.value = ""
   failure.value = ""
-  result.value = undefined
+  report.value = undefined
 })
 
 onChange(async files => {
@@ -21,22 +27,16 @@ onChange(async files => {
   if (!selected) return
   file.value = selected.name
   failure.value = ""
-  result.value = undefined
-  if (selected.size > MAX_TOOL_LIST_BYTES) {
-    failure.value = "Choose a file under 2 MB."
-    return
-  }
+  report.value = undefined
   busy.value = true
   try {
-    result.value = await checkToolListFile(await selected.text(), server.value || undefined)
+    report.value = await checkToolListFile(selected, server.value || undefined)
   } catch (error) {
     failure.value = error instanceof Error ? error.message : "Couldn’t check this file."
   } finally {
     busy.value = false
   }
 })
-
-const icons = { error: "i-lucide-circle-x", warn: "i-lucide-triangle-alert", info: "i-lucide-info" }
 </script>
 
 <template>
@@ -56,27 +56,6 @@ const icons = { error: "i-lucide-circle-x", warn: "i-lucide-triangle-alert", inf
     <p v-if="failure" role="alert" class="flex items-center gap-1 text-xs text-error">
       <UiIcon name="i-lucide-alert-circle" />{{ failure }}
     </p>
-    <template v-else-if="result">
-      <p role="status" class="tabular-nums">
-        {{ result.tools }} {{ result.tools === 1 ? "tool" : "tools" }} ·
-        {{ result.counts.error }} {{ result.counts.error === 1 ? "error" : "errors" }} ·
-        {{ result.counts.warn }} {{ result.counts.warn === 1 ? "warning" : "warnings" }} ·
-        {{ result.counts.info }} info
-      </p>
-      <ul v-if="result.rows.length" class="flex flex-col gap-3">
-        <li v-for="(row, index) in result.rows" :key="index" class="flex gap-2">
-          <UiIcon :name="icons[row.severity]" class="mt-0.5 shrink-0" :class="row.severity === 'error' ? 'text-error' : row.severity === 'warn' ? 'text-warning' : 'text-dimmed'" />
-          <div class="min-w-0">
-            <p>
-              <a :href="row.docs" target="_blank" rel="noreferrer" class="font-mono text-xs underline">{{ row.code }}</a>
-              <span v-if="row.tool" class="font-mono text-xs"> {{ row.tool }}</span>: {{ row.brief }}
-            </p>
-            <p class="text-xs text-muted">{{ row.fix }}</p>
-            <p v-if="row.clients.length" class="text-xs text-dimmed">{{ row.clients.join(", ") }}</p>
-          </div>
-        </li>
-      </ul>
-      <p v-else class="text-muted">No compatibility issues found in this list.</p>
-    </template>
+    <McpClient v-else-if="report" :report :server style="--page-background: var(--canvas)" />
   </div>
 </template>
