@@ -94,7 +94,7 @@ watch([machineId, days, filters, page, refresh, restricted], async (_, __, onCle
       <label class="grid min-w-0 gap-1">
         Task impact
         <select v-model="draft.impact" data-slot="select-trigger" class="cursor-pointer pointer-coarse:min-h-11">
-          <option value="">Any outcome</option>
+          <option value="">Any</option>
           <option v-for="(label, outcome) in outcomes" :key="outcome" :value="outcome">{{ label }}</option>
         </select>
       </label>
