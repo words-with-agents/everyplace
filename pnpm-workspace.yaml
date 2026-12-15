@@ -1,4 +1,5 @@
 minimumReleaseAgeExclude:
+  - comark-chat@0.15.4
   - fleethosts@0.4.0
   - '@loadsheet/core@0.4.2'
   - '@loadsheet/harnesses@0.4.2'
