@@ -44,10 +44,12 @@ The result is `{"name","revision","file","content"}`. The revision changes when 
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `search` | `{"query":"page"}` or `{}` | Available paths and descriptions |
+| `search` | `{"query":"docs get page"}` or `{}` | Available paths and descriptions |
 | `describe` | `{"path":"docs.get-page"}` | Description and input schema |
 | `call` | `{"path":"docs.get-page","input":{"path":"/docs/console/mcp"}}` | The tool’s MCP content and any structured result |
 | `execute` | `{"calls":[{"path":"docs.list-pages","input":{"query":"Queue"}},{"path":"docs.get-page","input":{"path":"/docs/queue"}}]}` | A JSON array of MCP results in request order |
+
+`search` matches each word in the path or description, in any order. For example, `docs get page` finds `docs.get-page`. Tools with all the words in their path come first. Use `{}` to list all available tools in grant order.
 
 The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It does not evaluate code.
 

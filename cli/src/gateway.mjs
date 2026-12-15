@@ -6,6 +6,7 @@ import { plannedInput, use, validUse } from "./gateway-plan.mjs"
 import { profileSkills, skillsTool } from "./gateway-skills.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
+import { rankEntries } from "./shared.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
 const expectedEndpoint = { type: "string", format: "uri", description: "Require an exact match to the live connection's full HTTP(S) endpoint." }
@@ -19,7 +20,7 @@ function tool(name, title, description, inputSchema) {
   return { name, description, inputSchema, annotations: { title, readOnlyHint: true, destructiveHint: false } }
 }
 const tools = [
-  tool("search", "Find tools", "Search available read-only tools by path or description.", {
+  tool("search", "Find tools", "Find available read-only tools by words in the path and description. Omit query to list all.", {
     type: "object", properties: { query: { type: "string" } }, additionalProperties: false,
   }),
   tool("describe", "Tool details", "Get a tool's input schema before calling it.", {
@@ -289,9 +290,9 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
           }
         }
         if (name === "search") {
-          const query = args.query?.toLowerCase() ?? ""
-          const matches = Array.from(available, ([path, { description }]) => ({ path, description }))
-            .filter(({ path, description }) => (path + " " + description).toLowerCase().includes(query))
+          const entries = Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
+          const matches = rankEntries(entries, args.query ?? "")
+            .map(({ label, keywords }) => ({ path: label, description: keywords }))
           steps.push({ server: "everyplace", tool: name, status: matches.length ? "success" : "empty" })
           return json(matches)
         }

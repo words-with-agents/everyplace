@@ -177,6 +177,28 @@ test("gateway advertises four MCP tools and filters the selected profile before 
   assert.deepEqual(calls(), [])
 })
 
+test("search matches every word across the path and description and ranks path matches first", async t => {
+  const { run, home, calls } = fixture(t)
+  const page = { path: read.path, description: "Read a document" }
+  const drop = { path: "my-docs.read_drop", description: "Read a document" }
+  const cases = [
+    ["  DOCS  get page ", [page]],
+    ["drop read", [drop]],
+    ["drop document", [drop]],
+    ["read", [drop, page]],
+    ["page drop", []],
+    ["read write", []],
+    [read.path, [page]],
+    ["", [page, drop]],
+  ] as const
+  const replies = await run(cases.map(([query]) => request("search", { query })), [
+    "--codex-home", home, "--allow", page.path, "--allow", drop.path, "--allow", "my-docs.write",
+  ])
+  for (const [index, [query, expected]] of cases.entries())
+    assert.deepEqual(JSON.parse(replies[index].result.content[0].text), expected, query)
+  assert.deepEqual(calls(), [])
+})
+
 test("profiles with the same server alias keep separate grants and calls", async t => {
   const work = fixture(t)
   const personal = fixture(t)
