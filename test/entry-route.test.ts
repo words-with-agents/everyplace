@@ -20,6 +20,15 @@ test("the landing stays accessible with or without a session", () => {
   }
 })
 
+test("privacy and terms stay public even with a session or app query", () => {
+  for (const page of ["privacy", "terms"]) {
+    for (const suffix of ["", "/", "?account=1"]) {
+      for (const signedIn of [true, false]) assert.equal(entryRoute(url("/" + page + suffix), signedIn), page)
+    }
+    assert.equal(entryRoute(url("/" + page + "/other"), true), "app")
+  }
+})
+
 test("the dashboard, docs, OAuth and workspace links bypass the public root", () => {
   for (const path of ["/dashboard", "/docs", "/oauth?state=123", "/skills/new", "/connections?workspace=work", "/?pair=1", "/?account=1", "/?auth_error=1", "/?changelog=1", "/?workspace=work", "/?item=checkout", "/?view=skills"]) {
     assert.equal(entryRoute(url(path), true), "app", path)

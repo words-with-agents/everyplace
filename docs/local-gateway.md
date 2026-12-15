@@ -26,7 +26,9 @@ Replace `$profile` with its absolute path in clients that do not expand shell va
 
 To share synced skills with the same client, add `--skills-from /absolute/path/to/workspace/.everyplace-manifest.json` to the gateway command. Choose `.loadout-manifest.json` instead if that is the manifest your existing workspace uses. Select the trusted sync manifest belonging to this profile. This grants access to all current and future skill instructions in that workspace. Omit the option to keep them private.
 
-Call `skills` with `{}` to list names or `{"name":"example"}` to read one `SKILL.md`. This local read skips symbolic links, changed files, untracked files and likely secrets. It never runs a script, and it returns attachments only with `--skill-files`. The host agent may still load its own skills separately.
+Call `skills` with `{}` to list names. If you know the task, try `{"query":"review changes"}`. Each term matches part of a name or the start of a word in the description. Name matches come first. Results include the name and any available description. Pass a result's name in a separate call, such as `{"name":"review"}`, to read its `SKILL.md`.
+
+Search excludes instructions and attachments. Local reads skip symbolic links, changed files, untracked files and likely secrets. The gateway never runs a script and only returns attachments with `--skill-files`. The host agent may still load its own skills separately.
 
 ### Read a skill's files
 

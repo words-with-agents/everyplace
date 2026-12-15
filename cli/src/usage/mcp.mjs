@@ -71,5 +71,5 @@ export async function serveUsage(input, output, where, upload, includeTeleproxy,
     } catch {
       return { result: { isError: true, content: [{ type: "text", text: tool === share ? "Could not share usage. Check pairing." : "Check the date range, page and local usage files." }] } }
     }
-  })
+  }, { instructions: workflows?.instructions })
 }

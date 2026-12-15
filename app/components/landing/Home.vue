@@ -48,6 +48,7 @@ const questions = [
   ["What can my agents see?", "Every agent you authorize through the Everyplace connector can read published skills, instructions and connection names in every workspace you enable, including workspaces you enable later. Copilot sees only what you paste."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs connection details. You still decide which apps each agent can access."],
+  ["What does Google sign-in share?", "Everyplace uses your Google profile and email address to sign you in. You can separately let an agent list your Gmail labels or calendars without giving it access to messages or events."],
   ["How can my team use one source for a skill?", "Create an organization, invite teammates and publish a skill. Each member chooses a version and which computers receive it."],
   ["What if a teammate updates a skill on GitHub?", "GitHub import and refresh only work with public repositories. Open the imported skill’s Source tab to review what changed, then decide when to publish the update to your paired computers."],
 ]
@@ -153,7 +154,7 @@ useHead({
       <div><a href="/docs" class="pill">Read the setup guide <span aria-hidden="true">→</span></a></div>
       <nav>
         <b class="brand"><span class="everyplace-mark" />Everyplace</b>
-        <a href="/docs">Docs</a><a href="/dashboard">Dashboard ↗</a>
+        <a href="/docs">Docs</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="/dashboard">Dashboard ↗</a>
       </nav>
     </footer>
   </main>
@@ -244,7 +245,8 @@ footer b { margin-right: auto; }
   .wrap > section,footer { margin-top: 64px; }
   .cards { margin-top: 24px; }
   .cards article { gap: 12px; }
-  footer nav { flex-wrap: wrap; }
+  footer nav { flex-wrap: wrap; column-gap: 8px; }
+  footer b { flex-basis: 100%; }
   footer > div { height: 160px; }
 }
 </style>

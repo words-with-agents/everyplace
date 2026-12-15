@@ -4,7 +4,7 @@ import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, Co
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/vue/dialog"
 import type { View } from "../../../shared/workspace-routes"
 import { skillFields } from "../../../shared/skill-fields"
-import { rankEntries, rankMatches } from "../../utils/command-palette"
+import { type PaletteEntry, rankEntries, rankMatches } from "../../../shared/command-palette"
 import { logoStyle, searchCatalog, type CatalogApp } from "../../utils/connection-catalog"
 import { connectionSearchText, type ConnectionRow } from "../../utils/connection-migration"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
@@ -20,10 +20,8 @@ interface Action {
   onSelect: () => void
 }
 
-interface Entry {
+interface Entry extends PaletteEntry {
   id: string
-  label: string
-  keywords?: string
   detail?: string
   icon: string
   logo?: number
@@ -61,7 +59,8 @@ const sources = computed(() => {
     entries: items.filter(item => item.kind === kind).map((item): Entry => ({
       id: item.id,
       label: item.name,
-      keywords: kind === "skill" ? `${item.source} ${skillFields(item.body).description}` : item.source,
+      keywords: item.source,
+      description: kind === "skill" ? skillFields(item.body).description : undefined,
       detail: item.source || undefined,
       icon,
       target: { view, item: item.id },

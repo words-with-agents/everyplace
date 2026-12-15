@@ -5,12 +5,13 @@ const error = (code, message) => ({ error: { code, message } })
 const versions = ["2025-11-25", "2025-06-18"]
 
 // `prompts` is optional: { list(), get(name, args) }. Without it the server advertises tools only.
-export async function serveTools(input, output, name, tools, call, prompts) {
+export async function serveTools(input, output, name, tools, call, { prompts, instructions }) {
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
       capabilities: prompts ? { tools: {}, prompts: {} } : { tools: {} },
       serverInfo: { name, version: "1.0.0" },
+      instructions,
     } }
     if (method === "ping") return { result: {} }
     if (method === "tools/list") return { result: { tools } }

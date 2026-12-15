@@ -1,5 +1,6 @@
 import { defineSkill } from "vite-hub/skills"
 import { releaseFiles, validateSkillBody } from "./skill-files.mjs"
+export { searchSkills } from "../../shared/skill-search.ts"
 
 export function validateSkillFiles(folder) {
   releaseFiles(folder)

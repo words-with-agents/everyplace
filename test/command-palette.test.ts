@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { rankEntries, rankMatches } from "../app/utils/command-palette.ts"
+import { rankEntries, rankMatches } from "../shared/command-palette.ts"
 import { searchCatalog } from "../app/utils/connection-catalog.ts"
 import { connectionSearchText } from "../app/utils/connection-migration.ts"
 
@@ -30,6 +30,24 @@ test("every word of the query must match the label or the keywords", () => {
   ]
   assert.deepEqual(rankEntries(entries, "deploy  github"), [entries[0]])
   assert.deepEqual(rankEntries(entries, "missing"), [])
+})
+
+test("short queries match word starts in descriptions and substrings in names", () => {
+  const entries = [
+    { label: "release", description: "Build guides" },
+    { label: "layout", description: "Build UI components" },
+    { label: "builder" },
+  ]
+  assert.deepEqual(labels(rankEntries(entries, "UI")), ["builder", "layout"])
+})
+
+test("names containing every query term rank above description matches", () => {
+  const entries = [
+    { label: "audit", description: "Review changes" },
+    { label: "review-changes" },
+    { label: "Review changes" },
+  ]
+  assert.deepEqual(labels(rankEntries(entries, "review changes")), ["Review changes", "review-changes", "audit"])
 })
 
 test("the limit applies after ranking", () => {
