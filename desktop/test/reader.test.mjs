@@ -140,3 +140,47 @@ test("local reports stay offline, recover from bad data and never replace a save
   assert.equal((await connected.refresh()).server, site)
   assert.equal(calls.length, 2)
 })
+
+test("refresh sends If-None-Match and handles 304 Not Modified without reparsing or emitting", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "everyplace-desktop-etag-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, "reader")
+  let parses = 0
+  const changes = []
+  const calls = []
+  const storage = {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => "gnome_libsecret",
+    encryptStringAsync: async value => Buffer.from(Buffer.from(value).toString("base64")),
+    decryptStringAsync: async data => ({ result: Buffer.from(data.toString(), "base64").toString() }),
+  }
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options })
+    if (calls.length === 1) return Response.json(report, { headers: { etag: 'W/"v1"' } })
+    if (calls.length === 2) return new Response(null, { status: 304, headers: { etag: 'W/"v1"' } })
+    if (calls.length === 3) return new Response(null, { status: 503 })
+    return new Response(null, { status: 304, headers: { etag: 'W/"v1"' } })
+  })
+  const reader = await createReader({
+    file, storage,
+    parse: input => { parses++; return input },
+    changed: snapshot => changes.push(snapshot.status),
+  })
+  assert.equal((await reader.connect(site, key)).status, "ready")
+  assert.equal(parses, 1)
+  assert.deepEqual(changes, ["ready"])
+
+  // Matching 304 while ready skips parse and changed notification.
+  assert.equal((await reader.refresh()).status, "ready")
+  assert.equal(calls[1].options.headers["If-None-Match"], 'W/"v1"')
+  assert.equal(parses, 1)
+  assert.deepEqual(changes, ["ready"])
+
+  // Transient error followed by 304 recovers to ready without reparsing.
+  assert.equal((await reader.refresh()).status, "error")
+  assert.equal((await reader.refresh()).status, "ready")
+  assert.equal(calls[3].options.headers["If-None-Match"], 'W/"v1"')
+  assert.equal(parses, 1)
+  assert.deepEqual(changes, ["ready", "error", "ready"])
+  assert.equal(fetch.mock.callCount(), 4)
+})

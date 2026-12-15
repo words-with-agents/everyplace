@@ -18,6 +18,7 @@ export async function createReader({ file, storage, parse, changed }) {
   let credentials
   let request
   let refreshing
+  let etag
 
   function update(next) {
     state = next
@@ -64,6 +65,7 @@ export async function createReader({ file, storage, parse, changed }) {
     request = undefined
     refreshing = undefined
     credentials = undefined
+    etag = undefined
     try {
       rmSync(file, { force: true })
       return update(next)
@@ -78,13 +80,21 @@ export async function createReader({ file, storage, parse, changed }) {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
     let failure = save ? "Couldn’t connect. Check the address and try again." : "Couldn’t refresh. Try again."
     try {
+      const headers = { Authorization: "Bearer " + key }
+      if (!save && etag && state.status !== "loading") headers["If-None-Match"] = etag
       const response = await fetch(server + "/api/teleproxy/v1/summary", {
-        headers: { Authorization: "Bearer " + key }, redirect: "error", signal,
+        headers, redirect: "error", signal,
       })
       if (request !== controller) return state
       if (response.status === 401 || response.status === 403) {
         const rejected = { ...empty, server, status: "unauthorized", field: "key", error: "Read key rejected. Check your workspace and connect again." }
         return save ? update(rejected) : clear(rejected)
+      }
+      if (response.status === 304 && !save && state.status !== "loading") {
+        const nextEtag = response.headers.get("etag")
+        if (nextEtag) etag = nextEtag
+        if (state.status === "ready") return state
+        return update({ ...state, status: "ready", error: undefined })
       }
       if (!response.ok) throw new Error()
       const report = parse(await response.json())
@@ -97,6 +107,7 @@ export async function createReader({ file, storage, parse, changed }) {
         credentials = { server, key }
       }
       if (request !== controller) return state
+      etag = response.headers.get("etag") || undefined
       return update({ status: "ready", server, ...report })
     } catch {
       if (request !== controller) return state
