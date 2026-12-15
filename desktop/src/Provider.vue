@@ -76,7 +76,7 @@ async function reveal({ currentTarget }) {
             <span v-if="limit.left == null" class="end">Unavailable</span>
             <span v-else-if="limit.renews && limit.renews <= now" class="end">Awaiting update</span>
             <template v-else>
-              <span v-if="limit.renews" class="end">{{ remainingTime(limit.renews, now) }} · {{ date.format(limit.renews) }}</span>
+              <span v-if="limit.renews" class="end" :title="date.format(limit.renews)">{{ remainingTime(limit.renews, now) }}</span>
               <span v-else class="end">Renewal unknown</span>
               <strong :class="{ caution: limit.left <= 10 }">{{ percent(limit.left) }}</strong>
             </template>
@@ -84,7 +84,7 @@ async function reveal({ currentTarget }) {
           <template v-if="codex">
             <p class="line"><Ticket /> Saved resets <strong class="end">{{ a.tickets ?? 'Unknown' }}</strong></p>
             <p v-for="(time, index) in a.expiries" :key="index" class="line">
-              Ticket {{ index + 1 }} expires <span class="end">{{ remainingTime(time, now) }} · {{ date.format(time) }}</span>
+              Ticket {{ index + 1 }} expires in <span class="end" :title="date.format(time)">{{ remainingTime(time, now) }}</span>
             </p>
             <p v-if="a.tickets > a.expiries.length">Some expiry dates are unavailable.</p>
           </template>
