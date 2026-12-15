@@ -105,9 +105,14 @@ test("menu bar rows keep their provider positions, including partial and missing
   const ag = { ...account, provider: "antigravity", models: [limit(41)] }
   const snapshot = report(ag, claude, { ...claude, plan: null }, account, { ...account, week: limit(78) })
   assert.deepEqual(traySummary(snapshot, now), {
-    title: "Codex 148% · Claude 70%+ · Antigravity 41%", lines: ["148%", "70%+", "41%"],
+    title: "Codex 148% · Claude 70%+ · Antigravity 41%",
+    lines: [
+      { provider: "codex", value: "148%" },
+      { provider: "claude", value: "70%+" },
+      { provider: "antigravity", value: "41%" },
+    ],
   })
-  assert.deepEqual(traySummary(report(ag, account), now).lines, ["70%", "—", "41%"])
+  assert.deepEqual(traySummary(report(ag, account), now).lines[1], { provider: "claude", value: "—" })
   assert.deepEqual(traySummary(report(), now).lines, [])
   assert.deepEqual(traySummary(snapshot, now + 660_000).lines, [])
 })

@@ -19,14 +19,15 @@ contextBridge.exposeInMainWorld("quota", {
 })
 
 // Paint at 2× in the isolated preload so macOS can tint the template for either appearance.
-ipcRenderer.on("quota:paint", async (_event, revision, lines, logo) => {
-  const mark = new Image()
-  mark.src = logo
-  await mark.decode()
-  const ctx = new OffscreenCanvas(96, 44).getContext("2d")
-  ctx.drawImage(mark, 0, 9, 26, 26)
+ipcRenderer.on("quota:paint", async (_event, revision, lines) => {
+  const ctx = new OffscreenCanvas(80, 44).getContext("2d")
   ctx.font = "600 14px system-ui"
-  ctx.textAlign = "center"
-  for (const [i, line] of lines.entries()) ctx.fillText(line, 63, 12 + i * 15, 64)
-  ipcRenderer.send("quota:painted", revision, ctx.getImageData(0, 0, 96, 44).data)
+  for (const [i, { logo, value }] of lines.entries()) {
+    const mark = new Image()
+    mark.src = logo
+    await mark.decode()
+    ctx.drawImage(mark, 0, i * 15, 14, 14)
+    ctx.fillText(value, 18, 12 + i * 15, 62)
+  }
+  ipcRenderer.send("quota:painted", revision, ctx.getImageData(0, 0, 80, 44).data)
 })

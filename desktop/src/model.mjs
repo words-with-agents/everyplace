@@ -73,7 +73,7 @@ export function traySummary(snapshot, now) {
   const totals = new Map(groups(snapshot, now).filter(g => g.left !== null)
     .map(g => [g.provider, percent(g.left) + (g.partial ? "+" : "")]))
   const title = Array.from(totals, ([id, value]) => providers[id].name + " " + value).join(" · ")
-  const lines = totals.size ? ["codex", "claude", "antigravity"].map(id => totals.get(id) ?? "—") : []
+  const lines = totals.size ? ["codex", "claude", "antigravity"].map(provider => ({ provider, value: totals.get(provider) ?? "—" })) : []
   return { title, lines }
 }
 

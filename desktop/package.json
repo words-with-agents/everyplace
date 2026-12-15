@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "@fontsource-variable/geist": "5.3.1",
-    "@iconify-json/simple-icons": "1.2.104",
+    "@lobehub/icons-static-svg": "1.107.0",
     "@lucide/vue": "1.91.0",
     "@vitejs/plugin-vue": "6.1.1",
     "electron": "45.7.0",

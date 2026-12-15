@@ -58,7 +58,7 @@ input::placeholder { color: var(--quiet) }
 .provider + .provider { border-top: 1px solid var(--surface) }
 summary { display: grid; gap: 10px; padding: 18px; font-size: 12px }
 .title { font-size: 15px; font-weight: 550; letter-spacing: -.02em }
-.symbol { display: inline-block; flex-shrink: 0; width: 20px; height: 20px; background: currentColor }
+.symbol { display: inline-block; flex-shrink: 0; width: 20px; height: 20px; mask-size: contain; background: currentColor }
 .claude .symbol { background: var(--accent-ink) }
 .chevron { width: 14px; color: var(--quiet) }
 details[open] .chevron { transform: rotate(90deg) }

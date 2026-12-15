@@ -5,6 +5,7 @@ import { parse } from "valibot"
 import { TeleproxySummary } from "../shared/teleproxy.ts"
 import { viewPath } from "../shared/workspace-routes.ts"
 import { createReader, serverOrigin } from "./reader.mjs"
+import { logos } from "./src/brands.mjs"
 import { alerts, traySummary } from "./src/model.mjs"
 
 const mac = process.platform === "darwin"
@@ -54,13 +55,13 @@ async function start() {
     tray.setToolTip(title ? "Everyplace · " + title : "Everyplace")
     if (!mac) return
     revision++
-    if (lines.length) web.send("quota:paint", revision, lines, icon.toDataURL({ scaleFactor: 2 }))
+    if (lines.length) web.send("quota:paint", revision, lines.map(({ provider, value }) => ({ logo: logos[provider], value })))
     else tray.setImage(icon)
   }
   if (mac) web.ipc.on("quota:painted", (event, id, pixels) => {
     if (event.senderFrame !== web.mainFrame || id !== revision || !(pixels instanceof Uint8ClampedArray)
-      || pixels.length !== 96 * 44 * 4) return
-    const image = nativeImage.createFromBitmap(Buffer.from(pixels), { width: 96, height: 44, scaleFactor: 2 })
+      || pixels.length !== 80 * 44 * 4) return
+    const image = nativeImage.createFromBitmap(Buffer.from(pixels), { width: 80, height: 44, scaleFactor: 2 })
     image.setTemplateImage(true)
     tray.setImage(image)
   })
