@@ -11,11 +11,11 @@ import { ProposalBody, SkillFiles } from "./skill-actions.ts"
 import { workflowTools } from "../../cli/src/usage/workflow-report.mjs"
 import { parseFeedback, reportingInstructions, reportTool } from "../../cli/src/usage/limitations.mjs"
 import { isListedUser } from "./access.ts"
-import { productLimitations, reportLimitation } from "./limitations.ts"
+import { fleetLimitations, productLimitations, reportLimitation } from "./limitations.ts"
 import type { McpFeedbackReport } from "@vite-hub/mcp"
 import { workspaceWorkflows } from "./workflows.ts"
 import { usagePage } from "./usage.ts"
-import { DeviceIcon, ItemParams, MachineParams, ProductQuery, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
+import { DeviceIcon, FleetFilters, ItemParams, MachineParams, ProductQuery, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,
@@ -181,6 +181,13 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
           annotations: read, input: schemaFor(v.partial(WorkflowQuery, ["id"])),
           handler: query => readUsage(query, id => workspaceWorkflows(db, userId, name, { ...query, id })),
         })),
+        ...(workspaces.some(space => space.usage) ? [
+          tool("get_my_limitations", "Review fleet limitations", {
+            description: "Read private counts shared by computers in one workspace with connector usage access. Use 1, 7 (default) or 30 UTC days. Filter by machineId, exact server and bare tool name, minimum reports or groups with at least one matching outcome. Pass the same workspace id and filters with nextPage as page.",
+            annotations: read, input: schemaFor(v.strictObject({ ...readParams.entries, ...FleetFilters.entries })),
+            handler: query => readUsage(query, id => fleetLimitations(db, userId, id, query, "oauth")),
+          }),
+        ] : []),
         ...(isListedUser(userId, productAdmins) ? [
           tool("get_limitations", "Review Everyplace product feedback", {
             description: "Rank voluntary Everyplace feedback by blocked tasks and frequency for the last 1, 7 (default) or 30 UTC days. Follow nextPage. Counts exclude private examples and fleet analytics.",

@@ -269,6 +269,23 @@ export const LimitationQuery = v.strictObject({
   includeDetails: v.optional(v.boolean()),
 })
 
+const FleetName = v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$/), v.check(name => usageLabel(name) === name)))
+export const FleetFilters = v.strictObject({
+  days: WorkflowQuery.entries.days,
+  machineId: UsageQuery.entries.machineId,
+  server: FleetName,
+  tool: FleetName,
+  minReports: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(Number.MAX_SAFE_INTEGER))),
+  impact: v.optional(v.picklist(["blocked", "completed", "unknown"])),
+  page: UsageQuery.entries.page,
+})
+
+const NumericFilter = v.optional(v.pipe(v.string(), v.regex(/^[1-9]\d*$/), v.toNumber()))
+export const FleetSearch = v.pipe(
+  v.strictObject({ ...FleetFilters.entries, days: NumericFilter, minReports: NumericFilter, page: NumericFilter }),
+  FleetFilters,
+)
+
 export const ProductQuery = v.pick(LimitationQuery, ["days", "page"])
 
 // Keep private server and connector names out of product statistics.
