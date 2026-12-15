@@ -1,0 +1,119 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { extname, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { test, type TestContext } from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+
+const model = "gpt-6.3-astra"
+const command = fileURLToPath(new URL("../src/t3-recovery" + extname(import.meta.filename), import.meta.url))
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "t3-recovery-"))
+  mkdirSync(join(home, "userdata"))
+  const db = new DatabaseSync(join(home, "userdata", "statev2.sqlite"))
+  t.after(() => {
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads(thread_id, active_provider_thread_id, archived_at, deleted_at, updated_at, payload_json);
+    CREATE TABLE orchestration_v2_projection_provider_threads(thread_id, provider_thread_id, payload_json);
+    CREATE TABLE orchestration_v2_projection_runs(thread_id, run_id, provider_thread_id, ordinal, status, requested_at, completed_at, payload_json);
+    CREATE TABLE orchestration_v2_projection_turn_items(thread_id, run_id, provider_thread_id, type, status, payload_json);
+  `)
+  const failedAt = new Date(Date.now() - 30000).toISOString()
+  const resetAt = new Date(Date.now() + 3600000).toISOString()
+  function add(id: string, snooze = true, state = {}, live = {}) {
+    const runId = id + "-failed"
+    const modelSelection = { instanceId: "codex", model, options: [{ id: "reasoningEffort", value: "xhigh" }] }
+    const limitRecovery = snooze ? { runId, autoResume: true, snooze, resetAt } : null
+    const snoozedUntil = snooze ? resetAt : null
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, NULL, '2099', ?)").run(id, id,
+      JSON.stringify({ modelSelection, snoozedUntil, limitRecovery, lineage: { parentThreadId: null }, ...state }))
+    db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)").run(id, id,
+      JSON.stringify({ nativeThreadRef: { nativeId: "session-" + id } }))
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, 1, 'failed', ?, ?, ?)")
+      .run(id, runId, id, failedAt, failedAt, JSON.stringify({ modelSelection }))
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, 'error', 'failed', ?)").run(id, runId, id,
+      JSON.stringify({ failure: { class: "usage_limit", code: "usageLimitExceeded" } }))
+    writeFileSync(join(home, id), JSON.stringify({ thread: {
+      threadId: id, latestRunId: runId, providerInstanceId: "codex", model, status: "failed", archived: false,
+      activeRunId: null, settled: false, parentThreadId: null, pendingRequestCount: 0, snoozed: snooze, snoozedUntil, ...live,
+    } }))
+  }
+  function stub(name: string, script: string) {
+    writeFileSync(join(home, name), "#!/bin/sh\nset -eu\ncd \"$T3CODE_HOME\"\n" + script, { mode: 0o700 })
+  }
+  stub("t3", `
+    case "$1 $2" in
+      "thread show") cat "$8" ;;
+      "thread send") echo "$5" >> sent; exit "$SEND_STATUS" ;;
+      *) exit 2 ;;
+    esac`)
+  const helper = 'cat >> requests; if [ -e moved ]; then echo "{}" > race; fi; echo "$REPLY"'
+  stub("teleproxy-pilot", '[ "$1" = recover-codex ]\n' + helper)
+  stub("ssh", 'echo "$@" >> remote\n' + helper)
+  const run = (extra = {}) => promisify(execFile)(process.execPath, [command], { env: {
+    PATH: home + ":/usr/bin:/bin", T3CODE_HOME: home, TELEPROXY_POOL_DIR: home, SEND_STATUS: "0", REPLY: '{"ready":true}', ...extra,
+  } })
+  function lines(name = "sent") {
+    const path = join(home, name)
+    return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []
+  }
+  return { db, failedAt, add, run, lines, home }
+}
+
+test("recover each stopped Astra thread once across simultaneous processes, restarts and a second host", async t => {
+  const local = fixture(t)
+  const ids = Array.from({ length: 16 }, (_, i) => "sleep-" + i)
+  for (const id of ids) local.add(id)
+  for (const id of ["active", "busy"]) local.add(id, true, {}, { status: "running" })
+  await Promise.all([local.run(), local.run()])
+  assert.ok(local.lines().length <= 6)
+  for (let i = 0; i < 6; i++) await local.run()
+  assert.deepEqual(local.lines().sort(), ids.sort())
+  const remote = fixture(t)
+  remote.add("remote", false)
+  remote.db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('remote', 'older-queue', NULL, 2, 'queued', '2020', NULL, '{}')")
+  await remote.run({ TELEPROXY_T3_SSH: "primary" })
+  assert.deepEqual(remote.lines(), ["remote"])
+  assert.match(remote.lines("remote")[0], /primary/)
+  assert.deepEqual(JSON.parse(remote.lines("requests")[0]), { sessionId: "session-remote", failedAt: remote.failedAt, model })
+})
+
+test("leave manual snoozes, stops, approvals, children, stale runs and other errors alone", async t => {
+  const { add, run, db, lines } = fixture(t)
+  add("manual", true, { snoozedUntil: "2099" })
+  add("disabled", false, { limitRecovery: { runId: "disabled-failed", autoResume: false } })
+  add("child", true, { lineage: { parentThreadId: "parent" } })
+  add("approval", true, {}, { pendingRequestCount: 1 })
+  add("archived", true, {}, { archived: true })
+  add("settled", true, {}, { settled: true })
+  add("new", true, {}, { latestRunId: "another" })
+  for (const id of ["stopped", "queued", "other", "old"]) add(id)
+  db.exec(`
+    INSERT INTO orchestration_v2_projection_turn_items VALUES ('stopped', 'stopped-failed', NULL, 'run_interrupt_request', 'completed', '{}');
+    INSERT INTO orchestration_v2_projection_runs VALUES ('queued', 'new', NULL, 2, 'queued', '2099', NULL, '{}');
+    UPDATE orchestration_v2_projection_turn_items SET payload_json = '{"failure":{"class":"auth"}}' WHERE thread_id = 'other';
+    UPDATE orchestration_v2_projection_runs SET completed_at = '2020' WHERE thread_id = 'old';
+  `)
+  await run()
+  assert.deepEqual(lines("requests"), [])
+  assert.deepEqual(lines(), [])
+})
+
+test("require capacity, recheck after the handoff and never retry an ambiguous send", async t => {
+  const { add, run, home, lines } = fixture(t)
+  add("race")
+  add("lost")
+  await run({ REPLY: '{"ready":false}' })
+  assert.deepEqual(lines(), [])
+  writeFileSync(join(home, "moved"), "")
+  await run({ SEND_STATUS: "1" })
+  await run()
+  assert.deepEqual(lines(), ["lost"])
+})
