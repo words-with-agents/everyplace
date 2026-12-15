@@ -80,23 +80,24 @@ const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1
 
 const metricOptions = computed<{ value: Metric; label: string }[]>(() => [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }, ...(canSeeLimits.value ? [{ value: "limits" as const, label: "Limits" }] : [])])
 const periodsWithKeys = usageRanges.map((days, index) => ({ days, key: String(index + 2) }))
+const ignoreShortcut = (event: KeyboardEvent) => showJobs.value || !hasRows.value || event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.metaKey
 useEventListener("keydown", (event: KeyboardEvent) => {
-  if (showJobs.value || !hasRows.value || event.defaultPrevented || event.repeat || event.isComposing || event.altKey) return
+  if (ignoreShortcut(event) || !event.ctrlKey || !event.shiftKey || metric.value === "limits") return
   if (document.querySelector('[role="dialog"], [role="menu"]')) return
   if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches("input, textarea, select"))) return
-  if (event.metaKey || event.ctrlKey) {
-    if (!event.shiftKey || metric.value === "limits") return
-    const period = periodsWithKeys.find(option => event.code === `Digit${option.key}`)
-    if (!period) return
-    range.value = period.days
-  } else {
-    if (event.shiftKey) return
-    const option = metricOptions.value.find(option => option.value[0] === event.key.toLowerCase())
-    if (!option) return
-    metric.value = option.value
-  }
+  const period = periodsWithKeys.find(option => event.code === `Digit${option.key}`)
+  if (!period) return
+  range.value = period.days
   event.preventDefault()
 })
+
+function selectMetricShortcut(event: KeyboardEvent) {
+  if (ignoreShortcut(event) || event.ctrlKey || event.shiftKey) return
+  const option = metricOptions.value.find(option => option.label[0]?.toLowerCase() === event.key.toLowerCase())
+  if (!option) return
+  metric.value = option.value
+  event.preventDefault()
+}
 const computerLabel = computed(() => (!machineId.value ? "All computers" : props.workspace.machines.find(m => m.id === machineId.value)?.name ?? "Removed computer"))
 const providerLabel = computed(() => {
   const visible = PROVIDER_ORDER.filter(p => !hidden.value.includes(p))
@@ -164,9 +165,9 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
       </div>
       <div class="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
         <div v-if="metric !== 'limits'" class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage period">
-          <button v-for="{ days, key } in periodsWithKeys" :key="days" :title="`${days} days (Ctrl/⌘ + Shift + ${key})`" :aria-keyshortcuts="`Meta+Shift+${key} Control+Shift+${key}`" type="button" :class="toggle" :aria-pressed="range === days" @click="range = days">{{ days }} days</button>
+          <button v-for="{ days, key } in periodsWithKeys" :key="days" :title="`${days} days (Ctrl + Shift + ${key})`" :aria-keyshortcuts="`Control+Shift+${key}`" type="button" :class="toggle" :aria-pressed="range === days" @click="range = days">{{ days }} days</button>
         </div>
-        <div class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage metric">
+        <div class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage metric" @keydown="selectMetricShortcut">
           <button v-for="option in metricOptions" :key="option.value" :title="`${option.label} (${option.label[0]})`" :aria-keyshortcuts="option.label[0]" type="button" :class="toggle" :aria-pressed="metric === option.value" @click="metric = option.value">{{ option.label }}</button>
         </div>
       </div>

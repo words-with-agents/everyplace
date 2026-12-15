@@ -1,7 +1,7 @@
 <script setup lang="ts">
 const { user } = defineProps<{ user: SessionUser }>()
 const auth = useAuthClient()
-const { refresh } = useEveryplaceSession()
+const { data: session } = useEveryplaceSession()
 const toast = useToast()
 const name = ref(user.name)
 const image = ref(user.image ?? null)
@@ -11,16 +11,20 @@ const changed = computed(() => name.value.trim() !== user.name || image.value !=
 
 async function save() {
   if (busy.value || saving.value || !name.value.trim() || !changed.value) return
+  const userId = user.id
+  const fields = { name: name.value.trim(), image: image.value }
   saving.value = true
   error.value = ""
   try {
-    const result = await auth.updateUser({ name: name.value.trim(), image: image.value })
+    const result = await auth.updateUser(fields)
     if (result.error) {
       error.value = result.error.message || "Couldn't update your profile."
       return
     }
-    await refresh()
-    name.value = user.name
+    const current = session.value
+    if (!current?.user || current.user.id !== userId) return
+    session.value = { ...current, user: { ...current.user, ...fields } }
+    name.value = fields.name
     toast.add({ title: "Profile updated" })
   } catch {
     error.value = "Couldn't save your profile. Try again."
