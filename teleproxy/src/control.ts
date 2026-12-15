@@ -45,8 +45,9 @@ export function control(pool: Pool) {
   return service
 }
 
-export async function manage(pool: Pool, path: string, input: ClaudeSelection & { auth_index?: string, operation?: string, requestId?: string }) {
+export async function manage(pool: Pool, path: string, input: ClaudeSelection & { sessionId?: string, failedAt?: string, auth_index?: string, operation?: string, requestId?: string }) {
   if (path === "/claude" && pool.env.TELEPROXY_POOL_READ_ONLY !== "1") return selectClaude(pool.dir, pool.router, input)
+  if (path === "/recover-codex") return { ready: pool.env.TELEPROXY_POOL_READ_ONLY !== "1" && pool.recoverCodex(input) }
   const accounts = pool.accounts
   const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week }) => ({
     id: "claude-" + name, provider: "claude", name, checked, session, week,
@@ -92,7 +93,7 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
   }
 }
 
-export function client(dir: string, path: string, id?: string) {
+export function client(dir: string, path: string, input?: string | object) {
   return new Promise<string>((resolve, reject) => {
     const req = request({ socketPath: socket(dir), method: "POST", path, signal: AbortSignal.timeout(10000) }, res => {
       let body = ""
@@ -100,6 +101,6 @@ export function client(dir: string, path: string, id?: string) {
       res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error("Control operation refused")))
     })
     req.on("error", reject)
-    req.end(JSON.stringify({ auth_index: id }))
+    req.end(JSON.stringify(typeof input === "string" ? { auth_index: input } : input ?? {}))
   })
 }

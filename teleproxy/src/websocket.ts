@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
-import type { Duplex } from "node:stream"
-import { observeWebSocketTurnState, turnStateHeader } from "./continuations.ts"
+import { Readable, type Duplex } from "node:stream"
+import { discardLimitResponse, observeWebSocketTurnState, turnStateHeader, type OnLimit } from "./continuations.ts"
 
 const websocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -12,7 +12,7 @@ export function upgradeResponses(
   client: Duplex,
   head: Buffer,
   options: { target: URL, headers: Headers, timeoutMs: number, id: string, finish: (status: number) => void,
-    onOpen?: (turnState: string | undefined) => void, onTurnState?: (turnState: string) => void },
+    onOpen?: (turnState: string | undefined) => void, onTurnState?: (turnState: string) => void, onLimit?: OnLimit },
 ): void {
   const { target, headers, timeoutMs, id, finish } = options
   const key = req.headers["sec-websocket-key"]
@@ -49,8 +49,14 @@ export function upgradeResponses(
     }
   })
   upstream.on("error", () => settle(502))
-  upstream.on("response", response => {
+  upstream.on("response", async response => {
     const status = response.statusCode ?? 502
+    if (status === 429 && options.onLimit && response.headers["content-type"]?.startsWith("application/json")) {
+      const body = new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
+        status, headers: { "content-type": "application/json" },
+      })
+      await discardLimitResponse(body, options.onLimit)
+    }
     response.destroy()
     settle(status >= 400 && status < 600 ? status : 502)
   })
@@ -69,7 +75,7 @@ export function upgradeResponses(
     const forwarded = typeof turnState === "string" ? turnState : undefined
     options.onOpen?.(forwarded)
     client.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded ? `${turnStateHeader}: ${forwarded}\r\n` : ""}\r\n`)
-    const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState)
+    const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState, options.onLimit)
     if (peerHead.length) {
       observe?.(peerHead)
       client.write(peerHead)

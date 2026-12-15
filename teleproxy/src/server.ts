@@ -8,6 +8,7 @@ import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
 import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError } from "ai-protocols/translate"
 import type { Route, TeleproxyConfig } from "./config.ts"
+import { usageError } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { turnStateHeader } from "./continuations.ts"
 import { createUpstreamRouter } from "./upstream.ts"
@@ -92,11 +93,13 @@ export function createTeleproxy(
     const id = randomUUID()
     const started = performance.now()
     const path = req.url?.split("?", 1)[0] === "/v1/responses" ? "/v1/responses" : "-"
-    const finish = (status: number) => {
+    const finish = (status: number, until?: number) => {
       const ms = Math.round(performance.now() - started)
       log(JSON.stringify({ event: "upgrade", id, method: req.method, path, route: "native", status, ms, complete: status === 101 }))
       if (status !== 101 && !socket.destroyed) {
-        socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\nContent-Length: 0\r\nx-teleproxy-request-id: ${id}\r\n\r\n`)
+        const body = until ? JSON.stringify(usageError(until)) : ""
+        const type = body ? "Content-Type: application/json\r\n" : ""
+        socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\n${type}Content-Length: ${body.length}\r\nx-teleproxy-request-id: ${id}\r\n\r\n${body}`)
       }
     }
     socket.on("error", () => socket.destroy())
@@ -111,7 +114,11 @@ export function createTeleproxy(
       if (config.pool) {
         const pool = config.pool
         const account = await pool.select({}, headers)
-        if (!account) return finish(503)
+        if (!account) {
+          const until = pool.pinnedLimit({}, headers)
+          return finish(until ? 429 : 503, until)
+        }
+        let limitedUntil: number | undefined
         const target = pool.upstream(account, path, headers, new URLSearchParams())
         if (socket.destroyed) return
         account.busy++
@@ -120,10 +127,11 @@ export function createTeleproxy(
           ...target, id, timeoutMs: config.timeoutMs,
           onOpen: turnState => pool.acceptWebSocket(headers, turnState, account),
           onTurnState: turnState => pool.bindTurnState(turnState, account),
+          onLimit: resetAt => { limitedUntil = pool.usageLimit(headers, account, resetAt) },
           finish(status) {
             if (status === 401) account.needsLogin = true
-            if (status === 429) account.blockedUntil = Date.now() + 60_000
-            finish(status)
+            if (status === 429) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
+            finish(status, status === 429 ? limitedUntil : undefined)
           },
         })
       }
@@ -155,6 +163,7 @@ function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: 
   const names = (config.pool || config.messages) && codex
     ? ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]
     : endpoint === "/v1/responses" ? [turnStateHeader] : []
+  if (config.pool && codex) names.push("thread-id", "session-id")
   for (const name of names) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)

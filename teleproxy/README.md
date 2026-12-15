@@ -78,6 +78,16 @@ For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only direct
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
 
+### Recover a Codex session after a usage limit
+
+The native pool recognizes `usage_limit_reached` in Responses errors, including errors inside an HTTP stream or WebSocket. The subscription waits until the provider's reset, or 15 minutes without a reset time. Other sessions pinned to a subscription that reported exhaustion or has an active zero-quota window receive the same limit signal. Teleproxy never resends a started turn. A generic 429, a permission denial or a broken connection cannot authorize a session move.
+
+On the primary, a trusted runner can pipe one JSON line into `teleproxy-pilot recover-codex` with `TELEPROXY_POOL_DIR` set. Send the native Codex thread ID as `sessionId`, the terminal failure time in ISO 8601 as `failedAt`, and the requested `model`. Use a direct connection or a private tunnel to the native pool so it sees the Codex thread ID. Keep the control socket private.
+
+Only `{"ready":true}` authorizes one new turn from the saved transcript. It reserves a different subscription with recent available quota for that session. Explicit turn state and previous response IDs stay with the original subscription. The runner must verify the thread still needs recovery and send the new turn itself. An unsuccessful check leaves the session alone.
+
+The pool matches the failure within 90 seconds of its own observation. It uses hashed session keys in memory and accepts evidence for 15 minutes, once per limit. After a restart or without a match, leave the original reset schedule in place.
+
 ### Codex background compaction in T3 Code
 
 In Codex 0.177.4, add this line to the active `[model_providers.<id>]` table in `~/.codex/config.toml` when using the native pool or a Responses upstream that supports remote compaction v2.

@@ -2,8 +2,21 @@ export const turnStateHeader = "x-codex-turn-state"
 
 const maxObservedBytes = 1024 * 1024
 
+type LimitError = { code?: string, type?: string, resets_at?: number, resets_in_seconds?: number }
+export type OnLimit = (resetAt?: number) => void
+
+function observeLimit(event: LimitError & { status?: number, error?: LimitError, response?: { error?: LimitError } }, onLimit?: OnLimit) {
+  if (!onLimit || !event || (event.status != null && event.status !== 429)) return
+  const error = event.type === "response.failed" ? event.response?.error
+    : event.type === "error" ? event.error ?? event : !event.type ? event.error : undefined
+  if (error?.type !== "usage_limit_reached" && error?.code !== "usage_limit_reached") return
+  const at = error.resets_at
+  const seconds = error.resets_in_seconds
+  onLimit(typeof at === "number" ? at * 1000 : typeof seconds === "number" ? Date.now() + seconds * 1000 : undefined)
+}
+
 /** Observe complete upstream text messages without buffering or changing the relayed frames. */
-export function observeWebSocketTurnState(bind: (state: string) => void) {
+export function observeWebSocketTurnState(bind: (state: string) => void, onLimit?: OnLimit) {
   const header = Buffer.alloc(10)
   const decoder = new TextDecoder("utf-8", { fatal: true })
   let headerBytes = 0
@@ -68,6 +81,7 @@ export function observeWebSocketTurnState(bind: (state: string) => void) {
         } catch {
           continue
         }
+        observeLimit(event, onLimit)
         if (event?.type !== "response.metadata" || !event.headers || typeof event.headers !== "object") continue
         const value = Object.entries(event.headers).find(([name]) => name.toLowerCase() === turnStateHeader)?.[1]
         const state = Array.isArray(value) ? value[0] : value
@@ -77,7 +91,7 @@ export function observeWebSocketTurnState(bind: (state: string) => void) {
   }
 }
 
-export function trackResponseIds(response: Response, bind: (id: string) => void): Response {
+export function trackResponseIds(response: Response, bind: (id: string) => void, onLimit?: OnLimit): Response {
   const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
   if (!response.body || (type !== "text/event-stream" && type !== "application/json")) return response
   const sse = type === "text/event-stream"
@@ -91,6 +105,8 @@ export function trackResponseIds(response: Response, bind: (id: string) => void)
     } catch {
       return
     }
+    observeLimit(event, onLimit)
+    if (!response.ok) return
     const id = sse ? event?.response?.id : event?.id
     if (typeof id === "string" && id && (!sse || event.type === "response.created" || event.type === "response.completed")) bind(id)
   }
@@ -118,4 +134,16 @@ export function trackResponseIds(response: Response, bind: (id: string) => void)
     },
   }))
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+}
+
+export async function discardLimitResponse(response: Response, onLimit: OnLimit) {
+  const tracked = trackResponseIds(response, () => {}, onLimit)
+  if (tracked === response) return response.body?.cancel()
+  let bytes = 0
+  await tracked.body!.pipeTo(new WritableStream<Uint8Array>({
+    write(chunk, controller) {
+      bytes += chunk.byteLength
+      if (bytes > maxObservedBytes) controller.error()
+    },
+  })).catch(() => {})
 }

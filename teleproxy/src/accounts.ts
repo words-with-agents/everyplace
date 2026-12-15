@@ -22,6 +22,7 @@ export type Account = Candidate & {
   checked?: number
   checkAfter?: number
   needsLogin?: boolean
+  usageBlockedUntil?: number
 }
 
 function tokenExpiry(token: string): number {
