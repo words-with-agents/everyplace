@@ -73,6 +73,7 @@ export default defineNuxtConfig({
         },
         everyplace: {
           actionsSigningKey: env({ secret: true, source: env.source("EVERYPLACE_TELEPROXY_ACTIONS_PRIVATE_KEY"), default: "" }),
+          productAdmins: env({ secret: true, source: env.source("EVERYPLACE_PRODUCT_ADMINS"), default: "" }),
           teleproxyUsers: env({ secret: true, source: env.source(["EVERYPLACE_TELEPROXY_USERS", "LOADOUT_TELEPROXY_USERS"]), default: "" }),
           members: env({ secret: true, source: env.source(["EVERYPLACE_MEMBERS", "LOADOUT_MEMBERS"]), default: "" }),
         },

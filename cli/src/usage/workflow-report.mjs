@@ -7,7 +7,7 @@ export const workflowCounters = [
   "confirmed", "pending", "unattributed", "emptySearches", "toolErrors", "transportErrors", "durationMs",
 ]
 
-export const workflowTool = (name, description, extra = {}) => ({
+const workflowTool = (name, description) => ({
   name,
   description: description + " Use the last 1, 7 (default) or 30 UTC days. Filter by exact server name. Follow nextPage. Sources may overlap. Runs count once per group. Coverage cutoff is the oldest reporting computer’s latest revision in epoch ms.",
   annotations: { readOnlyHint: true, openWorldHint: false },
@@ -16,7 +16,6 @@ export const workflowTool = (name, description, extra = {}) => ({
     properties: {
       days: { type: "integer", enum: windows },
       server: { type: "string", maxLength: 64 },
-      ...extra,
       page: { type: "integer", minimum: 1, maximum: 1_000_000 },
     },
   },

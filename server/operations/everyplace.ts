@@ -5,10 +5,10 @@ import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
-import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
-import { clearLimitations } from "../utils/limitations.ts"
+import { clearLimitations, contributeLimitations, workspaceLimitations } from "../utils/limitations.ts"
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
 import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
@@ -83,6 +83,24 @@ export default [
     async run(query, context) {
       const { db, user } = await session(context)
       return usagePage(db, user.id, query, "console")
+    },
+  }),
+  defineOperation({
+    name: "everyplace.private-reports", section, kind: "read", mcp: false,
+    description: "Review your workspace's limitation reports and machine totals. Set includeDetails only to read private examples from direct reports.",
+    input: LimitationQuery, cli: workspace,
+    async run(query, context) {
+      const { db, user } = await session(context)
+      return workspaceLimitations(db, user.id, query)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.contribute-limitations", section, kind: "destructive", mcp: false,
+    description: "Share daily counts of existing direct reports for one Everyplace tool with product admins. Set enabled to false to withdraw. Text, machine summaries and future reports stay private.",
+    input: Contribution, cli: workspace,
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return contributeLimitations(db, user.id, input)
     },
   }),
   defineOperation({

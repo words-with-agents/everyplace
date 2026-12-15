@@ -4,10 +4,10 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
-import type { LimitationBody, LimitationQuery } from "./everyplace-schemas.ts"
+import type { Contribution, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
 import { directLimitations as reports, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
 import { ownWorkspace, type Db } from "./everyplace.ts"
-import { checkUsageAccess, usageWindow } from "./usage.ts"
+import { usageWindow } from "./usage.ts"
 import { saveDays, workspaceDays } from "./workflows.ts"
 
 export function saveLimitations(db: Db, machineId: string, body: InferOutput<typeof LimitationBody>, now = Date.now()) {
@@ -16,9 +16,7 @@ export function saveLimitations(db: Db, machineId: string, body: InferOutput<typ
 
 export async function workspaceLimitations(db: Db, userId: string, query: InferOutput<typeof LimitationQuery>, now = Date.now()) {
   const { id, includeDetails } = query
-  const workspace = await checkUsageAccess(db, userId, id, "oauth")
-  if (includeDetails && workspace.agentAccess !== "publish")
-    throw new HTTPError({ status: 403, message: "Publish access required to read private examples." })
+  await ownWorkspace(db, userId, id)
   const { from, to } = workflowWindow(query.days, now)
   const [snapshots, workflows, direct] = await Promise.all([
     workspaceDays(db, everyplaceLimitations, id, from, to),
@@ -47,6 +45,32 @@ export async function reportLimitation(db: Db, userId: string, id: string, repor
   }
   if (!stored.length) throw new HTTPError({ status: 404, message: "Select a workspace with publish and usage access." })
   return { stored: true }
+}
+
+export async function contributeLimitations(db: Db, userId: string, { id, tool, enabled }: InferOutput<typeof Contribution>) {
+  await ownWorkspace(db, userId, id)
+  await db.update(reports).set({ contributed: enabled }).where(and(
+    eq(reports.workspaceId, id), eq(sql`json_extract(${reports.report}, '$.tool_name')`, tool),
+  ))
+  return { tool, enabled }
+}
+
+export async function productLimitations(db: Db, query: InferOutput<typeof ProductQuery>, now = Date.now()) {
+  const { from, to } = workflowWindow(query.days, now)
+  // Aggregate in SQLite so private text and workspace identifiers never enter the product result.
+  const counts = await db.all<{ day: string, tool: string, feedback_type: string, reports: number, completed: number, blocked: number }>(sql`
+    SELECT date(at / 1000, 'unixepoch') AS day,
+           substr(json_extract(report, '$.tool_name'), length('everyplace.') + 1) AS tool,
+           json_extract(report, '$.feedback_type') AS feedback_type,
+           count(*) AS reports,
+           count(*) FILTER (WHERE json_extract(report, '$.task_completed') = 1) AS completed,
+           count(*) FILTER (WHERE json_extract(report, '$.task_completed') = 0) AS blocked
+    FROM ${reports}
+    WHERE contributed = 1 AND at BETWEEN ${Date.parse(from)} AND ${now}
+    GROUP BY day, tool, feedback_type`)
+  const snapshots = counts.map(({ day, ...row }) => ({ day, complete: true, rows: [{ server: "everyplace", ...row }] }))
+  const { rows, praise, nextPage } = limitationReport(snapshots, [], query, 0, now)
+  return { from, to, rows, praise, nextPage }
 }
 
 export async function clearLimitations(db: Db, userId: string, id: string) {

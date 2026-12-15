@@ -6,7 +6,7 @@ import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { LimitationBody } from "../server/utils/everyplace-schemas.ts"
 import { claimPairing, createPairing, removeMachine, restrictToSkills } from "../server/utils/everyplace.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
-import { clearLimitations, reportLimitation, saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
+import { clearLimitations, contributeLimitations, productLimitations, reportLimitation, saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
 import { setAgentUsageAccess } from "../server/utils/usage.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
 
@@ -92,4 +92,39 @@ test("machine summaries mix with direct reports and observed workflows without l
   await removeMachine(db, "owner", id, machine)
   const saved = await db.select().from(everyplaceLimitations)
   assert.deepEqual(saved.map(item => item.machineId), [other])
+})
+
+test("product admins receive only counts the owner contributed, with withdrawal and deletion", async () => {
+  const db = testDb()
+  const tool = "everyplace.search"
+  const first = (await privateWorkspaces(db, "first"))[0]!.id
+  const second = (await privateWorkspaces(db, "second"))[0]!.id
+  const share = (user: string, id: string, enabled: boolean) => contributeLimitations(db, user, { id, tool, enabled })
+  const read = () => productLimitations(db, {}, now)
+  for (const [user, id] of [["first", first], ["second", second]] as const) {
+    await setAgentAccess(db, user, id, "publish")
+    await setAgentUsageAccess(db, user, id, true)
+    await reportLimitation(db, user, id, { ...report, tool_name: tool, details: "private details" }, now)
+    await reportLimitation(db, user, id, { ...report, tool_name: "everyplace.call" }, now)
+    await reportLimitation(db, user, id, { ...report, tool_name: tool }, now - 8 * 86_400_000)
+  }
+  const machine = await claimPairing(db, (await createPairing(db, "first", first)).code, "Laptop")
+  await saveLimitations(db, machine.machineId, snapshot(now, [{ ...row, server: "everyplace", tool: "search" }]), now)
+  assert.deepEqual((await read()).rows, [])
+  await assert.rejects(share("first", second, true), { status: 404 })
+  await share("first", first, true)
+  await reportLimitation(db, "first", first, { ...report, tool_name: tool }, now)
+  assert.equal((await read()).rows[0].reports, 1)
+  await share("second", second, true)
+  assert.deepEqual(await read(), {
+    from: "2026-12-04", to: day, praise: [], nextPage: null,
+    rows: [{ server: "everyplace", tool: "search", tool_name: tool, feedback_type: "issue", reports: 2, completed: 0,
+      blocked: 2, unknown: 0, daily: [{ day, reports: 2, completed: 0, blocked: 2 }] }],
+  })
+  assert.equal((await productLimitations(db, { days: 30 }, now)).rows[0].reports, 4)
+  await share("first", first, false)
+  assert.equal((await read()).rows[0].reports, 1)
+  await clearLimitations(db, "second", second)
+  assert.deepEqual((await read()).rows, [])
+  assert.equal((await workspaceLimitations(db, "first", { id: first, server: "everyplace" }, now)).rows[0].reports, 4)
 })

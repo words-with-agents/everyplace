@@ -11,8 +11,8 @@ import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
 import { decisionReport, decisionTool } from "./decisions.mjs"
 import { workflowReport, workflowTools } from "./workflow-report.mjs"
 import {
-  distinctLimitationRows, limitationKey, limitationReport, limitationTool, parseFeedback,
-  reportTool, summarizeLimitations, validLimitationRow,
+  distinctLimitationRows, limitationKey, limitationReport, parseFeedback,
+  reportingInstructions, reportTool, summarizeLimitations, validLimitationRow,
 } from "./limitations.mjs"
 
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10)
@@ -124,6 +124,11 @@ function readLimitations(db, { allowed, includeDetails } = {}) {
     })
 }
 
+export function localLimitations(where, config, query) {
+  return readSnapshot(workflowFolder(where, config), db =>
+    limitationReport(readLimitations(db, { includeDetails: query.includeDetails }), readDays(db), query))
+}
+
 const limitationSnapshot = {
   name: "limitations", key: limitationKey, distinct: distinctLimitationRows,
   pick({ server, tool, feedback_type, reports, completed, blocked }) {
@@ -178,7 +183,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
       throw error
     }
   }
-  const offered = values.workflows ? [...workflowTools, limitationTool] : []
+  const offered = values.workflows ? [...workflowTools] : []
   if (values.decisions) offered.push(decisionTool)
   if (writeReports) offered.push(reportTool)
   return {
@@ -194,6 +199,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
       return report
     },
     tools: offered,
+    instructions: writeReports ? reportingInstructions + " Reports stay on this computer." : undefined,
     async call(name, args) {
       try {
         if (name === reportTool.name) {
@@ -205,16 +211,9 @@ export function workflowClient(where, config, values, checkPairing, send) {
           return { result: { content: [{ type: "text", text: "Report saved locally." }] } }
         }
         checkPairing()
-        let report
-        if (name === decisionTool.name) {
-          report = decisionReport(where.data, config?.workspaceId)
-        } else if (name === limitationTool.name) {
-          if (args.includeDetails && !writeReports)
-            return { result: { isError: true, content: [{ type: "text", text: "Private examples require --report-limitations." }] } }
-          report = readSnapshot(folder, db => limitationReport(readLimitations(db, { includeDetails: args.includeDetails }), readDays(db), args))
-        } else {
-          report = workflowReport(name, workflowDays(folder), args)
-        }
+        const report = name === decisionTool.name
+          ? decisionReport(where.data, config?.workspaceId)
+          : workflowReport(name, workflowDays(folder), args)
         return { result: { content: [{ type: "text", text: JSON.stringify(report) }] } }
       } catch {
         const text = name === reportTool.name

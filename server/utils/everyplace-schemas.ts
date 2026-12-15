@@ -269,6 +269,23 @@ export const LimitationQuery = v.strictObject({
   includeDetails: v.optional(v.boolean()),
 })
 
+export const ProductQuery = v.pick(LimitationQuery, ["days", "page"])
+
+// Keep private server and connector names out of product statistics.
+export const Contribution = v.strictObject({
+  ...WorkspaceParams.entries,
+  tool: v.picklist([
+    "everyplace.search", "everyplace.describe", "everyplace.call", "everyplace.execute", "everyplace.skills",
+    "everyplace.get_local_usage", "everyplace.get_decisions", "everyplace.share_usage",
+    "everyplace.get_usage", "everyplace.get_workflows", "everyplace.get_tool_friction",
+    "everyplace.list_workspaces", "everyplace.list_computers", "everyplace.list_connections",
+    "everyplace.get_doctor", "everyplace.run_doctor", "everyplace.set_workspace_logo", "everyplace.set_computer_icon",
+    "everyplace.search_skills", "everyplace.get_skill", "everyplace.create_skill", "everyplace.update_skill",
+    "everyplace.propose_skill", "everyplace.get_skill_proposal_base",
+  ]),
+  enabled: v.boolean(),
+})
+
 export const LimitationBody = v.pipe(
   v.strictObject({
     ...revision,
