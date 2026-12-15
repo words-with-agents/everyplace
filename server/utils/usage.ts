@@ -3,7 +3,7 @@ import { HTTPError } from "h3"
 import type { InferOutput } from "valibot"
 import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../databases/default/everyplace.ts"
 import type { UsageBody, UsageQuery } from "./everyplace-schemas.ts"
-import { ownWorkspace, type Db } from "./everyplace.ts"
+import { batchQueries, ownWorkspace, type Db } from "./everyplace.ts"
 
 const USAGE_DAYS = 90
 const DAY_MS = 86_400_000
@@ -28,15 +28,18 @@ export function checkUsageDates(days: string[], updatedAt: number, now: number) 
 
 export async function saveUsage(db: Db, machineId: string, body: InferOutput<typeof UsageBody>, now = Date.now()) {
   const first = checkUsageDates([body.day], body.updatedAt, now)
-  const stored = await db.insert(everyplaceUsage)
-    .values({ machineId, day: body.day, updatedAt: body.updatedAt, rows: body.rows })
-    .onConflictDoUpdate({
-      target: [everyplaceUsage.machineId, everyplaceUsage.day],
-      set: { updatedAt: sql`excluded.updated_at`, rows: sql`excluded.rows` },
-      setWhere: sql`excluded.updated_at > ${everyplaceUsage.updatedAt}`,
-    })
-    .returning({ day: everyplaceUsage.day })
-  await db.run(sql`DELETE FROM ${everyplaceUsage} WHERE rowid IN (SELECT rowid FROM ${everyplaceUsage} WHERE ${everyplaceUsage.day} < ${first} LIMIT ${CLEANUP_BATCH})`)
+  const [stored] = await batchQueries(db, [
+    () => db.insert(everyplaceUsage)
+      .values({ machineId, day: body.day, updatedAt: body.updatedAt, rows: body.rows })
+      .onConflictDoUpdate({
+        target: [everyplaceUsage.machineId, everyplaceUsage.day],
+        set: { updatedAt: sql`excluded.updated_at`, rows: sql`excluded.rows` },
+        setWhere: sql`excluded.updated_at > ${everyplaceUsage.updatedAt}`,
+      })
+      .returning({ day: everyplaceUsage.day }),
+    () => db.delete(everyplaceUsage)
+      .where(sql`rowid IN (SELECT rowid FROM ${everyplaceUsage} WHERE ${everyplaceUsage.day} < ${first} LIMIT ${CLEANUP_BATCH})`),
+  ] as const)
   return { stored: stored.length > 0 }
 }
 
@@ -56,8 +59,10 @@ function snapshots(db: Db, { id, machineId, day }: Query, now: number, days: num
 }
 
 export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now()) {
-  await ownWorkspace(db, userId, workspaceId)
-  const days = await snapshots(db, { id: workspaceId }, now, USAGE_DAYS)
+  const [, days] = await Promise.all([
+    ownWorkspace(db, userId, workspaceId),
+    snapshots(db, { id: workspaceId }, now, USAGE_DAYS),
+  ])
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
 }
 
@@ -76,10 +81,14 @@ export async function checkUsageAccess(db: Db, userId: string, id: string, surfa
   return workspace
 }
 
-// Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.
-export async function usagePage(db: Db, userId: string, query: Query, surface: "console" | "oauth", now = Date.now()) {
-  await checkUsageAccess(db, userId, query.id, surface)
+export async function usagePageForWorkspace(db: Db, query: Query, now = Date.now()) {
   const page = query.page ?? 1
   const [snapshot, next] = await snapshots(db, query, now, 30).limit(2).offset(page - 1)
   return { snapshot: snapshot ?? null, nextPage: next ? page + 1 : null }
+}
+
+// Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.
+export async function usagePage(db: Db, userId: string, query: Query, surface: "console" | "oauth", now = Date.now()) {
+  await checkUsageAccess(db, userId, query.id, surface)
+  return usagePageForWorkspace(db, query, now)
 }

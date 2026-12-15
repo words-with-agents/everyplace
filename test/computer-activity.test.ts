@@ -20,7 +20,7 @@ async function setup() {
 
 test("only the owner can edit a computer and its identity survives a sync", async () => {
   const { db, workspaceId, otherWorkspaceId, machine } = await setup()
-  assert.equal(machine.icon, null)
+  assert.equal((await getWorkspace(db, "owner", workspaceId)).machines[0]!.icon, null)
   for (const body of [{ name: " ", icon: "mini" }, { name: "Mac", icon: "other" }, { name: "Mac", icon: "ridge", revision: 1 }])
     assert.equal(safeParse(MachineBody, body).success, false)
   const edit = parse(MachineBody, { name: " Mac Studio ", icon: "desktop" })

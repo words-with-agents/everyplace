@@ -6,7 +6,7 @@ import { limitationReport } from "../../cli/src/usage/limitations.mjs"
 import { workflowWindow } from "../../cli/src/usage/workflow-report.mjs"
 import type { Contribution, FleetFilters, LimitationBody, LimitationQuery, ProductQuery } from "./everyplace-schemas.ts"
 import { directLimitations as reports, everyplaceWorkspaces as spaces, everyplaceLimitations, everyplaceWorkflows } from "../databases/default/everyplace.ts"
-import { machineFromToken, ownWorkspace, type Db } from "./everyplace.ts"
+import { batchQueries, machineFromToken, ownWorkspace, type Db } from "./everyplace.ts"
 import { checkUsageAccess, usageWindow } from "./usage.ts"
 import { saveDays, workspaceDays } from "./workflows.ts"
 
@@ -17,7 +17,7 @@ export function saveLimitations(db: Db, machineId: string, body: InferOutput<typ
 type Filters = InferOutput<typeof FleetFilters>
 
 // A left join includes computers that have never shared. An empty snapshot counts as reporting.
-async function fleetCounts(db: Db, id: string, query: Filters, now: number) {
+export async function fleetCounts(db: Db, id: string, query: Filters, now = Date.now()) {
   const { from, to } = workflowWindow(query.days, now)
   const snapshots = await workspaceDays(db, everyplaceLimitations, id, from, to)
   const computers = new Map(snapshots.map(s => [s.machineId, { id: s.machineId, name: s.machineName, reporting: s.complete }]))
@@ -57,14 +57,16 @@ export async function workspaceLimitations(db: Db, userId: string, query: InferO
 
 export async function reportLimitation(db: Db, userId: string, id: string, report: McpFeedbackReport, now = Date.now()) {
   const cutoff = Date.parse(usageWindow(now).first)
-  await db.run(sql`DELETE FROM ${reports} WHERE id IN (SELECT id FROM ${reports} WHERE at < ${cutoff} LIMIT 100)`)
   // Check both grants in the write itself. A failed Drizzle query can include private parameters.
   let stored
   try {
-    stored = await db.all(sql`INSERT INTO ${reports} (workspace_id, at, report)
-      SELECT id, ${now}, ${JSON.stringify(report)} FROM ${spaces}
-      WHERE id = ${id} AND user_id = ${userId} AND agent_access = 'publish' AND agent_usage_access = 1
-      RETURNING id`)
+    [, stored] = await batchQueries(db, [
+      () => db.delete(reports).where(sql`id IN (SELECT id FROM ${reports} WHERE at < ${cutoff} LIMIT 100)`),
+      () => db.all(sql`INSERT INTO ${reports} (workspace_id, at, report)
+        SELECT id, ${now}, ${JSON.stringify(report)} FROM ${spaces}
+        WHERE id = ${id} AND user_id = ${userId} AND agent_access = 'publish' AND agent_usage_access = 1
+        RETURNING id`),
+    ] as const)
   } catch {
     throw new HTTPError({ status: 500, message: "Could not save the report." })
   }

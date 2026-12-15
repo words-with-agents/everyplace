@@ -4,7 +4,7 @@ import type { InferOutput } from "valibot"
 import type { ComputerSession } from "../../shared/computer-activity.ts"
 import { computerSessions as sessions, everyplaceMachines } from "../databases/default/everyplace.ts"
 import type { ActivityBody, AnswerBody } from "./everyplace-schemas.ts"
-import { type Db, ownWorkspace } from "./everyplace.ts"
+import { type Db, batchQueries, deviceTokenHash, ownWorkspace } from "./everyplace.ts"
 
 const RETENTION = 30 * 86_400_000
 const STALE_AFTER = 120_000
@@ -37,30 +37,39 @@ export async function saveActivity(db: Db, machineId: string, body: InferOutput<
       throw new HTTPError({ status: 422, message: "Questions must expire within 30 minutes." })
     return { id, updatedAt, details }
   })
-  await db.run(sql`
-    INSERT INTO ${sessions} (machine_id, id, updated_at, epoch, details)
-    SELECT ${everyplaceMachines.id}, json_extract(row.value, '$.id'), json_extract(row.value, '$.updatedAt'),
-      ${everyplaceMachines.activityEpoch}, json_extract(row.value, '$.details')
-    FROM ${everyplaceMachines}, json_each(${JSON.stringify(rows)}) AS row
-    WHERE ${everyplaceMachines.id} = ${machineId} AND ${everyplaceMachines.activityEpoch} = ${epoch}
-    ON CONFLICT (machine_id, id) DO UPDATE SET
-      updated_at = excluded.updated_at, epoch = excluded.epoch, details = excluded.details, answer = NULL
-    WHERE excluded.epoch > ${sessions.epoch} OR (
-      excluded.updated_at > ${sessions.updatedAt} AND json_extract(excluded.details, '$.status') != 'waiting'
-    )
-  `)
-  if (epoch !== await activityEpoch(db, machineId))
+  const [, current] = await batchQueries(db, [
+    () => db.run(sql`
+      INSERT INTO ${sessions} (machine_id, id, updated_at, epoch, details)
+      SELECT ${everyplaceMachines.id}, json_extract(row.value, '$.id'), json_extract(row.value, '$.updatedAt'),
+        ${everyplaceMachines.activityEpoch}, json_extract(row.value, '$.details')
+      FROM ${everyplaceMachines}, json_each(${JSON.stringify(rows)}) AS row
+      WHERE ${everyplaceMachines.id} = ${machineId} AND ${everyplaceMachines.activityEpoch} = ${epoch}
+      ON CONFLICT (machine_id, id) DO UPDATE SET
+        updated_at = excluded.updated_at, epoch = excluded.epoch, details = excluded.details, answer = NULL
+      WHERE excluded.epoch > ${sessions.epoch} OR (
+        excluded.updated_at > ${sessions.updatedAt} AND json_extract(excluded.details, '$.status') != 'waiting'
+      )
+    `),
+    () => db.select({ epoch: everyplaceMachines.activityEpoch }).from(everyplaceMachines)
+      .where(eq(everyplaceMachines.id, machineId)),
+    () => db.delete(sessions)
+      .where(sql`rowid IN (SELECT rowid FROM ${sessions} WHERE ${sessions.updatedAt} < ${cutoff} LIMIT 100)`),
+  ] as const)
+  const machine = current[0]
+  if (!machine) throw new HTTPError({ status: 401, message: "Pair this computer again." })
+  if (epoch !== machine.epoch)
     throw new HTTPError({ status: 409, message: "Activity sharing changed. Enable sharing again to send activity." })
-  await db.run(sql`DELETE FROM ${sessions} WHERE rowid IN (SELECT rowid FROM ${sessions} WHERE ${sessions.updatedAt} < ${cutoff} LIMIT 100)`)
   return { ok: true }
 }
 
 export async function workspaceActivity(db: Db, userId: string, workspaceId: string, now = Date.now()) {
-  await ownWorkspace(db, userId, workspaceId)
-  const rows = await db.select({ session: sessions }).from(sessions)
-    .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, sessions.machineId))
-    .where(and(eq(everyplaceMachines.workspaceId, workspaceId), currentEpoch, gte(sessions.updatedAt, now - RETENTION)))
-    .orderBy(desc(sessions.updatedAt))
+  const [, rows] = await Promise.all([
+    ownWorkspace(db, userId, workspaceId),
+    db.select({ session: sessions }).from(sessions)
+      .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, sessions.machineId))
+      .where(and(eq(everyplaceMachines.workspaceId, workspaceId), currentEpoch, gte(sessions.updatedAt, now - RETENTION)))
+      .orderBy(desc(sessions.updatedAt)),
+  ])
   return {
     sessions: rows.map(({ session: { machineId, id, updatedAt, details, answer } }): ComputerSession => {
       const { question, status, ...metadata } = details
@@ -95,4 +104,20 @@ export async function answerQuestion(db: Db, userId: string, workspaceId: string
 export async function deviceAnswer(db: Db, machineId: string, id: string, now = Date.now()) {
   const [row] = await db.select({ answer: sessions.answer }).from(sessions).where(openQuestion(machineId, id, now - DELIVERY_GRACE))
   return { answer: row?.answer ?? null }
+}
+
+export async function deviceAnswerFromToken(db: Db, authorization: string | null | undefined, id: string, now = Date.now()) {
+  const [row] = await db.select({
+    machineId: everyplaceMachines.id,
+    answer: sessions.answer,
+  }).from(everyplaceMachines)
+    .leftJoin(sessions, and(
+      eq(sessions.machineId, everyplaceMachines.id),
+      eq(sessions.id, id),
+      currentEpoch,
+      sql`json_extract(${sessions.details}, '$.question.expiresAt') > ${now - DELIVERY_GRACE}`,
+    ))
+    .where(eq(everyplaceMachines.tokenHash, await deviceTokenHash(authorization)))
+  if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
+  return { answer: row.answer ?? null }
 }
