@@ -140,6 +140,10 @@ onUnmounted(() => {
       <button type="submit" class="primary" :disabled="!key || busy">{{ busy ? 'Connecting…' : 'Connect' }}</button>
     </form>
 
+    <section v-else-if="settings && report.local" class="page">
+      <h2>Local report</h2>
+      <p>Everyplace reads local-summary.json on this computer. Stop the local collector, move the file and reopen the app to connect a workspace.</p>
+    </section>
     <section v-else-if="settings" class="page">
       <h2>Connection</h2>
       <p>{{ report.server }}</p>

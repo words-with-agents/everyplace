@@ -9,11 +9,13 @@ function supportsPoolStatus(version) {
 }
 
 const panel = "http://127.0.0.1:8317/management.html#/oauth"
+const localAgent = () => new http.Agent({ keepAlive: true, maxSockets: 4, keepAliveMsecs: 1000, scheduling: "lifo" })
 
 export function localProxy(keyFile, service = "Teleproxy") {
   if (!keyFile) throw new Error("Set EVERYPLACE_TELEPROXY_KEY_FILE on the primary server.")
   const key = readFileSync(keyFile, "utf8").trim()
   if (!key) throw new Error(`The ${service} management key file is empty.`)
+  const agent = localAgent()
 
   return async function request(path, payload) {
     const response = await new Promise((resolve, reject) => {
@@ -21,7 +23,7 @@ export function localProxy(keyFile, service = "Teleproxy") {
         hostname: "127.0.0.1",
         port: 8317,
         path: `/v0/management/${path}`,
-        agent: false,
+        agent,
         headers: { authorization: `Bearer ${key}` },
         signal: AbortSignal.timeout(10_000),
       }
@@ -42,7 +44,7 @@ export function localProxy(keyFile, service = "Teleproxy") {
         throw new Error(`Invalid response from the local ${service} service.`)
       }
     } finally {
-      response.destroy()
+      if (!response.readableEnded) response.destroy()
     }
   }
 }
@@ -80,6 +82,7 @@ export async function login(provider, keyFile, output, command) {
 // Keep the existing quota reporter and reset confirmation flow. Only fixed
 // operation names and opaque account handles cross the native control socket.
 export function nativePool(directory) {
+  const agent = localAgent()
   return async (action, input = {}) => {
     const body = { auth_index: input.auth_index }
     if (action === "api-call") {
@@ -91,7 +94,7 @@ export function nativePool(directory) {
     const response = await new Promise((resolve, reject) => {
       const req = http.request({
         socketPath: join(directory, "control.sock"), method: "POST", path: "/" + action,
-        agent: false, signal: AbortSignal.timeout(25_000),
+        agent, signal: AbortSignal.timeout(25_000),
       }, resolve)
       req.once("error", reject)
       req.end(JSON.stringify(body))

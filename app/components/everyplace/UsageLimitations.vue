@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadError from "./LoadError.vue"
 import type { WorkspaceDetail } from "../Workspace.vue"
 
 interface Group {
@@ -79,7 +80,7 @@ watch([machineId, days, filters, page, refresh, restricted], async (_, __, onCle
         <select v-model="days" class="cursor-pointer bg-default pointer-coarse:min-h-11" aria-label="Period">
           <option :value="1">Today</option><option :value="7">Last 7 days</option><option :value="30">Last 30 days</option>
         </select>
-        <UiButton variant="ghost" size="sm" icon="i-lucide-refresh-cw" aria-label="Refresh limitations" :loading="loading" :disabled="restricted" @click="refresh++" />
+        <UiButton v-if="!failed" variant="ghost" size="sm" icon="i-lucide-refresh-cw" aria-label="Refresh limitations" :loading="loading" :disabled="restricted" @click="refresh++" />
       </div>
     </header>
     <form v-if="!restricted" class="grid grid-cols-2 items-end gap-3 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]" aria-label="Filter limitations" @submit.prevent="apply">
@@ -105,10 +106,7 @@ watch([machineId, days, filters, page, refresh, restricted], async (_, __, onCle
     </form>
 
     <p v-if="restricted" role="status">This computer syncs skills only. Select another computer to see reports.</p>
-    <div v-else-if="failed" role="alert" class="flex flex-wrap items-center gap-2 text-error">
-      <UiIcon name="i-lucide-alert-circle" /> Couldn't load limitations.
-      <UiButton variant="ghost" label="Try again" @click="refresh++" />
-    </div>
+    <LoadError v-else-if="failed" title="Limitations unavailable" label="Retry limitations" @retry="refresh++" />
     <p v-else-if="!data" role="status">Loading limitations…</p>
     <template v-else>
       <div role="status" class="space-y-1 text-muted tabular-nums">

@@ -3,9 +3,9 @@ import { dirname, join } from "node:path"
 import { isRecord, nameKey, segmentProblem } from "skillrc/io"
 import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
-import { rankEntries, searchSkills } from "./shared.mjs"
+import { rankEntries, REVISION } from "./gateway-data.mjs"
+import { searchSkills } from "./shared.mjs"
 
-const REVISION = /^[a-f0-9]{64}$/
 const MAX_BODY_BIGINT = BigInt(MAX_BODY)
 const RACY_MS = 100
 const MAX_MANIFEST_CACHE = 16
@@ -43,27 +43,6 @@ function statMatches(cached, stat) {
 
 function isSettled(stat, nowMs) {
   return nowMs - Number(stat.mtimeMs) >= RACY_MS && nowMs - Number(stat.ctimeMs) >= RACY_MS
-}
-
-export function skillsTool(attachments) {
-  const description = "List synced skill names, search names and descriptions with query, or read one SKILL.md by name."
-  const properties = {
-    name: { type: "string" },
-    query: { type: "string", minLength: 1, description: "Words to find together. Use without name or file arguments." },
-  }
-  if (!attachments) return { description, inputSchema: { type: "object", properties, additionalProperties: false } }
-  return {
-    description: description + " Pass the name, revision and a listed file to read that file as text from the same revision. Files are never run.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        ...properties,
-        file: { type: "string", description: "A path from the files list of the same skill." },
-        revision: { type: "string", pattern: REVISION.source, description: "The revision returned with SKILL.md." },
-      },
-      additionalProperties: false,
-    },
-  }
 }
 
 // A path the manifest may list, relative to the skill folder: no dot folders, links out or private names.

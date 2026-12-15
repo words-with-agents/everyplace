@@ -1,12 +1,29 @@
 import { execFile } from "node:child_process"
-import { activeQuotaWindow, claudeEnvironment, replaceFile, snapshot } from "./claude-launch.mjs"
+import { createHash } from "node:crypto"
+import { lstatSync } from "node:fs"
+import { isPrivateDirectory } from "./accounts.ts"
+import { activeQuotaWindow, claudeEnvironment, quota, replaceFile, snapshot } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { claudeIdle } from "./claude-rotation.ts"
 import { parseLimits, remaining, type Window } from "./routing.ts"
 import type { Pool } from "./pool.ts"
 
 const interval = 15 * 60_000
+const maxConcurrency = 3
 const flags = ["-p", "--no-session-persistence", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--setting-sources", ""]
+
+function currentProfile(profile: ClaudeProfile, now: number): ClaudeProfile | undefined {
+  if (!isPrivateDirectory(profile.home)) return
+  const file = lstatSync(profile.executable, { throwIfNoEntry: false })
+  if (!file?.isFile()) return
+  const registration = createHash("sha256").update(JSON.stringify([profile.name, file.ino, file.birthtimeMs])).digest("hex")
+  if (registration !== profile.registration) return
+  const { models, ...limits } = quota(profile.home, now)
+  return {
+    name: profile.name, home: profile.home, executable: profile.executable, registration,
+    ...limits, models: new Map<string, Window>(Object.entries(models ?? {})),
+  }
+}
 
 function claude(profile: ClaudeProfile, args: string[], input: string) {
   const env = claudeEnvironment(profile.home, { PATH: process.env.PATH, HOME: process.env.HOME })
@@ -35,43 +52,48 @@ async function usage(profile: ClaudeProfile) {
 export async function pollClaude(pool: Pool, next: Map<string, number>) {
   const model = pool.env.TELEPROXY_CLAUDE_WARM_MODEL
   if (pool.env.TELEPROXY_POOL_READ_ONLY === "1" || (!model && pool.env.TELEPROXY_CLAUDE_USAGE !== "1")) return
-  for (const profile of claudeProfiles(pool.dir)) {
-    const { home, name, registration } = profile
-    const checked = Date.now()
-    if (checked < (next.get(registration) ?? 0)) continue
-    next.set(registration, checked + interval)
-    try {
-      const { rate_limits: raw, rate_limit_tier: tier, subscription_type: subscription } = await usage(profile)
-      const now = Date.now()
-      const parsed = parseLimits("claude", raw, now)
-      const active = (limit?: Window) => activeQuotaWindow(limit?.left, limit?.renews, now)
-      const session = active(parsed.session)
-      const week = active(parsed.week)
-      const models = new Map<string, Window>()
-      for (const [name, limit] of parsed.models ?? []) {
-        const current = active(limit)
-        if (current) models.set(name, current)
+  const profiles = claudeProfiles(pool.dir)
+  let index = 0
+  await Promise.all(Array.from({ length: Math.min(maxConcurrency, profiles.length) }, async () => {
+    while (index < profiles.length) {
+      const profile = profiles[index++]
+      const { home, name, registration } = profile
+      const checked = Date.now()
+      if (checked < (next.get(registration) ?? 0)) continue
+      next.set(registration, checked + interval)
+      try {
+        const { rate_limits: raw, rate_limit_tier: tier, subscription_type: subscription } = await usage(profile)
+        const now = Date.now()
+        const parsed = parseLimits("claude", raw, now)
+        const active = (limit?: Window) => activeQuotaWindow(limit?.left, limit?.renews, now)
+        const session = active(parsed.session)
+        const week = active(parsed.week)
+        const models = new Map<string, Window>()
+        for (const [modelName, limit] of parsed.models ?? []) {
+          const current = active(limit)
+          if (current) models.set(modelName, current)
+        }
+        const current = currentProfile(profile, now)
+        if (!current || (current.checked ?? 0) >= checked || (!session && !week && !models.size)) continue
+        const limits = {
+          plan: tier === "default_claude_max_20x" ? "max20" : tier === "default_claude_max_5x" ? "max5"
+            : subscription === "pro" || subscription === "team" ? subscription : undefined,
+          session: session ?? current.session, sessionChecked: session ? checked : current.sessionChecked,
+          week: week ?? current.week, weekChecked: week ? checked : current.weekChecked,
+          models: new Map([...(current.models ?? []), ...models]),
+          modelChecked: { ...current.modelChecked, ...Object.fromEntries(Array.from(models.keys(), name => [name, checked])) },
+        }
+        next.set(registration, Math.min(checked + interval, limits.week?.renews ?? Infinity))
+        replaceFile(snapshot(home), JSON.stringify({ ...limits, checked, models: Object.fromEntries(limits.models) }), 0o600)
+        if (!week || !model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
+          || (limits.session && limits.session.left !== 100) || !remaining(limits, now, model).left
+          || !claudeIdle(pool.dir, registration, checked - interval) || !pool.reserve("claude-" + name, week, now)) continue
+        await claude(profile, ["--model", model, "--max-turns", "1", "--system-prompt", "Reply with one word."], "hey")
+        console.error(JSON.stringify({ event: "claude_warm_complete" }))
+      } catch {
+        // Never log CLI output or retry a reserved turn after an uncertain result.
+        console.error(JSON.stringify({ event: "claude_usage_error" }))
       }
-      const current = claudeProfiles(pool.dir).find(p => p.registration === registration)
-      if (!current || (current.checked ?? 0) >= checked || (!session && !week && !models.size)) continue
-      const limits = {
-        plan: tier === "default_claude_max_20x" ? "max20" : tier === "default_claude_max_5x" ? "max5"
-          : subscription === "pro" || subscription === "team" ? subscription : undefined,
-        session: session ?? current.session, sessionChecked: session ? checked : current.sessionChecked,
-        week: week ?? current.week, weekChecked: week ? checked : current.weekChecked,
-        models: new Map([...(current.models ?? []), ...models]),
-        modelChecked: { ...current.modelChecked, ...Object.fromEntries(Array.from(models.keys(), name => [name, checked])) },
-      }
-      next.set(registration, Math.min(checked + interval, limits.week?.renews ?? Infinity))
-      replaceFile(snapshot(home), JSON.stringify({ ...limits, checked, models: Object.fromEntries(limits.models) }), 0o600)
-      if (!week || !model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
-        || (limits.session && limits.session.left !== 100) || !remaining(limits, now, model).left
-        || !claudeIdle(pool.dir, registration, checked - interval) || !pool.reserve("claude-" + name, week, now)) continue
-      await claude(profile, ["--model", model, "--max-turns", "1", "--system-prompt", "Reply with one word."], "hey")
-      console.error(JSON.stringify({ event: "claude_warm_complete" }))
-    } catch {
-      // Never log CLI output or retry a reserved turn after an uncertain result.
-      console.error(JSON.stringify({ event: "claude_usage_error" }))
     }
-  }
+  }))
 }

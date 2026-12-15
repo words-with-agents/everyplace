@@ -15,6 +15,7 @@ test("the native socket supports quota reports and the reviewed reset without pr
   const now = Math.floor(Date.now() / 1000)
   const id = "opaque"
   const redeemed: string[] = []
+  let connections = 0
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk
@@ -45,6 +46,7 @@ test("the native socket supports quota reports and the reviewed reset without pr
     }
     res.end(JSON.stringify({ status_code: 200, body: data }))
   })
+  server.on("connection", () => { connections++ })
   server.listen(join(dir, "control.sock"))
   await once(server, "listening")
   t.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }) })
@@ -56,6 +58,7 @@ test("the native socket supports quota reports and the reviewed reset without pr
   const requestId = crypto.randomUUID()
   assert.equal(await applyReset(proxy, resets.get(report.accounts[0].id), requestId, join(dir, "pending")), "applied")
   assert.deepEqual(redeemed, [requestId])
+  assert.equal(connections, 1)
   await assert.rejects(proxy("other"))
 })
 

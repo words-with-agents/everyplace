@@ -5,7 +5,8 @@ import { parse } from "valibot"
 import { TeleproxySummary } from "../shared/teleproxy.ts"
 import { viewPath } from "../shared/workspace-routes.ts"
 import { createReader, serverOrigin } from "./reader.mjs"
-import { alerts, trayTitle } from "./src/model.mjs"
+import { logos } from "./src/brands.mjs"
+import { alerts, traySummary } from "./src/model.mjs"
 
 const mac = process.platform === "darwin"
 const file = (...parts) => join(app.getAppPath(), ...parts)
@@ -29,12 +30,6 @@ function show() {
   panel.focus()
 }
 
-function updateTitle(state) {
-  const title = trayTitle(state, Date.now())
-  tray.setToolTip(title ? "Everyplace · " + title : "Everyplace")
-  if (mac) tray.setTitle(title, { fontType: "monospacedDigit" })
-}
-
 async function start() {
   app.dock?.hide()
   app.setAppUserModelId("dev.everyplace.desktop")
@@ -54,6 +49,22 @@ async function start() {
   web.session.setPermissionCheckHandler(() => false)
   web.setWindowOpenHandler(() => ({ action: "deny" }))
   web.on("will-navigate", event => event.preventDefault())
+  let revision = 0
+  function updateTitle(state) {
+    const { title, lines } = traySummary(state, Date.now())
+    tray.setToolTip(title ? "Everyplace · " + title : "Everyplace")
+    if (!mac) return
+    revision++
+    if (lines.length) web.send("quota:paint", revision, lines.map(({ provider, value }) => ({ logo: logos[provider], value })))
+    else tray.setImage(icon)
+  }
+  if (mac) web.ipc.on("quota:painted", (event, id, pixels) => {
+    if (event.senderFrame !== web.mainFrame || id !== revision || !(pixels instanceof Uint8ClampedArray)
+      || pixels.length !== 80 * 44 * 4) return
+    const image = nativeImage.createFromBitmap(Buffer.from(pixels), { width: 80, height: 44, scaleFactor: 2 })
+    image.setTemplateImage(true)
+    tray.setImage(image)
+  })
   let previous
   const reader = await createReader({
     file: join(app.getPath("userData"), "workspace.bin"),
@@ -118,8 +129,8 @@ async function start() {
   app.on("second-instance", show)
   powerMonitor.on("resume", reader.refresh)
   setInterval(reader.refresh, 30_000)
-  updateTitle(reader.get())
   await panel.loadFile(page)
+  updateTitle(reader.get())
   show()
 }
 
