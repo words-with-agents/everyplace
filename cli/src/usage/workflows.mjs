@@ -1,26 +1,42 @@
 import { randomUUID } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync } from "node:fs"
+import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { shareDays, shareWorkflows } from "../share-workflows.mjs"
-import { scanT3, scanTranscripts } from "./workflow-sources.mjs"
 import { pairingKey } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
 import { fleetLimitations, fleetTool, fleetUnavailable } from "./fleet-limitations.mjs"
 import { decisionReport, decisionTool } from "./decisions.mjs"
-import { workflowReport, workflowTools } from "./workflow-report.mjs"
-import {
-  distinctLimitationRows, limitationKey, limitationReport, parseFeedback,
-  reportingInstructions, reportTool, summarizeLimitations, validLimitationRow,
-} from "./limitations.mjs"
+import { workflowReport, workflowTools, workflowWindow } from "./workflow-report.mjs"
+
+const requireHere = createRequire(import.meta.url)
+let limitationsMod
+const loadLimitations = () => (limitationsMod ??= requireHere("./limitations.mjs"))
+let cachedLimitationSnapshot
+function getLimitationSnapshot() {
+  if (!cachedLimitationSnapshot) {
+    const { distinctLimitationRows, limitationKey, validLimitationRow } = loadLimitations()
+    cachedLimitationSnapshot = {
+      name: "limitations", key: limitationKey, distinct: distinctLimitationRows,
+      pick({ server, tool, feedback_type, reports, completed, blocked }) {
+        const row = { server, tool, feedback_type, reports, completed, blocked }
+        if (!validLimitationRow(row)) throw new Error("Invalid limitation summary.")
+        return row
+      },
+    }
+  }
+  return cachedLimitationSnapshot
+}
 
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10)
 const firstDay = () => utcDay(Date.now() - 89 * DAY)
 const codexTranscriptVersion = 1
 const workflowFolder = (where, config) => join(where.data, "workflows", config ? pairingKey(config) : "local")
 const hasLimitations = db => db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='limitation_days'").get()
+const prunedDay = new Map()
 
 function update(folder, write, read) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -30,6 +46,8 @@ function update(folder, write, read) {
     chmodSync(file, 0o600)
     db.exec(`
       PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA secure_delete = ON;
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, updated INTEGER NOT NULL);
@@ -48,30 +66,51 @@ function update(folder, write, read) {
     const put = db.prepare("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)")
     const touch = db.prepare("INSERT OR REPLACE INTO days VALUES (?, ?)")
     const first = firstDay()
+    const dirtyDays = new Set()
     write(db, hash, (input, origin = null) => {
       const run = analyzeWorkflow({ ...input, hash })
       if (run.day < first || input.at > Date.now() + 300_000) return
       put.run(run.key, origin, run.day, JSON.stringify(run))
-      touch.run(run.day, Date.now())
+      dirtyDays.add(run.day)
     })
-    db.prepare("DELETE FROM runs WHERE day < ?").run(first)
-    db.prepare("DELETE FROM days WHERE day < ?").run(first)
-    db.prepare("DELETE FROM limitation_days WHERE day < ?").run(first)
+    if (dirtyDays.size) {
+      const updatedAt = Date.now()
+      for (const day of dirtyDays) touch.run(day, updatedAt)
+    }
+    const shouldPrune = prunedDay.get(folder) !== first
+    if (shouldPrune) {
+      db.prepare("DELETE FROM runs WHERE day < ?").run(first)
+      db.prepare("DELETE FROM days WHERE day < ?").run(first)
+      db.prepare("DELETE FROM limitation_days WHERE day < ?").run(first)
+    }
     const result = read?.(db)
     db.exec("COMMIT")
+    if (shouldPrune) {
+      if (prunedDay.size > 128) prunedDay.clear()
+      prunedDay.set(folder, first)
+    }
     return result
   } finally {
     db.close()
   }
 }
 
-function readDays(db) {
+function readDays(db, { from = firstDay(), to = utcDay(Date.now()) } = {}) {
   if (!db) return []
-  const runs = db.prepare("SELECT evidence FROM runs WHERE day = ?")
-  return db.prepare("SELECT day, updated FROM days WHERE day BETWEEN ? AND ? ORDER BY day").all(firstDay(), utcDay(Date.now()))
-    .map(({ day, updated }) => ({
-      day, complete: true, updatedAt: updated, rows: summarizeWorkflows(runs.all(day).map(row => JSON.parse(row.evidence))),
-    }))
+  const days = db.prepare("SELECT day, updated FROM days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
+  if (!days.length) return []
+  const byDay = new Map()
+  for (const row of db.prepare("SELECT day, evidence FROM runs WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)) {
+    let list = byDay.get(row.day)
+    if (!list) {
+      list = []
+      byDay.set(row.day, list)
+    }
+    list.push(JSON.parse(row.evidence))
+  }
+  return days.map(({ day, updated }) => ({
+    day, complete: true, updatedAt: updated, rows: summarizeWorkflows(byDay.get(day) ?? []),
+  }))
 }
 
 // Keep the day even when its last run disappears. Missing days have never been observed.
@@ -87,8 +126,8 @@ function readSnapshot(folder, read) {
   }
 }
 
-export function workflowDays(folder) {
-  return readSnapshot(folder, readDays)
+export function workflowDays(folder, range) {
+  return readSnapshot(folder, db => readDays(db, range))
 }
 
 export function forgetLimitations(where, config, disconnect) {
@@ -100,6 +139,7 @@ export function forgetLimitations(where, config, disconnect) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE")
     if (hasLimitations(db)) db.exec("DELETE FROM limitation_days; DELETE FROM meta WHERE key = 'limitationSync'")
     db.exec("COMMIT")
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
     disconnect()
   } finally {
     db.close()
@@ -113,30 +153,34 @@ function saveLimitation(db, report) {
   db.prepare("INSERT INTO limitations VALUES (?, ?)").run(day, JSON.stringify({ ...report, at }))
 }
 
-function readLimitations(db, { allowed, includeDetails } = {}) {
+function readLimitations(db, { allowed, includeDetails, from = firstDay(), to = utcDay(Date.now()) } = {}) {
   if (!hasLimitations(db)) return []
-  const rows = db.prepare(includeDetails
-    ? "SELECT report FROM limitations WHERE day = ?"
-    : "SELECT json_remove(report, '$.summary', '$.details') AS report FROM limitations WHERE day = ?")
-  return db.prepare("SELECT day, updated FROM limitation_days WHERE day BETWEEN ? AND ? ORDER BY day").all(firstDay(), utcDay(Date.now()))
-    .map(({ day, updated }) => {
-      const reports = rows.all(day).map(row => JSON.parse(row.report))
-      return { day, complete: true, updatedAt: updated, rows: summarizeLimitations(reports, allowed), ...(includeDetails && { reports }) }
-    })
+  const days = db.prepare("SELECT day, updated FROM limitation_days WHERE day BETWEEN ? AND ? ORDER BY day").all(from, to)
+  if (!days.length) return []
+  const { summarizeLimitations } = loadLimitations()
+  const sql = includeDetails
+    ? "SELECT day, report FROM limitations WHERE day BETWEEN ? AND ? ORDER BY day"
+    : "SELECT day, json_remove(report, '$.summary', '$.details') AS report FROM limitations WHERE day BETWEEN ? AND ? ORDER BY day"
+  const byDay = new Map()
+  for (const row of db.prepare(sql).all(from, to)) {
+    let list = byDay.get(row.day)
+    if (!list) {
+      list = []
+      byDay.set(row.day, list)
+    }
+    list.push(JSON.parse(row.report))
+  }
+  return days.map(({ day, updated }) => {
+    const reports = byDay.get(day) ?? []
+    return { day, complete: true, updatedAt: updated, rows: summarizeLimitations(reports, allowed), ...(includeDetails && { reports }) }
+  })
 }
 
 export function localLimitations(where, config, query) {
+  const { limitationReport } = loadLimitations()
+  const range = workflowWindow(query?.days)
   return readSnapshot(workflowFolder(where, config), db =>
-    limitationReport(readLimitations(db, { includeDetails: query.includeDetails }), readDays(db), query))
-}
-
-const limitationSnapshot = {
-  name: "limitations", key: limitationKey, distinct: distinctLimitationRows,
-  pick({ server, tool, feedback_type, reports, completed, blocked }) {
-    const row = { server, tool, feedback_type, reports, completed, blocked }
-    if (!validLimitationRow(row)) throw new Error("Invalid limitation summary.")
-    return row
-  },
+    limitationReport(readLimitations(db, { includeDetails: query?.includeDetails, ...range }), readDays(db, range), query))
 }
 
 const syncSetting = db => db?.prepare("SELECT value FROM meta WHERE key = 'limitationSync'").get()?.value
@@ -173,7 +217,7 @@ export function workflowClient(where, config, values, checkPairing, send) {
       checkPairing(true)
       if (syncSetting(db) !== setting) throw new Error("Limitation sharing changed.")
     }
-    await shareDays({ ...limitationSnapshot, withdraw }, folder, config.machineId, () => {
+    await shareDays({ ...getLimitationSnapshot(), withdraw }, folder, config.machineId, () => {
       return update(folder, db => {
         requireCurrent(db)
         if (!withdraw) {
@@ -226,12 +270,12 @@ export function workflowClient(where, config, values, checkPairing, send) {
       }
     }, db => readLimitations(db, { allowed }))
   }
-  function refreshDays() {
+  function refreshDays(sourcesMod) {
     if (values["clear-workflows"])
       return update(folder, db => db.exec("DELETE FROM runs; DELETE FROM meta WHERE key != 'limitationSync'; DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS grants"), readDays)
     if (!sources.size && !share) return workflowDays(folder)
     try {
-      return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share), readDays)
+      return update(folder, (db, hash, save) => collect(db, hash, save, where.home, sources, projects, tools, share, sourcesMod), readDays)
     } catch (error) {
       if (error instanceof SyntaxError) throw new Error("Could not parse a workflow source. No snapshots were shared.")
       throw error
@@ -239,26 +283,34 @@ export function workflowClient(where, config, values, checkPairing, send) {
   }
   const offered = values.workflows ? [...workflowTools] : []
   if (values.decisions) offered.push(decisionTool)
-  if (writeReports) offered.push(reportTool)
+  const limTools = writeReports ? loadLimitations() : null
+  if (limTools) offered.push(limTools.reportTool)
   if (values["fleet-limitations"]) offered.push(fleetTool)
   return {
     configureLimitations, syncLimitations,
     async refresh() {
       checkPairing()
-      const days = share ? await shareWorkflows(folder, config.machineId, refreshDays, upload) : refreshDays()
+      const sourcesMod = (sources.size || share) && !values["clear-workflows"]
+        ? await import("./workflow-sources.mjs")
+        : null
+      const days = share
+        ? await shareWorkflows(folder, config.machineId, () => refreshDays(sourcesMod), upload)
+        : refreshDays(sourcesMod)
       const report = workflowReport("get_workflows", days, { page })
       if (shareReports || values["clear-limitations"]) {
         checkPairing()
-        const snapshots = shareReports ? await shareDays(limitationSnapshot, folder, config.machineId, refreshLimitations, upload) : refreshLimitations()
+        const { limitationReport } = loadLimitations()
+        const snapshots = shareReports ? await shareDays(getLimitationSnapshot(), folder, config.machineId, refreshLimitations, upload) : refreshLimitations()
         report.limitations = limitationReport(snapshots, days, { page })
       }
       return report
     },
     tools: offered,
-    instructions: writeReports ? reportingInstructions + " Report text stays on this computer. Only opted-in counts and approved tool names sync." : undefined,
+    instructions: limTools ? limTools.reportingInstructions + " Report text stays on this computer. Only opted-in counts and approved tool names sync." : undefined,
     async call(name, args) {
       try {
-        if (name === reportTool.name) {
+        if (name === "report_limitation") {
+          const { parseFeedback } = loadLimitations()
           const report = await parseFeedback(args)
           const sharing = update(folder, db => {
             checkPairing()
@@ -273,10 +325,10 @@ export function workflowClient(where, config, values, checkPairing, send) {
         const report = name === fleetTool.name
           ? await fleetLimitations(config, checkPairing, args)
           : name === decisionTool.name ? decisionReport(where.data, config?.workspaceId)
-          : workflowReport(name, workflowDays(folder), args)
+          : workflowReport(name, workflowDays(folder, workflowWindow(args?.days)), args)
         return { result: { content: [{ type: "text", text: JSON.stringify(report) }] } }
       } catch {
-        const text = name === reportTool.name
+        const text = name === "report_limitation"
           ? "Could not save report. Check the pairing and fields. Omit sensitive data."
           : name === fleetTool.name ? fleetUnavailable : "Check the pairing, workflow files and query."
         return { result: { isError: true, content: [{ type: "text", text }] } }
@@ -294,16 +346,18 @@ export function workflowClient(where, config, values, checkPairing, send) {
   }
 }
 
-function collect(db, hash, save, home, sources, projects, tools, sharing) {
+function collect(db, hash, save, home, sources, projects, tools, sharing, sourcesMod) {
+  const { scanT3, scanTranscripts } = sourcesMod
   db.exec(`
     CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY, source TEXT NOT NULL, stamp TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS grants(source TEXT PRIMARY KEY, scope TEXT NOT NULL);
     CREATE TEMP TABLE seen(id TEXT PRIMARY KEY);
   `)
   const scope = [...projects, ...tools].map(name => hash(name)).sort()
+  const scopeSet = new Set(scope)
   for (const { source, scope: previous } of db.prepare("SELECT * FROM grants").all()) {
     if (!sources.has(source) && !sharing) continue
-    if (!sources.has(source) || JSON.parse(previous).some(key => !scope.includes(key)))
+    if (!sources.has(source) || JSON.parse(previous).some(key => !scopeSet.has(key)))
       throw new Error("Include all previously selected workflow projects and tools for each source. Sharing requires all sources.")
   }
   const stamp = db.prepare("SELECT stamp FROM inputs WHERE id = ?")

@@ -5,6 +5,7 @@ import { join } from "node:path"
 const CHUNK = 1 << 20
 const MAX_LINE = 16 << 20
 const HEAD = 1024
+const EMPTY_HASH = createHash("sha256").digest("hex")
 
 export function* walk(root, match, depth = 8, strict = false) {
   let entries
@@ -22,7 +23,8 @@ export function* walk(root, match, depth = 8, strict = false) {
 }
 
 function hashBlock(fd, length, start = 0) {
-  const buf = Buffer.alloc(length)
+  if (length <= 0) return EMPTY_HASH
+  const buf = Buffer.allocUnsafe(length)
   const n = readSync(fd, buf, 0, length, start)
   return createHash("sha256").update(buf.subarray(0, n)).digest("hex")
 }
@@ -33,7 +35,11 @@ function beforeOffset(fd, offset) {
   return hashBlock(fd, size, offset - size)
 }
 
-export function readNew(path, stat, cursor, onLine, strict = false) {
+export function readNew(path, stat, cursor, onLine, options = false) {
+  const strict = typeof options === "boolean" ? options : Boolean(options?.strict)
+  const returnCursor = typeof options === "object" && options !== null && "returnCursor" in options ? options.returnCursor : true
+  const onReset = typeof options === "object" && options !== null ? options.onReset : undefined
+  const sharedBuf = typeof options === "object" && options !== null ? options.buffer : undefined
   const ino = String(stat.ino)
   if (cursor && cursor.ino === ino && cursor.size === stat.size && cursor.mtime === stat.mtimeMs) return null
   const fd = openSync(path, "r")
@@ -44,16 +50,21 @@ export function readNew(path, stat, cursor, onLine, strict = false) {
     const same = cursor && cursor.ino === ino && stat.size >= offset
       && hashBlock(fd, cursor.headLen) === cursor.head && beforeOffset(fd, offset) === cursor.tail
     if (!same) {
+      if (cursor) onReset?.()
       offset = 0
       ctx = {}
     }
-    const buf = Buffer.alloc(CHUNK)
+    const remaining = stat.size - offset
+    const chunkSize = Math.min(CHUNK, Math.max(1, remaining))
+    const buf = remaining > 0
+      ? (sharedBuf && sharedBuf.length >= chunkSize ? sharedBuf : Buffer.allocUnsafe(chunkSize))
+      : null
     let carry = null
     let skipping = false
     let pos = offset
     let done = offset
     while (pos < stat.size) {
-      const n = readSync(fd, buf, 0, Math.min(CHUNK, stat.size - pos), pos)
+      const n = readSync(fd, buf, 0, Math.min(buf.length, stat.size - pos), pos)
       if (n === 0) break
       const start0 = pos - (carry?.length ?? 0)
       const data = carry ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n)
@@ -74,6 +85,7 @@ export function readNew(path, stat, cursor, onLine, strict = false) {
         carry = null
       } else carry = rest ? Buffer.from(data.subarray(start)) : null
     }
+    if (!returnCursor) return { ino, size: stat.size, mtime: stat.mtimeMs, offset: done, ctx }
     return { ino, size: stat.size, mtime: stat.mtimeMs, offset: done, headLen, head: hashBlock(fd, headLen), tail: beforeOffset(fd, done), ctx }
   } finally {
     closeSync(fd)

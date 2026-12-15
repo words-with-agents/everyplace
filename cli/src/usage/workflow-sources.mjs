@@ -11,7 +11,7 @@ function transcript(home, source, path, stat, projects, record) {
   const reader = claude ? claudeMessages : codexMessages
   const state = reader.initial()
   const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
-  let session, cwd, turn, pendingTurn
+  let session, cwd, turn, pendingTurn, sessionPair, cwdPair
   const flush = () => {
     if (!turn) return
     const { records, ...input } = turn
@@ -21,6 +21,19 @@ function transcript(home, source, path, stat, projects, record) {
   const cursor = readNew(path, stat, null, text => {
     context.lineIndex++
     if (!text.trim()) return
+    if (claude) {
+      if (!projects.has(cwd)) {
+        const hasCwd = text.includes('"cwd"')
+        const hasSession = text.includes('"sessionId"')
+        if (!hasCwd && !hasSession) return
+        if (session && (!hasSession || text.includes(sessionPair)) && (!hasCwd || (cwdPair && text.includes(cwdPair)))) return
+      }
+    } else if (session && !projects.has(cwd)
+      && !text.includes('"turn_context"')
+      && !text.includes('"task_started"')
+      && !(pendingTurn && (text.includes('"task_complete"') || text.includes('"turn_aborted"') || text.includes('"task_failed"')))) {
+      return
+    }
     const row = JSON.parse(text)
     const p = row.payload
     const event = row.type === "event_msg" && p
@@ -29,11 +42,14 @@ function transcript(home, source, path, stat, projects, record) {
       if (row.sessionId && row.sessionId !== session) {
         flush()
         session = row.sessionId
+        sessionPair = `"sessionId":${JSON.stringify(session)}`
         cwd = undefined
+        cwdPair = undefined
       }
       if (row.cwd && row.cwd !== cwd) {
         flush()
         cwd = row.cwd
+        cwdPair = `"cwd":${JSON.stringify(cwd)}`
       }
     } else {
       if (row.type === "session_meta") {
@@ -95,7 +111,7 @@ function transcript(home, source, path, stat, projects, record) {
       : row.type === "response_item" && p.type === "function_call"
         || ["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"].includes(event?.type)
     if (call) currentTurn().records.push(row)
-  }, true)
+  }, { strict: true, returnCursor: false })
   flush()
   if (cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
 }
@@ -108,7 +124,7 @@ export function scanTranscripts(home, source, projects, visit, archived) {
   for (const root of roots) {
     for (const path of walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true)) {
       const stat = statSync(path)
-      visit(path, [stat.ino, stat.size, stat.ctimeMs], record => transcript(home, source, path, stat, projects, record))
+      visit(path, [stat.ino, stat.size, stat.mtimeMs], record => transcript(home, source, path, stat, projects, record))
     }
   }
   return roots.includes(archive)
@@ -153,21 +169,41 @@ export function scanT3(home, projects, visit) {
   const db = new DatabaseSync(join(home, ".t3", "userdata", "statev2.sqlite"), { readOnly: true })
   try {
     db.exec("BEGIN")
-    const threads = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
+    const projectList = JSON.stringify([...projects])
+    const matched = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
       FROM orchestration_v2_projection_threads t JOIN projection_projects p USING (project_id)
-      WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.workspace_root = ?`)
-    const tools = "FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool'"
-    const users = "FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'user'"
-    const itemRevision = db.prepare(`SELECT json_group_array(json_array(turn_item_id, run_id, ordinal, status, updated_at)) AS revision ${tools}`)
-    const messageRevision = db.prepare(`SELECT json_group_array(json_array(message_id, run_id, updated_at)) AS revision ${users}`)
-    const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json ${tools} ORDER BY ordinal, turn_item_id`)
-    const messages = db.prepare(`SELECT run_id, created_at, payload_json ${users} ORDER BY created_at, message_id`)
-    for (const project of projects) {
-      for (const thread of threads.iterate(project)) {
-        const id = thread.thread_id
-        const revision = [thread.updated_at, itemRevision.get(id), messageRevision.get(id)]
-        visit(id, revision, record => readThread(thread, items, messages, record))
-      }
+      WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.workspace_root IN (SELECT value FROM json_each(?))`).all(projectList)
+    if (!matched.length) return
+    const itemRevisions = new Map()
+    for (const row of db.prepare(`SELECT i.thread_id,
+      json_group_array(json_array(i.turn_item_id, i.run_id, i.ordinal, i.status, i.updated_at) ORDER BY i.ordinal, i.turn_item_id) AS revision
+      FROM orchestration_v2_projection_turn_items i
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      JOIN projection_projects p USING (project_id)
+      WHERE i.type = 'dynamic_tool' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND p.workspace_root IN (SELECT value FROM json_each(?))
+      GROUP BY i.thread_id`).all(projectList)) {
+      itemRevisions.set(row.thread_id, row.revision)
+    }
+    const messageRevisions = new Map()
+    for (const row of db.prepare(`SELECT m.thread_id,
+      json_group_array(json_array(m.message_id, m.run_id, m.updated_at) ORDER BY m.created_at, m.message_id) AS revision
+      FROM orchestration_v2_projection_messages m
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+      JOIN projection_projects p USING (project_id)
+      WHERE m.role = 'user' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND p.workspace_root IN (SELECT value FROM json_each(?))
+      GROUP BY m.thread_id`).all(projectList)) {
+      messageRevisions.set(row.thread_id, row.revision)
+    }
+    const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
+      FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)
+    const messages = db.prepare(`SELECT run_id, created_at, payload_json
+      FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'user' ORDER BY created_at, message_id`)
+    for (const thread of matched) {
+      const id = thread.thread_id
+      const revision = [thread.updated_at, { revision: itemRevisions.get(id) ?? "[]" }, { revision: messageRevisions.get(id) ?? "[]" }]
+      visit(id, revision, record => readThread(thread, items, messages, record))
     }
   } finally {
     db.close()

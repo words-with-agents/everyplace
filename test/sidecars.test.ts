@@ -778,3 +778,18 @@ test("an incompatible private folder does not block other private folders", asyn
   assert.ok(!existsSync(join(dir, "pdf")))
   assert.equal(readFileSync(join(home, ".agents/skills/other/attachment.txt"), "utf8"), "abc")
 })
+
+test("steady-state apply skips rewriting an identical manifest and preserves sidecar hashes", t => {
+  const { home, from, store, dir } = setup(t)
+  importSidecars({ from, dir, home, store })
+  const first = apply({ items: [skill()], store, home, sidecars: dir })
+  assert.deepEqual(first.conflicts, [])
+  const manifestPath = join(store, ".everyplace-manifest.json")
+  const before = statSync(manifestPath)
+  const second = apply({ items: [skill()], store, home, sidecars: dir })
+  assert.deepEqual([second.written, second.removed, second.conflicts], [[], [], []])
+  const after = statSync(manifestPath)
+  assert.equal(after.ino, before.ino)
+  assert.equal(after.mtimeMs, before.mtimeMs)
+  assert.equal(checkInstallation(store), 0)
+})

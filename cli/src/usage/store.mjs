@@ -19,6 +19,8 @@ export function open(data, { create = true } = {}) {
   if (fresh) chmodSync(file, 0o600)
   db.exec(`
     PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, cursor TEXT NOT NULL, mtime INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS events (
@@ -28,6 +30,7 @@ export function open(data, { create = true } = {}) {
     CREATE TABLE IF NOT EXISTS session_state (id TEXT PRIMARY KEY, project TEXT, status TEXT, state_at INTEGER);
     CREATE INDEX IF NOT EXISTS session_end ON events (end_ts) WHERE kind = 'session';
     CREATE INDEX IF NOT EXISTS events_ts ON events (coalesce(ts, end_ts));
+    CREATE INDEX IF NOT EXISTS events_model_ts ON events (ts) WHERE kind = 'model';
   `)
   const version = db.prepare("PRAGMA user_version")
   if (version.get().user_version < 4) {

@@ -58,7 +58,7 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
     if (!stat.isFile() || rel === relativeTree) return path
     const actual = hash(readFileSync(path))
     const mode = stat.mode & 0o7777
-    if (wanted && actual === hash(wanted[0]) && mode === (wanted[1] ?? mode)) {
+    if (wanted && actual === wanted[2] && mode === (wanted[1] ?? mode)) {
       changes.delete(rel)
     } else if (previous[rel] !== actual || (previousModes[rel] !== undefined && previousModes[rel] !== mode)) {
       return path
@@ -116,7 +116,8 @@ export function plan(items, enabled = () => true) {
  */
 export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
-  const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
+  const rawManifest = readOrNull(manifestPath)
+  const manifest = JSON.parse(rawManifest ?? '{"files":{},"links":{}}')
   // Clients associate credentials with server keys. Retry detection if a locally edited config is restored.
   const legacyServerIds = new Set(manifest.legacyServerIds)
   for (const rel of ["project/.mcp.json", "project/.codex/config.toml"]) {
@@ -145,7 +146,19 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   const pendingSidecars = []
   const oldModes = manifest.modes ?? {}
   const oldRequirements = manifest.sidecarRequirements ?? {}
-  const oldFiles = Object.keys(manifest.files)
+  const oldSkillFiles = new Map()
+  for (const rel of Object.keys(manifest.files)) {
+    if (!rel.startsWith("skills/")) continue
+    const slash = rel.indexOf("/", 7)
+    if (slash === -1) continue
+    const skill = rel.slice(7, slash)
+    let list = oldSkillFiles.get(skill)
+    if (!list) {
+      list = []
+      oldSkillFiles.set(skill, list)
+    }
+    list.push(rel)
+  }
   const preserveSkill = (name, previous) => {
     for (const rel of previous) {
       nextFiles[rel] = manifest.files[rel]
@@ -156,7 +169,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
   for (const name of skills) {
     const prefix = `skills/${name}/`
     const skillPath = `${prefix}SKILL.md`
-    const previous = oldFiles.filter(rel => rel.startsWith(prefix))
+    const previous = oldSkillFiles.get(name) ?? []
     if (!enabled(name)) {
       managedSkills.add(name)
       files.delete(skillPath)
@@ -166,7 +179,7 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     const body = files.get(skillPath)
     const requirement = requirements.get(name)
     const attachments = previous.filter(rel => rel !== skillPath)
-    const { files: extra, conflict: importConflict } = published.has(name)
+    const { files: extra, conflict: importConflict, bodyHash } = published.has(name)
       ? { files: published.get(name) }
       : sidecarFiles(sidecars, name, body, requirement)
     if (!published.has(name) && !importConflict && !extra.length && !requirement && !attachments.length) {
@@ -175,7 +188,10 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     }
     managedSkills.add(name)
     files.delete(skillPath)
-    const desired = new Map([[skillPath, [body]], ...extra.map(([rel, data, mode]) => [rel, [data, mode]])])
+    const desired = new Map([
+      [skillPath, [body, undefined, bodyHash ?? hash(body)]],
+      ...extra.map(([rel, data, mode, digest]) => [rel, [data, mode, digest ?? hash(data)]]),
+    ])
     const blocked = !importConflict && refreshSkill({ store, prefix, desired, previous: manifest.files, previousModes: oldModes, report })
     const conflict = importConflict || (blocked && `${name} as they were: the installed skill has local changes`)
     if (conflict) {
@@ -191,8 +207,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     } else {
       linkable.add(name)
       if (requirement) nextRequirements[name] = requirement
-      for (const [rel, [data, mode]] of desired) {
-        nextFiles[rel] = hash(data)
+      for (const [rel, [, mode, digest]] of desired) {
+        nextFiles[rel] = digest
         if (mode !== undefined) nextModes[rel] = mode
       }
     }
@@ -252,14 +268,16 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
       continue
     }
     const onDisk = existsSync(path) ? readFileSync(path) : null
-    if (onDisk !== null && hash(onDisk) === hash(text)) {
-      nextFiles[rel] = hash(text)
-    } else if (onDisk !== null && (!ours || hash(onDisk) !== ours)) {
+    const desiredHash = hash(text)
+    const diskHash = onDisk !== null ? hash(onDisk) : null
+    if (diskHash !== null && diskHash === desiredHash) {
+      nextFiles[rel] = desiredHash
+    } else if (diskHash !== null && (!ours || diskHash !== ours)) {
       report.kept.push(path)
       if (ours) nextFiles[rel] = ours
     } else {
       writeFile(path, text)
-      nextFiles[rel] = hash(text)
+      nextFiles[rel] = desiredHash
       report.written.push(path)
     }
   }
@@ -310,7 +328,8 @@ export function apply({ items, skillsOnly, store, home, env = {}, project, sidec
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n")
+  const nextManifest = JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n"
+  if (nextManifest !== rawManifest) writeFile(manifestPath, nextManifest)
   return report
 }
 

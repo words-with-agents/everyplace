@@ -160,3 +160,15 @@ test("figures read like T3 Code's", () => {
   assert.equal(formatShare(0.99999), ">99.9%")
   assert.equal(formatShare(0.4567), "45.7%")
 })
+
+test("tokensQuery uses the partial events_model_ts index instead of scanning events", async (t) => {
+  const { open, tokensQuery } = await import("../cli/src/usage/store.mjs")
+  const { home, data, write } = setup(t)
+  write(join(home, ".claude", "projects", "p", "a.jsonl"), jsonl(claude))
+  await collect({ home, data, now: NOW })
+  const db = open(data, { create: false })
+  t.after(() => db.close())
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${tokensQuery}`).all(0, NOW + 86_400_000).map((r: { detail: string }) => r.detail).join(" | ")
+  assert.match(plan, /SEARCH events USING INDEX events_model_ts/)
+  assert.doesNotMatch(plan, /SCAN events/)
+})

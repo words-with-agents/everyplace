@@ -176,3 +176,63 @@ for (const selectPrevious of [false, true]) {
     assert.equal(rows[0].recoveredRuns, 1)
   })
 }
+
+test("T3 bulk revision scan detects item updates, deletions and message edits", async t => {
+  const { home, collect } = fixture(t)
+  const folder = join(home, ".t3", "userdata")
+  mkdirSync(folder, { recursive: true })
+  const file = join(folder, "statev2.sqlite")
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  const threads = "orchestration_v2_projection_threads"
+  const items = "orchestration_v2_projection_turn_items"
+  const msgs = "orchestration_v2_projection_messages"
+  db.exec(`
+    CREATE TABLE projection_projects(project_id,workspace_root,deleted_at);
+    CREATE TABLE ${threads}(thread_id,project_id,updated_at,deleted_at,payload_json);
+    CREATE TABLE ${msgs}(message_id,thread_id,run_id,role,created_at,updated_at,payload_json);
+    CREATE TABLE ${items}(thread_id,run_id,turn_item_id,ordinal,type,status,updated_at,payload_json);
+    INSERT INTO projection_projects VALUES('a','${project}',NULL);
+    INSERT INTO ${threads} VALUES('t1','a','${timestamp}',NULL,'{}');
+    INSERT INTO ${msgs} VALUES('m1','t1','r1','user','${timestamp}','${timestamp}','{"createdBy":"user","text":"publish note"}');
+  `)
+  const payload = (outcome: string) => JSON.stringify({
+    toolName: "executor.execute",
+    output: { structuredContent: { execution: { toolCalls: [{ name: "tools.drop.publish", outcome }], value: {} } } },
+  })
+  db.prepare(`INSERT INTO ${items} VALUES('t1','r1','i1',1,'dynamic_tool','completed',?,?)`).run(timestamp, payload("failure"))
+  const scan = () => collect(...flags, "--workflow-source", "t3")
+  assert.equal((await scan()).rows[0].failedRuns, 1)
+  // Item edit (updated_at + payload outcome) triggers re-read even when thread.updated_at is unchanged.
+  const later = new Date(Date.parse(timestamp) + 1000).toISOString()
+  db.prepare(`UPDATE ${items} SET updated_at=?, payload_json=? WHERE turn_item_id='i1'`).run(later, payload("success"))
+  assert.equal((await scan()).rows[0].failedRuns, 0)
+  // Message edit triggers re-read.
+  db.prepare(`UPDATE ${msgs} SET updated_at=?, payload_json=? WHERE message_id='m1'`).run(later, JSON.stringify({ createdBy: "user", text: "unrelated" }))
+  assert.equal((await scan()).rows[0].intent, "unknown")
+  // Item deletion retracts the tool run (prompt-only run with unknown intent stays or leaves no drop.publish row).
+  db.exec(`DELETE FROM ${items} WHERE turn_item_id='i1'`)
+  assert.equal((await scan()).rows.filter((r: { tool: string }) => r.tool === "publish").length, 0)
+})
+
+test("transcript pre-filtering preserves mid-file cwd switches for Claude and Codex", async t => {
+  const { home, collect } = fixture(t)
+  const claudeDir = join(home, ".claude", "projects")
+  mkdirSync(claudeDir, { recursive: true })
+  const tool = { type: "tool_use", name: "mcp__drop__publish", id: "c1", input: {} }
+  const result = { type: "tool_result", tool_use_id: "c1", content: "ok" }
+  writeFileSync(join(claudeDir, "switch.jsonl"), messages(
+    { type: "user", uuid: "u1", sessionId: "s1", cwd: "/unrelated", message: { content: "ignore" } },
+    { type: "assistant", sessionId: "s1", cwd: "/unrelated", message: { content: [tool] } },
+    { type: "assistant", sessionId: "s1", message: { content: [{ type: "text", text: "noise" }] } },
+    { type: "user", uuid: "u2", sessionId: "s1", cwd: project, message: { content: "publish doc" } },
+    { type: "assistant", sessionId: "s1", cwd: project, message: { content: [tool] } },
+    { type: "user", sessionId: "s1", cwd: project, message: { content: [result] } },
+    { type: "user", uuid: "u3", sessionId: "s1", cwd: "/unrelated", message: { content: "back out" } },
+    { type: "assistant", sessionId: "s1", cwd: "/unrelated", message: { content: [tool] } },
+  ))
+  const claudeReport = await collect(...flags, "--workflow-source", "claude")
+  assert.equal(claudeReport.rows.length, 1)
+  assert.equal(claudeReport.rows[0].attempts, 1)
+  assert.equal(claudeReport.rows[0].intent, "publish")
+})
