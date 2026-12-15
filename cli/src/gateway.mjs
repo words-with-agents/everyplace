@@ -220,11 +220,17 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
     throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
+  // Reply while Codex exits, but never start two app servers for one client.
+  let closing
+  async function connect(waitFor, use) {
+    await closing
+    return withCodexMcp(profile, home, use, { waitFor, deferClose: done => { closing = done } })
+  }
   const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
   // MCP prompts are served from tool calls: Drop's watch tool under --allow, any other tool only under --prompt.
   const prompted = async (read, path) => {
     try {
-      return await withCodexMcp(profile, home, async (servers, invoke) => {
+      return await connect(path?.split(".")[0], async (servers, invoke) => {
         const available = new Map(Array.from(catalog(servers, allowed)).filter(([, target]) => target.watch))
         for (const [path, target] of catalog(servers, promptGrants)) available.set(path, target)
         const listed = new Map()
@@ -233,7 +239,7 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
           if (prompt) listed.set(path, { target, prompt })
         }
         return await read(listed, invoke)
-      }, { waitFor: path?.split(".")[0] })
+      })
     } catch {
       return promptFailure(unavailable)
     }
@@ -265,6 +271,13 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
       return { result: { description: target.description, messages } }
     }, name)),
   } : undefined
+  let searchIndex
+  function search(entries, query, steps) {
+    const matches = rankEntries(entries, query ?? "")
+      .map(({ label, keywords }) => ({ path: label, description: keywords }))
+    steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
+    return json(matches)
+  }
   const offered = manifest ? [...tools, skills(skillFiles)] : [...tools]
   if (workflows?.tools) offered.push(...workflows.tools)
   await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
@@ -274,12 +287,16 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
     const calls = batch ? args.calls : [args]
     if (name === "search") {
       if (args.query !== undefined && typeof args.query !== "string") return invalid
+      if (!allowed.length) return search([], args.query, steps)
+      if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps)
     } else if (!Array.isArray(calls) || !calls.length || calls.length > limit || !calls.every((call, position) => validCall(call, position, batch))) return invalid
 
-    const aliases = new Set(name === "search" ? [] : calls.map(call => call.path.split(".")[0]))
+    searchIndex = undefined
+    const paths = name === "search" ? allowed : calls.map(call => call.path)
+    const aliases = new Set(paths.map(path => path.split(".")[0]))
     const waitFor = aliases.size === 1 ? [...aliases][0] : undefined
     try {
-      return await withCodexMcp(profile, home, async (servers, invoke) => {
+      return await connect(waitFor, async (servers, invoke) => {
         const available = catalog(servers, allowed)
         if (lists) {
           for (const [path, target] of available) {
@@ -291,10 +308,8 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
         }
         if (name === "search") {
           const entries = Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
-          const matches = rankEntries(entries, args.query ?? "")
-            .map(({ label, keywords }) => ({ path: label, description: keywords }))
-          steps.push({ server: "everyplace", tool: name, status: matches.length ? "success" : "empty" })
-          return json(matches)
+          if (entries.length === allowed.length) searchIndex = { entries, expires: Date.now() + 30_000 }
+          return search(entries, args.query, steps)
         }
         if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
         else for (const call of calls) steps.push(planned(available.get(call.path)))
@@ -326,10 +341,11 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
           results.push(result)
         }
         return name === "call" ? { result: results[0] } : json(results)
-      }, { waitFor })
+      })
     } catch {
       return failure(unavailable)
     }
   }), { prompts, instructions: workflows?.instructions })
+  await closing
   return 0
 }

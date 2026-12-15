@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { once } from "node:events"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -45,6 +46,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
  if(method==="initialized")return
  let result={}
  if(method==="thread/start"){
+  require("node:fs").appendFileSync("starts","1")
   assert.equal(params.cwd,process.env.CODEX_HOME)
   assert.equal(params.ephemeral,true)
   assert.equal(params.approvalPolicy,"never")
@@ -110,7 +112,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
     assert.ok(!/private|ephemeral|https?:/.test(expectedUrl ? text.replace(expectedUrl, "") : text))
     return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
   }
-  return { run, home, env, setEndpoint, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
+  const starts = () => readFileSync(join(home, "starts"), "utf8").length
+  return { run, home, env, setEndpoint, starts, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
 
 test("a single-server read does not wait for an unrelated connection to refresh", async t => {
@@ -123,6 +126,38 @@ test("a single-server read does not wait for an unrelated connection to refresh"
   assert.deepEqual(direct.result.structuredContent, read.input)
   assert.equal(JSON.parse(batch.result.content[0].text).length, 2)
   assert.deepEqual(calls(), ["hello", "hello", "hello"])
+})
+
+test("a prompt-only profile can answer search without starting Codex", async t => {
+  const { home, run } = fixture(t)
+  const [search] = await run([request("search")], ["--codex-home", home, "--prompt", read.path])
+  assert.deepEqual(JSON.parse(search.result.content[0].text), [])
+  assert.equal(existsSync(join(home, "starts")), false)
+})
+
+test("search only waits for the server with granted tools", async t => {
+  const { run, home } = fixture(t, true)
+  const [search] = await run([request("search")], ["--codex-home", home, "--allow", read.path])
+  assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document" }])
+})
+
+test("the gateway replies before Codex exits and waits for it on shutdown", async t => {
+  const { env, home } = fixture(t)
+  writeFileSync(join(home, "codex"), `
+process.stdin.on("end", () => {
+  const fs = require("node:fs")
+  const poll = setInterval(() => {
+    if (!fs.existsSync("received")) return
+    clearInterval(poll)
+    fs.writeFileSync("closed", "yes")
+  }, 10)
+})
+`, { flag: "a" })
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", id: 1, ...request("describe", { path: read.path }) }) + "\n"])
+  const output = new PassThrough()
+  output.once("data", () => writeFileSync(join(home, "received"), "yes"))
+  assert.equal(await main(["gateway", "--codex-home", home, "--allow", read.path], { env, input, output }), 0)
+  assert.ok(existsSync(join(home, "closed")))
 })
 
 test("a named prompt remains available when another connection cannot refresh", async t => {
@@ -197,6 +232,49 @@ test("search matches every word across the path and description and ranks path m
   for (const [index, [query, expected]] of cases.entries())
     assert.deepEqual(JSON.parse(replies[index].result.content[0].text), expected, query)
   assert.deepEqual(calls(), [])
+})
+
+test("search reuses a complete list briefly, but a read checks the live endpoint", async t => {
+  const { home, env, calls, setEndpoint, starts } = fixture(t)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const gateway = main(["gateway", "--codex-home", home, "--allow", read.path], { env, input, output })
+  t.after(async () => {
+    input.end()
+    await gateway
+  })
+  let id = 0
+  async function send(name: string, args: object) {
+    const reply = once(output, "data")
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, ...request(name, args) }) + "\n")
+    return JSON.parse((await reply)[0].toString()).result
+  }
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  setEndpoint(mobbinEndpoint)
+  assert.deepEqual(JSON.parse((await send("search", { query: "unknown" })).content[0].text), [])
+  assert.equal(JSON.parse((await send("search", { query: "page" })).content[0].text)[0].path, read.path)
+  assert.equal(starts(), 1)
+  t.mock.timers.tick(30_001)
+  await send("search", {})
+  assert.equal(starts(), 2)
+  setEndpoint(mobbinEndpoint + "/other")
+  assert.equal((await send("call", { ...read, expectedEndpoint: mobbinEndpoint })).isError, true)
+  assert.equal(starts(), 3)
+  await send("search", {})
+  assert.equal(starts(), 4)
+  assert.deepEqual(calls(), [])
+})
+
+test("search retries incomplete discovery and keeps the cache local to one client", async t => {
+  const { home, run, starts } = fixture(t)
+  const search = request("search", {})
+  await run([search, search])
+  assert.equal(starts(), 2)
+  const flags = ["--codex-home", home, "--allow", read.path]
+  await run([search, search], flags)
+  assert.equal(starts(), 3)
+  await run([search], flags)
+  assert.equal(starts(), 4)
 })
 
 test("profiles with the same server alias keep separate grants and calls", async t => {
@@ -419,6 +497,7 @@ test("opt-in workflow reads count only dispatched attempts and leave request con
     probe,
     request("execute", { calls: [read, { ...read, input: { page: "fail" } }, read] }),
     request("execute", { calls: [read, { path: "private-name.read" }] }),
+    request("search", { query: "page" }),
     request("search", { query: "private-query" }),
   ], flags)
   assert.equal(unavailable.error.code, -32602)
