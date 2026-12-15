@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useFileDialog } from "@vueuse/core"
 import type { McpReport } from "is-mcp-ok"
+import mcpLogo from "is-mcp-ok/logo.svg"
 import { checkToolListFile } from "~/utils/connection-diagnostics"
 import type { Item } from "../Workspace.vue"
 
@@ -43,7 +44,8 @@ onChange(async files => {
   <div class="flex flex-col gap-3 text-sm wrap-anywhere">
     <p class="text-muted">
       Check a saved <code>tools/list</code> response against what each MCP client does with it, using
-      <a href="https://ismcpok.dev/docs" target="_blank" rel="noreferrer" class="text-default underline">is-mcp-ok</a>.
+      <a href="https://ismcpok.dev/docs" target="_blank" rel="noreferrer" class="inline-flex items-baseline gap-1 text-default underline">
+        <img :src="mcpLogo" alt="" width="16" height="16" class="self-center">is-mcp-ok</a>.
       Everyplace reads only the file you choose and doesn’t contact the server, so this can’t tell you whether sign-in works.
     </p>
     <div class="flex flex-wrap items-center gap-2">
