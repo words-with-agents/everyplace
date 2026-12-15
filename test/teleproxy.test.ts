@@ -79,6 +79,7 @@ test("Claude distinguishes a hidden reset bank from an empty one without losing 
     { eligible: true, grants: [{ resets_left: -1 }] }])
     assert.equal((await read(bank)).credits, null)
   assert.equal((await read({ eligible: true, grants: [] })).credits, 0)
+  assert.equal((await read({ eligible: false, ineligible_reason: "no_grant", grants: [] })).credits, 0)
   const mixed = await read({ eligible: true, grants: [
     { resets_left: 1, clears: ["five_hour"], ends_at: expiry, usable_now: false },
     { resets_left: 1, clears: ["seven_day"], ends_at: null },

@@ -1,6 +1,9 @@
 // Claude may hide grants on a particular client even when the web app lists them.
 export function claudeResets(bank, now = Date.now()) {
-  if (bank?.eligible !== true || !Array.isArray(bank.grants)) return {}
+  if (!Array.isArray(bank?.grants)) return {}
+  if (bank.eligible === false && bank.ineligible_reason === "no_grant" && !bank.grants.length)
+    return { credits: 0, creditExpiries: [] }
+  if (bank.eligible !== true) return {}
   let credits = 0
   const creditExpiries = []
   const kinds = new Set()
