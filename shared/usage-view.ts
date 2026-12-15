@@ -3,7 +3,8 @@ import type { InferOutput } from "valibot"
 
 export type UsageRow = InferOutput<typeof UsageBody>["rows"][number] & { day: string; machineId: string }
 type UsageKind = UsageRow["kind"]
-export type UsageRange = 7 | 30
+export const usageRanges = [7, 30, 90] as const
+export type UsageRange = typeof usageRanges[number]
 
 export interface Ranked {
   key: string

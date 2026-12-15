@@ -7,6 +7,7 @@ import type { Router } from "./routing.ts"
 
 export interface ClaudeSelection {
   key?: string
+  model?: string
   directory?: string
   interactiveDirectory?: string
   resume?: boolean
@@ -33,6 +34,18 @@ function transcriptPath(home: string, key: string) {
     }
   }
   return match
+}
+
+export function claudeIdle(dir: string, registration: string, since: number) {
+  const path = join(dir, "claude-rotation.db")
+  if (!lstatSync(path, { throwIfNoEntry: false })) return true
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    return !db.prepare(`SELECT 1 FROM selections WHERE profile = ? AND turn >= ?
+      UNION ALL SELECT 1 FROM cooldowns WHERE profile = ? AND cooldown > ?`).get(registration, since, registration, Date.now())
+  } finally {
+    db.close()
+  }
 }
 
 export function selectClaude(dir: string, router: Router, input: ClaudeSelection) {
@@ -78,12 +91,13 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
     if (active && !resume) return { error: "unknown_session" }
     if (active && !input.handoff) return { error: "session_limited" }
     const last = db.prepare("SELECT turn, cooldown FROM selections LEFT JOIN cooldowns USING (profile) WHERE profile = ?")
+    const model = input.model?.toLowerCase() ?? ""
     const candidates = profiles.map(p => {
       const state = last.get(p.registration)
       return { ...p, provider: "claude" as const, id: p.name, busy: 0,
         blockedUntil: Number(state?.cooldown ?? 0), lastUsed: Number(state?.turn ?? 0) }
     })
-    const choose = (list: typeof candidates) => router.choose(list, "claude", "", undefined, now)
+    const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
     const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
     const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
     if (!selected) return { error: owner ? "session_limited" : "no_capacity" }
@@ -94,7 +108,7 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
       if (!probe) db.prepare("INSERT OR REPLACE INTO handoffs VALUES (?, ?)").run(session, selected.registration)
     }
     if (probe) return { registration: selected.registration, transcript }
-    db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, COALESCE(MAX(turn), 0) + 1 FROM selections").run(selected.registration)
+    db.prepare("INSERT OR REPLACE INTO selections (profile, turn) SELECT ?, MAX(?, COALESCE(MAX(turn), 0) + 1) FROM selections").run(selected.registration, now)
     if (session) bind.run(session, selected.registration)
     return { name: selected.name, registration: selected.registration, transcript }
   } finally {

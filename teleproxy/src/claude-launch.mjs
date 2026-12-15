@@ -3,14 +3,15 @@ import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { request } from "node:http"
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
+import { createInterface } from "node:readline"
 import { promisify } from "node:util"
 
 export const snapshot = home => join(home, "everyplace-quota.json")
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
 
-function replaceFile(file, content, mode) {
+export function replaceFile(file, content, mode) {
   const tmp = file + "." + randomUUID()
   try {
     writeFileSync(tmp, content, { flag: "wx", mode })
@@ -73,7 +74,7 @@ function addHooks(settings, launcher) {
   return changed
 }
 
-function window(left, renews, now) {
+export function activeQuotaWindow(left, renews, now) {
   if (Number.isFinite(left) && left >= 0 && left <= 100 && Number.isSafeInteger(renews) && renews > now)
     return { left, renews }
 }
@@ -82,9 +83,15 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, models } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
-    return { session: window(session?.left, session?.renews, now), week: window(week?.left, week?.renews, now), checked }
+    const active = {}
+    for (const [name, value] of Object.entries(models ?? {})) {
+      const current = activeQuotaWindow(value?.left, value?.renews, now)
+      if (current) active[name] = current
+    }
+    return { session: activeQuotaWindow(session?.left, session?.renews, now), week: activeQuotaWindow(week?.left, week?.renews, now),
+      models: Object.keys(active).length ? active : undefined, checked }
   } catch {
     return {}
   }
@@ -100,12 +107,12 @@ function statusLine(home) {
   }
   const read = w =>
     w && Number.isFinite(w.used_percentage) && Number.isSafeInteger(w.resets_at)
-      ? window(100 - w.used_percentage, w.resets_at * 1000, checked) : undefined
+      ? activeQuotaWindow(100 - w.used_percentage, w.resets_at * 1000, checked) : undefined
   const session = read(limits?.five_hour)
   const week = read(limits?.seven_day)
   if (session || week) {
-    const file = snapshot(home)
-    replaceFile(file, JSON.stringify({ session, week, checked }), 0o600)
+    const previous = quota(home, checked)
+    replaceFile(snapshot(home), JSON.stringify({ ...previous, session: session ?? previous.session, week: week ?? previous.week, checked }), 0o600)
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }
@@ -114,6 +121,7 @@ export function claudeEnvironment(home, env, registration = undefined, headless 
   const clean = { ...env }
   delete clean.EVERYPLACE_CLAUDE_REGISTRATION
   delete clean.EVERYPLACE_CLAUDE_HEADLESS
+  delete clean.EVERYPLACE_CLAUDE_TERMINAL
   if (registration) clean.EVERYPLACE_CLAUDE_REGISTRATION = registration
   if (registration && headless) clean.EVERYPLACE_CLAUDE_HEADLESS = "1"
   for (const key of Object.keys(clean)) {
@@ -180,18 +188,218 @@ async function observe(home) {
     await started(dir, registration, session_id, cwd, process.env.EVERYPLACE_CLAUDE_HEADLESS === "1")
   if (hook_event_name === "StopFailure" && error === "rate_limit")
     await route(dir, { event: "limited", registration })
+  terminalEvent(home, event)
+}
+
+function terminalEvent(home, event) {
+  const marker = process.env.EVERYPLACE_CLAUDE_TERMINAL
+  if (!marker || !/^[a-f0-9-]{36}$/.test(marker) || event.agent_id) return
+  const path = join(home, ".rotation-" + marker)
+  const prompt = event.prompt_id && hash("prompt", event.prompt_id)
+  if (event.hook_event_name === "UserPromptSubmit") replaceFile(path, prompt || "", 0o600)
+  if (event.hook_event_name === "PreToolUse") replaceFile(path, "", 0o600)
+  if (event.hook_event_name === "StopFailure" && event.error === "rate_limit" && prompt && event.session_id
+    && readRegularFile(path) === prompt)
+    replaceFile(path, "limited:" + hash("session", event.session_id), 0o600)
+}
+
+const handoffSelection = (key, model) => ({ resume: true, handoff: true, key, model })
+
+async function canResume(dir, key, env, model) {
+  const next = await route(dir, { ...handoffSelection(key, model), probe: true })
+  return next.transcript && next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION && await supportsHandoff(env)
+}
+
+async function terminalClaude(dir, args, env, model) {
+  const home = env.CLAUDE_CONFIG_DIR
+  const marker = randomUUID()
+  const path = join(home, ".rotation-" + marker)
+  const command = quote(join(home, "rotation-hook.mjs")) + " --teleproxy-hook"
+  const hook = [{ hooks: [{ type: "command", command }] }]
+  const settings = { hooks: { UserPromptSubmit: hook, PreToolUse: hook } }
+  const child = spawn("claude", [...args, "--settings", JSON.stringify(settings)],
+    { env: { ...env, EVERYPLACE_CLAUDE_TERMINAL: marker }, stdio: "inherit" })
+  let retry, checking = false, cancelled = false
+  const watcher = watch(home, async (_, file) => {
+    if (file !== basename(path) || checking || cancelled || retry) return
+    checking = true
+    try {
+      const current = readRegularFile(path)
+      if (!current?.startsWith("limited:")) return
+      const key = current.slice(8)
+      if (await canResume(dir, key, env, model) && !cancelled && readRegularFile(path) === current && child.kill()) retry = key
+    } catch {
+      console.error("Could not prepare Claude session handoff")
+    } finally {
+      checking = false
+    }
+  })
+  // The foreground terminal delivers Ctrl-C directly to Claude as well.
+  const interrupt = () => {
+    if (checking || retry) cancelled = true
+    rmSync(path, { force: true })
+  }
+  const stop = signal => {
+    cancelled = true
+    child.kill(signal)
+  }
+  process.on("SIGINT", interrupt)
+  process.on("SIGTERM", stop)
+  process.on("SIGHUP", stop)
+  try {
+    const [code] = await once(child, "close")
+    return (!cancelled && retry) || (code ?? 1)
+  } finally {
+    watcher.close()
+    rmSync(path, { force: true })
+    process.off("SIGINT", interrupt)
+    process.off("SIGTERM", stop)
+    process.off("SIGHUP", stop)
+  }
+}
+
+function parseFrame(line) {
+  try {
+    return JSON.parse(line)
+  } catch {
+    return undefined
+  }
+}
+
+function sdkSession() {
+  const setup = new Map()
+  const pending = new Map()
+  const promptHooks = new Set()
+  const mcpErrors = response => Object.keys(response?.response?.errors ?? {})
+  const isRestoreTraffic = event => {
+    if (["system", "control_response", "auth_status"].includes(event?.type)) return true
+    if (event?.type !== "control_request") return false
+    const request = event.request
+    return (request?.subtype === "mcp_message" && request.message?.method !== "tools/call")
+      || (request?.subtype === "hook_callback" && request.input?.hook_event_name === "SessionStart")
+  }
+  const input = createInterface({ input: process.stdin })
+  let restorable = true, busy = false, unanswered = false, cancelled = false
+  let quotaFailure = ""
+  input.on("line", line => {
+    const frame = parseFrame(line)
+    if (frame?.type === "user") {
+      unanswered = !busy && !frame.parent_tool_use_id && frame.message?.role === "user"
+      busy = true
+    } else if (frame?.type === "control_request") {
+      const kind = frame.request?.subtype
+      if (kind === "initialize" || kind === "mcp_set_servers") pending.set(frame.request_id, frame)
+      else if (kind === "interrupt") unanswered = false
+      else if (!kind?.startsWith("get_") && kind !== "mcp_status") restorable = false
+    } else if (frame?.type === "control_response") {
+      const response = frame.response
+      if (promptHooks.delete(response?.request_id)) {
+        const output = response.response
+        if (response.subtype !== "success" || !output || typeof output !== "object"
+          || Array.isArray(output) || Object.keys(output).length) unanswered = false
+      }
+    } else unanswered = false
+  })
+  return {
+    close() { input.close() },
+    cancel() { cancelled = true },
+    async pipe(child, observe, prepare) {
+      // Only acknowledged SDK setup is sent again. Claude recovers the user turn from its own transcript.
+      const restoring = new Map()
+      for (const entry of setup.values()) {
+        const request_id = randomUUID()
+        restoring.set(request_id, entry)
+        child.stdin.write(JSON.stringify({ ...entry.frame, request_id }) + "\n")
+      }
+      process.stdin.pipe(child.stdin)
+      async function failRestore(message) {
+        child.kill()
+        await new Promise(resolve => process.stdout.write(quotaFailure, resolve))
+        throw new Error(message)
+      }
+      let held = "", next
+      for await (const line of createInterface({ input: child.stdout })) {
+        if (next) continue
+        const event = parseFrame(line)
+        if (restoring.size && !isRestoreTraffic(event))
+          await failRestore("Claude resumed the SDK turn before restoring its configuration")
+        const limited = observe(event)
+        if (event?.type === "control_response") {
+          const { request_id, subtype } = event.response
+          const entry = restoring.get(request_id)
+          if (entry) {
+            restoring.delete(request_id)
+            if (subtype !== "success") await failRestore("Claude could not restore the SDK configuration")
+            if (entry.failedServers) {
+              const failedServers = mcpErrors(event.response)
+              if (failedServers.some(name => !entry.failedServers.has(name)))
+                await failRestore("Claude could not restore the SDK MCP configuration")
+              entry.failedServers = new Set(failedServers)
+            }
+            if (!restoring.size) quotaFailure = ""
+            continue
+          }
+          const frame = pending.get(request_id)
+          if (frame && subtype === "success") {
+            const kind = frame.request.subtype
+            const failedServers = kind === "mcp_set_servers" ? new Set(mcpErrors(event.response)) : undefined
+            setup.set(kind, { frame, failedServers })
+          } else if (frame) restorable = false
+          pending.delete(request_id)
+        }
+        const blocked = (event?.type === "assistant" && event.error === "rate_limit")
+          || (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected")
+        if (blocked && !event.parent_tool_use_id && unanswered && held.length + line.length < 65536) {
+          held += line + "\n"
+          continue
+        }
+        if (unanswered && event?.type === "control_request" && !event.parent_tool_use_id && typeof event.request_id === "string"
+          && event.request?.subtype === "hook_callback" && event.request.input?.hook_event_name === "UserPromptSubmit")
+          promptHooks.add(event.request_id)
+        else if (!event || event.parent_tool_use_id || ["assistant", "stream_event", "tool_progress", "control_request"].includes(event.type))
+          unanswered = false
+        if (event?.type === "result" && !event.parent_tool_use_id) {
+          if (limited && event.session_id) {
+            const ready = await prepare(event.session_id).catch(() => false)
+            if (ready && !cancelled && !child.stdin.destroyed) {
+              process.stdin.unpipe(child.stdin)
+              process.stdin.pause()
+              child.stdin.end()
+              if (restorable && unanswered && setup.has("initialize") && !pending.size && !restoring.size
+                && !promptHooks.size && event.num_turns <= 1) {
+                next = hash("session", event.session_id)
+                quotaFailure = held + line + "\n"
+                unanswered = false
+                continue
+              }
+            }
+          }
+          busy = false
+          unanswered = false
+          promptHooks.clear()
+        }
+        if (!process.stdout.write(held + line + "\n")) await once(process.stdout, "drain")
+        held = ""
+      }
+      if (restoring.size && !cancelled) await failRestore("Claude exited before restoring the SDK configuration")
+      if (!next && held) process.stdout.write(held)
+      if (!cancelled) return next
+    },
+  }
 }
 
 // Print mode can return a 429 without running the StopFailure hook.
-async function printClaude(dir, args, env, format, live) {
+async function printClaude(dir, args, env, format, live, model) {
   const child = spawn("claude", args, { env, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
   if (live) {
     child.stdin.on("error", error => {
       if (error.code !== "EPIPE") throw error
     })
-    process.stdin.pipe(child.stdin)
   }
-  const forward = signal => child.kill(signal)
+  const forward = signal => {
+    live?.cancel()
+    child.kill(signal)
+  }
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, forward)
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
@@ -204,24 +412,11 @@ async function printClaude(dir, args, env, format, live) {
     reported = Promise.resolve(reported).then(() => route(dir, { event: "limited", registration, reset }))
       .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
   }
-  async function release(id) {
+  async function prepare(id) {
     await Promise.all([reported, bound])
-    const next = await route(dir, { resume: true, handoff: true, probe: true, key: hash("session", id) })
-    if (!next.transcript || next.registration === registration || !await supportsHandoff(env) || child.stdin.destroyed) return
-    process.stdin.unpipe(child.stdin)
-    child.stdin.end()
+    return canResume(dir, hash("session", id), env, model)
   }
-  function observeLine(line) {
-    if (format !== "json" && format !== "stream-json") {
-      if (/^API Error: (Request rejected \(429\)|429\b)/.test(line)) textLimit = true
-      return
-    }
-    let event
-    try {
-      event = JSON.parse(line)
-    } catch {
-      return
-    }
+  function observe(event) {
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
@@ -233,32 +428,38 @@ async function printClaude(dir, args, env, format, live) {
     const limited = (event.is_error && event.api_error_status === 429)
       || (rejected && event.api_error_status == null && event.terminal_reason === "blocking_limit")
     rejected = false
-    if (limited) {
-      report()
-      if (live && event.session_id)
-        release(event.session_id).catch(() => console.error("Could not prepare Claude session handoff"))
-    }
+    if (limited) report()
+    return limited
   }
-  child.stdout.on("data", chunk => {
-    const lines = chunk.toString().split("\n")
-    for (let i = 0; i < lines.length; i++) {
-      if (pending.length + lines[i].length > 65536) oversized = true
-      if (!oversized) pending += lines[i]
-      if (i === lines.length - 1) break
-      if (!oversized) observeLine(pending)
-      pending = ""
-      oversized = false
-    }
-  })
-  child.stdout.pipe(process.stdout, { end: false })
-  const [code, signal] = await once(child, "close").finally(() => {
+  function observeLine(line) {
+    if (format === "json" || format === "stream-json") observe(parseFrame(line))
+    else if (/^API Error: (Request rejected \(429\)|429\b)/.test(line)) textLimit = true
+  }
+  if (!live) {
+    child.stdout.on("data", chunk => {
+      const lines = chunk.toString().split("\n")
+      for (let i = 0; i < lines.length; i++) {
+        if (pending.length + lines[i].length > 65536) oversized = true
+        if (!oversized) pending += lines[i]
+        if (i === lines.length - 1) break
+        if (!oversized) observeLine(pending)
+        pending = ""
+        oversized = false
+      }
+    })
+    child.stdout.pipe(process.stdout, { end: false })
+  }
+  const [[code, signal], retry] = await Promise.all([
+    once(child, "close"),
+    live?.pipe(child, observe, prepare),
+  ]).finally(() => {
     for (const signal of signals) process.off(signal, forward)
   })
   if (!oversized) observeLine(pending)
   if (code && textLimit) report()
   await Promise.all([reported, bound])
   if (signal) process.kill(process.pid, signal)
-  return code ?? 1
+  return retry ?? code ?? 1
 }
 
 export async function runPoolClaude(dir, args, env) {
@@ -273,10 +474,14 @@ export async function runPoolClaude(dir, args, env) {
   const format = option("--output-format")
   const handoff = !flags.includes("--no-session-persistence") && !env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
   const live = handoff && format === "stream-json" && option("--input-format") === "stream-json"
+    && !flags.includes("--fork-session") && !option("--resume-session-at") && !option("--max-budget-usd")
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
   if (flags.some(a => a === "--from-pr" || a.startsWith("--from-pr=")) || (args[0] === "auth" && args[1] !== "status") || args[0] === "setup-token")
     throw new Error("Choose a named Claude profile for this command")
+  const terminal = handoff && process.stdin.isTTY && process.stdout.isTTY && (args.length === 0
+    || (continuing && args.length === 1) || (resume === 0 && args.length === (flags[0].includes("=") ? 1 : 2)))
   const selection = {
+    model: option("--model"),
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
@@ -291,20 +496,34 @@ export async function runPoolClaude(dir, args, env) {
       result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
     }
   }
-  const { name, error, registration, transcript } = result
-  if (error === "unknown_session") throw new Error("No signed-in profile owns this session")
-  if (error === "session_limited") throw new Error("This session's profile has no available quota. Resume after the reset.")
-  if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")
-  const home = join(dir, "claude", name)
-  if (registration) args = installHooks(home, args, flags)
-  if (transcript) {
-    args = [...args]
-    const count = continuing || flags[resume].includes("=") ? 1 : 2
-    args.splice(continuing ? continuation : resume, count, "--resume", transcript)
+  const sdk = live && result.registration ? sdkSession() : undefined
+  try {
+    for (;;) {
+      const { name, error, registration, transcript } = result
+      if (error === "unknown_session") throw new Error("No signed-in profile owns this session")
+      if (error === "session_limited") throw new Error("This session's profile has no available quota. Resume after the reset.")
+      if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")
+      const home = join(dir, "claude", name)
+      let launch = registration ? installHooks(home, args, flags) : args
+      if (transcript) {
+        launch = [...launch]
+        const position = continuing ? continuation : index
+        const count = position < 0 ? 0 : continuing || flags[position].includes("=") ? 1 : 2
+        launch.splice(position < 0 ? 0 : position, count, "--resume", transcript)
+      }
+      if (!registration || (!headless && !terminal)) return runClaude(home, launch, env, registration)
+      const clean = claudeEnvironment(home, env, registration, headless)
+      const outcome = terminal ? await terminalClaude(dir, launch, clean, selection.model)
+        : await printClaude(dir, launch, clean, format, sdk, selection.model)
+      if (typeof outcome === "number") return outcome
+      result = await route(dir, handoffSelection(outcome, selection.model))
+      if (!result.transcript || result.registration === registration) throw new Error("Claude handoff unavailable")
+      env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
+        MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }
+    }
+  } finally {
+    sdk?.close()
   }
-  if (registration && headless)
-    return printClaude(dir, args, claudeEnvironment(home, env, registration, true), format, live)
-  return runClaude(home, args, env, registration)
 }
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {

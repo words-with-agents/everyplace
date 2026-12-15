@@ -4,6 +4,8 @@ import { join } from "node:path"
 import { label } from "./usage/parse.mjs"
 
 const MAX_ROWS = 256
+const RETENTION_DAYS = 90
+const DAY_MS = 86_400_000
 const KINDS = ["tool", "skill", "mcp"]
 const rowKey = (row) => `${row.kind}\0${row.source ?? ""}\0${row.server}\0${row.name}`
 const TOKENS = ["input", "cacheRead", "cacheWrite", "output"]
@@ -56,16 +58,16 @@ function save(file, cache) {
   renameSync(temp, file)
 }
 
-export async function shareUsage(data, machineId, summary, send) {
+export async function shareUsage(data, machineId, summary, send, updatedAt = Date.now()) {
   mkdirSync(data, { recursive: true, mode: 0o700 })
   const file = join(data, "usage-shared.json")
   const cache = load(file)
   // Hashed so the cache holds neither the machine id nor any name.
   const machine = createHash("sha256").update(machineId).digest("hex")
   const days = Map.groupBy(summary, row => row.day)
-  const sent = {}
   const previous = cache.machines[machine] ?? {}
-  const updatedAt = Date.now()
+  const first = new Date(updatedAt - (RETENTION_DAYS - 1) * DAY_MS).toISOString().slice(0, 10)
+  const sent = Object.fromEntries(Object.entries(previous).filter(([day]) => day >= first && !days.has(day)))
   let failure
   for (const day of [...days.keys()].sort()) {
     const rows = bound(days.get(day)).sort((a, b) => rowKey(a).localeCompare(rowKey(b)))
@@ -83,7 +85,7 @@ export async function shareUsage(data, machineId, summary, send) {
       failure ??= error
     }
   }
-  if (JSON.stringify(sent) !== JSON.stringify(previous)) {
+  if (Object.keys(sent).length !== Object.keys(previous).length || Object.entries(sent).some(([day, hash]) => previous[day] !== hash)) {
     cache.machines[machine] = sent
     save(file, cache)
   }

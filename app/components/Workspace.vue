@@ -134,7 +134,7 @@ const main = ref<HTMLElement>()
 watch([view, workspaceId, () => organization.value?.slug, section], () => main.value?.scrollTo(0, 0))
 
 const computers = computed(() => view.value === "computers" && !!workspace.value && !error.value)
-const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 1024px)", { ssrWidth: 1280 })
+const desktop = useMediaQuery(() => computers.value ? "(min-width: 661px)" : "(min-width: 64rem)", { ssrWidth: 1280 })
 const explorer = computed(() => ["skills", "connections", "scripts", "instructions"].includes(view.value))
 const sidebarOpen = ref(false)
 const sidebar = ref<HTMLElement>()
@@ -404,14 +404,14 @@ const accountMenu = computed(() => [
 
 <template>
   <div class="everyplace flex h-dvh overflow-hidden bg-default text-default">
-    <PrimitiveRail v-if="desktop" label="Main">
+    <PrimitiveRail v-if="desktop" label="Main" :class="computers ? 'max-[661px]:hidden' : 'max-lg:hidden'">
       <template #header>
         <!-- Reka opens on click. Keep the label under the pointer until then. -->
         <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
           <PrimitiveRailItem @pointerdown.stop :label="title" :aria-label="`Switch account or organization, ${title}`">
             <UiIcon v-if="organization" name="i-lucide-building-2" />
             <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
-            <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-blue-500" aria-label="Pending invitations" />
+            <span v-if="invitations.length" class="absolute ml-5 -mt-5 size-2 rounded-full bg-action" aria-label="Pending invitations" />
             <template #label>
               <span class="flex items-center gap-2">
                 <span class="truncate font-semibold">{{ title }}</span>
@@ -461,14 +461,14 @@ const accountMenu = computed(() => [
           <PrimitiveRailItem @pointerdown.stop label="Settings and help">
             <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" />
             <template #label>{{ user.name }}</template>
-            <span v-if="unread" class="absolute ml-4 -mt-4 size-1.5 rounded-full bg-blue-500" />
+            <span v-if="unread" class="absolute ml-4 -mt-4 size-1.5 rounded-full bg-action" />
           </PrimitiveRailItem>
         </UiDropdownMenu>
       </template>
     </PrimitiveRail>
     <div
       v-if="sidebarOpen"
-      class="fixed inset-0 z-30 bg-black/30 lg:hidden"
+      class="fixed inset-0 z-30 bg-inverted/30 dark:bg-default/75"
       aria-hidden="true"
       @click="sidebarOpen = false"
     />
@@ -484,12 +484,12 @@ const accountMenu = computed(() => [
     >
       <div class="flex h-14 shrink-0 items-center gap-2 px-5 text-sm">
         <span aria-hidden="true" class="everyplace-mark size-5" />
-        <span class="text-[17px] font-semibold tracking-[-0.05em]">Everyplace</span>
+        <span class="text-lg font-semibold tracking-[-0.05em]">Everyplace</span>
         <UiTooltip text="What's new">
           <button
             ref="versionButton"
             type="button"
-            class="group rounded-md font-mono text-[11px] text-muted hover:text-highlighted"
+            class="group rounded-md font-mono text-xs text-muted hover:text-highlighted"
             :aria-label="`What's new in Everyplace v${latestRelease.version}`"
             aria-haspopup="dialog"
             @click="changelogOpen = true"
@@ -498,7 +498,7 @@ const accountMenu = computed(() => [
           </button>
         </UiTooltip>
         <UiButton
-          class="-mr-3 ml-auto min-h-11 min-w-11 lg:hidden"
+          class="-mr-3 ml-auto min-h-11 min-w-11"
           icon="i-mingcute-close-line"
           variant="ghost"
           size="sm"
@@ -514,7 +514,7 @@ const accountMenu = computed(() => [
               <UiIcon v-if="organization" name="i-lucide-building-2" />
               <UiAvatar v-else :src="current.image" :alt="current.name" size="sm" class="rounded-lg" />
               <span class="truncate font-medium text-default">{{ title }}</span>
-              <span v-if="invitations.length" class="size-2 shrink-0 rounded-full bg-blue-500" aria-label="Pending invitations" />
+              <span v-if="invitations.length" class="size-2 shrink-0 rounded-full bg-action" aria-label="Pending invitations" />
               <UiIcon name="i-mingcute-selector-vertical-line" class="ml-auto shrink-0" />
             </button>
           </UiDropdownMenu>
@@ -563,14 +563,14 @@ const accountMenu = computed(() => [
         >
           <UiIcon name="i-mingcute-gift-line" />
           <span>What's new</span>
-          <span class="ml-auto size-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+          <span class="ml-auto size-1.5 rounded-full bg-action" aria-hidden="true" />
         </button>
         <UpdateReady />
         <div class="flex items-center gap-1">
           <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
             <button
               type="button"
-              class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented/60 active:bg-accented"
+              class="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm hover:bg-accented active:bg-accented"
             >
               <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" aria-hidden="true" />
               <span class="min-w-0 flex-1">
@@ -598,8 +598,13 @@ const accountMenu = computed(() => [
           aria-label="Open sidebar" aria-controls="everyplace-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen = true"
         />
       </ComputersView>
-      <div v-else :class="(explorer && desktop) || view === 'teleproxy' ? 'flex h-full flex-col' : 'mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-2 pb-10 lg:px-10 lg:py-12'">
-        <div class="mb-2 flex items-center gap-1.5" :class="{ 'lg:hidden': explorer || view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
+      <div
+        v-else
+        :class="view === 'teleproxy'
+          ? 'flex h-full flex-col'
+          : ['mx-auto flex min-h-full w-full flex-col px-5 pt-2 pb-10', explorer ? 'max-w-4xl lg:h-full lg:max-w-none lg:p-0' : ['lg:px-10 lg:py-12', view === 'usage' ? 'max-w-6xl' : 'max-w-4xl']]"
+      >
+        <div class="mb-3 flex items-center gap-2" :class="{ 'lg:hidden': explorer || view === 'home' || view === 'teleproxy', 'px-5 pt-2': view === 'teleproxy' }">
           <UiButton
             ref="openMenu"
             class="-ml-3 min-h-11 min-w-11 lg:hidden"
@@ -610,7 +615,7 @@ const accountMenu = computed(() => [
             :aria-expanded="sidebarOpen"
             @click="sidebarOpen = true"
           />
-          <nav v-if="view !== 'home' && current" class="flex min-w-0 items-center gap-1.5 text-[13px] text-dimmed" aria-label="Breadcrumb">
+          <nav v-if="view !== 'home' && current" class="flex min-w-0 items-center gap-1.5 text-sm text-dimmed" aria-label="Breadcrumb">
             <button type="button" class="truncate hover:text-default" @click="followBreadcrumb('home')">{{ current.name }}</button>
             <template v-if="view === 'add-skill'">
               <UiIcon name="i-mingcute-right-line" />
@@ -668,6 +673,7 @@ const accountMenu = computed(() => [
             @handled="connectionRequest = undefined"
             @load-catalog="loadCatalog()"
             @refresh="refresh"
+            @search="openSearch"
           />
           <ItemsView
             v-else-if="view === 'scripts' || view === 'instructions'" ref="itemsView"

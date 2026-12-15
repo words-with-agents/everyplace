@@ -21,7 +21,7 @@ const accountLabels = new Map([
 </script>
 
 <template>
-  <UiBadge :label="status.label" :color="status.color" :variant="app.status === 'pending' ? 'outline' : 'subtle'" size="sm" class="rounded-full" />
+  <UiBadge :label="status.label" :color="status.color" :variant="app.status === 'pending' ? 'outline' : 'subtle'" size="sm" class="rounded-full" :class="compact && 'max-w-full wrap-anywhere whitespace-normal'" />
   <div v-if="!compact" class="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-muted">
     <details v-if="app.accounts.length > 1">
       <summary class="cursor-pointer">{{ app.accounts.length }} accounts</summary>

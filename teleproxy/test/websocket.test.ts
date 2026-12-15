@@ -54,7 +54,7 @@ async function setup(t: TestContext, options: Partial<Extract<TeleproxyConfig, {
       req.end()
     })
   }
-  return { mock, attempts, connect, log }
+  return { mock, attempts, connect, log, url }
 }
 
 async function expectBytes(socket: Duplex, expected: Buffer, head: Buffer = Buffer.alloc(0)) {
@@ -78,6 +78,101 @@ function frame(event: unknown, masked = false) {
   for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4]
   return Buffer.concat([Buffer.from([0x81, 0x80 | data.length]), mask, data])
 }
+
+test("preserves Codex session affinity through a split listener", { timeout: 5000 }, async t => {
+  const { mock, attempts, connect } = await setup(t, { messages: { port: 1, key: randomBytes(32).toString("hex") } })
+  mock.on("upgrade", (_, peer) => peer.write(handshake))
+  const { response } = await connect({ session_id: "session-a", conversation_id: "conversation-a" })
+  assert.equal(response.statusCode, 101)
+  assert.equal(attempts[0].req.headers.session_id, "session-a")
+  assert.equal(attempts[0].req.headers.conversation_id, "conversation-a")
+  assert.equal(attempts[0].req.headers.authorization, `Bearer ${upstreamKey}`)
+})
+
+test("opens a Codex WebSocket through the standby when the primary tunnel stalls", { timeout: 5000 }, async t => {
+  const standby = createServer()
+  const port = Number(new URL(await listen(t, standby)).port)
+  const token = randomBytes(32).toString("hex")
+  const { mock, attempts, connect } = await setup(t, { timeoutMs: 500, codexFallback: { port, key: token } })
+  mock.on("request", req => assert.equal(req.method, "HEAD"))
+  mock.on("upgrade", (_, peer) => peer.end("HTTP/1.1 503 Unavailable\r\n\r\n"))
+  standby.on("upgrade", (req, peer) => {
+    t.after(() => { peer.destroy() })
+    assert.equal(req.url, "/v1/responses")
+    assert.equal(req.headers.authorization, `Bearer ${token}`)
+    peer.write(handshake)
+  })
+  const { response } = await connect()
+  assert.equal(response.statusCode, 101)
+  assert.equal(attempts.length, 0)
+})
+
+test("keeps standby turn state on the standby after the primary recovers", { timeout: 5000 }, async t => {
+  const standby = createServer()
+  const port = Number(new URL(await listen(t, standby)).port)
+  const standbyKey = randomBytes(32).toString("hex")
+  const { mock, connect, url } = await setup(t, { codexFallback: { port, key: standbyKey } })
+  const state = "x-codex-turn-state"
+  const metadata = frame({ type: "response.metadata", headers: { [state]: "metadata" } })
+  let primaryOnline = false
+  let standbyOnline = true
+  const primaryStates: (string | string[] | undefined)[] = []
+  mock.on("request", (req, res) => {
+    if (!primaryOnline) return res.destroy()
+    if (req.method === "HEAD") return res.writeHead(401).end()
+    primaryStates.push(req.headers[state])
+    res.writeHead(req.headers[state] ? 409 : 200).end("primary")
+  })
+  standby.on("upgrade", (req, peer) => {
+    t.after(() => { peer.destroy() })
+    assert.equal(req.headers.authorization, `Bearer ${standbyKey}`)
+    peer.write(Buffer.concat([
+      Buffer.from(handshake.toString().replace("Set-Cookie", `${state}: foreground\r\nSet-Cookie`)),
+      metadata,
+    ]))
+  })
+  standby.on("request", (req, res) => {
+    if (!standbyOnline) return res.destroy()
+    assert.equal(req.headers.authorization, `Bearer ${standbyKey}`)
+    res.writeHead(200, { [state]: "background" }).end(`standby:${req.headers[state]}`)
+  })
+  const { response, socket, head } = await connect()
+  assert.ok(socket)
+  assert.equal(response.headers[state], "foreground")
+  await expectBytes(socket, metadata, head)
+  const followUp = (turn?: string) => fetch(`${url}/v1/responses`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json", ...(turn ? { [state]: turn } : {}) },
+    body: JSON.stringify({ model: "mock", input: [{ type: "compaction_trigger" }] }),
+  })
+  primaryOnline = true
+  assert.equal(await (await followUp()).text(), "primary")
+  for (const turn of ["foreground", "metadata", "background"]) {
+    const reply = await followUp(turn)
+    assert.equal(reply.status, 200, turn)
+    assert.equal(await reply.text(), `standby:${turn}`)
+    assert.equal(reply.headers.get(state), "background")
+  }
+  standbyOnline = false
+  assert.equal((await followUp("background")).status, 502)
+  assert.deepEqual(primaryStates, [undefined])
+})
+
+test("probes the primary's configured base path before forwarding a Responses upgrade", { timeout: 5000 }, async t => {
+  const standby = createServer()
+  const port = Number(new URL(await listen(t, standby)).port)
+  const { mock, connect } = await setup(t, { codexFallback: { port, key: randomBytes(32).toString("hex") } })
+  const probes: (string | undefined)[] = []
+  mock.on("request", (req, res) => {
+    probes.push(req.url)
+    assert.equal(req.method, "HEAD")
+    assert.equal(req.headers.authorization, undefined)
+    res.writeHead(401).end()
+  })
+  mock.on("upgrade", (_, peer) => peer.write(handshake))
+  assert.equal((await connect()).response.statusCode, 101)
+  assert.deepEqual(probes, ["/base/v1/models"])
+})
 
 test("keeps Responses turns on one WebSocket using only the upstream credential", { timeout: 5000 }, async t => {
   const { mock, attempts, connect, log } = await setup(t)
@@ -110,6 +205,39 @@ test("keeps Responses turns on one WebSocket using only the upstream credential"
   assert.equal(log.length, 1)
   assert.equal(JSON.parse(log[0]).id, response.headers["x-teleproxy-request-id"])
   for (const secret of [clientToken, upstreamKey, "private prompt", "resp_a", "ignored"]) assert.ok(!log[0].includes(secret))
+})
+
+test("background compaction reuses the open Responses socket's turn state over HTTP", { timeout: 5000 }, async t => {
+  const { mock, connect, attempts, url, log } = await setup(t)
+  const state = "x-codex-turn-state"
+  const stream = 'data: {"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"opaque"}}\n\n'
+  mock.on("upgrade", (_, peer) => peer.write(handshake.toString().replace("Set-Cookie", `${state}: foreground\r\nSet-Cookie`)))
+  let received = ""
+  mock.on("request", async (req, res) => {
+    for await (const chunk of req) received += chunk
+    res.writeHead(200, { "content-type": "text/event-stream", [state]: "background" })
+    res.end(stream)
+  })
+  const { response, socket } = await connect({ [state]: "initial" })
+  assert.ok(socket)
+  assert.equal(attempts[0].req.headers[state], "initial")
+  const turn = response.headers[state]
+  assert.equal(turn, "foreground")
+  const body = JSON.stringify({ model: "mock", stream: true, input: [{ type: "compaction_trigger" }] })
+  const incoming = once(mock, "request")
+  const compact = await fetch(url + "/v1/responses", {
+    method: "POST", body,
+    headers: { authorization: `Bearer ${clientToken}`, "content-type": "application/json", [state]: turn },
+  })
+  const [req] = await incoming
+  assert.equal(req.headers[state], turn)
+  assert.equal(received, body)
+  assert.equal(compact.headers.get(state), "background")
+  assert.equal(await compact.text(), stream)
+  const done = frame({ type: "response.completed", response: { id: "resp_a" } })
+  attempts[0].peer.write(done)
+  await expectBytes(socket, done)
+  assert.doesNotMatch(log.join(""), /foreground|background|opaque/)
 })
 
 test("relays early error frames and closes the upstream when the client cancels", { timeout: 5000 }, async t => {

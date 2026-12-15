@@ -12,6 +12,7 @@ const read = { path: "my-docs.get-page", input: { page: "hello" } }
 const request = (name: string, args: object = {}) => ({ method: "tools/call", params: { name, arguments: args } })
 const watch = { path: "reviews.get_watch_prompt", input: { drops: "fixture", from: "anyone" } }
 const watchUrl = "https://drop.example/api/watch?key=" + "a".repeat(90)
+const mobbinEndpoint = "https://api.mobbin.com/mcp"
 
 function fixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "gateway-"))
@@ -29,7 +30,8 @@ const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch 
 }}
 const drop = {name:"reviews",serverInfo:{name:"drop"},httpOrigin:"https://drop.example",runtimeStatus:"connected",
   authStatus:"oAuth",environmentId:"scope",tools:{get_watch_prompt:prompt}}
-const docs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",tools:{
+const httpUrl = require("node:fs").readFileSync("docs-url", "utf8") || undefined
+const docs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope",httpOrigin:"https://api.mobbin.com",httpUrl,tools:{
   "get-page":tool,
   read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
@@ -71,6 +73,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   assert.equal(params.server,"my-docs")
   assert.equal(params.environmentId,"scope")
   assert.ok(["get-page","read_drop"].includes(params.tool))
+  assert.ok(!Object.hasOwn(params.arguments,"expectedEndpoint"))
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
@@ -87,6 +90,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
  console.log(JSON.stringify({id,result}))
 })
 `, { mode: 0o700 })
+  const setEndpoint = (url = "") => writeFileSync(join(home, "docs-url"), url)
+  setEndpoint()
   const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "masked.get-page", "repeated.get-page"]
   const run = async (requests: object[], flags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])], expectedUrl?: string) => {
     const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
@@ -97,8 +102,32 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
     assert.ok(!/private|ephemeral|https?:/.test(expectedUrl ? text.replace(expectedUrl, "") : text))
     return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))
   }
-  return { run, home, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
+  return { run, home, setEndpoint, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] }
 }
+
+test("endpoint checks use the live tool target and stop before sending inputs", async t => {
+  const { run, calls, setEndpoint } = fixture(t)
+  const guard = { path: read.path, expectedEndpoint: mobbinEndpoint }
+  const guardedRead = { ...read, ...guard }
+  setEndpoint(mobbinEndpoint)
+  const [describe, direct] = await run([request("describe", guard), request("call", guardedRead)])
+  assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
+  assert.deepEqual(direct.result.structuredContent, read.input)
+
+  for (const endpoint of [`${mobbinEndpoint}/other`, `${mobbinEndpoint}?other=1`, "https://other.example/mcp", ""]) {
+    setEndpoint(endpoint)
+    const replies = await run([
+      request("describe", guard), request("call", guardedRead), request("execute", { calls: [read, guardedRead] }),
+    ])
+    for (const { result } of replies) {
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /endpoint/)
+    }
+  }
+  const [malformed] = await run([request("call", { ...guardedRead, expectedEndpoint: null })])
+  assert.equal(malformed.error.code, -32602)
+  assert.deepEqual(calls(), ["hello"])
+})
 
 test("gateway advertises four MCP tools and filters the selected profile before search and describe", async t => {
   const { run, calls } = fixture(t)
@@ -251,7 +280,8 @@ test("allowed Drop watch prompts are listed and returned through native MCP prom
   ], flags, watchUrl)
   assert.deepEqual(init.result.capabilities, { tools: {}, prompts: {} })
   assert.deepEqual(list.result.prompts, [{ name: watch.path, description: "Get the Drop watch prompt",
-    arguments: ["drops", "folder", "events", "from", "harness"].map(name => ({ name, required: false })) }])
+    arguments: ["drops", "folder", "events", "from", "harness"].map(name => ({ name, required: false })),
+    _meta: { "everyplace/backing": "tool" } }])
   assert.deepEqual(prompt.result, { description: "Get the Drop watch prompt", messages: [
     { role: "user", content: { type: "text", text: `Watch URL for what you named: ${watchUrl}\nKeep safe.` } },
   ] })

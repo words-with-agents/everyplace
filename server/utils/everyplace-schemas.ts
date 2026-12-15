@@ -25,7 +25,10 @@ export const ItemBody = v.pipe(
     source: v.optional(v.pipe(v.string(), v.maxLength(500))),
     profile: v.optional(ImportProfile),
     version: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
+    /** A new instruction for this computer only: every other paired computer starts with it off. */
+    machineId: v.optional(Id("mc_")),
   }),
+  v.check((item) => !item.machineId || (item.kind === "instruction" && !item.id), "Choose a computer only for a new instruction."),
   v.check(
     (item) => item.kind !== "skill" || SKILL_NAME.test(item.name),
     "A skill name is lowercase words joined by dashes, like pdf-tools.",
@@ -48,8 +51,13 @@ function isConnectionUrl(value: string) {
 }
 
 const MachineName = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))
-export const MachineBody = v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) })
+export const SyncScope = v.strictObject({ skillsOnly: v.boolean() })
+export const MachineBody = v.union([
+  v.strictObject({ name: MachineName, icon: v.nullable(v.picklist(computerIcons)) }),
+  SyncScope,
+])
 export const PairBody = v.object({
+  skillsOnly: v.optional(v.boolean()),
   code: v.pipe(v.string(), v.maxLength(20)),
   name: MachineName,
 })
@@ -135,6 +143,7 @@ export const SyncBody = v.object({
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
   doctorMcp: v.optional(DoctorMcp),
+  doctorDisk: v.optional(v.strictObject({ atLeast: Size, atMost: v.optional(v.nullable(Size)), entries: Count, complete: v.boolean(), mirrors: Count })),
   doctorFiles: v.optional(v.strictObject({
     settings: v.picklist(["off", "synced", "pending", "conflict"]),
     skills: v.nullable(v.strictObject({ required: SkillCount, protected: SkillCount, issues: SkillCount })),
@@ -254,3 +263,32 @@ export const BundlePeer = v.strictObject({
   revision: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
   proof: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
 })
+
+const Project = v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/))
+const Lane = v.picklist(["heavy", "light"])
+const job = { project: Project, lane: Lane, submittedAt: Timestamp, startedAt: v.optional(Timestamp), remote: v.boolean() }
+const ordered = (row: { submittedAt: number; startedAt?: number }) => row.startedAt == null || row.startedAt >= row.submittedAt
+const times = { count: Timestamp, waitMs: Timestamp, runMs: Timestamp }
+const jobDay = v.strictObject({
+  day: v.pipe(v.string(), v.isoDate()), lane: Lane, ...times,
+  waitedLonger: Timestamp, failed: Timestamp, retried: Timestamp, remote: Timestamp, neverStarted: Timestamp,
+})
+const liveJob = v.pipe(v.strictObject({ ...job, estimateMs: v.optional(Timestamp) }), v.check(row => ordered(row)))
+const finishedJob = v.pipe(
+  v.strictObject({ ...job, endedAt: Timestamp, runMs: v.optional(Timestamp), failed: v.boolean(), retried: v.boolean() }),
+  v.check(row => ordered(row) && row.endedAt >= (row.startedAt ?? row.submittedAt)
+    && (row.runMs == null || (row.startedAt != null && row.runMs <= row.endedAt - row.submittedAt))),
+)
+export const JobReport = v.strictObject({
+  reportedAt: Timestamp,
+  liveCount: Timestamp,
+  queue: v.pipe(v.array(liveJob), v.maxLength(100)),
+  recent: v.pipe(v.array(finishedJob), v.maxLength(20)),
+  days: v.pipe(v.array(jobDay), v.maxLength(14)),
+  projects: v.pipe(v.array(v.strictObject({ project: Project, ...times })), v.maxLength(10)),
+})
+export const JobsBody = v.union([
+  v.strictObject({ clear: v.literal(true) }),
+  v.strictObject({ epoch: v.literal(true) }),
+  v.strictObject({ epoch: Timestamp, report: JobReport }),
+])

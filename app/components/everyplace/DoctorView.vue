@@ -19,7 +19,7 @@ const findings = computed(() => diagnose(props.workspace, now.value.getTime()))
 const startup = computed(() => startupCost(props.workspace))
 const empty = computed(() => !props.workspace.machines.length && !findings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine), files: machine.doctor?.result?.files })))
+const computers = computed(() => props.workspace.machines.map(machine => ({ machine, agents: agentSetup(machine), result: machine.doctor?.result })))
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
 const running = computed(() => props.workspace.machines.some(m => waiting(m) && now.value.getTime() - m.lastSeen < 120_000))
 
@@ -45,15 +45,15 @@ async function run() {
 </script>
 
 <template>
-  <div class="flex w-full min-w-0 flex-col gap-6" :class="empty ? 'my-auto py-8' : 'max-w-[45rem]'">
+  <div class="flex min-w-0 flex-col gap-6">
     <PageHeader title="Doctor" :intro="empty ? intro : undefined">
       <template v-if="workspace.machines.length">
         <CopyPrompt action="doctor" :workspace="workspace" />
         <UiButton icon="i-mingcute-stethoscope-line" :label="running ? 'Checking…' : 'Run checks'" :loading="sending || running" @click="run" />
       </template>
       <template v-else>
-        <CopyPrompt action="pair" :workspace="workspace" />
         <UiButton icon="i-lucide-plus" label="Pair computer" @click="pairing = true" />
+        <CopyPrompt action="pair" :workspace="workspace" />
       </template>
     </PageHeader>
 
@@ -63,7 +63,7 @@ async function run() {
           <UiIcon :name="finding.icon" :class="finding.level === 'act' ? 'text-warning' : 'text-muted'" />
           <span class="min-w-0 flex-1 wrap-anywhere">
             <span class="block font-medium">{{ finding.title }}</span>
-            <span class="mt-0.5 block text-[13px] text-muted">{{ finding.detail }}</span>
+            <span class="mt-0.5 block text-sm text-muted">{{ finding.detail }}</span>
           </span>
           <span class="sr-only">{{ finding.action }}</span>
           <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
@@ -72,28 +72,36 @@ async function run() {
     </ul>
 
     <section v-if="workspace.machines.length" class="divide-y divide-default border-y border-default text-sm">
-      <details v-for="{ machine, agents, files } in computers" :key="machine.id" class="group">
-        <summary class="flex cursor-pointer list-none items-center gap-3 py-3 [&::-webkit-details-marker]:hidden">
+      <details v-for="{ machine, agents, result } in computers" :key="machine.id" class="group">
+        <summary class="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 py-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] [&::-webkit-details-marker]:hidden">
           <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-muted group-open:rotate-90" />
           <span class="min-w-0 flex-1">
-            <span class="block truncate font-medium">{{ machine.name }}</span>
+            <span class="block wrap-anywhere font-medium">{{ machine.name }}</span>
             <span role="status" class="block text-xs text-muted">{{ status(machine) }}</span>
           </span>
-          <MachineStatus :machine="machine" :revision="workspace.revision" />
+          <MachineStatus class="col-start-2 sm:col-start-3" :machine="machine" :revision="workspace.revision" />
         </summary>
         <div class="space-y-3 pb-4">
           <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
-            <span v-if="machine.doctor?.result?.changed != null">{{ machine.doctor.result.changed ? `${machine.doctor.result.changed} changed` : "Files match" }}</span>
+            <span v-if="result?.changed != null">{{ result.changed ? `${result.changed} changed` : "Files match" }}</span>
             <span>{{ bytes(machine.diskFree) }} disk free</span>
             <span>{{ bytes(machine.memoryFree) }} memory free</span>
-            <button v-if="files && files.settings !== 'off'" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', 'scripts')">
-              Agent settings {{ files.settings === "conflict" ? "need review" : files.settings }}
+            <button v-if="result?.files && result.files.settings !== 'off'" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', 'scripts')">
+              Agent settings {{ result.files.settings === "conflict" ? "need review" : result.files.settings }}
             </button>
-            <span v-if="files?.skills?.required">Local skill backups · {{ files.skills.protected }} of {{ files.skills.required }}</span>
+            <span v-if="result?.files?.skills?.required">Local skill backups · {{ result.files.skills.protected }} of {{ result.files.skills.required }}</span>
           </div>
-          <p v-if="!machine.setup" class="text-[13px] text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
+          <p v-if="result?.disk" class="text-xs text-muted">
+            <template v-if="result.disk.atLeast">At least {{ bytes(result.disk.atLeast) }} reclaimable</template>
+            <template v-else-if="result.disk.atMost">Up to {{ bytes(result.disk.atMost) }} reclaimable</template>
+            <template v-else-if="result.disk.atMost === 0">No reclaimable space found</template>
+            <template v-else>No confirmed savings</template>
+            · whatfrees{{ result.disk.complete ? "" : " (partial scan)" }}
+            <span v-if="result.disk.mirrors"> · {{ result.disk.mirrors }} Fleetjobs {{ result.disk.mirrors === 1 ? "copy" : "copies" }} found</span>
+          </p>
+          <p v-if="!machine.setup" class="text-sm text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
           <div v-if="agents.length" class="divide-y divide-default border-y border-default">
-            <div v-for="row in agents" :key="row.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2.5 text-[13px] sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">
+            <div v-for="row in agents" :key="row.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2.5 text-sm sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">
               <div class="font-medium">
                 {{ row.name }}
                 <div v-if="row.route" class="font-normal text-muted">{{ routes[row.route] }}</div>
@@ -116,7 +124,7 @@ async function run() {
               </div>
             </div>
           </div>
-          <div class="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
+          <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm">
             <button v-for="view in (['skills', 'connections', 'instructions'] as const)" :key="view" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', view)">Review {{ view }}</button>
           </div>
           <p class="text-xs text-muted">Routes and MCP entries show settings. Doctor doesn’t test connections.</p>
@@ -128,14 +136,14 @@ async function run() {
       <summary class="cursor-pointer text-muted">Startup context · about {{ startup.total.toLocaleString("en") }} tokens</summary>
       <div class="mt-4 flex flex-col gap-2.5">
         <div v-for="row in startup.rows" :key="row.kind + row.name" class="grid grid-cols-[minmax(0,10rem)_1fr_4rem] items-center gap-3">
-          <span class="truncate" :class="row.kind === 'skill' && 'font-mono text-[13px]'">{{ row.name }}</span>
+          <span class="truncate" :class="row.kind === 'skill' && 'font-mono text-sm'">{{ row.name }}</span>
           <span class="h-2 overflow-hidden rounded-full bg-elevated" aria-hidden="true">
-            <span class="block h-full rounded-full bg-inverted/70" :style="{ width: `${Math.max(2, (row.tokens / startup.max) * 100)}%` }" />
+            <span class="block h-full rounded-full bg-quiet" :style="{ width: `${Math.max(2, (row.tokens / startup.max) * 100)}%` }" />
           </span>
           <span class="text-right text-xs text-muted tabular-nums">{{ row.tokens.toLocaleString("en") }}</span>
         </div>
         <p v-if="startup.more" class="text-xs text-dimmed">and {{ startup.more }} more</p>
-        <p class="text-[13px] text-muted">Includes skill names and descriptions, plus the full text of instructions.</p>
+        <p class="text-sm text-muted">Includes skill names and descriptions, plus the full text of instructions.</p>
       </div>
     </details>
     <PairModal v-model:open="pairing" :workspace="workspace" @refresh="refresh()" />

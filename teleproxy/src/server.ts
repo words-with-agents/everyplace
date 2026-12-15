@@ -9,11 +9,13 @@ import { translateRequest, translateResponse, translateStream, UnsupportedFeatur
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { turnStateHeader } from "./continuations.ts"
+import { createUpstreamRouter } from "./upstream.ts"
 
 export { loadConfig } from "./config.ts"
 export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
+type SelectUpstream = ReturnType<typeof createUpstreamRouter>
 type RequestInfo = { path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
 
 export interface RequestMetrics {
@@ -58,7 +60,8 @@ export function createTeleproxy(
   onRequest?: (event: RequestMetrics) => void,
   analyze?: (body: Buffer) => Promise<void>,
 ): Server {
-  const tokenDigest = digest(config.clientToken)
+  const tokenDigests = [digest(config.clientToken), ...(config.clientTokenHashes ?? []).map(hash => Buffer.from(hash, "hex"))]
+  const selectUpstream = createUpstreamRouter(config)
   const server = createServer((req, res) => {
     const id = randomUUID()
     const started = performance.now()
@@ -78,7 +81,7 @@ export function createTeleproxy(
         }
       }
     })
-    handle(config, tokenDigest, req, res, entry, analyze).catch((error: unknown) => {
+    handle(config, selectUpstream, tokenDigests, req, res, entry, analyze).catch((error: unknown) => {
       if (res.headersSent) return void res.destroy()
       const known = error instanceof HttpError ? error : new HttpError(502, "api_error", "upstream request failed")
       fail(res, entry.path, known)
@@ -98,13 +101,13 @@ export function createTeleproxy(
     socket.on("error", () => socket.destroy())
     socket.once("end", () => socket.destroy())
     try {
-      validateClient(req, tokenDigest)
+      validateClient(req, tokenDigests)
       if (path === "-") return finish(404)
       if (req.method !== "GET") return finish(405)
       if (config.route === "responses-via-messages") return finish(501)
+      const headers = nativeHeaders(config, req, path)
       if (config.pool) {
         const pool = config.pool
-        const headers = nativeHeaders(req)
         const account = await pool.select({}, headers)
         if (!account) return finish(503)
         const target = pool.upstream(account, path, headers, new URLSearchParams())
@@ -122,8 +125,8 @@ export function createTeleproxy(
           },
         })
       }
-      const upstream = prepareUpstream(config, path)
-      upgradeResponses(req, socket, head, { ...upstream, id, finish })
+      const upstream = await selectUpstream(path, headers)
+      if (!socket.destroyed) upgradeResponses(req, socket, head, { ...upstream, id, finish, onOpen: upstream.onTurnState })
     } catch (error) {
       finish(error instanceof HttpError ? error.status : 502)
     }
@@ -131,18 +134,22 @@ export function createTeleproxy(
   return server
 }
 
-function validateClient(req: IncomingMessage, tokenDigest: Buffer): void {
+function validateClient(req: IncomingMessage, tokenDigests: Buffer[]): void {
   const port = req.socket.localPort
   if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]).has(req.headers.host ?? "")) {
     throw new HttpError(421, "invalid_request_error", "unexpected host")
   }
   if (req.headers.origin !== undefined) throw new HttpError(403, "permission_error", "browser requests are not accepted")
-  if (!authorized(req, tokenDigest)) throw new HttpError(401, "authentication_error", "invalid client token")
+  if (!authorized(req, tokenDigests)) throw new HttpError(401, "authentication_error", "invalid client token")
 }
 
-function nativeHeaders(req: IncomingMessage) {
+function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: Endpoint) {
   const headers = new Headers()
-  for (const name of ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]) {
+  const codex = endpoint === "/v1/responses" || endpoint === "/v1/chat/completions"
+  const names = (config.pool || config.messages) && codex
+    ? ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]
+    : endpoint === "/v1/responses" ? [turnStateHeader] : []
+  for (const name of names) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)
   }
@@ -151,13 +158,14 @@ function nativeHeaders(req: IncomingMessage) {
 
 async function handle(
   config: TeleproxyConfig,
-  tokenDigest: Buffer,
+  selectUpstream: SelectUpstream,
+  tokenDigests: Buffer[],
   req: IncomingMessage,
   res: ServerResponse,
   entry: RequestInfo,
   analyze?: (body: Buffer) => Promise<void>,
 ): Promise<void> {
-  validateClient(req, tokenDigest)
+  validateClient(req, tokenDigests)
   const url = new URL(req.url ?? "/", "http://pilot")
   if (!Object.hasOwn(endpoints, url.pathname)) throw new HttpError(404, "not_found_error", "path not allowed")
   const endpoint = url.pathname as Endpoint
@@ -171,7 +179,7 @@ async function handle(
     if (value !== null) search.set(name, value)
   }
 
-  const headers = config.pool && !endpoint.startsWith("/v1/messages") ? nativeHeaders(req) : new Headers()
+  const headers = nativeHeaders(config, req, endpoint)
   for (const name of forwardedRequestHeaders) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)
@@ -199,9 +207,9 @@ async function handle(
   }
 
   const route = translation(config.route, endpoint)
-  if (!route || !body) return passthrough(config, res, endpoint, search, headers, body)
+  if (!route || !body) return passthrough(config, selectUpstream, res, endpoint, search, headers, body)
   entry.route = config.route
-  return translated(config, res, route.from, route.to, body, entry)
+  return translated(config, selectUpstream, res, route.from, route.to, body, entry)
 }
 
 function translation(route: Route, endpoint: Endpoint): { from: Format, to: Format } | undefined {
@@ -212,20 +220,21 @@ function translation(route: Route, endpoint: Endpoint): { from: Format, to: Form
 
 async function passthrough(
   config: TeleproxyConfig,
+  selectUpstream: SelectUpstream,
   res: ServerResponse,
   endpoint: Endpoint,
   search: URLSearchParams,
   headers: Headers,
   body: Buffer | undefined,
 ): Promise<void> {
-  const upstream = await send(config, res, endpoint, search, headers, body)
-  const allowed = config.pool && endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
+  const upstream = await send(config, selectUpstream, res, endpoint, search, headers, body)
+  const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
 }
 
-async function translated(config: TeleproxyConfig, res: ServerResponse, from: Format, to: Format, raw: Buffer, entry: RequestInfo): Promise<void> {
+async function translated(config: TeleproxyConfig, selectUpstream: SelectUpstream, res: ServerResponse, from: Format, to: Format, raw: Buffer, entry: RequestInfo): Promise<void> {
   let payload: unknown
   try {
     payload = JSON.parse(raw.toString("utf8"))
@@ -250,7 +259,7 @@ async function translated(config: TeleproxyConfig, res: ServerResponse, from: Fo
   const clientPath: Endpoint = from === "messages" ? "/v1/messages" : "/v1/responses"
   const upstreamPath: Endpoint = to === "messages" ? "/v1/messages" : "/v1/responses"
 
-  const upstream = await send(config, res, upstreamPath, new URLSearchParams(), headers, Buffer.from(JSON.stringify(body)))
+  const upstream = await send(config, selectUpstream, res, upstreamPath, new URLSearchParams(), headers, Buffer.from(JSON.stringify(body)))
 
   if (!upstream.ok) {
     const message = await upstreamErrorMessage(upstream)
@@ -295,6 +304,7 @@ async function* endOnUpstreamStreamFailure<Event>(events: AsyncIterable<Event>):
 /** Sends one request upstream with the configured credential. Refuses redirects and aborts when the client leaves. */
 async function send(
   config: TeleproxyConfig,
+  selectUpstream: SelectUpstream,
   res: ServerResponse,
   endpoint: Endpoint,
   search: URLSearchParams,
@@ -314,9 +324,10 @@ async function send(
     if (config.pool) {
       upstream = await config.pool.request(endpoint, search, headers, body, controller.signal)
     } else {
-      const { target } = prepareUpstream(config, endpoint, headers)
+      const { target, onTurnState } = await selectUpstream(endpoint, headers)
       target.search = search.toString()
       upstream = await fetch(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal: controller.signal })
+      if (upstream.ok) onTurnState?.(upstream.headers.get(turnStateHeader))
     }
   } catch {
     throw timedOut
@@ -332,20 +343,12 @@ async function send(
   return upstream
 }
 
-function prepareUpstream(config: TeleproxyConfig, endpoint: Endpoint, headers = new Headers()) {
-  if (config.pool) throw new Error("Select an account first")
-  const target = new URL(config.upstream)
-  target.pathname = `${target.pathname.replace(/\/$/, "")}${endpoint}`
-  if (config.upstreamAuth === "bearer") headers.set("authorization", `Bearer ${config.upstreamKey}`)
-  else headers.set("x-api-key", config.upstreamKey)
-  headers.set("user-agent", "everyplace-teleproxy-pilot")
-  return { target, headers, timeoutMs: config.timeoutMs }
-}
-
-function authorized(req: IncomingMessage, tokenDigest: Buffer): boolean {
+function authorized(req: IncomingMessage, tokenDigests: Buffer[]): boolean {
   const header = req.headers.authorization
   const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7) : req.headers["x-api-key"]
-  return typeof presented === "string" && timingSafeEqual(digest(presented), tokenDigest)
+  if (typeof presented !== "string") return false
+  const hash = digest(presented)
+  return tokenDigests.some(expected => timingSafeEqual(hash, expected))
 }
 
 function digest(value: string): Buffer {

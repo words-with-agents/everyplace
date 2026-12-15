@@ -1,7 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, initializeWorkspaces, machineFromToken, requestSync, saveItem } from "../server/utils/everyplace.ts"
+import { sql } from "drizzle-orm"
+import { claimPairing, createPairing, deleteItem, deviceSync, getWorkspace, setSkillTarget, initializeWorkspaces, machineFromToken, requestSync, saveItem, updateMachine } from "../server/utils/everyplace.ts"
 import { privateWorkspaces, testDb } from "./helpers.ts"
+import { readInventory, saveInventory } from "../server/utils/connection-inventory.ts"
+import { canRecordDirectRead, connectionRows, connectionSetupSource, inventoryDisplay, readPreference, readPreferenceName, recordDirectRead } from "../app/utils/connection-migration.ts"
+import { connectionCatalog } from "../app/utils/connection-catalog.ts"
 
 test("sync requests reach every paired computer on its next poll, even without content edits", async () => {
   const db = testDb()
@@ -78,6 +82,9 @@ test("connections get per-agent targets only on computers that report the capabi
   assert.deepEqual((await deviceSync(db, machine, poll)).items, [{ ...docs, disabledAgents: ["claude"] }])
   assert.deepEqual((await getWorkspace(db, "owner", ws!.id)).machines[0]?.exclusions, [{ itemId: docs.id, agent: "claude" }])
   assert.deepEqual((await deviceSync(db, machine, old)).items, [])
+  await deviceSync(db, machine, poll)
+  await setSkillTarget(db, "owner", ws!.id, machine.id, { ...target, agent: "codex" })
+  assert.deepEqual((await deviceSync(db, machine, poll)).items, [])
 })
 
 test("instructions can be turned off per agent on a computer that reports its agents' files", async () => {
@@ -115,4 +122,164 @@ test("a new instruction stays off for the agents that have every instruction off
   const exclusions = async (id: string) => (await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === id)?.exclusions.filter(e => e.itemId === style.id)
   assert.deepEqual(await exclusions(laptop.id), [{ itemId: style.id, agent: "claude" }])
   assert.deepEqual(await exclusions(office.id), [], "an agent with only some instructions off gets the new one")
+})
+
+test("an instruction created for one computer starts off on every other computer and agent", async () => {
+  const db = testDb({ logQuery(_query, params) {
+    assert.ok(params.length <= 100, `D1 allows 100 bound parameters, got ${params.length}`)
+  } })
+  const [ws, other] = await privateWorkspaces(db, "owner")
+  const pair = async (id = ws!.id) => {
+    const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+    return machineFromToken(db, "Bearer " + token)
+  }
+  const laptop = await pair()
+  const peers = await Promise.all(Array.from({ length: 9 }, () => pair()))
+  const outside = await pair(other!.id)
+  const body = { kind: "instruction" as const, name: "prefer.md", body: "Prefer direct reads." }
+  await assert.rejects(saveItem(db, "owner", ws!.id, { ...body, machineId: outside.id }), { status: 404 })
+  await assert.rejects(saveItem(db, "owner", ws!.id, { ...body, machineId: "mc_missing" }), { status: 404 })
+  const item = await saveItem(db, "owner", ws!.id, { ...body, machineId: laptop.id })
+  const off = async (id: string) => (await getWorkspace(db, "owner", ws!.id)).machines.find(m => m.id === id)?.exclusions.filter(e => e.itemId === item.id).map(e => e.agent).sort()
+  assert.deepEqual(await off(laptop.id), [])
+  const synced = async (machine: typeof laptop) => (await deviceSync(db, machine, { since: -1, applied: -1 })).items?.find(entry => entry.id === item.id)
+  for (const peer of peers) {
+    assert.deepEqual(await off(peer.id), ["antigravity", "claude", "codex", "gemini"])
+    assert.equal(await synced(peer), undefined)
+  }
+  assert.deepEqual(await synced(laptop), item)
+  const later = await pair()
+  assert.deepEqual(await off(later.id), ["antigravity", "claude", "codex", "gemini"])
+  assert.equal(await synced(later), undefined)
+  await deviceSync(db, laptop, { since: -1, applied: -1, agentFiles: [] })
+  await setSkillTarget(db, "owner", ws!.id, laptop.id, { itemId: item.id, agent: "claude", enabled: false })
+  const general = await saveItem(db, "owner", ws!.id, { kind: "instruction", name: "shared.md", body: "Shared." })
+  const sync = await deviceSync(db, later, { since: -1, applied: -1 })
+  assert.deepEqual(sync.items, [general])
+  assert.deepEqual((await deviceSync(db, laptop, { since: -1, applied: -1 })).items?.find(entry => entry.id === general.id)?.disabledAgents, ["claude"])
+  for (let index = 0; index < 100; index++) {
+    await saveItem(db, "owner", ws!.id, { ...body, name: `shared-${index}.md` })
+  }
+  const second = await saveItem(db, "owner", ws!.id, { ...body, name: "second.md", machineId: laptop.id })
+  assert.deepEqual((await deviceSync(db, laptop, { since: -1, applied: -1 })).items?.find(entry => entry.id === second.id)?.disabledAgents, ["claude"])
+})
+
+test("confirmation unlocks verified preferences, and sync drops invalidated reads", async () => {
+  const db = testDb()
+  const [workspace] = await privateWorkspaces(db, "owner")
+  const { id } = workspace!
+  const { importProfile: profile } = await getWorkspace(db, "owner", id)
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
+  const machine = await machineFromToken(db, "Bearer " + token)
+  const connection = await saveItem(db, "owner", id, { kind: "connection", name: "Docs", body: "https://example.org/mcp" })
+  const mail = await saveItem(db, "owner", id, { kind: "connection", name: "Mail", body: "https://mail.example.org/mcp" })
+  const connections = [connection, mail]
+  await saveInventory(db, "owner", id, { profile, version: 0, apps: [{ slug: "docs", accounts: ["saved"] }, { slug: "mail", accounts: ["saved"] }] })
+  const inventory = () => readInventory(db, "owner", id)
+  assert.equal(readPreference(inventoryDisplay(await inventory(), connections), profile, machine.id), undefined)
+  for (const [slug, item] of [["docs", connection], ["mail", mail]] as const) {
+    const report = recordDirectRead(await inventory(), slug, item, connections)!
+    await saveInventory(db, "owner", id, { profile, ...report })
+  }
+  const body = readPreference(inventoryDisplay(await inventory(), connections), profile, machine.id)!
+  const preference = await saveItem(db, "owner", id, { kind: "instruction", name: readPreferenceName, body, profile, machineId: machine.id })
+  const initial = await deviceSync(db, machine, { since: -1, applied: -1 })
+  assert.equal(initial.items?.find(item => item.id === preference.id)?.body, body)
+  await saveItem(db, "owner", id, { ...connection, body: "https://example.org/new" })
+  const changed = await deviceSync(db, machine, { since: initial.revision, applied: initial.revision })
+  const filtered = changed.items?.find(item => item.id === preference.id)?.body
+  assert.match(filtered!, /before Executor: Mail\./)
+  assert.doesNotMatch(filtered!, /Docs/)
+  const { version } = await inventory()
+  await saveInventory(db, "owner", id, { profile, version, apps: [] })
+  const revoked = await deviceSync(db, machine, { since: changed.revision, applied: changed.revision })
+  assert.ok(revoked.items)
+  assert.equal(revoked.items.find(item => item.id === preference.id), undefined)
+  assert.ok((await getWorkspace(db, "owner", id)).items.some(item => item.id === preference.id))
+})
+
+test("an imported app's direct setup stays verifiable after saving a custom address", async () => {
+  const db = testDb()
+  const [workspace] = await privateWorkspaces(db, "owner")
+  const { id } = workspace!
+  const { importProfile: profile } = await getWorkspace(db, "owner", id)
+  const catalog = connectionCatalog([{ id: "github", name: "GitHub", category: "Developer tools" }])
+  const executor = await saveItem(db, "owner", id, { kind: "connection", name: "GitHub", body: "https://executor.example/mcp?connection=github" })
+  await saveInventory(db, "owner", id, { profile, version: 0, apps: [{ slug: "github", accounts: ["saved"] }] })
+  const imported = inventoryDisplay(await readInventory(db, "owner", id), [executor])
+  const [before] = connectionRows([executor], imported, catalog)
+  assert.equal(before?.setup?.name, "GitHub (direct)")
+  assert.ok(before.setup.url)
+
+  const source = connectionSetupSource(before.setup, imported)
+  assert.ok(source)
+  const direct = await saveItem(db, "owner", id, { kind: "connection", name: before.setup.name, body: "https://custom.example/mcp?mode=read", source })
+  const [{ items }, inventory] = await Promise.all([getWorkspace(db, "owner", id), readInventory(db, "owner", id)])
+  const connections = items.filter(item => item.kind === "connection")
+  const display = inventoryDisplay(inventory, connections)
+  const rows = connectionRows(connections, display, catalog)
+  assert.equal(rows.length, 1)
+  const [row] = rows
+  assert.deepEqual(new Set(row!.items.map(item => item.id)), new Set([direct.id, executor.id]))
+  assert.ok(canRecordDirectRead(row!.app, direct))
+  assert.ok(!canRecordDirectRead(row!.app, executor))
+  assert.equal(row!.setup, undefined)
+  assert.equal(readPreference(display, profile, "mc_laptop"), undefined)
+
+  await saveInventory(db, "owner", id, { profile, ...recordDirectRead(inventory, row!.app!.slug, direct, items)! })
+  assert.equal(inventoryDisplay(await readInventory(db, "owner", id), connections)[0]?.status, "direct")
+})
+
+test("skills-only pairing filters the first response and every scope change refreshes the watcher", async () => {
+  const db = testDb()
+  const { id } = (await initializeWorkspaces(db, "owner"))[0]!
+  const skill = await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "Notes" })
+  await saveItem(db, "owner", id, { kind: "connection", name: "Work", body: "https://work.example/mcp" })
+  await saveItem(db, "owner", id, { kind: "instruction", name: "work.md", body: "Private instructions" })
+  await saveItem(db, "owner", id, { kind: "script", name: "check", body: "Private script" })
+  const { code } = await createPairing(db, "owner", id, true)
+  const paired = await claimPairing(db, code, "Personal", false)
+  assert.equal(paired.skillsOnly, true)
+  const machine = await machineFromToken(db, "Bearer " + paired.token)
+  const poll = { since: -1, applied: -1, modelSettings: true }
+  const first = await deviceSync(db, machine, poll)
+  assert.deepEqual(first.items, [skill])
+  assert.deepEqual(first.modelRules, {})
+  await assert.rejects(updateMachine(db, "other", id, machine.id, { skillsOnly: false }), { status: 404 })
+  await updateMachine(db, "owner", id, machine.id, { skillsOnly: false })
+  const full = await deviceSync(db, machine, { ...poll, since: first.revision })
+  assert.equal(full.items?.length, 4)
+  await updateMachine(db, "owner", id, machine.id, { skillsOnly: true })
+  const limited = await deviceSync(db, machine, { ...poll, since: full.revision, connectionTargets: true })
+  assert.deepEqual(limited.items, [skill])
+  assert.equal(limited.skillsOnly, true)
+  const connection = full.items!.find(item => item.kind === "connection")!
+  await assert.rejects(setSkillTarget(db, "owner", id, machine.id, { itemId: connection.id, agent: "claude", enabled: true }), { status: 409 })
+  await saveItem(db, "owner", id, { kind: "connection", name: "New", body: "https://new.example/mcp" })
+  const next = await deviceSync(db, machine, { ...poll, since: limited.revision })
+  assert.deepEqual(next.items, [skill])
+  assert.equal((await getWorkspace(db, "owner", id)).machines[0]?.skillsOnly, true)
+})
+
+test("a poll cannot combine an old scope with a newly published connection URL", async () => {
+  let beforeItems: (() => void) | undefined
+  const db = testDb({ logQuery(query) {
+    if (!query.includes('from "loadout_items"')) return
+    const change = beforeItems
+    beforeItems = undefined
+    change?.()
+  } })
+  const { id } = (await initializeWorkspaces(db, "owner"))[0]!
+  const original = await saveItem(db, "owner", id, { kind: "connection", name: "Work", body: "https://old.example/mcp" })
+  const { token } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Personal")
+  const machine = await machineFromToken(db, "Bearer " + token)
+
+  beforeItems = () => {
+    void db.run(sql`update loadout_machines set skills_only = 1 where id = ${machine.id}`)
+    void db.run(sql`update loadout_items set body = 'https://new.example/mcp' where id = ${original.id}`)
+  }
+  const result = await deviceSync(db, machine, { since: -1, applied: -1 })
+  assert.equal(beforeItems, undefined)
+  assert.equal(result.skillsOnly, true)
+  assert.deepEqual(result.items, [])
 })

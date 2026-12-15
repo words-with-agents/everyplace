@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { InlineEdit } from "vite-hub/ui"
 const open = defineModel<boolean>("open", { default: false })
 const { user, providers } = defineProps<{ user: SessionUser; providers?: AuthProviders | null }>()
 const emit = defineEmits<{ logout: [] }>()
@@ -73,20 +74,9 @@ async function addPasskey() {
   await refresh()
 }
 
-const renaming = ref<string | null>(null)
-const draft = ref("")
-function startRename(passkey: Passkey) {
-  renaming.value = passkey.id
-  draft.value = passkey.name ?? ""
-}
-async function saveRename(id: string) {
-  // Enter submits and then blurs the field; only the first one saves.
-  if (renaming.value !== id) return
-  const name = draft.value.trim()
-  renaming.value = null
-  if (!name) return
+async function saveRename(id: string, name: string) {
   const { error } = await $auth.passkey.updatePasskey({ id, name })
-  if (error) return fail(error.message || "Couldn't rename the passkey.")
+  if (error) throw new Error(error.message || "Couldn't rename the passkey.")
   await refresh()
 }
 
@@ -112,7 +102,7 @@ const added = (date?: string | Date | null) =>
 </script>
 
 <template>
-  <UiModal v-model:open="open" title="Settings" description="Manage your account and appearance.">
+  <UiModal v-model:open="open" title="Settings" description="Your account and appearance." hide-description>
     <template #navigation>
       <nav aria-label="Settings" class="flex gap-1 px-3 pb-3 md:flex-col">
         <button
@@ -125,7 +115,7 @@ const added = (date?: string | Date | null) =>
       </nav>
     </template>
     <template #body>
-      <h2 class="mb-7 text-xl font-semibold tracking-tight text-highlighted">{{ section }}</h2>
+      <h2 class="mb-6 text-lg font-semibold text-highlighted">{{ section }}</h2>
       <div v-if="section === 'Appearance'" class="flex flex-wrap items-center justify-between gap-4">
         <div class="text-sm">
           <h3 class="font-medium">Theme</h3>
@@ -148,7 +138,7 @@ const added = (date?: string | Date | null) =>
           </div>
         </div>
 
-        <section class="mt-8">
+        <section class="mt-6">
           <div class="flex items-center justify-between gap-3">
             <h3 class="text-sm font-semibold text-highlighted">Passkeys</h3>
             <UiButton size="sm" variant="outline" class="rounded-full" icon="i-lucide-plus" label="Add passkey" :loading="busy === 'add'" @click="addPasskey" />
@@ -159,14 +149,13 @@ const added = (date?: string | Date | null) =>
             <li v-else-if="!passkeys.length" class="text-sm text-muted">No passkeys yet.</li>
             <li v-for="passkey in passkeys" :key="passkey.id" class="flex items-center gap-3">
               <UiIcon name="i-lucide-fingerprint" class="shrink-0 text-muted" />
-              <form v-if="renaming === passkey.id" class="min-w-0 flex-1" @submit.prevent="saveRename(passkey.id)">
-                <UiInput v-model="draft" size="sm" class="w-full" autofocus aria-label="Passkey name" @blur="saveRename(passkey.id)" @keydown.esc="renaming = null" />
-              </form>
-              <div v-else class="min-w-0 flex-1">
-                <p class="truncate text-sm text-highlighted">{{ passkey.name || "Passkey" }}</p>
+              <div class="min-w-0 flex-1">
+                <InlineEdit
+                  :model-value="passkey.name ?? ''" :save="(name: string) => saveRename(passkey.id, name)"
+                  label="Passkey name" placeholder="Passkey" required class="text-sm text-highlighted"
+                />
                 <p class="text-xs text-muted">{{ added(passkey.createdAt) }}{{ passkey.deviceType === "multiDevice" ? " · Synced" : "" }}</p>
               </div>
-              <UiButton v-if="renaming !== passkey.id" size="sm" variant="ghost" icon="i-lucide-pencil" aria-label="Rename passkey" @click="startRename(passkey)" />
               <UiTooltip :text="waysIn <= 1 ? 'Add another way in before removing this one' : 'Remove passkey'">
                 <UiButton size="sm" variant="ghost" icon="i-lucide-trash-2" aria-label="Remove passkey" :disabled="waysIn <= 1" :loading="busy === passkey.id" @click="removePasskey(passkey.id)" />
               </UiTooltip>
@@ -174,7 +163,7 @@ const added = (date?: string | Date | null) =>
           </ul>
         </section>
 
-        <section class="mt-8">
+        <section class="mt-6">
           <h3 class="text-sm font-semibold text-highlighted">Connected accounts</h3>
           <ul class="mt-4 space-y-4">
             <li v-for="provider in linked" :key="provider.id" class="flex items-center gap-3">
@@ -187,7 +176,7 @@ const added = (date?: string | Date | null) =>
           </ul>
         </section>
         <AccountConsoleLink v-if="open" :user="user" />
-        <UiButton class="mt-8" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
+        <UiButton class="mt-6" variant="outline" icon="i-mingcute-exit-line" label="Sign out" @click="emit('logout')" />
         <section v-if="data?.agents.length" class="mt-6">
           <h3 class="text-sm font-medium">Authorized agents</h3>
           <div v-for="agent in data.agents" :key="agent.id" class="flex items-center justify-between gap-3 py-2">

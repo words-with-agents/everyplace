@@ -90,6 +90,16 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.equal(rows.length, 3)
   assert.equal(rows.find(r => r.kind === "mcp")?.durationMs, 1000)
   assert.equal(rows.find(r => r.kind === "mcp")?.errors, 1)
+
+  const older = ts - 60 * 86_400_000
+  writeFileSync(join(folder, "older.jsonl"), JSON.stringify({ ...events[0], sessionId: "older", timestamp: older }) + "\n")
+  await assert.rejects(run("sync", "--usage-days", "90"), /--share-usage/)
+  await assert.rejects(run("sync", "--share-usage", "--usage-days", "91"), /30 or 90/)
+  assert.equal(await run("sync", "--share-usage"), 0)
+  assert.equal(uploads, 2)
+  assert.equal(await run("sync", "--share-usage", "--usage-days", "90"), 0)
+  assert.equal(uploads, 3)
+  assert.equal((await workspaceUsage(db, "owner", ws!.id)).rows[0]!.day, new Date(older).toISOString().slice(0, 10))
 })
 
 test("the local MCP only exposes Teleproxy totals when enabled at startup", async t => {

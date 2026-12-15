@@ -5,15 +5,15 @@ import { everyplaceMachines, everyplaceUsage, everyplaceWorkspaces } from "../da
 import type { UsageBody, UsageQuery } from "./everyplace-schemas.ts"
 import { ownWorkspace, type Db } from "./everyplace.ts"
 
-const USAGE_DAYS = 30
+const USAGE_DAYS = 90
 const DAY_MS = 86_400_000
 const CLOCK_SKEW_MS = 5 * 60_000
 const CLEANUP_BATCH = 100
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
-function usageWindow(now: number) {
-  return { first: utcDay(now - (USAGE_DAYS - 1) * DAY_MS), today: utcDay(now) }
+function usageWindow(now: number, days = USAGE_DAYS) {
+  return { first: utcDay(now - (days - 1) * DAY_MS), today: utcDay(now) }
 }
 
 export async function saveUsage(db: Db, machineId: string, body: InferOutput<typeof UsageBody>, now = Date.now()) {
@@ -36,13 +36,13 @@ export async function saveUsage(db: Db, machineId: string, body: InferOutput<typ
 
 type Query = InferOutput<typeof UsageQuery>
 
-function snapshots(db: Db, { id, machineId, day }: Query, now: number) {
+function snapshots(db: Db, { id, machineId, day }: Query, now: number, days: number) {
   return db.select({ machineId: everyplaceUsage.machineId, day: everyplaceUsage.day, rows: everyplaceUsage.rows })
     .from(everyplaceUsage)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, everyplaceUsage.machineId))
     .where(and(
       eq(everyplaceMachines.workspaceId, id),
-      gte(everyplaceUsage.day, usageWindow(now).first),
+      gte(everyplaceUsage.day, usageWindow(now, days).first),
       machineId ? eq(everyplaceUsage.machineId, machineId) : undefined,
       day ? eq(everyplaceUsage.day, day) : undefined,
     ))
@@ -51,7 +51,7 @@ function snapshots(db: Db, { id, machineId, day }: Query, now: number) {
 
 export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now()) {
   await ownWorkspace(db, userId, workspaceId)
-  const days = await snapshots(db, { id: workspaceId }, now)
+  const days = await snapshots(db, { id: workspaceId }, now, USAGE_DAYS)
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
 }
 
@@ -69,6 +69,6 @@ export async function usagePage(db: Db, userId: string, query: Query, surface: "
   if (surface === "oauth" && (workspace.agentAccess === "off" || !workspace.agentUsageAccess))
     throw new HTTPError({ status: 404, message: "No workspace with that id." })
   const page = query.page ?? 1
-  const [snapshot, next] = await snapshots(db, query, now).limit(2).offset(page - 1)
+  const [snapshot, next] = await snapshots(db, query, now, 30).limit(2).offset(page - 1)
   return { snapshot: snapshot ?? null, nextPage: next ? page + 1 : null }
 }

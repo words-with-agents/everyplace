@@ -217,6 +217,8 @@ describe("teleproxy pilot smoke", () => {
       { TELEPROXY_UPSTREAM_KEY: clientToken },
       { TELEPROXY_UPSTREAM_URL: "http://upstream.invalid" },
       { TELEPROXY_UPSTREAM_URL: `https://user:${upstreamKey}@upstream.invalid` },
+      { TELEPROXY_CODEX_FALLBACK_PORT: "28318" },
+      { TELEPROXY_CODEX_FALLBACK_KEY_FILE: upstreamKey },
       { TELEPROXY_ROUTE: "everything" },
     ]
     for (const override of bad) {
@@ -224,6 +226,94 @@ describe("teleproxy pilot smoke", () => {
     }
     const child = spawn(process.execPath, [cli], { env: { PATH: process.env.PATH, ...base, TELEPROXY_HOST: "0.0.0.0" }, stdio: "ignore" })
     assert.equal(await new Promise((resolve) => child.once("exit", resolve)), 78)
+  })
+
+  test("uses a separate Codex standby only while the primary tunnel is down", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-failover-"))
+    t.after(() => rmSync(dir, { recursive: true }))
+    const keyFile = join(dir, "standby")
+    const primaryKey = randomBytes(32).toString("hex")
+    writeFileSync(keyFile, upstreamKey, { mode: 0o600 })
+    let online = false
+    let prompts = 0
+    const primary = createServer((req, res) => {
+      if (!online) return res.destroy()
+      if (req.method === "HEAD") {
+        assert.equal(req.headers.authorization, undefined)
+        return res.writeHead(404).end()
+      }
+      assert.equal(req.headers.authorization, `Bearer ${primaryKey}`)
+      if (req.method === "POST") {
+        prompts++
+        return res.destroy()
+      }
+      res.writeHead(429).end()
+    })
+    await new Promise<void>(resolve => primary.listen(0, "127.0.0.1", resolve))
+    t.after(() => { primary.closeAllConnections(); primary.close() })
+    const env = {
+      TELEPROXY_UPSTREAM_KEY: primaryKey,
+      TELEPROXY_UPSTREAM_URL: `http://127.0.0.1:${(primary.address() as AddressInfo).port}`,
+      TELEPROXY_CODEX_FALLBACK_PORT: new URL(mockUrl).port,
+      TELEPROXY_CODEX_FALLBACK_KEY_FILE: keyFile,
+    }
+    const config = { ...env, TELEPROXY_CLIENT_TOKEN: clientToken }
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_UPSTREAM_KEY: upstreamKey }), /separate Codex fallback token/)
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_PORT: env.TELEPROXY_CODEX_FALLBACK_PORT }), /separate Codex fallback port/)
+    const pilot = await startPilot(env)
+    const models = () => call(pilot.url, "/v1/models?client_version=1", { method: "GET" })
+    const respond = () => call(pilot.url, "/v1/responses", { body: askResponses })
+    const before = seen.length
+    assert.equal((await models()).status, 200)
+    assert.equal(lastSeen().search, "?client_version=1")
+    assert.equal((await respond()).status, 200)
+    assert.equal(lastSeen().headers.authorization, `Bearer ${upstreamKey}`)
+    assert.equal((await call(pilot.url, "/v1/messages", { body: ask })).status, 502)
+    online = true
+    assert.equal((await models()).status, 429)
+    assert.equal((await respond()).status, 502)
+    assert.equal(prompts, 1)
+    assert.equal(seen.length, before + 2)
+    assert.ok(!pilot.logs().includes(upstreamKey))
+  })
+
+  test("keeps Messages and token counting on their own listener while moving Codex", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "teleproxy-messages-"))
+    t.after(() => rmSync(dir, { recursive: true }))
+    const keyFile = join(dir, "messages")
+    const key = randomBytes(32).toString("hex")
+    writeFileSync(keyFile, key, { mode: 0o600 })
+    const paths: string[] = []
+    const messages = createServer((req, res) => {
+      paths.push(req.url!)
+      assert.equal(req.headers.authorization, `Bearer ${key}`)
+      assert.equal(req.headers.session_id, undefined)
+      assert.equal(req.headers["x-api-key"], undefined)
+      res.writeHead(200).end()
+    })
+    await new Promise<void>(resolve => messages.listen(0, "127.0.0.1", resolve))
+    t.after(() => { messages.closeAllConnections(); messages.close() })
+    const env = {
+      TELEPROXY_MESSAGES_PORT: String((messages.address() as AddressInfo).port),
+      TELEPROXY_MESSAGES_KEY_FILE: keyFile,
+    }
+    const config = { ...env, TELEPROXY_CLIENT_TOKEN: clientToken, TELEPROXY_UPSTREAM_URL: mockUrl, TELEPROXY_UPSTREAM_KEY: upstreamKey }
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_MESSAGES_KEY_FILE: "" }), /Set both/)
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_MESSAGES_PORT: new URL(mockUrl).port }), /separate Messages port/)
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_ROUTE: "messages-via-responses" }), /native loopback/)
+    assert.throws(() => loadConfig({ ...config, TELEPROXY_POOL_DIR: dir }), /pool or upstream/)
+    const pilot = await startPilot(env)
+    const headers = { session_id: "session-a" }
+    for (const path of ["/v1/messages", "/v1/messages/count_tokens"])
+      assert.equal((await call(pilot.url, path + "?beta=true", { body: ask, headers })).status, 200)
+    assert.deepEqual(paths, ["/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"])
+    assert.equal((await call(pilot.url, "/v1/models", { method: "GET" })).status, 200)
+    for (const path of ["/v1/responses", "/v1/chat/completions"]) {
+      assert.equal((await call(pilot.url, path, { body: askResponses, headers })).status, 200)
+      assert.equal(lastSeen().headers.session_id, headers.session_id)
+      assert.equal(lastSeen().headers.authorization, `Bearer ${upstreamKey}`)
+    }
+    assert.ok(!pilot.logs().includes(key))
   })
 
   test("rejects unauthorized requests before reaching upstream", async () => {

@@ -3,11 +3,12 @@ import { connectionUrlError, isLandingfolioMcp, SUPERX_MCP } from "~~/shared/con
 import { claudeConnector } from "~~/shared/chat"
 import { useClipboard } from "@vueuse/core"
 import { connectionConfig, logoStyle, searchCatalog, type CatalogApp } from "~/utils/connection-catalog"
-import { availableConnectionApps, connectionHost as host, linkedConnection, matchesConnection, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
+import { availableConnectionApps, canRecordDirectRead, connectionHost as host, connectionSetupSource, linkedConnection, matchesConnection, recordDirectRead, type ConnectionInventoryApp, type ConnectionRow } from "~/utils/connection-migration"
 import AgentMatrix from "./AgentMatrix.vue"
 import ConnectionAccountStatus from "./ConnectionAccountStatus.vue"
 import ConnectionDiagnostics from "./ConnectionDiagnostics.vue"
 import ExecutorImport from "./ExecutorImport.vue"
+import ReadPreference from "./ReadPreference.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import type { PaletteTarget } from "./CommandPalette.vue"
@@ -23,7 +24,7 @@ const props = defineProps<{
   /** An app to add, or a term to find in all apps, chosen in the search. */
   request?: Exclude<PaletteTarget, { view: unknown }>
 }>()
-const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: [] }>()
+const emit = defineEmits<{ refresh: []; loadCatalog: []; handled: []; search: [event: MouseEvent] }>()
 const toast = useToast()
 const { copy } = useClipboard({ legacy: true })
 
@@ -36,6 +37,7 @@ const current = computed(() => props.workspace.machines.filter((m) => m.revision
 const filtered = computed(() => term.value ? props.rows.filter(row => matchesConnection(row, term.value)) : props.rows)
 const rowId = (row: ConnectionRow<Item>) => row.app?.slug ?? row.items[0]!.id
 const rowName = (row: ConnectionRow<Item>) => row.app?.name ?? row.items[0]!.name
+const assignmentMachine = ref<string>()
 const selectedId = ref(props.itemId)
 const selected = computed(() => filtered.value.find(row => rowId(row) === selectedId.value || row.items.some(item => item.id === selectedId.value)))
 const pendingSetup = (row: ConnectionRow<Item>) => row.app?.status === "pending" || !row.items.length
@@ -87,6 +89,33 @@ function connectedLogo({ items: [item], icon }: { items: Item[]; icon?: number }
 }
 
 const busy = ref<string | null>(null)
+const verifying = ref(false)
+const verification = shallowRef<{ name: string; address: string; profile: string; workspaceId: string; report: NonNullable<ReturnType<typeof recordDirectRead>> }>()
+function reviewRead(app: ConnectionInventoryApp | undefined, item: Item) {
+  if (!app) return
+  const { inventory, items, importProfile, id } = props.workspace
+  const report = recordDirectRead(inventory, app.slug, item, items)
+  if (!report) return
+  verification.value = { name: item.name, address: host(item.body), profile: importProfile, workspaceId: id, report }
+  verifying.value = true
+}
+
+const savingRead = ref(false)
+async function confirmRead() {
+  const read = verification.value
+  if (!read) return
+  savingRead.value = true
+  try {
+    await $fetch(`/api/workspaces/${read.workspaceId}/inventory`, { method: "POST", body: { ...read.report, profile: read.profile } })
+    toast.add({ title: "Direct read verified" })
+  } catch {
+    toast.add({ title: "Couldn’t record the direct read", description: "Refresh the connection and try again after checking the read.", color: "error" })
+  } finally {
+    verifying.value = false
+    savingRead.value = false
+    emit("refresh")
+  }
+}
 async function save(entry: { id?: string; version?: number; name: string; url: string; source?: string }) {
   busy.value = entry.id ?? entry.url
   try {
@@ -186,7 +215,8 @@ watch(() => props.request, request => {
 }, { immediate: true })
 async function submit() {
   if (!form.name.trim() || !form.url || urlError.value) return
-  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source: selectedItem.value?.source, name: form.name.trim(), url: form.url.trim() })) {
+  const source = selectedItem.value?.source ?? connectionSetupSource(selectedApp.value, props.inventory)
+  if (await save({ id: selectedItem.value?.id, version: selectedItem.value?.version, source, name: form.name.trim(), url: form.url.trim() })) {
     form.open = false
     query.value = ""
   }
@@ -212,7 +242,7 @@ const actions = (item: Item) => [
         <span class="truncate text-muted max-lg:hidden" :title="workspace.name">{{ workspace.name }}</span>
         <span aria-hidden="true" class="text-dimmed max-lg:hidden">/</span>
         <h1 tabindex="-1" class="font-semibold">Connections</h1>
-        <UiTooltip text="Add custom connection">
+        <UiTooltip v-if="rows.length || term" text="Add custom connection">
           <UiButton class="ml-auto shrink-0" icon="i-lucide-plus" size="sm" variant="outline" aria-label="Add custom connection" @click="edit()" />
         </UiTooltip>
       </div>
@@ -244,15 +274,17 @@ const actions = (item: Item) => [
       </nav>
     </aside>
 
-    <div ref="panel" tabindex="-1" class="explorer-panel flex scroll-mt-20 flex-col gap-6 outline-none">
+    <div ref="panel" tabindex="-1" class="explorer-panel flex min-w-0 scroll-mt-20 flex-col gap-6 outline-none" :class="!selected && 'lg:pt-6'">
       <p v-if="itemId === undefined && linkedAppReady && linkedApp?.saved" role="status" class="text-sm text-muted">The linked app already has a saved connection.</p>
       <p v-else-if="itemId === undefined && (linkedAppId === null || (linkedAppId && !linkedAppReady && ['error', 'success'].includes(catalogStatus)))" role="status" class="text-sm text-muted">The linked app is unavailable.</p>
       <UiButton v-if="selected" class="self-start lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All connections" @click="select()" />
-      <div v-if="!rows.length && !term" class="flex flex-col items-center gap-2 py-12 text-center">
-        <UiIcon name="i-mingcute-plugin-2-line" class="mb-1 text-2xl text-dimmed" />
-        <h2 class="font-medium">No connections yet</h2>
-        <p class="max-w-sm text-sm text-muted">Search for an app, or add a connection by its address.</p>
-        <UiButton class="mt-3" icon="i-lucide-plus" label="Add custom connection" @click="edit()" />
+      <div v-if="!rows.length && !term" class="flex flex-col items-start gap-4 pt-4">
+        <UiIcon name="i-mingcute-plugin-2-line" class="text-2xl text-action" />
+        <h2 class="text-lg font-semibold">No connections yet</h2>
+        <div class="flex flex-wrap gap-2">
+          <UiButton icon="i-lucide-search" label="Search apps" aria-haspopup="dialog" @click="emit('search', $event)" />
+          <UiButton variant="ghost" label="Add custom connection" @click="edit()" />
+        </div>
       </div>
 
       <section v-else-if="filtered.length" class="flex flex-col gap-3">
@@ -263,18 +295,20 @@ const actions = (item: Item) => [
           </h2>
         </header>
         <AgentMatrix
-          v-if="!selected" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
+          v-if="!selected" v-model:machine-id="assignmentMachine" :rows="filtered" :workspace="workspace" :row-key="rowId" :row-name="rowName" noun="connection" row-label="Connection"
           @refresh="emit('refresh')"
         >
           <template #row-head="{ row }">
-            <button type="button" class="everyplace-row gap-3 py-3" @click="select(row)">
+            <button type="button" class="everyplace-row flex-wrap gap-x-3 gap-y-1 py-3 max-md:mx-0 max-md:w-full max-md:gap-x-1.5 max-md:px-0" @click="select(row)">
               <span v-if="connectedLogo(row)" class="app-logo" :style="connectedLogo(row)" aria-hidden="true" />
               <UiIcon v-else name="i-mingcute-plugin-2-line" />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm font-medium">{{ rowName(row) }}</span>
+                <span class="block text-sm font-medium wrap-anywhere md:truncate">{{ rowName(row) }}</span>
                 <span class="block truncate text-xs text-muted">{{ row.items.length ? row.items.map(item => host(item.body)).join(', ') : 'No address saved' }}</span>
               </span>
-              <ConnectionAccountStatus v-if="row.app" :app="row.app" :saved="!!row.items.length" compact />
+              <span v-if="row.app" class="min-w-0 basis-full">
+                <ConnectionAccountStatus :app="row.app" :saved="!!row.items.length" compact />
+              </span>
             </button>
           </template>
         </AgentMatrix>
@@ -292,26 +326,41 @@ const actions = (item: Item) => [
               <p class="font-mono text-xs text-muted wrap-anywhere">{{ host(item.body) }}</p>
             </div>
             <UiButton size="sm" variant="outline" icon="i-lucide-copy" label="Copy configuration" @click="copyConfig([item])" />
+            <UiButton v-if="canRecordDirectRead(selected.app, item)" size="sm" variant="outline" label="Record verified read" @click="reviewRead(selected.app, item)" />
             <UiDropdownMenu :items="actions(item)" :content="{ align: 'end' }">
               <UiButton variant="ghost" icon="i-lucide-ellipsis" :loading="busy === item.id" :aria-label="`Options for ${item.name}`" />
             </UiDropdownMenu>
           </div>
         </div>
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-[13px] text-dimmed">
+          <p class="text-sm text-dimmed">
             <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
-            {{ workspace.machines.length ? `Synced to ${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer' : 'computers'}.` : "No computers paired yet." }}
+            {{ workspace.machines.length ? `${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer has' : 'computers have'} the latest workspace revision.` : "No computers paired yet." }}
             Copy the configuration into your agent to use it.
           </p>
           <UiButton variant="outline" icon="i-lucide-copy" :label="hasInventory ? 'Copy saved' : 'Copy all'" @click="copyConfig(connections)" />
         </div>
       </section>
 
+      <UiModal v-model:open="verifying" title="Record a verified direct read" description="Only confirm after a read-only task succeeds through this connection, without Executor.">
+        <template #body>
+          <div v-if="verification" class="space-y-2 text-sm">
+            <p><strong>{{ verification.name }}</strong> · {{ verification.address }}</p>
+            <p>Check that the connection used the expected account and permissions for the <strong>{{ verification.profile }}</strong> import profile.</p>
+          </div>
+        </template>
+        <template #footer>
+          <UiButton variant="ghost" label="Cancel" @click="verifying = false" />
+          <UiButton label="Confirm successful read" :loading="savingRead" @click="confirmRead" />
+        </template>
+      </UiModal>
+
       <section v-if="!term && !selected" class="flex flex-col gap-3 border-t border-default pt-4 text-sm">
         <details>
           <summary class="cursor-pointer font-medium">More ways to add and set up</summary>
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <ExecutorImport :workspace="workspace" @find="query = $event" @refresh="emit('refresh')" />
+            <ReadPreference :workspace="workspace" @refresh="emit('refresh')" />
             <CopyPrompt action="connection" :workspace="workspace" />
             <CopyPrompt v-if="connections.length" action="config" :workspace="workspace" />
           </div>

@@ -114,7 +114,7 @@ export function plan(items, enabled = () => true) {
  * folders (another manager's) is replaced and recorded in `adoptedFile`. `env` holds the variables
  * that move agents' folders, such as `CLAUDE_CONFIG_DIR`; without it every agent is in its default folder.
  */
-export function apply({ items, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
+export function apply({ items, skillsOnly, store, home, env = {}, project, sidecars, adopt = [], adoptedFile }) {
   const manifestPath = manifestFile(store)
   const manifest = JSON.parse(readOrNull(manifestPath) ?? '{"files":{},"links":{}}')
   // Clients associate credentials with server keys. Retry detection if a locally edited config is restored.
@@ -206,7 +206,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
       return keepLinks.has(name) && manifest.links[link] === target && lexists(link) ? [[link, target]] : []
     }),
   )
-  const instructions = [...files].filter(([path]) => path.startsWith("instructions/")).map(([, text]) => text)
+  const instructions = items.filter(item => item.kind === "instruction" && !item.optIn && files.has(`instructions/${item.name}`)).map(item => item.body)
   // Each agent's global file gets the instructions turned on for it on this computer.
   const texts = Object.fromEntries(Object.keys(AGENTS).map(agent => [agent, items
     .filter(item => item.kind === "instruction" && files.has(`instructions/${item.name}`) && !item.disabledAgents?.includes(agent))
@@ -310,7 +310,7 @@ export function apply({ items, store, home, env = {}, project, sidecars, adopt =
     report.linked.push(link)
   }
   removeLinks(manifest.links, nextLinks, report.removed)
-  writeFile(manifestPath, JSON.stringify({ files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n")
+  writeFile(manifestPath, JSON.stringify({ skillsOnly, files: nextFiles, links: nextLinks, modes: nextModes, sidecarRequirements: nextRequirements, pendingSidecars, global: nextGlobal, legacyServerIds: [...legacyServerIds] }, null, 2) + "\n")
   return report
 }
 

@@ -4,8 +4,8 @@ import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
-import { createPairing, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary } from "../utils/everyplace.ts"
-import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { createPairing, deleteItem, getWorkspace, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
+import { DiscoveryBody, FeedbackBody, ItemBody, ItemParams, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
 import { usagePage } from "../utils/usage.ts"
@@ -66,7 +66,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.show", section, kind: "read",
-    description: "List library entries, paired computers, primaryMachineId, sync status, reported jobs and shared Tailscale peers. Use everyplace.item to read one entry.",
+    description: "List library entries, paired computers and their skillsOnly setting, primaryMachineId, sync status, reported jobs and shared Tailscale peers. Use everyplace.item to read one entry.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
@@ -96,7 +96,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.save", section, kind: "destructive", maxRequestBytes: 2 * 1024 * 1024,
-    description: "Publish one entry to every computer. Pass item.kind, name and body. For edits include item.id, version and source from everyplace.item.",
+    description: "Publish one entry to eligible computers. Pass item.kind, name and body. For edits include item.id, version and source from everyplace.item.",
     input: v.object({ ...WorkspaceParams.entries, item: ItemBody }), cli: workspace,
     async run({ id, item }, context) {
       const { db, user } = await session(context)
@@ -115,11 +115,20 @@ export default [
   }),
   defineOperation({
     name: "everyplace.pair", section, kind: "destructive",
-    description: "Issue a one-use computer pairing code valid for ten minutes. Keep it private and pass it only to everyplace pair on the approved computer.",
-    input: WorkspaceParams, cli: workspace,
-    async run({ id }, context) {
+    description: "Issue a private, one-use code valid for ten minutes. Set skillsOnly to true to exclude connections, instructions, scripts and model settings from the first sync onward.",
+    input: v.strictObject({ ...WorkspaceParams.entries, skillsOnly: v.optional(v.boolean()) }), cli: workspace,
+    async run({ id, skillsOnly }, context) {
       const { db, user } = await session(context)
-      return createPairing(db, user.id, id)
+      return createPairing(db, user.id, id, skillsOnly)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.sync-scope", section, kind: "destructive",
+    description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes workspace sync, including connection URLs.",
+    input: v.strictObject({ ...MachineParams.entries, ...SyncScope.entries }), cli: { positional: ["id", "machineId"] },
+    async run({ id, machineId, skillsOnly }, context) {
+      const { db, user } = await session(context)
+      return updateMachine(db, user.id, id, machineId, { skillsOnly })
     },
   }),
   defineOperation({
@@ -169,7 +178,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.run-doctor", section, kind: "write",
-    description: "Ask all paired computers to check their Everyplace files and links at the next sync. Read results with everyplace.doctor.",
+    description: "Check files and links on the next sync. Full pairings also scan for reclaimable space. Read results with everyplace.doctor.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
@@ -178,7 +187,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.doctor", section, kind: "read",
-    description: "Check sync, free memory and disk space, skill descriptions and startup context.",
+    description: "Check sync, free memory, disk space, whatfrees estimates, skill descriptions and startup context.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)

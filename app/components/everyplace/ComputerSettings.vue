@@ -12,6 +12,18 @@ const toast = useToast()
 const primary = computed(() => props.workspace.primaryMachineId === props.machine.id)
 const removing = ref(false)
 const { busy, changePrimary } = usePrimaryComputer(props)
+async function changeScope(skillsOnly: boolean) {
+  busy.value = true
+  try {
+    await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, { method: "PATCH", body: { skillsOnly } })
+    await props.refresh()
+    toast.add({ title: "Sync settings saved", description: "Changes take effect on the next sync." })
+  } catch {
+    toast.add({ title: "Couldn't change sync settings", color: "error" })
+  } finally {
+    busy.value = false
+  }
+}
 async function remove() {
   busy.value = true
   try {
@@ -37,25 +49,36 @@ async function remove() {
     </div>
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default py-5">
       <div class="min-w-0 flex-[1_1_16rem]">
-        <h2 class="text-[15px] font-semibold">Primary computer</h2>
-        <p class="mt-1.5 wrap-anywhere text-[13px] text-muted">Open this computer first in {{ workspace.name }}.</p>
+        <h2 class="text-base font-semibold">Primary computer</h2>
+        <p class="mt-1.5 wrap-anywhere text-sm text-muted">Open this computer first in {{ workspace.name }}.</p>
       </div>
       <div class="flex flex-wrap items-center gap-1">
         <CopyPrompt :action="primary ? 'clear-primary' : 'primary'" :workspace="workspace" :machine-id="machine.id" />
         <UiButton variant="outline" :disabled="busy" :label="primary ? 'Clear primary' : 'Make primary'" @click="changePrimary(primary ? null : machine.id)" />
       </div>
     </div>
+    <label class="flex items-center justify-between gap-3 border-b border-default py-5">
+      <span>
+        <strong class="text-base font-semibold">Skills only</strong>
+        <span class="mt-1.5 block text-muted">
+          Sync skills instead of workspace MCP connections, instructions, scripts and model settings.
+          The next sync removes unchanged files managed by Everyplace. Local edits and previously applied agent preferences stay in place.
+        </span>
+      </span>
+      <UiCheckbox :model-value="machine.skillsOnly" :disabled="busy" @update:model-value="changeScope(!!$event)" />
+    </label>
     <dl class="py-2">
       <div class="computer-fact"><dt>Free disk</dt><dd>{{ bytes(machine.diskFree) }}</dd></div>
       <div class="computer-fact"><dt>Free memory</dt><dd>{{ bytes(machine.memoryFree) }}</dd></div>
       <div class="computer-fact"><dt>Revision</dt><dd>{{ machine.revision < 0 ? "—" : `r${machine.revision}` }}</dd></div>
     </dl>
     <ComputerActivitySharing :workspace="workspace" class="border-t border-default py-4" />
+    <ComputerActivitySharing jobs :workspace="workspace" class="border-t border-default py-4" />
     <TailscalePeers :workspace="workspace" :machine="machine" @refresh="refresh()" @pair="emit('pair', $event)" />
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default py-5">
       <div>
-        <h2 class="text-[15px] font-semibold">Remove computer</h2>
-        <p class="mt-1.5 text-[13px] text-muted">Stops updates and keeps local files.</p>
+        <h2 class="text-base font-semibold">Remove computer</h2>
+        <p class="mt-1.5 text-sm text-muted">Stops updates and keeps local files.</p>
       </div>
       <UiButton variant="outline" class="text-error" label="Remove" :disabled="busy" @click="removing = true" />
     </div>

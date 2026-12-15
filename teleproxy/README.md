@@ -1,6 +1,6 @@
 # Teleproxy
 
-Manage Claude Code profiles and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to a single upstream. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
+Manage Claude Code profiles and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to local or remote upstreams. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
 
 ## Install
 
@@ -35,11 +35,15 @@ For T3 Code, add one Claude provider on the primary. Run `everyplace teleproxy c
 
 - New sessions prefer available profiles closest to reset. Equally ranked profiles take turns, including when none has a quota reading.
 - A conversation stays on the same profile until it runs out of quota. With Claude Code 2.1.302 or newer, the next `--resume <id>` or `--continue` uses an available profile and [Claude Code’s native transcript resume](https://code.claude.com/docs/en/sessions#resume-a-session). The session ID and transcript stay in place. The replacement stays selected across restarts while it is available; if it is signed out, another available profile can take over.
-- A rate limit puts the profile on hold until the reported reset, or for 15 minutes when the reset is unknown. The caller receives the failed turn. Teleproxy never resends the prompt or repeats a tool call. A 403 does not trigger a handoff.
-- For a live SDK stream, the launcher closes the exhausted process’s input after a confirmed quota failure if another profile can resume. The client must wait for the old query to exit and reopen with the same session ID before sending another prompt. In an interactive terminal, exit Claude and run `everyplace teleproxy claude --continue` to switch. Interactive continuation skips print and SDK sessions.
+- A confirmed quota limit puts the profile on hold until the reported reset, or for 15 minutes when the reset is unknown. A 403 does not trigger a handoff.
+- In the standard interactive terminal (`everyplace teleproxy claude`, optionally with `--continue` or `--resume <id>`), the launcher restarts Claude on another available profile when the quota failure matches the current prompt and no tool has started. Claude recovers the interrupted turn from the transcript. You may see the CLI redraw.
+- In a live Agent SDK query, the launcher keeps the client connection open for an unanswered turn. It restores the accepted initialization and MCP configuration in memory. Claude continues the saved turn once without another user message. A streamed response, tool call, interrupt, or a configuration change the launcher cannot restore prevents automatic continuation.
+- One-shot print commands and turns that cannot safely continue return the original failure. Resume with `everyplace teleproxy claude --resume <id>` when ready. Interactive `--continue` skips print and SDK sessions.
 - Teleproxy keeps hashes of session IDs and working directories. It only switches when the original profile is still registered and exactly one local transcript matches. If no account is available or the transcript is missing, it stops.
 
-New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Before starting Claude, the automatic launcher adds session and failure hooks to the selected profile, including profiles registered before rotation was introduced. It preserves existing settings and hooks. Open the profile interactively and send a normal request to get the first reading. Clients that skip the status line, including headless sessions, may have no reading. The report keeps only numeric five-hour and weekly limits and their timestamps. Expired windows disappear.
+New profiles install a [status line](https://code.claude.com/docs/en/statusline) and enable [continuation after a reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) for supported interactive sessions. Before starting Claude, the automatic launcher adds session and failure hooks to the selected profile, including profiles registered before rotation was introduced. It preserves existing settings and hooks. New profiles request one-hour prompt caching for main and subagent turns. The provider controls cache availability and lifetime.
+
+For headless clients, set `TELEPROXY_CLAUDE_USAGE=1` on the native service. Put Claude Code on the service's PATH. Teleproxy asks Claude Code for plan usage at startup, every 15 minutes and at the weekly reset. This uses the experimental SDK `get_usage` control request with transcript scanning disabled. It sends no prompt. Teleproxy saves numeric five-hour, weekly and model limits with their timestamps. Explicit `--model` selections skip profiles that have exhausted that model. Expired readings disappear.
 
 If `settings.json` is symlinked, the automatic launcher loads its tracking hooks with `--plugin-dir` rather than editing the link or its target. If managed Claude Code policy disables plugin sideloading (`disableSideloadFlags`), pin that profile by name instead.
 
@@ -74,6 +78,18 @@ For a migration test, use `TELEPROXY_POOL_READ_ONLY=1` with an owner-only direct
 
 To run the installed archive as a user service, use `systemd/everyplace-teleproxy-pool.service`. Put the settings in `~/.config/everyplace/teleproxy-pool.env` with mode 0600. Set absolute paths and literal values in that file. Keep the model port local. Other computers can reach the primary through their existing private tunnel.
 
+### Codex background compaction in T3 Code
+
+In Codex 0.177.4, add this line to the active `[model_providers.<id>]` table in `~/.codex/config.toml` when using the native pool or a Responses upstream that supports remote compaction v2.
+
+```toml
+capabilities.remote_compaction = "v2"
+```
+
+In T3 Code nightly, turn on **Settings → Labs → Background compaction** and start a new thread. T3 enables `features.async_compaction` for Codex. The old `features.remote_compaction_v2` flag has been removed.
+
+Codex sends a `compaction_trigger` item in a streaming HTTP POST to `/v1/responses`, even when the foreground turn uses a WebSocket. Teleproxy relays `x-codex-turn-state` on both transports so the background request can reuse the foreground routing token. Leave this capability unset for `responses-via-messages`.
+
 ### Anthropic HTTP access
 
 Claude profiles run locally. The HTTP listener ignores Claude subscription files. See [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
@@ -82,14 +98,16 @@ Messages and token counting return a local 403 by default. To enable them, expli
 
 ### Routing and quota
 
-- Codex uses Responses over HTTP or WebSocket and the model catalog. For non-streaming text-only Chat Completions, set `TELEPROXY_PULLFROG_MODEL` to resolve the optional `pullfrog` alias. An effort suffix such as `(high)` sets the Responses reasoning effort. Tool calls, streaming chat and unsupported options are rejected.
-- New requests prefer the earliest active reset with capacity. A shared prompt cache key or session ID keeps requests on the same eligible account for 30 minutes. The in-memory map holds up to 4,096 hashes. It stores no prompts. The router is also available as `@everyplace/teleproxy/routing`.
+- Codex uses Responses over HTTP or WebSocket and the model catalog. For Chat Completions, set `TELEPROXY_PULLFROG_MODEL` to resolve the optional `pullfrog` alias. An effort suffix such as `(high)` sets the Responses reasoning effort. Streaming and non-streaming requests accept text messages, function tools and tool results. The proxy rejects unsupported options and non-text content.
+- Set `TELEPROXY_CODEX_CATALOG_VERSION` to the installed Codex CLI version to serve an OpenAI model list to clients that omit `client_version`. Codex clients that pass their own version receive the native catalog.
+- During a migration, `TELEPROXY_CLIENT_TOKEN_HASHES` accepts a comma-separated list of lowercase SHA-256 digests of high-entropy client tokens in addition to the required client token. Each token grants the same inference access. Restart after removing a digest to revoke it. Keep management on the private socket.
+- New requests prefer the earliest active reset with capacity. A shared prompt cache key or session ID keeps requests on the same eligible account for one hour after the last selection. The in-memory map holds up to 4,096 hashes. It stores no prompts. The router is also available as `@everyplace/teleproxy/routing`.
 - A rate limit puts the account on cooldown. Only an explicit HTTP 429 before streaming can select another eligible account. Continuations, ambiguous failures and WebSocket frames are never replayed.
 - Native Responses relays Codex turn state over HTTP and WebSocket. Explicit continuation state requires a known, eligible account owner; if ownership is unknown (for example after a restart) or the account is unavailable, the proxy returns 503 instead of switching subscriptions. While a WebSocket session binding is cached, reconnects and HTTP fallback with that session ID stay on the bound account even without explicit turn state.
-- Usage is checked at startup and every 15 minutes by default. Run `everyplace teleproxy share --watch` with the same pool directory on the paired primary to update Everyplace. To enable reviewed Codex resets, set `TELEPROXY_ALLOW_RESETS=1` on the service and pass `--allow-resets` to the sharing command. The existing credit preview, confirmation, recheck and pending marker still apply. The proxy cannot change provider reset dates.
-- Weekly messages are off by default. Set `TELEPROXY_CODEX_WARM_MODEL` to opt in for Codex. Optionally set `TELEPROXY_WARM_HOURS_UTC=8,12,16` to restrict checks to those hours. A fresh unused weekly allowance and available session quota permit one small `hey` request. It uses real quota. The pool saves the attempt before sending, skips active accounts and waits a week when no renewal time exists.
+- Codex usage is checked at startup and every 15 minutes by default. Run `everyplace teleproxy share --watch` with the same pool directory on the paired primary to update Everyplace. To enable reviewed Codex resets, set `TELEPROXY_ALLOW_RESETS=1` on the service and pass `--allow-resets` to the sharing command. The existing credit preview, confirmation, recheck and pending marker still apply. The proxy cannot change provider reset dates.
+- Weekly messages are off by default. Set `TELEPROXY_CODEX_WARM_MODEL` for Codex or `TELEPROXY_CLAUDE_WARM_MODEL=haiku` for Claude Code. The latter also enables plan checks. Claude skips the message when extra usage is enabled or unknown, the session window shows usage, or the profile was recently selected or rate limited. Set `TELEPROXY_WARM_HOURS_UTC=8,12,16` to restrict sends to those hours. A fresh unused weekly allowance and available session quota permit one small `hey` request. It uses real quota. The pool saves the attempt before sending, skips active accounts and waits a week when no renewal time exists.
 
-## Run with one upstream
+## Run with an upstream
 
 ```sh
 export TELEPROXY_CLIENT_TOKEN="$(openssl rand -hex 32)"
@@ -125,7 +143,39 @@ The pilot accepts:
 
 The last two routes always use the native upstream format. Keep clients on their existing provider until they pass a live test.
 
+When the native Codex pool translates Chat Completions to Responses, it accepts `temperature` and `top_p` for client compatibility but ignores them. Codex uses its default sampling for both streaming and non-streaming Chat requests. Chat requests passed through to other upstreams keep these fields unchanged.
+
 Any other path returns 404 and never reaches the upstream. Other query parameters are dropped.
+
+### Move Codex clients while keeping an existing Messages service
+
+Point `TELEPROXY_UPSTREAM_URL` at a local native pool or its SSH tunnel and supply its client token as `TELEPROXY_UPSTREAM_KEY`. To keep serving existing Messages clients on the same listener, set both variables below in native upstream mode.
+
+```sh
+TELEPROXY_MESSAGES_PORT=18317
+TELEPROXY_MESSAGES_KEY_FILE=/absolute/path/to/messages-token
+```
+
+Only `/v1/messages` and `/v1/messages/count_tokens` go to this loopback port. Its bearer token file must be owner-only and contain at least 32 characters. Models, Responses and Chat Completions use the primary. Responses and Chat Completions forward Codex session, conversation, beta and turn headers, including during WebSocket handshakes. Remove both settings when the last Messages client has migrated.
+
+### Use another computer when the primary tunnel goes down
+
+Run a [native Codex pool](#run-a-native-codex-pool) on the standby computer with its own sign-in and client token. Verify that it works independently. A proxy that tunnels back to the primary will fail in the same outage. Keep the standby on loopback and give each client a second SSH tunnel, as follows.
+
+```sh
+ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -L 127.0.0.1:28318:127.0.0.1:18318 USER@STANDBY
+```
+
+Supervise this tunnel separately from the primary. On the standby itself, use its pool port directly. Store only the standby client token in an owner-only file (mode 0600) on each trusted client. Add both settings to the client's Teleproxy environment and restart Teleproxy.
+
+```sh
+TELEPROXY_CODEX_FALLBACK_PORT=28318
+TELEPROXY_CODEX_FALLBACK_KEY_FILE=/absolute/path/to/standby-token
+```
+
+In native upstream mode, Teleproxy checks the local primary tunnel with a credential-free `HEAD /v1/models` (under any configured URL prefix) before model listings, Responses requests and WebSocket handshakes without known turn state. This costs one round trip. Any HTTP response keeps the primary selected, including an authentication error or rate limit. A connection failure or a stall of two seconds (half the configured timeout if shorter) selects the standby. The next request without known turn state checks the primary again. Requests with recently observed Codex turn state go directly to the upstream that issued it and fail if that upstream is unavailable.
+
+Teleproxy sends each prompt once. An open WebSocket stays on the upstream it connected to: new turns on that socket do not trigger probes. If the tunnel stalls without closing the socket, the client must detect the stall and reconnect. A new session may be needed after switching accounts. Failover leaves Messages and Chat Completions on their configured upstreams. Remove both settings and restart to disable failover.
 
 ### Responses over WebSocket
 
@@ -137,8 +187,8 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 ### What the pilot forwards over HTTP
 
-- Only the configured upstream credential. The client's `Authorization`, `x-api-key`, cookies and any other headers stay local. It forwards `accept`, `content-type`, `anthropic-version` and `anthropic-beta` on native routes.
-- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. Only `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id` come back.
+- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions.
+- Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. The other response headers allowed through are `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id`.
 - Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
 - An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.
 
@@ -174,7 +224,7 @@ Send `SIGTERM` or press Ctrl-C. The pilot stops accepting connections immediatel
 
 This setup lets a second Linux computer use a CLIProxyAPI server that runs on another computer and listens on loopback only. An SSH tunnel brings that server to `127.0.0.1:18317`, and the pilot runs in front of it on `127.0.0.1:8318`. Both run as systemd user units from [`systemd/`](systemd/).
 
-On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UPSTREAM_URL=http://127.0.0.1:8317`, copy only the teleproxy unit, and delete its `Requires=` and `After=` lines.
+On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UPSTREAM_URL=http://127.0.0.1:8317`, copy only the teleproxy unit, and delete its `Wants=` and `After=` lines.
 
 1. Build the archive with `pnpm archive` and transfer it to the second computer. Use Node.js 24 for the service examples, which enable SQLite usage recording. Install the archive into a directory named after the commit (replace `YOUR_COMMIT` and the archive path). Leave `current` unchanged until step 3:
 

@@ -5,9 +5,10 @@
 import { useLocalStorage } from "@vueuse/core"
 import { formatShare, formatTokens, formatUsd, mergeUsage, PROVIDER_ORDER, PROVIDERS } from "../../../shared/usage-cost"
 import type { ModelPrice, ModelTotals, UsageProvider } from "../../../shared/usage-cost"
-import { machineIds, shortDay, summarize } from "../../../shared/usage-view"
+import { machineIds, shortDay, summarize, usageRanges } from "../../../shared/usage-view"
 import type { UsageRange, UsageRow } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import FleetJobs from "./FleetJobs.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
 import UsageActivity from "./UsageActivity.vue"
@@ -54,6 +55,9 @@ const range = computed({ get: () => preferences.value.range, set: (days) => { pr
 const metric = computed({ get: () => (preferences.value.metric === "limits" && !canSeeLimits.value ? "cost" : preferences.value.metric), set: (value) => { preferences.value.metric = value } })
 const prices = computed({ get: () => preferences.value.prices, set: (value) => { preferences.value.prices = value } })
 const hidden = computed(() => preferences.value.hidden)
+const hasJobs = computed(() => props.workspace.machines.some(m => m.sharesJobs))
+const showJobs = ref(false)
+watch(hasJobs, enabled => { if (!enabled) showJobs.value = false })
 const hasRows = computed(() => !!rows.value?.length)
 const machines = computed(() => machineIds(rows.value ?? []).map(id => ({ id, name: props.workspace.machines.find(m => m.id === id)?.name ?? "Removed computer" })))
 const options = computed(() => ({ range: range.value, machineId: machineId.value || undefined, now: now.value.getTime() }))
@@ -66,7 +70,6 @@ const periods = computed(() => merged.value.days.toReversed())
 const selectedModel = computed(() => merged.value.models.find(m => `${m.provider}:${m.model}` === selected.value))
 const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "session" : "sessions"}`
 
-const periodOptions = [{ days: 7, label: "7 days" }, { days: 30, label: "30 days" }] as const
 const metricOptions = computed<{ value: Metric; label: string }[]>(() => [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }, ...(canSeeLimits.value ? [{ value: "limits" as const, label: "Limits" }] : [])])
 const computerLabel = computed(() => (!machineId.value ? "All computers" : machines.value.find(m => m.id === machineId.value)?.name ?? "All computers"))
 const providerLabel = computed(() => {
@@ -86,19 +89,15 @@ const providerItems = computed(() => [
   })),
 ])
 
-const ink = (percent: number) => `color-mix(in oklab, var(--ui-text-highlighted) ${percent}%, var(--ui-bg))`
-const tokenSegments = computed(() => [
-  { label: "Input", value: merged.value.tokens.input, color: ink(60) },
-  { label: "Cache read", value: merged.value.tokens.cacheRead, color: ink(30) },
-  { label: "Cache write", value: merged.value.tokens.cacheWrite, color: ink(72) },
-  { label: "Output", value: merged.value.tokens.output, color: ink(100) },
-])
-const costSegments = computed(() => [
-  { label: "Input", value: merged.value.categoryCost.input, color: ink(60) },
-  { label: "Cache read", value: merged.value.categoryCost.cacheRead, color: ink(30) },
-  { label: "Cache write", value: merged.value.categoryCost.cacheWrite, color: ink(72) },
-  { label: "Output", value: merged.value.categoryCost.output, color: ink(100) },
-])
+const segments = computed(() => {
+  const values = showing.value === "tokens" ? merged.value.tokens : merged.value.categoryCost
+  return [
+    { label: "Input", value: values.input, color: "var(--quiet)" },
+    { label: "Cache read", value: values.cacheRead, color: "var(--surface)" },
+    { label: "Cache write", value: values.cacheWrite, color: "var(--accent-ink)" },
+    { label: "Output", value: values.output, color: "var(--ink)" },
+  ]
+})
 const totals = computed(() => [
   { label: "Processed tokens", value: formatTokens(merged.value.totalTokens) },
   { label: "Cached input", value: formatTokens(merged.value.tokens.cacheRead) },
@@ -112,55 +111,67 @@ const modelShare = (m: ModelTotals) => (showing.value === "tokens" ? m.tokenShar
 const cacheHitRate = (m: ModelTotals) => { const input = m.tokens.input + m.tokens.cacheRead + m.tokens.cacheWrite; return input ? m.tokens.cacheRead / input : null }
 const perMillion = (m: ModelTotals) => (m.priced && m.totalTokens ? formatUsd((m.costUsd / m.totalTokens) * 1_000_000) : "–")
 const setPrice = (model: string) => { selected.value = undefined; priceFocus.value = model; pricesOpen.value = true }
-const intro = { icon: "i-mingcute-chart-line-line", text: "See what your agents spend in tokens and cost, and which skills and MCP tools they use. Only daily totals leave your computer." }
-const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated aria-pressed:text-highlighted"
+const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted aria-pressed:bg-elevated aria-pressed:text-highlighted aria-pressed:font-medium"
 </script>
 
 <template>
-  <div class="flex flex-col gap-6" :class="!hasRows && !failed && rows ? 'my-auto py-8' : 'max-w-5xl'">
-    <PageHeader v-if="!hasRows && !failed && rows" title="Usage" :intro="intro" />
-    <header v-else class="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-default pb-2">
-      <nav aria-label="Usage breadcrumb" class="flex min-w-0 items-center gap-2 text-sm text-muted">
-        <h1 tabindex="-1" class="font-medium text-highlighted">Usage</h1>
-        <template v-if="hasRows">
-          <UiIcon name="i-lucide-chevron-right" class="size-3.5 opacity-60" aria-hidden="true" />
-          <UiDropdownMenu :items="computerItems" :content="{ align: 'start' }">
-            <button type="button" class="inline-flex min-w-0 items-center gap-1 hover:text-highlighted"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" class="size-3.5 opacity-60" /></button>
-          </UiDropdownMenu>
-          <UiIcon name="i-lucide-chevron-right" class="size-3.5 opacity-60" aria-hidden="true" />
-          <UiDropdownMenu :items="providerItems" :content="{ align: 'start' }">
-            <button type="button" class="inline-flex min-w-0 items-center gap-1 text-highlighted"><span class="truncate">{{ providerLabel }}</span><UiIcon name="i-lucide-chevron-down" class="size-3.5 opacity-60" /></button>
-          </UiDropdownMenu>
-        </template>
-      </nav>
-      <span v-if="hasRows && metric !== 'limits'" class="hidden truncate text-xs text-dimmed lg:block">{{ shortDay(merged.days[0]!.day) }} to {{ shortDay(merged.days.at(-1)!.day) }}</span>
-      <div class="ms-auto flex flex-wrap items-center gap-2">
-        <div v-if="hasRows && metric !== 'limits'" class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage period">
-          <button v-for="option in periodOptions" :key="option.days" type="button" :class="toggle" :aria-pressed="range === option.days" @click="range = option.days">{{ option.label }}</button>
-        </div>
-        <div v-if="hasRows" class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage metric">
-          <button v-for="option in metricOptions" :key="option.value" type="button" :class="toggle" :aria-pressed="metric === option.value" @click="metric = option.value">{{ option.label }}</button>
-        </div>
+  <div class="flex min-w-0 flex-col gap-6">
+    <PageHeader title="Usage">
+      <template v-if="!showJobs" #default>
         <CopyPrompt action="usage" :workspace="workspace" />
         <UiButton icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
+      </template>
+    </PageHeader>
+    <div v-if="hasJobs" class="inline-flex self-start rounded-md border border-default p-0.5" role="group" aria-label="Usage type">
+      <button type="button" :class="toggle" :aria-pressed="!showJobs" @click="showJobs = false">Agents</button>
+      <button type="button" :class="toggle" :aria-pressed="showJobs" @click="showJobs = true">Jobs</button>
+    </div>
+    <FleetJobs v-if="showJobs" :workspace="workspace" analytics />
+    <div v-if="!showJobs && (hasRows || (!rows && !failed))" :inert="!rows" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-default pb-3">
+      <div class="flex min-w-0 items-center gap-4 text-sm font-medium">
+        <UiDropdownMenu :items="computerItems" :content="{ align: 'start' }">
+          <button type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ computerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
+        </UiDropdownMenu>
+        <UiDropdownMenu :items="providerItems" :content="{ align: 'start' }">
+          <button type="button" class="inline-flex min-w-0 items-center gap-1"><span class="truncate">{{ providerLabel }}</span><UiIcon name="i-lucide-chevron-down" /></button>
+        </UiDropdownMenu>
       </div>
-    </header>
+      <div class="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
+        <div v-if="metric !== 'limits'" class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage period">
+          <button v-for="days in usageRanges" :key="days" type="button" :class="toggle" :aria-pressed="range === days" @click="range = days">{{ days }} days</button>
+        </div>
+        <div class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage metric">
+          <button v-for="option in metricOptions" :key="option.value" type="button" :class="toggle" :aria-pressed="metric === option.value" @click="metric = option.value">{{ option.label }}</button>
+        </div>
+      </div>
+    </div>
 
-    <div v-if="failed" role="alert" class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+    <div v-if="!showJobs && failed" role="alert" class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
       <span class="text-error">Couldn't load usage. {{ rows ? "Showing the last loaded data." : "Check your connection and try again." }}</span>
       <UiButton size="sm" variant="outline" label="Try again" :loading="loading" @click="load" />
     </div>
 
-    <div v-if="!rows && !failed" class="flex flex-col gap-6" aria-busy="true" aria-label="Loading usage">
+    <div v-if="!showJobs && !rows && !failed" class="flex flex-col gap-6" aria-busy="true" aria-label="Loading usage">
       <div class="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
-        <div class="flex flex-col gap-3"><UiSkeleton class="h-10 w-36" /><UiSkeleton class="h-4 w-32" /><UiSkeleton class="h-10 w-full" /><UiSkeleton class="h-10 w-full" /></div>
-        <div class="flex flex-col gap-3"><UiSkeleton class="h-5 w-24" /><UiSkeleton class="h-56 w-full" /></div>
+        <div class="flex flex-col gap-5">
+          <div class="flex flex-col gap-1"><UiSkeleton class="h-10 w-32" /><UiSkeleton class="h-5 w-40" /></div>
+          <div class="flex flex-col gap-1"><UiSkeleton class="h-5 w-full" /><UiSkeleton class="h-4 w-40" /></div>
+        </div>
+        <div class="flex flex-col gap-3"><UiSkeleton class="h-7 w-28" /><UiSkeleton class="h-50 w-full sm:h-62" /></div>
       </div>
-      <UiSkeleton class="h-16 w-full" />
-      <UiSkeleton class="h-44 w-full" />
+      <div class="flex flex-col gap-2">
+        <UiSkeleton class="h-7 w-20" />
+        <div class="grid grid-cols-2 gap-4 py-1 sm:grid-cols-3 lg:grid-cols-6">
+          <div v-for="item in totals" :key="item.label" class="flex flex-col gap-0.5"><UiSkeleton class="h-4 w-20" /><UiSkeleton class="h-6 w-12" /></div>
+        </div>
+      </div>
+      <UiSkeleton class="h-16 w-full max-w-2xl" />
+      <UiSkeleton class="h-32 w-full" />
     </div>
 
-    <template v-else-if="hasRows">
+    <p v-else-if="!showJobs && !hasRows && rows" class="max-w-[60ch] text-sm text-muted">No usage shared yet. Share it with the commands below. Only daily totals leave your computer.</p>
+
+    <template v-else-if="!showJobs && hasRows">
       <UsageLimits v-if="metric === 'limits'" :workspace="workspace" :hidden="hidden" :refresh-key="limitsKey" />
 
       <p v-else-if="merged.empty && activity.empty" role="status" class="text-sm text-muted">No usage in this period{{ machineId ? " on this computer" : "" }}.</p>
@@ -170,7 +181,7 @@ const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated 
           <div class="flex min-w-0 flex-col gap-5">
             <div class="flex flex-col gap-1">
               <p class="text-4xl font-semibold tabular-nums text-highlighted">{{ showing === "cost" ? formatUsd(merged.costUsd) : formatTokens(merged.totalTokens) }}</p>
-              <p class="inline-flex items-center gap-1 text-xs text-muted">
+              <p class="inline-flex items-center gap-1 text-sm text-muted">
                 <span>{{ sessions(merged.sessions) }}{{ showing === "cost" ? " · API estimate" : "" }}</span>
                 <UiTooltip v-if="showing === 'cost' && merged.unpricedShare > 0" :text="`API estimate excludes ${formatShare(merged.unpricedShare)} unpriced records.`">
                   <button type="button" class="inline-flex" aria-label="Unpriced usage details"><UiIcon name="i-lucide-info" class="size-3" /></button>
@@ -182,7 +193,7 @@ const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated 
                 <dt class="flex min-w-0 items-center gap-2 text-sm text-highlighted">
                   <span aria-hidden="true" class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: PROVIDERS[p.provider].color }" />
                   <UiIcon :name="PROVIDERS[p.provider].icon" class="size-4 shrink-0" />
-                  <span class="flex min-w-0 items-baseline gap-1.5"><span class="truncate">{{ PROVIDERS[p.provider].label }}</span><span class="shrink-0 whitespace-nowrap text-[11px] text-muted tabular-nums">{{ sessions(p.sessions) }}</span></span>
+                  <span class="flex min-w-0 flex-wrap items-baseline gap-x-2"><span class="truncate">{{ PROVIDERS[p.provider].label }}</span><span class="shrink-0 whitespace-nowrap text-xs text-muted tabular-nums">{{ sessions(p.sessions) }}</span></span>
                 </dt>
                 <dd class="shrink-0 text-sm font-medium tabular-nums text-highlighted">{{ showing === "cost" ? formatUsd(p.costUsd) : formatTokens(p.totalTokens) }}</dd>
               </dl>
@@ -190,14 +201,14 @@ const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated 
             </div>
           </div>
           <div class="flex min-w-0 flex-col gap-3">
-            <h2 class="text-sm font-medium text-highlighted">{{ showing === "tokens" ? "Daily processed tokens" : "Daily cost" }}</h2>
+            <h2 class="text-lg font-semibold">{{ showing === "tokens" ? "Daily processed tokens" : "Daily cost" }}</h2>
             <UsageChart :days="merged.days" :providers="providers" :metric="showing" />
           </div>
         </section>
 
         <section class="flex flex-col gap-2">
-          <h2 class="text-sm font-medium text-highlighted">Totals</h2>
-          <dl class="grid grid-cols-2 gap-x-6 gap-y-4 py-1 md:grid-cols-5">
+          <h2 class="text-lg font-semibold">Totals</h2>
+          <dl class="grid grid-cols-2 gap-4 py-1 sm:grid-cols-3 lg:grid-cols-6">
             <div v-for="item in totals" :key="item.label" class="flex min-w-0 flex-col gap-0.5">
               <dt class="text-xs text-muted">{{ item.label }}</dt>
               <dd class="text-base font-medium tabular-nums text-highlighted">{{ item.value }}</dd>
@@ -205,14 +216,16 @@ const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated 
           </dl>
         </section>
 
-        <section v-if="merged.totalTokens > 0" class="grid gap-x-12 gap-y-8 lg:grid-cols-2">
-          <UsageShareBar v-if="showing === 'tokens'" label="Tokens by type" :segments="tokenSegments" :format="formatTokens" />
-          <UsageShareBar v-else label="Cost by type" :segments="costSegments" :format="formatUsd" />
+        <section v-if="merged.totalTokens > 0" class="max-w-2xl">
+          <UsageShareBar
+            :label="showing === 'tokens' ? 'Tokens by type' : 'Cost by type'"
+            :segments="segments" :format="showing === 'tokens' ? formatTokens : formatUsd"
+          />
         </section>
 
         <section class="flex flex-col gap-3">
           <div class="flex items-center justify-between gap-3">
-            <h2 class="text-sm font-medium text-highlighted">Breakdown</h2>
+            <h2 class="text-lg font-semibold">Breakdown</h2>
             <div class="inline-flex rounded-md border border-default p-0.5" role="group" aria-label="Usage breakdown">
               <button type="button" :class="toggle" :aria-pressed="breakdown === 'model'" @click="breakdown = 'model'">Model</button>
               <button type="button" :class="toggle" :aria-pressed="breakdown === 'time'" @click="breakdown = 'time'">Day</button>
@@ -231,10 +244,10 @@ const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated 
             </thead>
             <tbody>
               <tr v-if="!sortedModels.length"><td colspan="5" class="py-6 text-center text-muted">No activity in this window.</td></tr>
-              <tr v-for="(m, index) in sortedModels" :key="`${m.provider}:${m.model}`" class="relative border-b border-default/50 text-right whitespace-nowrap tabular-nums text-muted transition-colors hover:bg-elevated/50 has-focus-visible:bg-elevated/50">
+              <tr v-for="(m, index) in sortedModels" :key="`${m.provider}:${m.model}`" class="relative border-b border-default text-right whitespace-nowrap tabular-nums text-muted transition-colors hover:bg-elevated has-focus-visible:bg-elevated">
                 <td class="py-2.5 pr-3 pl-2 text-left text-xs">{{ index + 1 }}</td>
                 <td class="py-2.5 text-left whitespace-normal">
-                  <button type="button" class="flex items-center gap-2 text-left text-highlighted outline-none after:absolute after:inset-0" @click="selected = `${m.provider}:${m.model}`">
+                  <button type="button" class="flex items-center gap-2 text-left wrap-anywhere text-highlighted outline-none after:absolute after:inset-0" @click="selected = `${m.provider}:${m.model}`">
                     <UiIcon :name="PROVIDERS[m.provider].icon" class="size-3.5" />{{ m.model }}
                   </button>
                   <div v-if="(showing === 'tokens' ? m.totalTokens : m.costUsd) > 0 && peak > 0" aria-hidden="true" class="mt-1.5 h-0.5 max-w-48">
@@ -261,7 +274,7 @@ const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated 
               </thead>
               <tbody>
                 <tr v-if="!merged.totalTokens"><td :colspan="providers.length + 3" class="py-6 text-center text-muted">No activity in this window.</td></tr>
-                <tr v-for="period in merged.totalTokens ? periods : []" :key="period.day" class="border-b border-default/50 transition-colors hover:bg-elevated/50">
+                <tr v-for="period in merged.totalTokens ? periods : []" :key="period.day" class="border-b border-default transition-colors hover:bg-elevated">
                   <td class="py-2 pl-2 text-highlighted">{{ shortDay(period.day) }}</td>
                   <td v-for="p in providers" :key="p" class="py-2 pl-4 text-right tabular-nums text-muted">{{ formatUsd(period.byProvider[p]?.costUsd ?? 0) }}</td>
                   <td class="py-2 pl-4 text-right tabular-nums text-highlighted">{{ formatUsd(period.costUsd) }}</td>
@@ -276,7 +289,7 @@ const toggle = "rounded px-2.5 py-1 text-sm text-muted aria-pressed:bg-elevated 
       </template>
     </template>
 
-    <UsageSharing :workspace="workspace" :open="!hasRows && !!rows" @refresh="emit('refresh')" />
+    <UsageSharing v-if="!showJobs && (rows || failed)" :workspace="workspace" :open="!hasRows && !!rows" @refresh="emit('refresh')" />
 
     <UsagePrices v-model:open="pricesOpen" v-model:prices="prices" :models="merged.models" :focus="priceFocus" />
     <UiModal :open="!!selectedModel" :title="selectedModel?.model ?? 'Model'" :description="selectedModel ? PROVIDERS[selectedModel.provider].label : ''" @update:open="selected = undefined">

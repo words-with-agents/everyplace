@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -201,6 +201,9 @@ test("pair fetches everything, sync picks up changes, removal stops the computer
     assert.equal(readFileSync(join(home, ".claude", "skills", "pdf-tools", "SKILL.md"), "utf8"), "pdf")
     const view = await getWorkspace(db, "u1", ws!.id)
     assert.equal(view.machines[0]!.revision, view.revision)
+    log.length = 0
+    assert.equal(await run("status"), 0)
+    assert.ok(log.includes(`Computer ${view.machines[0]!.id}`))
 
     await saveItem(db, "u1", ws!.id, { kind: "instruction", name: "style.md", body: "Be brief." })
     const project = join(home, "repo")
@@ -330,17 +333,27 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   const codexHome = join(home, "codex-profile")
   mkdirSync(codexHome)
   writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.tool]\ncommand = "executor"')
-  async function check() {
+  async function check(extraEnv = {}) {
     await requestDoctor(db, "u1", id)
-    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome }, log() {} })
+    await syncOnce({ config, where, applied: revision, since: revision, env: { ...env, CODEX_HOME: codexHome, ...extraEnv }, log() {} })
     return (await getWorkspace(db, "u1", id)).machines[0]!.doctor!.result
   }
   writeFileSync(join(home, ".claude.json"), JSON.stringify({
     mcpServers: { proxy: { url: "https://executor.example/mcp" } },
     projects: { private: { mcpServers: { tool: { command: "private" } } } },
   }))
+  const mirror = join(home, "overflow/mirror/private-project")
+  mkdirSync(mirror, { recursive: true })
+  const marker = join(mirror, ".fleetjobs-mirror-used")
+  writeFileSync(marker, "private marker")
+  const old = new Date(Date.now() - 4 * 86_400_000)
+  utimesSync(marker, old, old)
   const first = await check()
   assert.equal(first?.changed, 0)
+  assert.equal(first?.disk?.mirrors, 1)
+  assert.deepEqual(Object.keys(first.disk).sort(), ["atLeast", "atMost", "complete", "entries", "mirrors"])
+  assert.ok(first.disk.atMost === null || first.disk.atMost >= first.disk.atLeast)
+  assert.equal(readFileSync(marker, "utf8"), "private marker")
   assert.deepEqual(first?.mcp?.claude, { configured: 1, executor: 1 })
   assert.deepEqual(first?.mcp?.codex, { configured: 1, executor: 1 })
   assert.doesNotMatch(JSON.stringify(first), /private|example|proxy/)
@@ -349,7 +362,8 @@ test("Doctor verifies installed files and skill links on an unchanged poll witho
   writeFileSync(file, "private local changes")
   const link = join(home, ".agents/skills/pdf")
   rmSync(link)
-  const result = await check()
+  const result = await check({ NODE_OPTIONS: "--invalid-option" })
+  assert.equal(result?.disk, undefined)
   assert.equal(result?.changed, 2)
   assert.equal(result?.mcp?.claude, null)
   assert.equal(readFileSync(file, "utf8"), "private local changes")
@@ -377,6 +391,20 @@ test("project sync links only requested settings, preserves local files and deta
   apply({ items, store, home })
   assert.ok(!existsSync(join(project, "AGENTS.md")))
   assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "local")
+})
+
+test("project sync keeps an opt-in instruction out of project files", t => {
+  const { home, store } = temp(t)
+  const project = join(home, "repo")
+  mkdirSync(project)
+  mkdirSync(join(home, ".claude"))
+  apply({ items: [
+    item("instruction", "shared.md", "Shared."),
+    { ...item("instruction", "prefer.md", "Only Claude."), optIn: true, disabledAgents: ["codex", "gemini", "antigravity"] },
+  ], store, home, project })
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Shared.")
+  assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "Shared.")
+  assert.match(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8"), /Only Claude\./)
 })
 
 test("project sync preserves original MCP keys across upgrades and names new connections everyplace", t => {
@@ -646,4 +674,88 @@ test("only enrolled preferences follow the paired workspace and local edits win"
   assert.equal(await run("settings", "apply"), 2)
   assert.equal(await run("settings", "disable"), 0)
   assert.equal(await run("settings", "check"), 2)
+})
+
+test("skills-only sync removes managed project connections and keeps local files and skill links", async t => {
+  const db = testDb()
+  const { id } = (await initializeWorkspaces(db, "owner"))[0]!
+  await saveItem(db, "owner", id, { kind: "connection", name: "Work", body: "https://work.example/mcp" })
+  await saveItem(db, "owner", id, { kind: "instruction", name: "style.md", body: "Work instructions" })
+  await saveItem(db, "owner", id, { kind: "skill", name: "notes", body: "Notes" })
+  const server = await deviceServer(db)
+  t.after(() => server.close())
+  for (const restricted of [true, false]) {
+    const { home } = temp(t)
+    const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+    const log: string[] = []
+    const run = (...args: string[]) => main(args, { env, log: (line: string) => log.push(line) })
+    const { code } = await createPairing(db, "owner", id)
+    const project = join(home, "repo")
+    mkdirSync(project)
+    writeFileSync(join(project, "AGENTS.md"), "Local instructions")
+    const connections = () => JSON.parse(readFileSync(join(paths(env).store, "connections.json"), "utf8"))
+    assert.equal(await run("pair", code, "--server", server.url, ...(restricted ? ["--skills-only"] : [])), 0)
+    assert.equal(connections().length, restricted ? 0 : 1)
+    assert.equal(await run("sync", "--project", project), 0)
+    for (const file of [".mcp.json", ".codex/config.toml", "CLAUDE.md"])
+      assert.equal(existsSync(join(project, file)), !restricted)
+    if (!restricted) assert.equal(await run("sync", "--skills-only", "--project", project), 0)
+    await requestDoctor(db, "owner", id)
+    assert.equal(await run("sync", "--project", project), 0)
+    const checked = (await getWorkspace(db, "owner", id)).machines.find(m => m.doctor?.result)
+    assert.ok(checked?.doctor?.result)
+    assert.equal(checked.doctor.result.disk, undefined)
+    assert.deepEqual(connections(), [])
+    for (const file of [".mcp.json", ".codex/config.toml", "CLAUDE.md"])
+      assert.equal(existsSync(join(project, file)), false)
+    assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), "Local instructions")
+    assert.equal(readFileSync(join(home, ".agents/skills/notes/SKILL.md"), "utf8"), "Notes")
+    assert.equal(await run("status"), 0)
+    assert.ok(log.includes("Last sync: skills only"))
+  }
+})
+
+test("skills-only pairing stops before sync on a server that ignores the option", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ token: "old" }))
+  await assert.rejects(main(["pair", "ABCD-EFGH", "--skills-only"], { env }), /did not confirm/)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.ok(!existsSync(paths(env).config))
+})
+
+test("a late full-scope poll cannot restore a connection after skills-only cleanup", async t => {
+  const { home } = temp(t)
+  const env = { EVERYPLACE_TEST_HOME: home }
+  const where = paths(env)
+  const config = { server: "https://example.test", token: "token", workspaceId: "ws_test", machineId: "mc_test" }
+  mkdirSync(where.data, { recursive: true })
+  writeFileSync(where.config, JSON.stringify(config))
+  const connection = item("connection", "work", "https://work.example/mcp")
+  const connections = join(where.store, "connections.json")
+  apply({ items: [connection], store: where.store, home })
+  assert.match(readFileSync(connections, "utf8"), /work\.example/)
+
+  const old = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    const { since } = JSON.parse(String(init.body))
+    if (since === 0) {
+      started.resolve()
+      return old.promise
+    }
+    return Response.json(since === -1 ? { revision: 2, items: [], skillsOnly: true } : { revision: 2, items: null, skillsOnly: true })
+  })
+  const poll = (since: number) => syncOnce({ config, where: paths(env), since, applied: since, env, log() {} })
+  const late = poll(0)
+  await started.promise
+  try {
+    assert.equal(await poll(-1), 2)
+    assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
+  } finally {
+    old.resolve(Response.json({ revision: 1, items: [connection] }))
+    await late
+  }
+  assert.equal(await late, -1)
+  assert.deepEqual(JSON.parse(readFileSync(connections, "utf8")), [])
 })

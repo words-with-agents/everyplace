@@ -20,5 +20,8 @@
   "20261214082111_machine-setup": "0018_machine-setup.sql",
   "20261214092701_proxy_endpoint": "0019_proxy_endpoint.sql",
   "20261214095145_codex_models": "0020_codex_models.sql",
-  "20261214142839_skill_discovery": "0021_skill_discovery.sql"
+  "20261214142839_skill_discovery": "0021_skill_discovery.sql",
+  "20261214142840_instruction_targets": "0022_instruction_targets.sql",
+  "20261214192354_skills_only": "0023_skills_only.sql",
+  "20261214192820_computer_jobs": "0024_computer_jobs.sql"
 }

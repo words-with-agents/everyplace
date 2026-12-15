@@ -56,7 +56,7 @@ Sign in to [Everyplace](https://everyplace.dev) and choose **Personal**. Each wo
 
 | Where you work | What the agent gets | How to use it |
 | --- | --- | --- |
-| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, choose **Use in Claude** or **Use in ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
+| A chat in Claude or ChatGPT | A copy of the skills and instructions you select, plus the names of selected apps. | On **Home**, under **Use your library**, choose **Claude** or **ChatGPT**. Review the selection, choose **Copy & open** and paste it into the chat. |
 | An agent connected over MCP | The current published skills, instructions and app names in an authorized workspace. | [Connect the agent](https://everyplace.dev/docs#connect-an-agent) and ask it to read the latest version. |
 | Claude Code or Codex on a paired computer | Published skills on disk, plus instructions and MCP server addresses when you link a project. | [Pair the computer](#pair-a-computer) and run sync in your project. |
 
@@ -78,9 +78,17 @@ Invalid rows are skipped by position. Duplicate names or addresses block the bat
 
 For each new server, copy its configuration from **Connections** into your agent and sign in. Check the account and try a familiar read-only task before disconnecting anything in Executor. A saved address still needs this check on each computer.
 
+### Prefer verified reads
+
+Your agents keep using Executor until you opt in. After importing the account inventory, set up the app's direct connection and try a read-only task through it. Check the account and permissions. In **Connections**, open the app and choose **Record verified read** beside the direct connection to confirm the successful test. A saved address or a tool list alone isn't a verification.
+
+Once at least one app shows **Direct read verified**, open **Connections → More ways to add and set up → Prefer verified reads**. Choose the one computer it applies to and review the instruction before adding it. Everyplace saves it as `prefer-everyplace-reads.md` in Instructions and syncs it only to that computer's enabled agents. It doesn't add the preference to project instruction files.
+
+The instruction names the computer ID that `everyplace status` prints and the workspace's import profile. Agents read only the verified apps through Everyplace. Writes and every other app stay on Executor. Agents stop and report, without retrying elsewhere, when Everyplace denies the read, the connection uses another account or profile, or the account is unclear. They never ask for wider access. When they fall back to Executor for a covered read, they state why: the connection is not configured, cannot be reached, or does not offer the read. If a connection is edited or its verification is removed, it drops out on the next sync. Open **Manage read preference** to remove the preference or choose **Update preference** after recording a new verification.
+
 ## Use a web chat
 
-On Home, choose **Use in Claude** or **Use in ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
+On Home, under **Use your library**, choose **Claude** or **ChatGPT**. Review the selected text and choose **Copy & open**. Paste and send it yourself. A prompt applies to that conversation. The link leaves the content out of the URL.
 
 For current data, authorize the OAuth connector at `/mcp` and choose each workspace's **Agent access** (Off, Read only, Read and publish) on the consent page. On your first visit, choose **Set up Personal** if prompted. **Allow access** saves the access choices; **Deny** saves none. You can change them later under **Library settings → Agent access**, or under **Connect for live access** in a workspace's chat setup. Changes in Library settings save immediately, separate from name and logo edits.
 
@@ -90,7 +98,13 @@ The repository includes Claude and Codex marketplace manifests and plugin source
 
 ## Pair a computer
 
-Open **Computers → Add computer**. Use Node.js 22.20 or newer. Copy both commands before the dialog closes.
+Open **Computers → Add computer**. Use Node.js 22.20 or newer. Choose **Skills only** if needed, then **Create pairing code**. Copy both commands before the dialog closes.
+
+**Skills only** limits the server response to assigned skills and their supporting files, starting with the first sync. It excludes MCP connections, instructions, standalone scripts and model settings even with `--project`. Review the skills themselves for sensitive content. Activity sharing, usage sharing and separately authorized OAuth clients have independent permissions.
+
+- Use `everyplace pair --skills-only` with a regular code or `everyplace sync --skills-only` on an existing computer. A restricted code works even if the CLI omits the flag. Future syncs and background services keep the restriction. Check the last applied mode with `everyplace status`.
+- Change the mode in **Computers → Settings → Skills only**. On the next sync Everyplace removes unchanged managed files and links for excluded items. Local edits, backups and manually configured servers remain. Previously applied agent preferences stay in place but no longer receive updates. Turning the setting off resumes the previous assignments and sends workspace connection URLs again.
+- The OAuth MCP tool `list_computers` reports `skillsOnly`. With owner access, use the ViteHub CLI or Console MCP operations `everyplace.pair` with `skillsOnly: true` or `everyplace.sync-scope` with `id`, `machineId` and `skillsOnly`. Confirm the computer and the change before writing.
 
 - **Tailscale** is the hosted default. Run `everyplace pair --tailscale` on a computer with trusted SSH access to the other one. Choose the computer to add by number. Both need Node.js and Tailscale. The initiating computer needs OpenSSH 8.7 or newer.
 - **Manual** pairs the computer you’re on. Run the displayed `everyplace pair --server <url>` command there. Self-hosted workspaces use this method.
@@ -123,6 +137,16 @@ To list peers in the app, select a paired computer and choose **Settings → Lin
 - Published instructions go into a marked block of each installed agent's global instruction file, such as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. Text outside the block stays yours. Add `--share-agent-files` to show those files and each agent's memory index in **Instructions**. See [global instructions and memory](guide.md#global-instructions-and-memory).
 - Skills are linked into `~/.agents/skills` and `~/.claude/skills`. Everyplace keeps any existing conflicting file or link. A sync that needs attention returns exit code 2 and lists the paths. Move or back up your changes before syncing again.
 - `unpair` disconnects the computer, removes the links Everyplace created and keeps a backup in its data directory. Pair again to change workspaces. Removing a computer from the web app revokes access and leaves its existing files on disk.
+
+## Share fleetjobs
+
+On a paired computer with [fleetjobs](https://fleetjobs.wordswithagents.com) installed, open **Computers → Settings → Share fleetjobs** and run the command there. It checks the workspace and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-jobs`. Keep your usual watcher running with the current CLI. Sharing is off by default and independent of `--jobs`, which shares only running project names.
+
+**Computers → Jobs** shows up to 100 queued and running jobs per computer and the 20 most recent results. The queue expires after two minutes without an update. **Usage → Jobs** compares average queue and run times by UTC day for the past seven days, including today. Select Heavy or Light to see that lane. Jobs that never started are counted separately. Remote attempts and retries count once per job.
+
+The CLI reads `fj status --json` and the current and rotated fleetjobs logs for this OS account, including jobs from before pairing. It sends project folder names, lanes, timings, outcomes, local or remote placement and retry counts. Project names can reveal private work. Commands, output, environment variables, full paths and remote host names stay on the computer.
+
+Each sync replaces the previous report. Reports disappear from the workspace after seven days without a sync. Run `everyplace sync --no-share-jobs` to stop sharing and delete the stored report. Removing the computer also deletes the report. Local fleetjobs logs stay intact.
 
 ## Share agent activity
 
@@ -214,7 +238,7 @@ Copy the sign-in command from **Library → Teleproxy** and run it in a private 
 
 With the [native pool](../teleproxy/README.md), set `TELEPROXY_POOL_DIR` to the private account directory in that terminal. Enter an alias you can share with the workspace. The installed provider CLI opens sign-in. Use `everyplace teleproxy status` to list accounts on the primary.
 
-Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available profiles closest to reset and rotate on ties. A conversation stays on its current profile while it has quota. If that profile runs out, Claude Code 2.1.302 or newer can resume using another available account and the same local transcript. Only pool accounts that may see the same conversation history. To pin an account, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
+Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available profiles closest to reset and rotate on ties. A conversation stays on its current profile while it has quota. With Claude Code 2.1.302 or newer, the standard interactive launcher and live Agent SDK queries can automatically finish an unanswered turn on another available profile when quota runs out. The session keeps its local transcript. After a tool call, the launcher leaves the decision to resume to you. Only pool accounts that may see the same conversation history. To pin an account, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
 
 With CLIProxyAPI, the local OAuth panel is at `http://127.0.0.1:8317/management.html#/oauth`. The proxy must have a management key configured, but Everyplace does not need a key file for the panel handoff. Repeat for each account. For a remote machine, forward the proxy's loopback port 8317 over SSH to reach the panel. This does not forward the provider callback port. If the browser's loopback redirect fails to load, submit the full callback URL only in the same proxy panel.
 
@@ -282,12 +306,12 @@ Each sample gets an automatic assessment. `failed` means a recorded skill error.
 
 To check the instructions too, set `EVERYPLACE_SKILL_AUDITOR` before starting the CLI or local MCP server. Use the absolute path of a trusted local module exporting `audit([{ path, text }])`. It runs with your permissions and reads the current synced `SKILL.md` once per matching name on the page. The `currentSkills` results count recognized clauses, `logic.conflict` diagnostics and directives awaiting review. Missing files and names without a local match are skipped. The current file may differ from the version used in the sampled session. The agent sees the counts, while the skill text and diagnostic messages stay out of the report. Workspace sync excludes these checks.
 
-To share the last 30 UTC days, copy the sharing command from **Usage** above the account menu. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** follows the layout of T3 Code's usage page: filter by computer and provider, compare 7 or 30 days, and switch between cost, tokens and limits. Sharing also sends daily token counts per model (input, cache read, cache write and output) for Claude Code and Codex, never message text. Costs are estimates from a built-in price table; models without a known price show as unpriced until you set a price in the browser. Limits need Teleproxy. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
+To share the last 30 UTC days, copy the sharing command from **Usage** above the account menu. It checks the saved pairing against the page's workspace and server before uploading. Alternatively, `everyplace sync --share-usage` uses the saved pairing; check `everyplace status` first. Add `--watch` to keep it updated. **Usage** follows the layout of T3 Code's usage page: filter by computer and provider, compare 7, 30 or 90 days, and switch between cost, tokens and limits. Sharing also sends daily token counts per model (input, cache read, cache write and output) for Claude Code and Codex, never message text. Costs are estimates from a built-in price table; models without a known price show as unpriced until you set a price in the browser. Limits need Teleproxy. Stop the watcher and omit the flag to stop sharing. Removing or unpairing the computer deletes its shared history. Sharing covers the whole computer account, including activity before pairing.
 
 If a saved watcher command still points to a versioned `/loadout-cli/` archive, copy a fresh command from **Usage** on the hostname your computer is paired with. You do not need to pair again.
 
 - The CLI selects names, times, token counts and outcomes, hashes identifiers, and passes batches through evlog redaction before writing SQLite at `usage/usage.db` (mode 0600). It drops prompts, paths, command text, arguments, results and error messages. Protect the original logs separately. Names can reveal internal services or projects. Never put secrets in names.
-- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows the last 30 UTC days. Uploads clean up expired server rows in batches.
+- The web receives daily counts, failure counts, timed counts and total milliseconds by agent, skill, tool and MCP server. Up to 256 groups per computer per day are shared. Less frequent names roll into Other. The CLI skips unchanged days and replaces each changed day on retry. The web shows up to 90 UTC days. Sync uploads the last 30 days by default. Run `everyplace sync --share-usage --usage-days 90` to include older local totals. Connectors with usage access can read the last 30 days. Uploads clean up expired server rows in batches.
 - Sessions count on the day of the first observed event. The duration includes idle time. Tool times use a reported duration when available, otherwise the time to the result. A Claude Skill call measures invocation. Codex skill use is inferred from references to `skills/<name>/SKILL.md` in tool calls and can overlap with the reading tool. Neither measures how long the model followed the instructions. Missing outcomes do not count as failures.
 
 ### Query usage from an agent

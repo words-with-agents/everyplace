@@ -167,7 +167,7 @@ async function save() {
 </script>
 
 <template>
-  <section class="flex max-w-[45rem] flex-col gap-6">
+  <section class="flex flex-col gap-6">
     <PageHeader title="Add skill" />
 
     <form class="flex flex-col gap-6" @submit.prevent="submit" @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit">
@@ -233,11 +233,15 @@ async function save() {
                 v-model="candidate.name" maxlength="64"
                 class="w-full bg-transparent font-mono text-sm font-medium"
                 spellcheck="false"
-                aria-label="Skill name"
+                :aria-label="`Name of skill ${index + 1}`"
+                :aria-invalid="!SKILL_NAME.test(candidate.name) || duplicate(candidate.name)"
+                :aria-describedby="`skill-name-${index}`"
               />
-              <p class="truncate text-xs text-muted">{{ skillFields(candidate.body).description || "No description" }}</p>
-              <p v-if="!SKILL_NAME.test(candidate.name)" class="text-xs text-error">Use lowercase words joined by dashes</p>
-              <p v-else-if="duplicate(candidate.name)" class="text-xs text-error">Give each selected skill a unique name.</p>
+              <div :id="`skill-name-${index}`" class="text-xs">
+                <p class="truncate text-muted">{{ skillFields(candidate.body).description || "No description" }}</p>
+                <p v-if="!SKILL_NAME.test(candidate.name)" class="text-error">Use lowercase words joined by dashes</p>
+                <p v-else-if="duplicate(candidate.name)" class="text-error">Give each selected skill a unique name.</p>
+              </div>
               <details class="mt-1 text-xs text-muted">
                 <summary class="cursor-pointer">Preview instructions</summary>
                 <pre class="mt-2 font-mono whitespace-pre-wrap wrap-anywhere">{{ candidate.body }}</pre>
@@ -255,7 +259,7 @@ async function save() {
         </ul>
       </fieldset>
       <div class="flex flex-wrap items-center justify-end gap-2">
-        <p class="mr-auto text-[13px] text-dimmed max-sm:w-full">Syncs to every computer in this workspace.</p>
+        <p class="mr-auto text-sm text-dimmed max-sm:w-full">Syncs to every computer in this workspace.</p>
         <CopyPrompt :action="way === 'write' ? 'skill' : 'import'" :workspace="workspace" />
         <UiButton class="rounded-full" variant="ghost" label="Cancel" @click="emit('cancel')" :disabled="saving" />
         <UiButton

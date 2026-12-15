@@ -2,7 +2,8 @@ import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
-import type { AgentFiles, DoctorMcp, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
+import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
+import type { AgentFiles, DoctorMcp, JobReport, MachineSetup, SyncBody, UsageBody } from "../../utils/everyplace-schemas.ts"
 import type { InferOutput } from "valibot"
 import { agentIds } from "../../../shared/agents.ts"
 import type { SkillIndexEntry } from "vite-hub/skills"
@@ -54,6 +55,7 @@ export const everyplaceItems = sqliteTable(
     grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
     following: integer("following", { mode: "boolean" }).notNull().default(false),
     optIn: integer("opt_in", { mode: "boolean" }).notNull().default(false),
+    readPreference: text("read_preference", { mode: "json" }).$type<ReadPreferenceSelection>(),
     source: text("source").notNull().default(""),
     version: integer("version").notNull().default(1),
     updatedAt: integer("updated_at").notNull(),
@@ -75,6 +77,7 @@ export const everyplaceMachines = sqliteTable(
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
+    skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
     skillFiles: integer("skill_files", { mode: "boolean" }).notNull().default(false),
     skillTargets: integer("skill_targets", { mode: "boolean" }).notNull().default(false),
     connectionTargets: integer("connection_targets", { mode: "boolean" }).notNull().default(false),
@@ -84,7 +87,13 @@ export const everyplaceMachines = sqliteTable(
     doctor: text("doctor", { mode: "json" }).$type<{
       id: string
       requestedAt: number
-      result?: { completedAt: number; changed: number | null; mcp?: InferOutput<typeof DoctorMcp>; files?: InferOutput<typeof SyncBody>["doctorFiles"] }
+      result?: {
+        completedAt: number
+        changed: number | null
+        mcp?: InferOutput<typeof DoctorMcp>
+        files?: InferOutput<typeof SyncBody>["doctorFiles"]
+        disk?: InferOutput<typeof SyncBody>["doctorDisk"]
+      }
     }>(),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
@@ -102,10 +111,18 @@ export const everyplaceMachines = sqliteTable(
   (table) => [index("loadout_machines_workspace_idx").on(table.workspaceId)],
 )
 
+export const computerJobs = sqliteTable("computer_jobs", {
+  machineId: text("machine_id").primaryKey().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+  epoch: integer("epoch").notNull().default(0),
+  reportedAt: integer("reported_at"),
+  report: text("report", { mode: "json" }).$type<Omit<InferOutput<typeof JobReport>, "reportedAt">>(),
+})
+
 /** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
 export const everyplacePairings = sqliteTable(
   "loadout_pairings",
   {
+    skillsOnly: integer("skills_only", { mode: "boolean" }).notNull().default(false),
     codeHash: text("code_hash").primaryKey(),
     workspaceId: text("workspace_id")
       .notNull()
@@ -158,6 +175,7 @@ export const skillExclusions = sqliteTable(
     machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
     itemId: text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" }),
     agent: text("agent", { enum: agentIds }).notNull(),
+    automatic: integer("automatic", { mode: "boolean" }).notNull().default(false),
   },
   table => [primaryKey({ columns: [table.machineId, table.itemId, table.agent] })],
 )

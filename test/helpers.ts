@@ -4,10 +4,10 @@ import { DatabaseSync } from "node:sqlite"
 import { eq } from "drizzle-orm"
 import { everyplaceMachines } from "../server/databases/default/everyplace.ts"
 import { drizzle } from "drizzle-orm/node-sqlite"
-import { verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
+import { restrictToSkills, verifyBundlePeer, claimPairing, createWorkspace, initializeWorkspaces, deviceSync, machineFromToken, type Db } from "../server/utils/everyplace.ts"
 
 /** A fresh SQLite database with all application migrations applied, using the same Drizzle schema as D1. */
-export function testDb(): Db {
+export function testDb(logger?: { logQuery(query: string, params: unknown[]): void }): Db {
   const sqlite = new DatabaseSync(":memory:")
   sqlite.exec("PRAGMA foreign_keys = ON")
   const root = new URL("../server/databases/default/migrations/", import.meta.url)
@@ -15,7 +15,7 @@ export function testDb(): Db {
   for (const dir of dirs.map(entry => entry.name).sort()) {
     sqlite.exec(readFileSync(new URL(dir + "/migration.sql", root), "utf8"))
   }
-  return drizzle({ client: sqlite })
+  return drizzle({ client: sqlite, logger })
 }
 
 /** Existing accounts may have several private libraries. */
@@ -32,6 +32,11 @@ export async function deviceServer(db: Db) {
     for await (const chunk of req) body += chunk
     try {
       const input = JSON.parse(body)
+      if (req.url === "/api/device/skills-only") {
+        const machine = await machineFromToken(db, req.headers.authorization)
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(await restrictToSkills(db, machine.id)))
+        return
+      }
       if (req.url === "/api/device/unpair") {
         const machine = await machineFromToken(db, req.headers.authorization)
         await db.delete(everyplaceMachines).where(eq(everyplaceMachines.id, machine.id))
@@ -46,7 +51,7 @@ export async function deviceServer(db: Db) {
       }
       const result =
         req.url === "/api/device/pair"
-          ? await claimPairing(db, input.code, input.name)
+          ? await claimPairing(db, input.code, input.name, input.skillsOnly)
           : await deviceSync(db, await machineFromToken(db, req.headers.authorization), input)
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result))
     } catch (error: any) {

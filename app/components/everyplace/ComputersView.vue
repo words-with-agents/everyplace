@@ -10,6 +10,7 @@ import ComputerList from "./ComputerList.vue"
 import ComputerSettings from "./ComputerSettings.vue"
 import ComputerSync from "./ComputerSync.vue"
 import CopyPrompt from "./CopyPrompt.vue"
+import FleetJobs from "./FleetJobs.vue"
 import JobMap from "./JobMap.vue"
 import PairModal from "./PairModal.vue"
 
@@ -21,8 +22,11 @@ const machine = computed(() => props.workspace.machines.find(m => m.id === selec
 const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
 const needsInput = ref(false)
-const labels = { overview: "Overview", sessions: "Sessions", sync: "Sync", settings: "Settings", capacity: "Capacity" }
-const tabs = computed(() => ["overview", "sessions", "sync", machine.value ? "settings" : "capacity"] as const)
+const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", sync: "Sync", settings: "Settings", capacity: "Capacity" }
+const hasJobs = computed(() => machine.value?.sharesJobs ?? props.workspace.machines.some(m => m.sharesJobs))
+const tabs = computed<(keyof typeof labels)[]>(() => [
+  "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "sync", machine.value ? "settings" : "capacity",
+])
 const tab = ref<keyof typeof labels>("overview")
 const content = ref<HTMLElement>()
 const editing = ref(false)
@@ -35,6 +39,9 @@ function select(id: string | null, inbox = false) {
   else if (needsInput.value || !tabs.value.includes(tab.value)) tab.value = "overview"
   needsInput.value = inbox
 }
+watch(hasJobs, enabled => {
+  if (!enabled && tab.value === "jobs") tab.value = "overview"
+})
 watch(machine, current => {
   if (!current && selected.value) {
     editing.value = false
@@ -90,7 +97,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 <template>
   <div class="computers flex h-full min-w-0">
     <aside class="explorer-list hidden w-[182px] shrink-0 flex-col border-r border-default bg-muted min-[661px]:flex min-[831px]:w-[208px]">
-      <nav class="flex h-[var(--bar)] shrink-0 items-center gap-2.5 border-b border-default px-[18px] text-[13px] max-[831px]:gap-1.5 max-[831px]:px-3 max-[831px]:text-xs" aria-label="Breadcrumb">
+      <nav class="flex h-[var(--bar)] shrink-0 items-center gap-2.5 border-b border-default px-4 text-sm max-[831px]:gap-1.5 max-[831px]:px-3 max-[831px]:text-xs" aria-label="Breadcrumb">
         <button type="button" class="truncate hover:underline" @click="$emit('home')">{{ workspace.name }}</button>
         <span aria-hidden="true" class="text-dimmed">/</span>
         <span class="font-semibold">Computers</span>
@@ -98,16 +105,16 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
       <ComputerList v-bind="list" class="overflow-y-auto px-2 py-2.5 max-[831px]:px-1.5" @select="select" @inbox="select(null, true)" @add="pair()" />
     </aside>
     <div class="flex min-w-0 flex-1 flex-col">
-      <header class="shrink-0 border-b border-default px-[22px] max-[831px]:px-[14px] max-[661px]:px-[var(--pad)]">
+      <header class="shrink-0 border-b border-default px-6 max-[831px]:px-4 max-[661px]:px-[var(--pad)]">
         <div class="flex items-center min-[661px]:hidden">
           <slot />
-          <button type="button" class="flex min-w-0 items-center gap-1.5 text-[13px]" aria-label="Choose computer" @click="choosing = true">
+          <button type="button" class="flex min-w-0 items-center gap-1.5 text-sm" aria-label="Choose computer" @click="choosing = true">
             <span class="truncate">{{ machine?.name ?? (needsInput ? "Needs input" : "All computers") }}</span>
             <UiIcon name="i-lucide-chevron-down" />
           </button>
           <UiButton class="-mr-3 ml-auto min-h-11 min-w-11" variant="ghost" icon="i-lucide-plus" aria-label="Add computer" @click="pair()" />
         </div>
-        <nav v-if="workspace.machines.length" class="flex h-[calc(var(--bar)-1px)] gap-[22px] max-[831px]:gap-4 max-[661px]:h-auto max-[661px]:min-h-[39px] max-[376px]:gap-3" aria-label="Computer pages">
+        <nav v-if="workspace.machines.length" class="flex h-[calc(var(--bar)-1px)] gap-6 max-[831px]:gap-4 max-[661px]:h-auto max-[661px]:justify-between max-[661px]:gap-1 max-[661px]:min-h-[39px]" aria-label="Computer pages">
           <button
             v-for="page in tabs" :key="page" type="button" class="computer-tab" :aria-current="page === tab ? 'page' : undefined"
             @click="tab = page; needsInput = false"
@@ -115,7 +122,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
         </nav>
       </header>
 
-      <div ref="content" class="min-h-0 flex-1 overflow-y-auto px-[var(--pad)] pt-[38px] pb-12 max-[831px]:py-[26px]">
+      <div ref="content" class="min-h-0 flex-1 overflow-y-auto px-[var(--pad)] pt-10 pb-12 max-[831px]:py-6">
         <div class="mx-auto max-w-[780px]">
           <p v-if="linkedMachineId !== undefined && !linkedSelection" role="status" class="mb-4 text-sm text-muted">The linked computer is unavailable.</p>
           <div v-if="!workspace.machines.length" class="everyplace-empty">
@@ -126,6 +133,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
               <CopyPrompt action="pair" :workspace="workspace" />
             </div>
           </div>
+          <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" :machine-id="machine?.id" />
           <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings
@@ -134,7 +142,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
             />
           </template>
           <template v-else>
-            <div v-if="tab === 'overview' && machine" class="mb-[38px] flex items-center gap-6 max-[831px]:mb-[26px] max-[831px]:gap-[18px] max-[661px]:gap-[15px] max-[376px]:gap-2.5">
+            <div v-if="tab === 'overview' && machine" class="mb-10 flex items-center gap-6 max-[831px]:mb-6 max-[831px]:gap-4 max-[661px]:gap-4 max-[376px]:gap-2.5">
               <button type="button" class="shrink-0 transition-transform hover:scale-105" aria-label="Change computer icon" @click="editing = true">
                 <ComputerDevice :icon="machine.icon" class="w-[106px] max-[831px]:w-[84px] max-[661px]:w-[70px] max-[376px]:w-[53px]" />
               </button>
@@ -143,9 +151,9 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
                   <h1 class="computer-heading wrap-anywhere">{{ machine.name }}</h1>
                   <UiButton variant="ghost" icon="i-lucide-pencil" aria-label="Edit computer" title="Edit name and icon" class="text-muted" @click="editing = true" />
                 </div>
-                <div class="computer-status mt-1 flex flex-wrap items-center text-[13px] text-muted max-[661px]:mt-0 max-[661px]:text-[11.5px]">
+                <div class="computer-status mt-1 flex flex-wrap items-center text-sm text-muted max-[661px]:mt-0 max-[661px]:text-xs">
                   <span class="inline-flex items-center gap-1.5">
-                    <span class="size-[7px] rounded-full" :class="online(machine, now) ? 'bg-emerald-500' : 'bg-neutral-400'" />
+                    <span class="size-[7px] rounded-full" :class="online(machine, now) ? 'bg-inverted' : 'bg-quiet'" />
                     {{ online(machine, now) ? "Online" : `Seen ${seen}` }}
                   </span>
                   <span v-if="workspace.primaryMachineId === machine.id">Primary</span>
@@ -179,11 +187,11 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 </template>
 
 <style scoped>
-.computers { --bar: var(--explorer-bar-height); --pad: clamp(35px, 5.5vw, 96px); }
+.computers { --bar: var(--explorer-bar-height); --pad: 48px; }
 .computer-tab {
   position: relative;
   color: var(--ui-text-muted);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
 }
 .computer-tab:hover, .computer-tab[aria-current] { color: var(--ui-text-highlighted); }
@@ -198,11 +206,11 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 @media (max-width: 1020px) { .computers { --pad: 28px; } }
 @media (max-width: 830px) { .computers { --bar: 50px; --pad: 20px; } }
 @media (max-width: 660px) {
-  .computers { --pad: 18px; }
-  .computer-status > * + *::before { margin-inline: 5px; }
+  .computers { --pad: 20px; }
+  .computer-status > * + *::before { margin-inline: 4px; }
 }
 @media (max-width: 375px) {
   .computers { --pad: 12px; }
-  .computer-tab { font-size: 12px; }
+  .computer-tab { font-size: var(--text-xs); }
 }
 </style>

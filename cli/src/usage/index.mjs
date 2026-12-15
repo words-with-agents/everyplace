@@ -152,9 +152,9 @@ export function activitySessions(data, now = Date.now()) {
   `).all(now - 120_000, now - 30 * DAY, now))
 }
 
-export function sharedSummary(data, now = Date.now()) {
+export function sharedSummary(data, now = Date.now(), days = 30) {
   const end = Math.floor(now / DAY) * DAY + DAY
-  const range = { start: end - 30 * DAY, end }
+  const range = { start: end - days * DAY, end }
   const models = tokenSummary(data, range).map(({ calls, input, cacheRead, cacheWrite, output, ...row }) => ({
     ...row, kind: "model", server: "", calls, errors: 0, timed: 0, durationMs: 0, tokens: { input, cacheRead, cacheWrite, output },
   }))

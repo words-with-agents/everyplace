@@ -3,6 +3,7 @@
 // Memory is read-only here: the agent writes it, and the computer shares its text only when asked to.
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
 import { agents, type Agent } from "../../../shared/agents"
+import { readPreferenceComputer, readPreferenceName } from "../../../shared/read-preference"
 import { syncCommand } from "../../utils/action-prompt"
 import { bytes } from "../../utils/computer"
 
@@ -14,7 +15,8 @@ const origin = useRequestURL().origin
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const command = computed(() => syncCommand(props.machine.agentFiles ? "files" : "library", origin, props.workspace.id, archive))
 const named = Object.fromEntries(agents.map(agent => [agent.id, agent])) as Record<Agent, typeof agents[number]>
-const instructions = computed(() => props.workspace.items.filter(item => item.kind === "instruction"))
+const instructions = computed(() => props.workspace.items.filter(item => item.kind === "instruction"
+  && (!item.optIn || item.name !== readPreferenceName || readPreferenceComputer(item.body) === props.machine.id)))
 const entries = computed(() => props.machine.agentFiles ?? [])
 const shared = computed(() => entries.value.some(entry => entry.instructions?.text !== undefined || entry.instructions?.withheld))
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
@@ -30,7 +32,8 @@ const HELD = {
   <section class="flex flex-col gap-4" :aria-label="`Agent files on ${machine.name}`">
     <header>
       <h2 class="text-lg font-semibold">{{ machine.name }}</h2>
-      <p class="text-sm text-muted">Each agent's global instructions and memory on this computer.</p>
+      <p v-if="machine.skillsOnly" class="text-sm text-muted">This computer syncs skills only. Workspace instructions are off.</p>
+      <p v-else class="text-sm text-muted">Each agent's global instructions and memory on this computer.</p>
     </header>
     <p v-if="!machine.agentFiles" class="text-sm text-muted">
       This computer hasn't reported its agents' files yet. Update the CLI there and run <code class="select-all wrap-anywhere">{{ command }}</code>.
@@ -43,7 +46,7 @@ const HELD = {
     <article v-for="entry in entries" :key="entry.agent" class="rounded-xl border border-default p-4">
       <h3 class="flex items-center gap-2 font-medium">
         <UiIcon :name="named[entry.agent].icon" class="text-muted" />{{ named[entry.agent].name }}
-        <label v-if="instructions.length && entry.instructions" class="ml-auto flex items-center gap-2 text-xs font-normal text-muted">
+        <label v-if="!machine.skillsOnly && instructions.length && entry.instructions" class="ml-auto flex items-center gap-2 text-xs font-normal text-muted">
           Workspace instructions
           <UiCheckbox
             :aria-label="`Add workspace instructions to ${named[entry.agent].name} on ${machine.name}`"
