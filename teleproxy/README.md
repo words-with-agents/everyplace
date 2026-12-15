@@ -90,6 +90,10 @@ In T3 Code nightly, turn on **Settings → Labs → Background compaction** and 
 
 Codex sends a `compaction_trigger` item in a streaming HTTP POST to `/v1/responses`, even when the foreground turn uses a WebSocket. Teleproxy relays `x-codex-turn-state` on both transports so the background request can reuse the foreground routing token. Leave this capability unset for `responses-via-messages`.
 
+### Recover T3 Code threads after a Codex quota limit
+
+[Enable T3 recovery](./t3-recovery.md) on each T3 host to continue stopped Astra threads with another eligible subscription. The pool must confirm the same native session hit its limit. Recovery is off by default.
+
 ### Anthropic HTTP access
 
 Claude profiles run locally. The HTTP listener ignores Claude subscription files. See [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
