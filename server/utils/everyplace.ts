@@ -1,3 +1,4 @@
+import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { Buffer } from "node:buffer"
 import { deviceRules } from "../../shared/model-settings.ts"
 import { and, asc, eq, exists, gt, inArray, isNull, sql } from "drizzle-orm"
@@ -528,13 +529,16 @@ async function preferenceSelection(db: Db, workspaceId: string, profile: string,
 }
 
 /** Creates an item without `id`, or updates one when `version` matches the stored one; else 409 with the stored item. */
-export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput): Promise<Item> {
+export async function saveItem(db: Db, userId: string, workspaceId: string, input: ItemInput, writer?: SkillWriter): Promise<Item> {
   const workspace = await ownWorkspace(db, userId, workspaceId)
   if (input.profile !== undefined && input.profile !== workspace.importProfile) {
     throw new HTTPError({ status: 409, message: "This import targets a different workspace." })
   }
   const now = Date.now()
   const source = input.source ?? ""
+  const authorship = (subject: string) => input.kind === "skill"
+    ? skillActions[input.id ? "skill.updated" : "skill.created"]({ subject, at: now, principal: { id: userId }, ...writer })
+    : null
   let saved: Item | undefined
   try {
     if (!input.id) {
@@ -545,7 +549,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
         if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
       }
       const readPreference = await preferenceSelection(db, workspaceId, workspace.importProfile, input)
-      const [created] = await db.insert(everyplaceItems).values({ ...row, optIn: !!input.machineId, readPreference }).returning()
+      const [created] = await db.insert(everyplaceItems).values({ ...row, authorship: authorship(row.id), optIn: !!input.machineId, readPreference }).returning()
       if (row.kind === "instruction") await keepInstructionsOff(db, workspaceId, row.id, input.machineId)
       saved = toItem(created!)
     } else {
@@ -553,7 +557,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
       const readPreference = await preferenceSelection(db, workspaceId, workspace.importProfile, input)
       const [row] = await db
         .update(everyplaceItems)
-        .set({ kind: input.kind, name: input.name, body: input.body, source, version: input.version + 1, updatedAt: now, readPreference })
+        .set({ kind: input.kind, name: input.name, body: input.body, source, version: input.version + 1, updatedAt: now, readPreference, authorship: authorship(input.id) })
         .where(and(eq(everyplaceItems.id, input.id), eq(everyplaceItems.workspaceId, workspaceId), eq(everyplaceItems.version, input.version), isNull(everyplaceItems.digest)))
         .returning()
       if (!row) {

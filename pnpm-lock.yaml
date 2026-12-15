@@ -214,6 +214,9 @@ importers:
       whatfrees:
         specifier: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa
         version: https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa
+      whoacted:
+        specifier: 0.1.0
+        version: 0.1.0
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -5960,6 +5963,9 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
+  whoacted@0.1.0:
+    resolution: {integrity: sha512-I85lCkGKw8UWkvagBrEKMa/7EvGFtuvFqzpsf84I1d7INTW3O8J0nKfvSi4iKzz0H11qSo9cSVX4++UG5zh+Ww==}
+
   workerd@1.20261123.1:
     resolution: {integrity: sha512-2FifnvyeJeCgL9G9QbFqldSrkwMkiWt7VqXjA025H8I4vjMsSHUKTmZ6+72VbB8CJZct/gzm2u8o7ltuRaPOmw==}
     engines: {node: '>=16'}
@@ -11548,6 +11554,8 @@ snapshots:
   which@2.0.2:
     dependencies:
       isexe: 2.0.0
+
+  whoacted@0.1.0: {}
 
   workerd@1.20261123.1:
     optionalDependencies:

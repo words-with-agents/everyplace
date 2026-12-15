@@ -1,3 +1,5 @@
+import { forReader, formatAuthor, type Action } from "whoacted"
+import { skillActions, type SkillWriter } from "./skill-authorship.ts"
 import { alias } from "drizzle-orm/sqlite-core"
 import { and, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
 import { HTTPError } from "h3"
@@ -5,7 +7,7 @@ import { skillDigest } from "vite-hub/skills"
 import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-catalog.ts"
 import { user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
-import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
+import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
 import { type Db, newId, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
@@ -21,8 +23,8 @@ export async function skillRelease(db: Db, itemId: string, version: number) {
   return release
 }
 
-export async function skillLibrary(db: Db, userId: string, workspaceId: string, verifiedUser?: { email: string; emailVerified: boolean }) {
-  if (verifiedUser) return buildLibrary(db, userId, workspaceId, verifiedUser, "owner")
+export async function skillLibrary(db: Db, userId: string, workspaceId: string, verifiedUser?: { email: string; emailVerified: boolean }, writer?: SkillWriter) {
+  if (verifiedUser) return buildLibrary(db, userId, workspaceId, verifiedUser, "owner", writer)
   const [row] = await db.select({
     workspaceId: everyplaceWorkspaces.id,
     email: user.email,
@@ -32,7 +34,7 @@ export async function skillLibrary(db: Db, userId: string, workspaceId: string, 
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
   if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
   if (row.email === null || row.emailVerified === null) throw forbidden()
-  return buildLibrary(db, userId, workspaceId, { email: row.email, emailVerified: row.emailVerified }, "owner")
+  return buildLibrary(db, userId, workspaceId, { email: row.email, emailVerified: row.emailVerified }, "owner", writer)
 }
 
 export async function organizationSkills(db: Db, userId: string, workspaceId: string, email: string, canManage: boolean, input: SkillAction) {
@@ -41,15 +43,19 @@ export async function organizationSkills(db: Db, userId: string, workspaceId: st
   return buildLibrary(db, userId, workspaceId, { email, emailVerified: true }, canManage ? "publish" : "propose").request(input)
 }
 
-function buildLibrary(db: Db, userId: string, workspaceId: string, person: { email: string; emailVerified: boolean }, localRole: "owner" | "publish" | "propose") {
+function buildLibrary(db: Db, userId: string, workspaceId: string, person: { email: string; emailVerified: boolean }, localRole: "owner" | "publish" | "propose", writer?: SkillWriter) {
   const personal = localRole === "owner"
   const email = person.email.toLowerCase()
   const releaseAt = skillRelease.bind(null, db)
   const local = and(eq(items.workspaceId, workspaceId), eq(items.kind, "skill"))
 
-  async function publication({ name, files, body }: SkillFolder) {
+  function record(action: keyof typeof skillActions, subject: string) {
+    return skillActions[action]({ ...writer, principal: { id: userId }, subject })
+  }
+
+  async function publication({ name, files, body }: SkillFolder, authorship: Action) {
     const digest = await skillDigest(folderSkill({ name, files, body }))
-    return { name, files, body, digest, publisher: email, updatedAt: Date.now() }
+    return { name, files, body, digest, publisher: email, authorship, updatedAt: authorship.at }
   }
 
   async function resolve(itemId: string) {
@@ -74,12 +80,13 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       following: item.following, role, public: Boolean(visible), publicVersion: visible?.version }
   }
 
-  async function show(itemId: string, version?: number): Promise<SkillDetails> {
+  async function show(itemId: string, version?: number, privateSession = false): Promise<SkillDetails> {
     const access = await resolve(itemId)
     const { original, item } = access
-    const [history, release, recipients, pending, overview] = await Promise.all([
+    const visible = !personal || access.role === "owner"
+    const [versions, release, recipients, pending, overview, events] = await Promise.all([
       db.select({ version: releases.version, createdAt: releases.createdAt, digest: releases.digest,
-        ...((!personal || access.role === "owner") && { publisher: releases.publisher }) })
+        ...(visible && { publisher: releases.publisher }) })
         .from(releases).where(eq(releases.itemId, original.id)).orderBy(desc(releases.version)),
       original.digest
         ? releaseAt(original.id, version ?? item.version)
@@ -93,8 +100,28 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         ? db.select().from(proposals).where(eq(proposals.itemId, original.id))
         : Promise.resolve([]),
       summary(access),
+      visible && original.digest
+        ? db.select({ version: skillActivity.version, event: skillActivity.event }).from(skillActivity)
+            .where(eq(skillActivity.itemId, original.id)).orderBy(skillActivity.id)
+        : Promise.resolve([]),
     ])
-    return { ...overview, release, history, grants: recipients, proposals: pending,
+    const authors = new Map<number, Action>()
+    for (const { version, event } of events) {
+      if (event.action === "skill.proposed") continue
+      // Sharing an existing revision only supplies attribution for legacy skills.
+      if (event.action === "skill.published" && authors.has(version)) continue
+      authors.set(version, event)
+    }
+    const history = versions.map(row => {
+      const event = authors.get(row.version)
+      if (!event || !row.publisher) return row
+      const { agent, client } = forReader(event, privateSession ? userId : undefined)
+      return { ...row, byline: formatAuthor(row.publisher, agent?.harness ?? client), agent }
+    })
+    const requests = pending.map(({ authorship, ...proposal }) => ({
+      ...proposal, byline: formatAuthor(proposal.author, authorship?.agent?.harness ?? authorship?.client),
+    }))
+    return { ...overview, release, history, grants: recipients, proposals: requests,
       ...("from" in access && { from: access.from, grantId: item.grantId ?? undefined, organizationInstall: access.memberId !== null }) }
   }
 
@@ -114,7 +141,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     return { itemId, version: original.version, name: original.name, body: original.body, files: original.files ?? {} }
   }
 
-  async function publish(access: Access, version: number, folder: SkillFolder) {
+  async function publish(access: Access, version: number, folder: SkillFolder, action: "skill.updated" | "skill.restored" | { proposalId: string }) {
     const { item, original, role } = access
     if (role !== "owner" && role !== "publish") throw forbidden()
     if (original.version !== version) throw stale()
@@ -122,7 +149,8 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     const permission = item.grantId
       ? sql`exists (select 1 from skill_grants where id = ${item.grantId} and role = 'publish' and item_id = ${original.id})`
       : isNull(items.grantId)
-    const [updated] = await db.update(items).set({ ...await publication(folder), source: "", version: version + 1 })
+    const authorship = typeof action === "string" ? record(action, original.id) : record("skill.approved", action.proposalId)
+    const [updated] = await db.update(items).set({ ...await publication(folder, authorship), source: "", version: version + 1 })
       .where(and(eq(items.id, original.id), eq(items.kind, "skill"), eq(items.version, version), permission)).returning({ version: items.version, digest: items.digest })
     if (!updated) throw stale()
     return updated
@@ -161,7 +189,7 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
     if (original.digest) return
     const folder = { ...original, files: {} }
     await validateEdit(original, folder)
-    const [saved] = await db.update(items).set(await publication(folder))
+    const [saved] = await db.update(items).set(await publication(folder, record("skill.published", original.id)))
       .where(and(local, eq(items.id, original.id), eq(items.version, original.version), isNull(items.digest)))
       .returning({ id: items.id })
     if (!saved) throw stale()
@@ -193,14 +221,14 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
       if (!entry || entry.release.version !== input.version) throw missing()
       const itemId = newId("it_")
       await db.insert(items).values({ id: itemId, workspaceId, kind: "skill", optIn: true,
-        source: "public:" + input.name + "@" + input.version, ...await publication(entry.release) })
+        source: "public:" + input.name + "@" + input.version, ...await publication(entry.release, record("skill.installed", itemId)) })
       return { ok: true, itemId }
     }
     if (input.action === "publish") {
       const itemId = "itemId" in input ? input.itemId : newId("it_")
       const result = "itemId" in input
-        ? await publish(await resolve(input.itemId), input.version, input)
-        : (await db.insert(items).values({ id: itemId, kind: "skill", workspaceId, ...await publication(input) })
+        ? await publish(await resolve(input.itemId), input.version, input, "skill.updated")
+        : (await db.insert(items).values({ id: itemId, kind: "skill", workspaceId, ...await publication(input, record("skill.created", itemId)) })
             .returning({ version: items.version, digest: items.digest }))[0]
       return { ok: true, itemId, ...(!personal && result) }
     }
@@ -229,25 +257,27 @@ function buildLibrary(db: Db, userId: string, workspaceId: string, person: { ema
         if (!updated) throw stale()
         break
       }
-      case "propose":
+      case "propose": {
         if (role === "read") throw forbidden()
         if (input.version !== original.version) throw stale()
         await validateEdit(original, input)
         folderSkill(input)
-        await db.insert(proposals).values({ id: newId("pr_"), itemId: original.id, version: input.version, grantId: item.grantId,
-          name: input.name, body: input.body, files: input.files, author: email, createdAt: Date.now() })
+        const authorship = record("skill.proposed", newId("pr_"))
+        await db.insert(proposals).values({ id: authorship.subject, authorship, itemId: original.id, version: input.version, grantId: item.grantId,
+          name: input.name, body: input.body, files: input.files, author: email, createdAt: authorship.at })
         break
+      }
       case "review": {
         if (role !== "owner" && role !== "publish") throw forbidden()
         const match = and(eq(proposals.itemId, original.id), eq(proposals.id, input.proposalId))
         const [proposal] = await db.select().from(proposals).where(match)
         if (!proposal) throw missing()
-        if (input.approve) await publish(access, proposal.version, proposal)
+        if (input.approve) await publish(access, proposal.version, proposal, { proposalId: proposal.id })
         await db.delete(proposals).where(match)
         break
       }
       case "rollback":
-        await publish(access, input.version, await releaseAt(original.id, input.restore))
+        await publish(access, input.version, await releaseAt(original.id, input.restore), "skill.restored")
         break
       case "visibility": {
         if (role !== "owner") throw forbidden()

@@ -1,3 +1,4 @@
+import type { Action } from "whoacted"
 import type { ModelRule, ModelStatus } from "../../../shared/model-settings.ts"
 import type { ComputerIcon, ComputerSession } from "../../../shared/computer-activity.ts"
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
@@ -57,6 +58,7 @@ export const everyplaceItems = sqliteTable(
     files: text("files", { mode: "json" }).$type<Record<string, string>>(),
     digest: text("digest"),
     publisher: text("publisher"),
+    authorship: text("authorship", { mode: "json" }).$type<Action>(),
     grantId: text("grant_id").unique().references((): AnySQLiteColumn => skillGrants.id, { onDelete: "cascade" }),
     following: integer("following", { mode: "boolean" }).notNull().default(false),
     targetDefaults: text("target_defaults", { mode: "json" }).$type<Partial<Record<SkillAgent, boolean>>>(),
@@ -242,6 +244,13 @@ const folder = () => ({
 
 const skillId = () => text("item_id").notNull().references(() => everyplaceItems.id, { onDelete: "cascade" })
 
+export const skillActivity = sqliteTable("skill_activity", {
+  id: integer("id").primaryKey(),
+  itemId: skillId(),
+  version: integer("version").notNull(),
+  event: text("event", { mode: "json" }).$type<Action>().notNull(),
+}, t => [index("skill_activity_item").on(t.itemId, t.id)])
+
 export const skillReleases = sqliteTable("skill_releases", {
   ...folder(),
   itemId: skillId(),
@@ -266,6 +275,7 @@ export const skillProposals = sqliteTable("skill_proposals", {
   id: text("id").primaryKey(),
   itemId: skillId(),
   author: text("author").notNull(),
+  authorship: text("authorship", { mode: "json" }).$type<Action>(),
   grantId: text("grant_id").references(() => skillGrants.id, { onDelete: "cascade" }),
 }, t => [
   index("skill_proposals_item_idx").on(t.itemId),
