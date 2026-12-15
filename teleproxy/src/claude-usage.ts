@@ -57,8 +57,8 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
       const limits = {
         plan: tier === "default_claude_max_20x" ? "max20" : tier === "default_claude_max_5x" ? "max5"
           : subscription === "pro" || subscription === "team" ? subscription : undefined,
-        session: session ?? current.session,
-        week: week ?? current.week,
+        session: session ?? current.session, sessionChecked: session ? checked : current.sessionChecked,
+        week: week ?? current.week, weekChecked: week ? checked : current.weekChecked,
         models: new Map([...(current.models ?? []), ...models]),
         modelChecked: { ...current.modelChecked, ...Object.fromEntries(Array.from(models.keys(), name => [name, checked])) },
       }

@@ -113,8 +113,10 @@ export function quota(home, now) {
   const file = snapshot(home)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return {}
   try {
-    const { session, week, checked, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
+    const { session, week, checked, sessionChecked, weekChecked, models, modelChecked, plan } = JSON.parse(readFileSync(file, "utf8"))
     if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now) return {}
+    // Older snapshots only recorded the account check time.
+    const observation = (at = checked) => Number.isSafeInteger(at) && at <= checked ? at : 0
     const active = {}
     /** @type {Record<string, number>} */
     const observed = {}
@@ -122,11 +124,10 @@ export function quota(home, now) {
       const current = activeQuotaWindow(value?.left, value?.renews, now)
       if (!current) continue
       active[name] = current
-      // Older snapshots only recorded the account check time.
-      const at = modelChecked?.[name] ?? checked
-      observed[name] = Number.isSafeInteger(at) && at <= checked ? at : 0
+      observed[name] = observation(modelChecked?.[name])
     }
     return { session: activeQuotaWindow(session?.left, session?.renews, now), week: activeQuotaWindow(week?.left, week?.renews, now),
+      sessionChecked: observation(sessionChecked), weekChecked: observation(weekChecked),
       models: Object.keys(active).length ? active : undefined, modelChecked: observed, checked,
       plan: ["pro", "team", "max5", "max20"].includes(plan) ? plan : undefined }
   } catch {
@@ -149,7 +150,11 @@ function statusLine(home) {
   const week = read(limits?.seven_day)
   if (session || week) {
     const previous = quota(home, checked)
-    replaceFile(snapshot(home), JSON.stringify({ ...previous, session: session ?? previous.session, week: week ?? previous.week, checked }), 0o600)
+    replaceFile(snapshot(home), JSON.stringify({
+      ...previous, checked,
+      session: session ?? previous.session, sessionChecked: session ? checked : previous.sessionChecked,
+      week: week ?? previous.week, weekChecked: week ? checked : previous.weekChecked,
+    }), 0o600)
   }
   console.log([basename(home), session && `5h ${session.left}% left`, week && `7d ${week.left}% left`].filter(Boolean).join(" · "))
 }

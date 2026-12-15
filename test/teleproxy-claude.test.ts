@@ -623,13 +623,17 @@ test("partial Claude status-line updates retain active polled quota without refr
     return { session, week, models }
   }
   const session = { left: 90, renews: (now + 3600) * 1000 }
+  const { manage } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
+  const proxy = (action: string) => manage({ accounts: [], dir }, "/" + action, {})
   assert.deepEqual(record({ five_hour: { used_percentage: 10, resets_at: now + 3600 } }), { session, week, models })
+  const partial = await quotaReport(proxy, "device", false)
+  assert.equal(partial.report.accounts[0].week, null)
+  assert.deepEqual(partial.report.accounts[0].session, session)
   assert.deepEqual(record({ seven_day: { used_percentage: 20, resets_at: now + 86400 } }), {
     session, week: { ...week, left: 80 }, models,
   })
-  const { manage } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
-  const proxy = (action: string) => manage({ accounts: [], dir }, "/" + action, {})
   const { report } = await quotaReport(proxy, "device", false)
+  assert.equal(report.accounts[0].week.left, 80)
   assert.deepEqual(report.accounts[0].session, session)
   assert.deepEqual(report.accounts[0].models, [])
 })
@@ -709,6 +713,6 @@ test("upgrading the shared launcher refreshes the managed status line without ch
   assert.equal(line.status, 0)
   const result = JSON.parse(readFileSync(path, "utf8"))
   assert.equal(result.plan, "max20")
-  assert.equal(result.observedAt["model:opus"], checked)
+  assert.equal(result.modelChecked.opus, checked)
   assert.equal(result.session.left, 50)
 })

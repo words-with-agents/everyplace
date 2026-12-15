@@ -51,7 +51,10 @@ export async function manage(pool: Pool, path: string, input: ClaudeSelection & 
   const accounts = pool.accounts
   // Routing retains limits until renewal. Reports use the desktop's 20-minute freshness window.
   const cutoff = Date.now() - 20 * 60_000
-  const profiles = () => claudeProfiles(pool.dir).map(({ name, checked, session, week, plan, models, modelChecked }) => {
+  const profiles = () => claudeProfiles(pool.dir).map(profile => {
+    const { name, checked, plan, models, modelChecked } = profile
+    const session = (profile.sessionChecked ?? 0) >= cutoff ? profile.session : undefined
+    const week = (profile.weekChecked ?? 0) >= cutoff ? profile.week : undefined
     const fresh = Array.from(models ?? []).filter(([key]) => (modelChecked?.[key] ?? 0) >= cutoff)
     return {
       id: "claude-" + name, provider: "claude", name, checked, session, week, plan,
