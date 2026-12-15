@@ -8,8 +8,6 @@ import { test, type TestContext } from "node:test"
 import { main } from "../cli/src/main.mjs"
 
 type Schema = { type?: string; const?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean; anyOf?: Schema[] }
-type Call = { path: string; input: { selectSchema: { operation: string; params?: Record<string, unknown> } } }
-
 // The grouped tools @netlify/mcp 1.23.0 registers (dist/netlify-mcp.js: bindTools, registerDomainTools,
 // aggregateToolAnnotations). Each tool takes `selectSchema` with one operation and that operation's params.
 const NETLIFY_URL = "https://mcp.netlify.com/mcp"
@@ -35,66 +33,19 @@ const contract = {
   "netlify-project-services-updater": { readOnly: false, inputSchema: select({ "update-project-name": object({ siteId: string, name: string }, ["siteId", "name"]) }) },
   "netlify-team-services-updater": { readOnly: false, inputSchema: select({}) },
 } as const
-type Name = keyof typeof contract
 const tools = Object.fromEntries(Object.entries(contract).map(([name, { readOnly, inputSchema }]) => [name, {
   name, description: `${name} operations`, inputSchema,
   annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly },
 }]))
 
-const skill = readFileSync(new URL("../plugins/everyplace/skills/netlify-reads/SKILL.md", import.meta.url), "utf8")
-const grantBlock = skill.match(/```sh grant\n([\s\S]*?)```/)![1]!
-const granted = ["netlify-work.netlify-team-services-reader", "netlify-work.netlify-project-services-reader"]
-const examplesFor = (alias: string): Call[] => [...skill.matchAll(/```json call\n([\s\S]*?)```/g)]
-  .map(match => JSON.parse(match[1]!.replace("<alias>", alias)))
-const examples = examplesFor("netlify-work")
-const LISTS = { "netlify-work.netlify-team-services-reader": "get-teams", "netlify-work.netlify-project-services-reader": "get-projects" }
-
-function violations(schema: Schema, value: unknown, at = "input"): string[] {
-  if (schema.anyOf) return schema.anyOf.some(option => !violations(option, value, at).length) ? [] : [`${at} matches no option`]
-  if (schema.const !== undefined) return value === schema.const ? [] : [`${at} is not ${schema.const}`]
-  if (schema.type === "string") return typeof value === "string" ? [] : [`${at} is not a string`]
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return [`${at} is not an object`]
-  const record = value as Record<string, unknown>
-  const properties = schema.properties ?? {}
+function lists(alias: string) {
   return [
-    ...(schema.required ?? []).filter(key => !(key in record)).map(key => `${at}.${key} is missing`),
-    ...Object.keys(record).filter(key => !(key in properties)).map(key => `${at}.${key} is unknown`),
-    ...Object.entries(record).flatMap(([key, item]) => properties[key] ? violations(properties[key], item, `${at}.${key}`) : []),
-  ]
+    { path: `${alias}.netlify-team-services-reader`, input: { selectSchema: { operation: "get-teams" } } },
+    { path: `${alias}.netlify-project-services-reader`, input: { selectSchema: { operation: "get-projects", params: { teamSlug: "example-team" } } } },
+  ] as const
 }
-
-test("the grant names the two grouped readers and keeps writers, identity and Executor out", () => {
-  assert.match(grantBlock, /--netlify-team "\$netlifyAlias:\$teamSlug"/)
-  assert.doesNotMatch(grantBlock, /--allow|--prompt/)
-  for (const path of granted) assert.equal(contract[path.replace(/^netlify-work\./, "") as Name].readOnly, true, path)
-  assert.doesNotMatch(grantBlock, /updater|user-services|deploy|executor|execute/i)
-  assert.match(skill, /codex mcp add "\$netlifyAlias" --url https:\/\/mcp\.netlify\.com\/mcp\n/)
-  assert.match(skill, /Executor is out of scope/)
-  assert.match(skill, /previously synced Everyplace workspace/)
-  assert.match(skill, /cd -- "\$profile" && EVERYPLACE_HOME="\$everyplaceHome"/)
-  assert.match(skill, /codex mcp logout "\$netlifyAlias"/)
-  assert.match(skill, /codex mcp login "\$netlifyAlias"/)
-  assert.equal(skill.match(/netlify-work/g)?.length, 1, "netlify-work is only a setup example")
-})
-
-test("every example selects only a list operation and matches Netlify's schema", () => {
-  assert.deepEqual(examples.map(({ path, input }) => [path, input.selectSchema.operation]), Object.entries(LISTS))
-  for (const { path, input } of examples) {
-    assert.deepEqual(violations(contract[path.replace(/^netlify-work\./, "") as Name].inputSchema, input), [], path)
-  }
-  assert.deepEqual(examples[1]!.input.selectSchema.params, { teamSlug: "<team slug>" })
-})
-
-test("the skill names every other operation the granted tools can run and forbids it", () => {
-  for (const path of granted) {
-    const operations = contract[path.replace(/^netlify-work\./, "") as Name].inputSchema.properties!.selectSchema!.anyOf!
-      .map(option => option.properties!.operation!.const!)
-    for (const operation of operations.filter(operation => !Object.values(LISTS).includes(operation))) {
-      assert.match(skill, new RegExp(`Never select [^.]*\`${operation}\``), operation)
-    }
-  }
-  assert.match(skill, /The scoped gateway rejects other operations/)
-})
+const [teamsCall, projectsCall] = lists("netlify-work")
+const granted = [teamsCall.path, projectsCall.path]
 
 type State = { runtimeStatus: string; authStatus: string; httpOrigin?: string; httpUrl?: string }
 const signedIn: State = { runtimeStatus: "connected", authStatus: "oAuth" }
@@ -161,13 +112,10 @@ const request = (name: string, args: object) => ({ method: "tools/call", params:
 const paths = (result: { content: { text: string }[] }) => JSON.parse(result.content[0]!.text).map((tool: { path: string }) => tool.path)
 const unavailable = /Tool unavailable/
 
-const projectsCall = { path: examples[1]!.path, input: { selectSchema: { operation: "get-projects", params: { teamSlug: "example-team" } } } }
-
-// The skill's check, as an agent would run it through the gateway.
 async function check(netlify: ReturnType<typeof profile>) {
   const [search, teamList, projectList, updater, identity] = await netlify.gateway([
     request("search", {}),
-    request("call", examples[0]!),
+    request("call", teamsCall),
     request("call", projectsCall),
     request("call", { path: "netlify-work.netlify-project-services-updater", input: { selectSchema: { operation: "update-project-name", params: { siteId: "site-1", name: "x" } } } }),
     request("call", { path: "netlify-work.netlify-user-services-reader", input: { selectSchema: { operation: "get-user" } } }),
@@ -182,16 +130,14 @@ async function check(netlify: ReturnType<typeof profile>) {
 }
 
 const responses = { "get-teams": reply(teams), "get-projects": reply(projects) }
-test("the documented call templates work with a distinct configured alias", async t => {
+test("the gateway limits both lists to the configured alias", async t => {
   const alias = "netlify-personal"
-  const calls = examplesFor(alias)
-  const expectedPaths = Object.keys(LISTS).map(path => path.replace("netlify-work", alias))
-  assert.deepEqual(calls.map(call => call.path), expectedPaths)
+  const calls = lists(alias)
+  const expectedPaths = calls.map(call => call.path)
   const netlify = profile(t, alias)
   netlify.set(signedIn, responses)
-  calls[1]!.input.selectSchema.params = { teamSlug: "example-team" }
   const [search, teamList, projectList, wrongAlias] = await netlify.gateway([
-    request("search", {}), ...calls.map(call => request("call", call)), request("call", examples[0]!),
+    request("search", {}), ...calls.map(call => request("call", call)), request("call", teamsCall),
   ])
   assert.deepEqual(paths(search), expectedPaths)
   assert.deepEqual(JSON.parse(teamList.content[0].text), teams)
@@ -221,7 +167,7 @@ test("a signed-in profile lists teams and projects and refuses the updater and i
   netlify.set(signedIn, responses)
   assert.deepEqual(await check(netlify), bounded)
   assert.deepEqual(netlify.calls(), [
-    { tool: "netlify-team-services-reader", arguments: examples[0]!.input },
+    { tool: "netlify-team-services-reader", arguments: teamsCall.input },
     { tool: "netlify-project-services-reader", arguments: projectsCall.input },
   ])
 })
@@ -258,8 +204,6 @@ test("before and after checks match whether or not the sign-in was renewed, so o
   assert.deepEqual(cachedRun, [bounded, bounded])
   assert.deepEqual([before, after], [bounded, bounded])
   assert.equal(gap.connection.status, "login-required")
-  assert.match(skill, /\*\*Renewal unverified\.\*\* Steps 1 and 4 passed, but step 2 was not observed/)
-  assert.match(skill, /Never sign in, enter a password, approve a passkey or fill a form for the user/)
 })
 
 test("after renewal a changed boundary fails the check", async t => {
@@ -290,8 +234,8 @@ test("scoped reads reject extra operations, other teams and mixed batches before
   ]
   const results = await netlify.gateway([
     ...blocked.map(call => request("call", call)),
-    request("execute", { calls: [examples[0]!, blocked[0]!] }),
-    request("execute", { calls: [examples[0]!, { ...projectsCall, use: { extra: { from: 0, select: "/value" } } }] }),
+    request("execute", { calls: [teamsCall, blocked[0]!] }),
+    request("execute", { calls: [teamsCall, { ...projectsCall, use: { extra: { from: 0, select: "/value" } } }] }),
   ])
   assert.equal(results.length, blocked.length + 2)
   for (const result of results) assert.match(result.content[0].text, /Only the configured Netlify lists/)

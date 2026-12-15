@@ -12,15 +12,17 @@ function pack(t: TestContext, env: Record<string, string>) {
   t.after(() => rmSync(out, { recursive: true, force: true }))
   execFileSync(process.execPath, ["scripts/pack-plugins.mjs", out], { env: { ...process.env, EVERYPLACE_HOST: "", ...env }, stdio: "pipe" })
   const read = (zip: string, file = "*") => execFileSync("unzip", ["-p", join(out, zip), file], { encoding: "utf8" })
-  return { read }
+  const skills = (zip: string) => execFileSync("unzip", ["-Z1", join(out, zip), "skills/*"], { encoding: "utf8" })
+    .trim().split("\n").filter(path => !path.endsWith("/"))
+  return { read, skills }
 }
 
-test("plugin archives point at the self-hosted origin", (t) => {
-  const { read } = pack(t, { VITEHUB_PUBLIC_URL: "https://everyplace.acme.test/" })
+test("plugin archives ship only the Everyplace skill and point at the self-hosted origin", (t) => {
+  const { read, skills } = pack(t, { VITEHUB_PUBLIC_URL: "https://everyplace.acme.test/" })
   for (const zip of ["everyplace-claude.zip", "everyplace-openai.zip"]) {
     assert.equal(JSON.parse(read(zip, ".mcp.json")).mcpServers.everyplace.url, "https://everyplace.acme.test/mcp")
     assert.match(read(zip, "skills/everyplace/SKILL.md"), /https:\/\/everyplace\.acme\.test\/docs/)
-    assert.match(read(zip, "skills/drop-review/SKILL.md"), /^name: drop-review$/m)
+    assert.deepEqual(skills(zip), ["skills/everyplace/SKILL.md"])
     assert.doesNotMatch(read(zip), /everyplace\.dev/)
   }
 })

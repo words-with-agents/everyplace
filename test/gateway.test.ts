@@ -54,6 +54,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
    {...docs,name:"offline",runtimeStatus:"failed"},
+   {...docs,name:"logged-out",authStatus:"notLoggedIn"},
    {...docs,name:"masked",httpUrl:"https://mcp.executor.sh/mcp?connection=private"},
    {...docs,name:"repeated"},{...docs,name:"repeated",environmentId:"other"},
   ],nextCursor:"second"}
@@ -92,7 +93,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
 `, { mode: 0o700 })
   const setEndpoint = (url = "") => writeFileSync(join(home, "docs-url"), url)
   setEndpoint()
-  const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "masked.get-page", "repeated.get-page"]
+  const paths = [read.path, "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "offline.get-page", "logged-out.get-page", "masked.get-page", "repeated.get-page"]
   const run = async (requests: object[], flags = ["--codex-home", home, ...paths.flatMap(p => ["--allow", p])], expectedUrl?: string) => {
     const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
     const output = new PassThrough()
@@ -146,6 +147,22 @@ test("gateway advertises four MCP tools and filters the selected profile before 
   assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
   assert.deepEqual(calls(), [])
+})
+
+test("profiles with the same server alias keep separate grants and calls", async t => {
+  const work = fixture(t)
+  const personal = fixture(t)
+  const other = { ...read, path: "my-docs.read_drop" }
+  for (const [profile, granted, denied] of [[work, read, other], [personal, other, read]] as const) {
+    const [search, blocked, allowed] = await profile.run([
+      request("search"), request("call", denied), request("call", granted),
+    ], ["--codex-home", profile.home, "--allow", granted.path])
+    assert.deepEqual(JSON.parse(search.result.content[0].text).map((tool: { path: string }) => tool.path), [granted.path])
+    assert.equal(blocked.result.isError, true)
+    assert.equal(allowed.result.isError, undefined)
+    assert.deepEqual(profile.calls(), ["hello"])
+  }
+  assert.deepEqual(work.calls(), ["hello"])
 })
 
 test("gateway withholds sensitive JSON text without structured content", async t => {
@@ -323,7 +340,7 @@ test("bad profile selection, hidden tools, code and invalid batches never dispat
     ...["executor.search", "my-docs.*", "a.b.c"].map(name => ["--codex-home", home, "--allow", name])]) {
     await assert.rejects(run([], flags), /gateway/)
   }
-  const hidden = ["my-docs.secret", "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "masked.get-page", "offline.get-page", "repeated.get-page"]
+  const hidden = ["my-docs.secret", "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "masked.get-page", "offline.get-page", "logged-out.get-page", "repeated.get-page"]
   const replies = await run([
     ...hidden.map(path => request("call", { ...read, path })), request("describe", { path: "my-docs.secret" }),
     request("call", { ...read, profile: "Work" }), request("call", { ...read, input: [] }), request("execute", { code: "run()" }),

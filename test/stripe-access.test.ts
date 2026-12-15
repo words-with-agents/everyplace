@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url"
 import { checkRegistration, verifyConnections, verifyIdentity } from "../cli/src/stripe-access.mjs"
 
 const script = fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url))
-const skill = readFileSync(new URL("../plugins/everyplace/skills/stripe-access/SKILL.md", import.meta.url), "utf8")
 const stripe = { url: "https://mcp.stripe.com" }
 const binding = { connection: "payments", profile: "/profiles/payments", registration: "stripe", account: "acct_Synthetic", mode: "live" }
 
@@ -106,10 +105,4 @@ env = { EXAMPLE = "synthetic-stdio-secret" }
   assert.equal(readFileSync(bindingFile, "utf8"), input)
   assert.deepEqual(readdirSync(dir).sort(), ["bindings.json", "codex", "config.toml", "profile with spaces"])
   assert.deepEqual(readdirSync(profile), [])
-})
-
-test("skill does not ask users to capture raw evidence or grant tools", () => {
-  assert.match(skill, /Do not run `codex mcp list --json`/)
-  assert.doesNotMatch(skill, /--allow|"identity":/)
-  assert.match(skill, /Never grant or call `stripe_analytics`/)
 })
