@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from "node:http"
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https"
 import { join } from "node:path"
-import { Readable } from "node:stream"
+import { pipeline, Readable } from "node:stream"
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
@@ -66,6 +67,7 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
     for (const key in rawHeaders) appendHeader(reqHeaders, key, rawHeaders[key])
   }
 
+  reqHeaders["accept-encoding"] ??= "identity"
   const rawBody = init?.body !== undefined ? init.body : fromRequest?.body
   let bodyBuf: Buffer | undefined
   let bodyStream: ReadableStream<Uint8Array> | undefined
@@ -101,6 +103,11 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
     }
     const onAbort = () => {
       const reason = signal?.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError")
+      // A queued request may not emit error until the agent assigns a socket.
+      if (!settled) {
+        settled = true
+        reject(reason)
+      }
       nodeReq.destroy(reason)
       if (incoming && !incoming.complete) incoming.destroy()
     }
@@ -139,7 +146,17 @@ export const keepAliveFetch: typeof fetch = async (input, init) => {
         resolve(new Response(null, { status, statusText: res.statusMessage, headers: resHeaders }))
         return
       }
-      const webBody = Readable.toWeb(res) as ReadableStream<Uint8Array>
+      const encoding = resHeaders.get("content-encoding")?.toLowerCase()
+      const decoder = encoding === "gzip" || encoding === "x-gzip" ? createGunzip()
+        : encoding === "deflate" ? createInflate()
+        : encoding === "br" ? createBrotliDecompress() : undefined
+      if (decoder) {
+        resHeaders.delete("content-encoding")
+        resHeaders.delete("content-length")
+        // Pipeline propagates errors and downstream cancellation in both directions.
+        pipeline(res, decoder, () => {})
+      }
+      const webBody = Readable.toWeb(decoder ?? res) as ReadableStream<Uint8Array>
       resolve(new Response(webBody, { status, statusText: res.statusMessage, headers: resHeaders }))
     })
 
@@ -196,16 +213,36 @@ function skipWs(buf: Buffer, i: number, len: number): number {
   return i
 }
 
+// Subtraction sets a high bit for a byte below the threshold. Mask out
+// bytes whose high bit was already set (UTF-8 continuation and lead bytes).
+function hasByteBelow(word: number, threshold: number) {
+  return (word - threshold) & ~word & 0x80808080
+}
+
 function skipString(buf: Buffer, pos: number): number {
-  let i = pos + 1
-  for (;;) {
-    const q = buf.indexOf(0x22, i)
-    if (q === -1) return -1
-    let bs = q - 1
-    while (bs > pos && buf[bs] === 0x5c) bs--
-    if (((q - 1 - bs) & 1) === 0) return q + 1
-    i = q + 1
+  const len = buf.length
+  for (let i = pos + 1; i < len; i++) {
+    // Skip four bytes unless one is a control, quote, or backslash.
+    while (i + 4 <= len) {
+      const word = buf.readUInt32LE(i)
+      if (hasByteBelow(word, 0x20202020) || hasByteBelow(word ^ 0x22222222, 0x01010101)
+        || hasByteBelow(word ^ 0x5c5c5c5c, 0x01010101)) break
+      i += 4
+    }
+    if (i === len) return -1
+    const ch = buf[i]
+    if (ch === 0x22) return i + 1
+    if (ch < 0x20) return -1
+    if (ch !== 0x5c) continue
+    const escape = buf[++i]
+    if (escape === 0x75) {
+      for (let n = 0; n < 4; n++) {
+        const digit = buf[++i]
+        if (!(digit >= 48 && digit <= 57) && !((digit | 32) >= 97 && (digit | 32) <= 102)) return -1
+      }
+    } else if (!'"\\/bfnrt'.includes(String.fromCharCode(escape))) return -1
   }
+  return -1
 }
 
 function skipNumber(buf: Buffer, pos: number, len: number): number {
@@ -234,28 +271,33 @@ function skipNumber(buf: Buffer, pos: number, len: number): number {
   return i
 }
 
-function skipValue(buf: Buffer, pos: number, len: number): number {
+function skipValue(buf: Buffer, pos: number, len: number, depth = 0): number {
   if (pos >= len) return -1
   const b = buf[pos]
   if (b === 0x22) return skipString(buf, pos)
   if (b === 0x7b || b === 0x5b) {
-    const stack = [b === 0x7b ? 0x7d : 0x5d]
-    let i = pos + 1
-    while (i < len && stack.length > 0) {
-      const ch = buf[i]
-      if (ch === 0x22) {
+    // Bound recursion and let JSON.parse handle unusually deep payloads.
+    if (depth >= 128) return -1
+    const object = b === 0x7b
+    const close = object ? 0x7d : 0x5d
+    let i = skipWs(buf, pos + 1, len)
+    if (buf[i] === close) return i + 1
+    for (;;) {
+      if (object) {
+        if (buf[i] !== 0x22) return -1
         i = skipString(buf, i)
         if (i < 0) return -1
-        continue
+        i = skipWs(buf, i, len)
+        if (buf[i] !== 0x3a) return -1
+        i = skipWs(buf, i + 1, len)
       }
-      if (ch === 0x7b) stack.push(0x7d)
-      else if (ch === 0x5b) stack.push(0x5d)
-      else if (ch === 0x7d || ch === 0x5d) {
-        if (stack.pop() !== ch) return -1
-      }
-      i++
+      i = skipValue(buf, i, len, depth + 1)
+      if (i < 0) return -1
+      i = skipWs(buf, i, len)
+      if (buf[i] === close) return i + 1
+      if (buf[i] !== 0x2c) return -1
+      i = skipWs(buf, i + 1, len)
     }
-    return stack.length === 0 ? i : -1
   }
   if (b === 0x74) return pos + 4 <= len && buf[pos + 1] === 0x72 && buf[pos + 2] === 0x75 && buf[pos + 3] === 0x65 ? pos + 4 : -1
   if (b === 0x66) return pos + 5 <= len && buf[pos + 1] === 0x61 && buf[pos + 2] === 0x6c && buf[pos + 3] === 0x73 && buf[pos + 4] === 0x65 ? pos + 5 : -1

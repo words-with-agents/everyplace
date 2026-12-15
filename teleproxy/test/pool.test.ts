@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
+import { gzipSync } from "node:zlib"
 import { createServer, request } from "node:http"
 import type { AddressInfo } from "node:net"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
@@ -900,8 +901,22 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
   assert.ok(!(nullPrev instanceof Response))
   assert.deepEqual(nullPrev.payload, { model: "ok", prompt_cache_key: undefined, previous_response_id: undefined })
 
+  // Place invalid bytes in each position of a four-byte scan, next to UTF-8.
+  for (let pad = 0; pad < 4; pad++) {
+    for (const invalid of ["\x00", "\x1f", "\\q", '"']) {
+      const raw = '{"model":"x","input":["' + "a".repeat(pad) + invalid + '🌍text"]}'
+      const result = parseRequestBody(Buffer.from(raw), false)
+      assert.ok(result instanceof Response)
+      assert.equal(result.status, 400)
+      assert.equal((await result.json()).error.message, "Invalid JSON")
+    }
+  }
+
   // Invalid JSON cases
-  for (const raw of ["{invalid", '{"model":"x",}', '{"model":"x"} trailing', '{"model":"x","a":[1,2}}', ""]) {
+  for (const raw of ["{invalid", '{"model":"x",}', '{"model":"x"} trailing', '{"model":"x","a":[1,2}}', "",
+    '{"model":"x","input":[1,]}', '{"model":"x","input":{"a" true}}', '{"model":"x","input":[01]}',
+    '{"model":"x","input":["\\q"]}', '{"model":"x","input":{"\\u123Z":1}}', '{"model":"x","input":"a\nb"}',
+  ]) {
     const res = parseRequestBody(Buffer.from(raw), false)
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
@@ -1159,4 +1174,54 @@ test("streaming passthrough tracks bytes, enforces 413 on Content-Length and chu
     })()
   })
   assert.equal(chunkedStatus, 413)
+})
+
+test("queued keepAliveFetch aborts while all sockets are occupied", async t => {
+  const upstream = createServer((_req, res) => res.flushHeaders())
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
+  const active = await Promise.all(Array.from({ length: 64 }, () => keepAliveFetch(url)))
+  const controller = new AbortController()
+  const queued = keepAliveFetch(url, { signal: controller.signal })
+  controller.abort()
+  const result = await Promise.race([
+    queued.catch(error => error),
+    new Promise(resolve => setImmediate(() => resolve("still queued"))),
+  ])
+  await Promise.all(active.map(response => response.body?.cancel()))
+  assert.equal(result, controller.signal.reason)
+})
+
+test("keepAliveFetch decodes compressed upstream bodies", async t => {
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-encoding": "gzip" })
+    res.end(gzipSync('{"ok":true}'))
+  })
+  upstream.listen(0, "127.0.0.1")
+  await once(upstream, "listening")
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const reply = await keepAliveFetch(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`)
+  assert.deepEqual(await reply.json(), { ok: true })
+})
+
+test("chatReply closes after the final batch even if upstream stays open", async () => {
+  for (const type of ["response.completed", "response.incomplete"]) {
+    let cancelled = false
+    const response = { id: "r", created_at: 1, model: "m", output: [] }
+    const source = new ReadableStream({
+      start(controller) {
+        const events = ["response.created", type].map(type => "data: " + JSON.stringify({ type, response }) + "\n\n")
+        controller.enqueue(Buffer.from(events.join("")))
+      },
+      cancel() { cancelled = true },
+    })
+    const reply = await chatReply(new Response(source), true, false)
+    const reader = reply.body!.getReader()
+    assert.match(new TextDecoder().decode((await reader.read()).value), /data: \[DONE\]\n\n$/)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(cancelled)
+    assert.equal((await reader.read()).done, true)
+  }
 })

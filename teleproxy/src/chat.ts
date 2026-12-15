@@ -225,10 +225,10 @@ export async function chatReply(stream: Response, streaming: boolean, includeUsa
 
     const body = stream.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
-        if (completed) return
         out = ""
         scanner.feed(decoder.decode(chunk, { stream: true }))
         if (out) controller.enqueue(out === doneLine ? doneChunk : encoder.encode(out))
+        if (completed) controller.terminate()
       },
       flush(controller) {
         if (completed) return
