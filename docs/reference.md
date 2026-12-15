@@ -419,7 +419,7 @@ Show one example only when trying a control explains the change. The Usage entry
 
 ## Deploy
 
-Cloudflare Workers Builds deploys the `wwa-loadout` Worker from the repository root on every push to `main`. Leave branch previews off. GitHub Actions runs `check` and `teleproxy` independently. To retry a failed deployment, rebuild the current tip of `main` in Cloudflare.
+Cloudflare Workers Builds deploys the `wwa-loadout` Worker from the repository root on pushes to `main`. Leave branch previews off. Before connecting the production trigger, disable the old GitHub deploy job by unsetting `EVERYPLACE_AUTO_DEPLOY`. To retry a failed deployment, rebuild the current tip of `main` in Cloudflare.
 
 Set `NODE_VERSION=24.21.0`, `PNPM_VERSION=11.18.0`, `EVERYPLACE_HOST=cloudflare` and `VITEHUB_HOST=cloudflare` in the build settings. Use a Workers Builds token with Worker and D1 write access. Keep auth secrets and the ViteHub Console verification key on the Worker. Leave `VITEHUB_PUBLIC_URL` unset so each custom domain keeps its own auth origin.
 
@@ -429,11 +429,49 @@ Build with a temporary auth secret and use the short commit SHA for the Nuxt man
 BETTER_AUTH_SECRET=$(openssl rand -hex 32) EVERYPLACE_BUILD_ID=$(git rev-parse --short=7 HEAD) pnpm build && pnpm smoke:mcp
 ```
 
-Check that the revision is still current before applying D1 migrations. Use `wrangler deploy` so Wrangler can apply Durable Object migrations too.
+Paste the following into the Workers Builds deploy command. It works before and after the cutover: it waits up to 15 minutes for `check` and `teleproxy` in the latest attempt of the exact `main` push's `CI` run, regardless of the old deploy job's result. It checks the tip of `main` again before making any remote changes. Use `wrangler deploy` so Wrangler can apply Durable Object migrations too. If GitHub API access requires authentication, set `EVERYPLACE_GITHUB_READ_TOKEN` as a build secret with only Actions and Contents read access to this repository.
 
 ```sh
-test "$(git rev-parse HEAD)" = "$(git ls-remote https://github.com/words-with-agents/everyplace.git refs/heads/main | cut -f1)" &&
-  pnpm exec wrangler d1 migrations apply DB --remote -c .output/server/wrangler.json &&
+sha=$(git rev-parse HEAD) || exit 1
+node --input-type=module - "$sha" <<'JS' || exit 1
+const sha = process.argv[2]
+const token = process.env.EVERYPLACE_GITHUB_READ_TOKEN
+const headers = { Accept: 'application/vnd.github+json' }
+if (token) headers.Authorization = `Bearer ${token}`
+async function github(path) {
+  const response = await fetch(`https://api.github.com/repos/words-with-agents/everyplace/${path}`, {
+    headers, redirect: 'error', signal: AbortSignal.timeout(10_000),
+  })
+  if (!response.ok) throw new Error(`GitHub returned ${response.status} for ${path}`)
+  return response.json()
+}
+
+const query = new URLSearchParams({ head_sha: sha, branch: 'main', event: 'push', per_page: '1' })
+const deadline = Date.now() + 15 * 60_000
+let passed = false
+while (Date.now() < deadline) {
+  const { workflow_runs: [run] } = await github(`actions/workflows/ci.yml/runs?${query}`)
+  if (run) {
+    if (run.head_sha !== sha || run.head_branch !== 'main' || run.event !== 'push') {
+      throw new Error(`Unexpected CI run for ${sha}`)
+    }
+    const { jobs } = await github(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`)
+    const conclusions = ['check', 'teleproxy'].map(name => jobs.find(job => job.name === name)?.conclusion)
+    if (conclusions.every(result => result === 'success')) {
+      passed = true
+      break
+    }
+    if (run.status === 'completed' || conclusions.some(result => result && result !== 'success')) {
+      throw new Error(`CI run ${run.id} attempt ${run.run_attempt}: check=${conclusions[0]}, teleproxy=${conclusions[1]}`)
+    }
+  }
+  await new Promise(resolve => setTimeout(resolve, 30_000))
+}
+if (!passed) throw new Error(`Timed out waiting for check and teleproxy for ${sha}`)
+const { object } = await github('git/ref/heads/main')
+if (object.sha !== sha) throw new Error(`Refusing to deploy ${sha}: main is now at ${object.sha}`)
+JS
+pnpm exec wrangler d1 migrations apply DB --remote -c .output/server/wrangler.json &&
   pnpm exec wrangler deploy -c .output/server/wrangler.json --keep-vars
 ```
 
