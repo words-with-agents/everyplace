@@ -38,7 +38,7 @@ try {
     { entry: "usage/limitations.mjs", external: ["./label.mjs", "./workflow-report.mjs", "../redaction.mjs"] },
     { entry: "usage/workflow-library.mjs", external: [] },
     { entry: "teleproxy-commands.mjs", external: ["./claude-launch.mjs"] },
-    { entry: "skill-folder.mjs", external: ["./skill-files.mjs", "yaml"] },
+    { entry: "shared.mjs", external: ["yaml"] },
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
     { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
   ]

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path"
 import { isRecord, linkOnPath, nameKey, segmentProblem } from "skillrc/io"
 import { hash, MAX_BODY, SKILL_NAME } from "./files.mjs"
 import { containsSecret, SENSITIVE_FILE } from "./redaction.mjs"
-import { searchSkills } from "./skill-folder.mjs"
+import { searchSkills } from "./shared.mjs"
 
 const REVISION = /^[a-f0-9]{64}$/
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
