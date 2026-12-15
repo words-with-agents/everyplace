@@ -151,7 +151,7 @@ const toggle = "rounded px-2 py-1 max-sm:min-w-11 max-sm:px-1 text-sm text-muted
         <UiButton icon="i-lucide-refresh-cw" size="sm" variant="ghost" :aria-label="metric === 'limits' ? 'Refresh limits' : 'Refresh usage'" :loading="loading" @click="load" />
       </template>
     </PageHeader>
-    <div class="inline-flex self-start rounded-md border border-default p-0.5" role="group" aria-label="Usage type">
+    <div class="inline-flex self-start rounded-md border border-default p-0.5 max-sm:*:min-h-11 pointer-coarse:*:min-w-11" role="group" aria-label="Usage type">
       <button type="button" :class="toggle" :aria-pressed="showAgents" @click="tab = 'agents'">Agents</button>
       <button v-if="hasJobs" type="button" :class="toggle" :aria-pressed="tab === 'jobs'" @click="tab = 'jobs'">Jobs</button>
       <button type="button" :class="toggle" :aria-pressed="tab === 'limitations'" @click="tab = 'limitations'">Limitations</button>

@@ -67,7 +67,7 @@ watch([machineId, days, filters, page, refresh, restricted], async (_, __, onCle
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-5 text-sm" aria-label="Limitations">
+  <section class="flex min-w-0 flex-col gap-5 text-sm max-sm:[&_:is(input,select)]:text-base max-sm:[&_:is(button,input,select,summary)]:min-h-11 max-sm:[&_button]:min-w-11" aria-label="Limitations">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <h2 class="text-lg font-semibold">MCP limitations</h2>
       <div class="flex min-w-0 flex-wrap items-center gap-3">
@@ -83,15 +83,15 @@ watch([machineId, days, filters, page, refresh, restricted], async (_, __, onCle
       </div>
     </header>
     <form v-if="!restricted" class="grid grid-cols-2 items-end gap-3 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]" aria-label="Filter limitations" @submit.prevent="apply">
-      <label v-for="(label, name) in fields" :key="name" class="grid gap-1">
+      <label v-for="(label, name) in fields" :key="name" class="grid min-w-0 gap-1">
         {{ label }}
         <input v-model.trim="draft[name]" type="search" data-slot="input" placeholder="Exact name" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_:\-]{0,63}" title="Enter one name without a dot or spaces" autocomplete="off" spellcheck="false">
       </label>
-      <label class="grid gap-1">
+      <label class="grid min-w-0 gap-1">
         Minimum reports
         <input v-model="draft.minReports" data-slot="input" type="number" min="1" step="1" placeholder="1">
       </label>
-      <label class="grid gap-1">
+      <label class="grid min-w-0 gap-1">
         Task impact
         <select v-model="draft.impact" data-slot="select-trigger" class="cursor-pointer pointer-coarse:min-h-11">
           <option value="">Any outcome</option>
@@ -119,12 +119,12 @@ watch([machineId, days, filters, page, refresh, restricted], async (_, __, onCle
       <p v-else-if="!data.coverage.reportingMachines">No counts shared in this period. Check sync settings on each computer.</p>
       <p v-else-if="!groups.length" role="status">No reports match this period and these filters.</p>
       <ul v-else class="divide-y divide-surface">
-        <li v-for="row in groups" :key="[row.tool_name, row.feedback_type].join(':')" class="flex flex-wrap items-center justify-between gap-2 py-3">
+        <li v-for="row in groups" :key="[row.tool_name, row.feedback_type].join(':')" class="grid grid-cols-1 items-center gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_20rem]">
           <div class="min-w-0">
             <h3 class="font-medium wrap-anywhere">{{ row.tool_name ?? 'Tool name unavailable' }}</h3>
             <p class="text-muted">{{ labels[row.feedback_type] }}</p>
           </div>
-          <dl class="flex flex-wrap gap-x-3 gap-y-1 tabular-nums sm:gap-x-5 sm:text-right">
+          <dl class="grid grid-cols-4 gap-1 tabular-nums wrap-anywhere sm:text-right">
             <div v-for="(label, key) in { reports: 'Reports', ...outcomes }" :key="key">
               <dt class="text-xs text-muted">{{ label }}</dt>
               <dd :class="key === 'blocked' && row.blocked ? 'font-medium text-action' : ''">{{ row[key].toLocaleString('en') }}</dd>
