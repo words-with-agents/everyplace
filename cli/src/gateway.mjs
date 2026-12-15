@@ -202,7 +202,7 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
   // MCP prompts are served from tool calls: Drop's watch tool under --allow, any other tool only under --prompt.
-  const prompted = async read => {
+  const prompted = async (read, path) => {
     try {
       return await withCodexMcp(profile, home, async (servers, invoke) => {
         const available = new Map(Array.from(catalog(servers, allowed)).filter(([, target]) => target.watch))
@@ -213,7 +213,7 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
           if (prompt) listed.set(path, { target, prompt })
         }
         return await read(listed, invoke)
-      })
+      }, { waitFor: path?.split(".")[0] })
     } catch {
       return promptFailure(unavailable)
     }
@@ -232,7 +232,7 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
       const messages = promptMessages(target, args, content, structuredContent)
       if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
       return { result: { description: target.description, messages } }
-    }),
+    }, name),
   } : undefined
   await serveTools(input, output, "everyplace-gateway", manifest ? [...tools, skills(skillFiles)] : tools, async ({ name }, args) => {
     if (name === "skills") return profileSkills(manifest, args, { attachments: skillFiles })
@@ -242,6 +242,8 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
       if (args.query !== undefined && typeof args.query !== "string") return invalid
     } else if (!Array.isArray(calls) || !calls.length || calls.length > limit || !calls.every((call, position) => validCall(call, position, batch))) return invalid
 
+    const aliases = new Set(name === "search" ? [] : calls.map(call => call.path.split(".")[0]))
+    const waitFor = aliases.size === 1 ? [...aliases][0] : undefined
     try {
       return await withCodexMcp(profile, home, async (servers, invoke) => {
         const available = catalog(servers, allowed)
@@ -285,7 +287,7 @@ export async function serveGateway({ env, home, netlifyTeam, allowed = [], promp
           results.push(result)
         }
         return name === "call" ? { result: results[0] } : json(results)
-      })
+      }, { waitFor })
     } catch {
       return failure(unavailable)
     }
