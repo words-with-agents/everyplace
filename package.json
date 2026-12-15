@@ -76,6 +76,7 @@
     "vue": "3.5.46",
     "vue-router": "5.5.1",
     "whatfrees": "https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa",
+    "whoacted": "0.1.0",
     "yaml": "2.9.1"
   },
   "devDependencies": {

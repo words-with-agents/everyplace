@@ -1,4 +1,5 @@
 minimumReleaseAgeExclude:
+  - whoacted@0.1.0
   - fleethosts@0.4.0
   - is-mcp-ok@0.3.1
   - '@loadsheet/core@0.4.2'

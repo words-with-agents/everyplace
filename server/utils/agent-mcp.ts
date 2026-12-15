@@ -23,13 +23,23 @@ const result = (value: unknown, isError = false) => ({
 const readParams = v.partial(WorkspaceParams)
 const readItem = v.partial(ItemParams, ["id"])
 const read = { readOnlyHint: true, openWorldHint: false }
+const label = v.pipe(v.string(), v.minLength(1), v.maxLength(160), v.regex(/\S/), v.check(value => !/\p{Cc}/u.test(value)))
+const agent = v.optional(v.pipe(v.strictObject({
+  harness: v.optional(label),
+  model: v.optional(label),
+  session: v.optional(v.strictObject({
+    harness: v.optional(label),
+    thread: v.optional(v.pipe(v.string(), v.maxLength(320), v.regex(/^t3-thread:\/\/v2\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:/-]+$/))),
+  })),
+}), v.description("Send your own harness, model and private T3 Code session link on each write. Omit unknown fields.")))
 const skill = {
+  agent,
   ...WorkspaceParams.entries,
   name: v.pipe(v.string(), v.maxLength(64), v.regex(SKILL_NAME)),
   body: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_BODY)),
   files: v.optional(SkillFiles),
 }
-const proposal = v.strictObject({ ...WorkspaceParams.entries, ...ProposalBody.entries })
+const proposal = v.strictObject({ ...WorkspaceParams.entries, ...ProposalBody.entries, agent })
 const create = v.object(skill)
 const edit = v.object({ ...skill, ...ItemParams.entries, version: v.pipe(v.number(), v.integer(), v.minValue(1)) })
 const { files: fileMapJsonSchema } = toJsonSchemaDefs({ files: SkillFiles.pipe[2] })
@@ -120,10 +130,10 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
   }
 
   const userId = caller.user.id
-  const library = agentLibrary(db, userId)
+  const library = agentLibrary(db, userId, caller.clientName)
   function publish(args: v.InferOutput<typeof create> | v.InferOutput<typeof edit>) {
     const edit = "itemId" in args ? { itemId: args.itemId, version: args.version } : undefined
-    return library.publish(args.id, args.name, args.body, edit, args.files)
+    return library.publish(args.id, args.name, args.body, edit, args.files, args.agent)
   }
   return defineHandler(async event => {
     const workspaces = await library.workspaces(true)

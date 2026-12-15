@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defineHandler } from "h3"
+import * as schema from "../server/databases/default/everyplace.ts"
 import { user } from "../server/databases/default/auth.ts"
 import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
@@ -409,13 +410,27 @@ test("MCP updates shared skills only through proposals, even with a publish gran
   const base = await call("get_skill_proposal_base", { itemId: installed })
   assert.deepEqual(JSON.parse(base.content[0].text), { ...folder("one"), itemId: installed, version: 1 })
   assert.equal((await call("propose_skill", { ...folder("two"), itemId: installed, version: 1 })).isError, true)
-  assert.equal((await call("propose_skill", { ...bodyEdit, files })).isError, false)
+  const agent = { harness: "Codex", session: { thread: "t3-thread://v2/env/guest" } }
+  assert.equal((await call("propose_skill", { ...bodyEdit, files, agent })).isError, false)
   const original = await owner.show(itemId)
   assert.equal(original.latest, 1)
   assert.equal(original.history.length, 1)
   assert.equal(original.release.body, folder("one").body)
   assert.deepEqual(original.release.files, folder("one").files)
   assert.equal(original.proposals.length, 1)
+  const proposal = original.proposals[0]!
+  assert.equal(proposal.byline, "Codex (guest@example.org)")
+  assert.doesNotMatch(JSON.stringify(await owner.show(itemId, 1, true)), /t3-thread/)
+  await owner.run({ action: "review", itemId, proposalId: proposal.id, approve: true })
+  const rows = await db.select().from(schema.skillActivity).orderBy(schema.skillActivity.id)
+  assert.deepEqual(rows.map(({ event }) => [event.action, event.principal.id]), [
+    ["skill.created", "owner"], ["skill.proposed", "guest"], ["skill.approved", "owner"],
+  ])
+  assert.equal(rows[1]?.event.subject, proposal.id)
+  assert.equal(rows[2]?.event.agent, undefined)
+  const shared = await guest.show(installed, 2, true)
+  assert.doesNotMatch(JSON.stringify(shared.history), /owner@example.org|t3-thread/)
+  assert.equal(shared.from, "owner@example.org")
 })
 
 test("MCP rejects skill files the CLI publish would reject", async () => {
@@ -650,4 +665,33 @@ test("fleet limitations need workspace usage access on discovery and on every pa
   await setAgentAccess(db, "owner", work.id, "off")
   assert.equal(await listed(), undefined)
   await assert.rejects(call({ id }), /Tool not found/)
+})
+
+test("each committed skill write has its own caller and a private session", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const call = (name: string, args: object) => rpc("tools/call", { name, arguments: { id, ...args } })
+  const thread = "t3-thread://v2/env/first"
+  const agent = { harness: "Codex", model: "example", session: { harness: "T3 Code", thread } }
+  const created = await call("create_skill", { ...folder("one"), agent })
+  const { id: itemId } = JSON.parse(created.content[0].text)
+  const edit = { itemId, version: 1, ...folder("two") }
+  assert.equal((await call("update_skill", { ...edit, agent: { principal: "spoof" } })).isError, true)
+  assert.equal((await call("update_skill", { ...edit, agent: { ...agent, session: { thread: "https://example.com/secret" } } })).isError, true)
+  assert.equal((await call("update_skill", edit)).isError, false)
+  assert.equal((await call("update_skill", edit)).isError, true)
+  const library = await skillLibrary(db, "owner", id)
+  const detail = await library.show(itemId)
+  assert.equal(detail.history.length, 2)
+  assert.equal(detail.history[1]?.byline, "Codex (owner@example.org)")
+  assert.equal(detail.history[0]?.byline, "test (owner@example.org)")
+  assert.doesNotMatch(JSON.stringify(detail), /t3-thread/)
+  assert.doesNotMatch(JSON.stringify(await call("get_skill", { itemId })), /t3-thread/)
+  assert.doesNotMatch(JSON.stringify(await getWorkspace(db, "owner", id)), /t3-thread/)
+  assert.equal((await library.show(itemId, 1, true)).history[1]?.agent?.session?.thread, thread)
+  const rows = await db.select().from(schema.skillActivity).orderBy(schema.skillActivity.id)
+  assert.deepEqual(rows.map(row => row.version), [1, 2])
+  assert.deepEqual(rows[0]?.event, { principal: { id: "owner" }, subject: itemId, action: "skill.created",
+    at: detail.history[1]?.createdAt, client: "test", agent })
+  assert.deepEqual(rows[1]?.event.agent, {})
 })

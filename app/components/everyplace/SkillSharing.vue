@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sessionLink } from "whoacted"
 import type { SkillAction, SkillDetails, SkillRole } from "../../../shared/skill-releases"
 import { changedFiles, skillFiles } from "../../utils/skill-review"
 import type { Item } from "../Workspace.vue"
@@ -9,6 +10,8 @@ const notice = ref("")
 const { run, pending, error } = useSkillActions(props.workspaceId)
 const open = ref(false)
 const detail = shallowRef<SkillDetails>()
+const selected = computed(() => detail.value?.history.find(row => row.version === detail.value?.release.version))
+const session = computed(() => sessionLink(selected.value?.agent?.session?.thread))
 const email = ref("")
 const role = ref<SkillRole>("read")
 const section = ref("")
@@ -136,9 +139,15 @@ function submit(body: string, action: "publish" | "propose") {
             <select id="release-version" :disabled="editing" :value="detail.release.version" data-slot="select-trigger" class="pointer-coarse:min-h-11" @change="show(Number(($event.target as HTMLSelectElement).value))">
               <option v-if="!detail.history.length" :value="detail.version">v{{ detail.version }} · Current</option>
               <option v-for="v in detail.history" :key="v.version" :value="v.version">
-                v{{ v.version }} · {{ new Date(v.createdAt).toLocaleDateString() }}{{ v.publisher ? " · " + v.publisher : "" }}{{ v.version === detail.latest ? " · Latest" : "" }}
+                v{{ v.version }} · {{ new Date(v.createdAt).toLocaleDateString() }}{{ v.publisher ? " · " + (v.byline ?? v.publisher) : "" }}{{ v.version === detail.latest ? " · Latest" : "" }}
               </option>
             </select>
+            <p v-if="selected?.agent" class="flex flex-wrap gap-x-2 text-sm text-muted">
+              <span class="break-words">{{ selected.byline }}</span>
+              <span v-if="selected.agent.model">{{ selected.agent.model }}</span>
+              <time class="tabular-nums" :datetime="new Date(selected.createdAt).toISOString()">{{ new Date(selected.createdAt).toLocaleTimeString() }}</time>
+              <a v-if="session" :href="session" target="_blank" rel="noreferrer" class="underline underline-offset-2">Open T3 Code session</a>
+            </p>
             <p v-if="detail.release.digest" class="font-mono text-xs text-muted">{{ detail.release.digest }}</p>
           </div>
           <div class="divide-y divide-[var(--ui-border)]">
@@ -182,7 +191,7 @@ function submit(body: string, action: "publish" | "propose") {
 
         <template v-else>
           <section v-for="proposal in detail.proposals" :key="proposal.id" class="space-y-3">
-            <p class="font-medium">{{ proposal.author }} · Based on v{{ proposal.version }}</p>
+            <p class="font-medium">{{ proposal.byline }} · Based on v{{ proposal.version }}</p>
             <p v-if="proposal.version !== detail.latest" class="text-warning">A newer version exists. Ask for a new proposal.</p>
             <div v-for="file in changedFiles(detail.release, proposal)" :key="file.path" class="space-y-1">
               <p class="font-mono text-xs">{{ file.path }}</p>
