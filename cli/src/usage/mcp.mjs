@@ -56,7 +56,7 @@ export async function serveUsage(input, output, where, upload, includeTeleproxy,
   if (includeTeleproxy) tools.push(teleproxy)
   if (workflows) tools.push(...workflows.tools)
   return serveTools(input, output, "everyplace-usage", tools, async (tool, args) => {
-    if (workflows?.tools.includes(tool)) return workflows.read(tool.name, args)
+    if (workflows?.tools.includes(tool)) return workflows.call(tool.name, args)
     try {
       let value
       if (tool === teleproxy) {

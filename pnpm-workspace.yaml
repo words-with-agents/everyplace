@@ -32,7 +32,7 @@ overrides:
   "@vite-hub/kit": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/kit@8667f8b2417f5fa60d674609910fb27075c59903
   "@vite-hub/kv": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/kv@8667f8b2417f5fa60d674609910fb27075c59903
   "@vite-hub/markdown-template": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/markdown-template@8667f8b2417f5fa60d674609910fb27075c59903
-  "@vite-hub/mcp": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/mcp@8667f8b2417f5fa60d674609910fb27075c59903
+  "@vite-hub/mcp": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/mcp@4f7127caf33aaaf4bd7bb4265e073182d9466a83
   "@vite-hub/presets": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/presets@8667f8b2417f5fa60d674609910fb27075c59903
   "@vite-hub/queue": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/queue@8667f8b2417f5fa60d674609910fb27075c59903
   "@vite-hub/rate-limit": https://pkg.pr.new/vite-hub/vitehub/@vite-hub/rate-limit@8667f8b2417f5fa60d674609910fb27075c59903

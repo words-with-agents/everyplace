@@ -12,7 +12,7 @@ const CLEANUP_BATCH = 100
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
-function usageWindow(now: number, days = USAGE_DAYS) {
+export function usageWindow(now: number, days = USAGE_DAYS) {
   return { first: utcDay(now - (days - 1) * DAY_MS), today: utcDay(now) }
 }
 
@@ -73,6 +73,7 @@ export async function checkUsageAccess(db: Db, userId: string, id: string, surfa
   const workspace = await ownWorkspace(db, userId, id)
   if (surface === "oauth" && (workspace.agentAccess === "off" || !workspace.agentUsageAccess))
     throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  return workspace
 }
 
 // Each snapshot is bounded to 256 groups. Console and the OAuth connector have separate grants.

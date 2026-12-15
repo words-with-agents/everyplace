@@ -413,3 +413,20 @@ test("opt-in workflow reads count only dispatched attempts and leave request con
   assert.equal(rows.find((row: any) => row.tool === "search").emptySearches, 1)
   assert.deepEqual(calls(), ["hello", "fail"])
 })
+
+test("gateway reports stay local and show observed failures without counting the report as a call", async t => {
+  const { run, home, calls } = fixture(t)
+  const flags = ["--codex-home", home, "--allow", read.path, "--workflows", "--collect-workflows"]
+  const report = request("report_limitation", { feedback_type: "issue", tool_name: read.path, summary: "private-goal" })
+  const [denied] = await run([report], flags)
+  assert.equal(denied.error.code, -32602)
+  const [failed, saved, summary] = await run([
+    request("call", { ...read, input: { page: "fail" } }), report, request("get_limitations"),
+  ], [...flags, "--report-limitations"])
+  assert.ok(failed.result.isError)
+  assert.ok(!saved.result.isError)
+  const { rows, observed } = JSON.parse(summary.result.content[0].text)
+  assert.equal(rows[0].reports, 1)
+  assert.equal(observed.rows[0].failedRuns, 1)
+  assert.deepEqual(calls(), ["fail"])
+})

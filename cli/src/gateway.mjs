@@ -267,7 +267,7 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
   const offered = manifest ? [...tools, skills(skillFiles)] : [...tools]
   if (workflows?.tools) offered.push(...workflows.tools)
   await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
-    if (workflows?.tools?.some(tool => tool.name === name)) return workflows.read(name, args)
+    if (workflows?.tools?.some(tool => tool.name === name)) return workflows.call(name, args)
     if (name === "skills") return profileSkills(manifest, args, { attachments: skillFiles })
     const batch = name === "execute"
     const calls = batch ? args.calls : [args]
