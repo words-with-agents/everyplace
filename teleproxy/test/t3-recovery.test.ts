@@ -64,7 +64,7 @@ function fixture(t: TestContext) {
     const path = join(home, name)
     return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []
   }
-  return { db, failedAt, add, run, lines, home }
+  return { db, failedAt, add, run, lines, home, stub }
 }
 
 test("recover each stopped Astra thread once across simultaneous processes, restarts and a second host", async t => {
@@ -116,4 +116,53 @@ test("require capacity, recheck after the handoff and never retry an ambiguous s
   await run({ SEND_STATUS: "1" })
   await run()
   assert.deepEqual(lines(), ["lost"])
+})
+
+test("short-circuit on SQLite state change before spawning the second t3 thread show", async t => {
+  const { add, run, home, lines } = fixture(t)
+  add("stale")
+  writeFileSync(join(home, "t3"), `#!/bin/sh
+set -eu
+cd "$T3CODE_HOME"
+case "$1 $2" in
+  "thread show") echo "$8" >> shows.log; cat "$8" ;;
+  "thread send") echo "$5" >> sent; exit "$SEND_STATUS" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 })
+  writeFileSync(join(home, "teleproxy-pilot"), `#!${process.execPath}
+const { DatabaseSync } = require("node:sqlite")
+const { join } = require("node:path")
+const db = new DatabaseSync(join(process.env.T3CODE_HOME, "userdata", "statev2.sqlite"))
+db.exec("UPDATE orchestration_v2_projection_threads SET archived_at = '2099' WHERE thread_id = 'stale'")
+db.close()
+console.log(JSON.stringify({ ready: true }))
+`, { mode: 0o700 })
+  await run()
+  assert.deepEqual(lines(), [])
+  assert.deepEqual(lines("shows.log"), ["stale"])
+})
+
+test("skip the claim if auto-resume is withdrawn during the second thread show", async t => {
+  const { add, run, lines, stub, home } = fixture(t)
+  add("withdrawn")
+  stub("teleproxy-pilot", 'echo "$REPLY"')
+  stub("t3", `
+    if [ "$2" = send ]; then echo "$5" >> sent; exit 0; fi
+    if [ -e shown ]; then
+      "${process.execPath}" <<'JS'
+const { DatabaseSync } = require("node:sqlite")
+const db = new DatabaseSync("userdata/statev2.sqlite")
+db.exec("UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.limitRecovery.autoResume', json('false'))")
+db.close()
+JS
+    fi
+    echo "$8" >> shown
+    cat "$8"`)
+  await run()
+  assert.deepEqual(lines("shown"), ["withdrawn", "withdrawn"])
+  assert.deepEqual(lines(), [])
+  const claims = new DatabaseSync(join(home, "everyplace-recovery.sqlite"), { readOnly: true })
+  t.after(() => claims.close())
+  assert.deepEqual(claims.prepare("SELECT thread FROM attempts").all(), [])
 })

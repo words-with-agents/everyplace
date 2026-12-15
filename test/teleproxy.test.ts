@@ -420,3 +420,55 @@ test("a read key follows the workspace primary and cannot act as a device or exp
   await manageReader(db, "owner", id, "owner", "revoke")
   await assert.rejects(read(), { status: 401 })
 })
+
+test("quotaReport uses sliding concurrency of 4 and fetches Claude usage and profile concurrently", { timeout: 5000 }, async () => {
+  const many = Array.from({ length: 6 }, (_, i) => ({
+    id: `acct-${i}.json`, auth_index: `idx-${i}`, provider: "codex", note: `alias: Acct ${i}`,
+    id_token: { chatgpt_account_id: `acct-${i}` },
+  }))
+  let inFlight = 0
+  let maxInFlight = 0
+  let tailStarted = 0
+  let releaseAllFour!: () => void
+  const allFourStarted = new Promise<void>(resolve => { releaseAllFour = resolve })
+  let releaseStraggler!: () => void
+  const stragglerReady = new Promise<void>(resolve => { releaseStraggler = resolve })
+  const { report } = await quotaReport(async (path: string, input?: { auth_index?: string }) => {
+    if (path === "auth-files") return { files: many }
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    if (maxInFlight === 4) releaseAllFour()
+    try {
+      await allFourStarted
+      if (input?.auth_index === "idx-0") await stragglerReady
+      if (input?.auth_index === "idx-4" || input?.auth_index === "idx-5") {
+        if (++tailStarted === 2) releaseStraggler()
+      }
+      return { status_code: 200, body: JSON.stringify({
+        rate_limit: { primary_window: { used_percent: 10, limit_window_seconds: 604800, reset_at: now + 8000 } },
+      }) }
+    } finally {
+      inFlight--
+    }
+  }, "machine", false)
+  assert.equal(maxInFlight, 4)
+  assert.deepEqual(report.accounts.map((a: { name: string }) => a.name), many.map((_, i) => `Acct ${i}`))
+
+  let releaseBoth!: () => void
+  const bothStarted = new Promise<void>(resolve => { releaseBoth = resolve })
+  let claudeInFlight = 0
+  const claude = await quotaReport(async (path: string, input?: { url?: string }) => {
+    if (path === "auth-files") return { files: [{ id: "c.json", auth_index: "c", provider: "claude" }] }
+    if (++claudeInFlight === 2) releaseBoth()
+    await bothStarted
+    if (input?.url?.endsWith("/usage")) {
+      return { status_code: 200, body: JSON.stringify({
+        five_hour: { utilization: 20, resets_at: now + 300 },
+        seven_day: { utilization: 30, resets_at: now + 8000 },
+      }) }
+    }
+    return { status_code: 200, body: JSON.stringify({ organization: { rate_limit_tier: "default_claude_max_20x" } }) }
+  }, "machine", false)
+  assert.equal(claude.report.accounts[0].plan, "max20")
+  assert.equal(claude.report.accounts[0].week.left, 70)
+})

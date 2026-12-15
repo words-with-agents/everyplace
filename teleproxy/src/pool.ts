@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { pollClaude } from "./claude-usage.ts"
 import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
-import { fresh, readAccounts, type Account } from "./accounts.ts"
+import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
 import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
 import { affinityKey, affinityTtl, parseLimits, remaining, Router, type Window } from "./routing.ts"
 
@@ -11,8 +11,42 @@ const codexApi = "https://chatgpt.com/backend-api/codex"
 const quotaBase = "https://chatgpt.com/backend-api/wham/"
 const hour = 3600_000
 const quotaInterval = 15 * 60_000
+const refreshLead = 5 * 60_000
+const pollConcurrency = 4
 type Tick = { at: number, renewal: number | null }
 type ModelBody = { model?: string, prompt_cache_key?: string, previous_response_id?: string }
+
+function bodyView(body: Buffer | undefined) {
+  return body && new Uint8Array(body.buffer as ArrayBuffer, body.byteOffset, body.byteLength)
+}
+
+function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfrogModel?: string) {
+  if (!body) return { payload: {} as ModelBody, streaming: false, includeUsage: false }
+  let data
+  try {
+    data = JSON.parse(body.toString("utf8"))
+  } catch {
+    return Response.json({ error: { message: "Invalid JSON" } }, { status: 400 })
+  }
+  if (!data || typeof data !== "object" || typeof data.model !== "string")
+    return Response.json({ error: { message: "A model is required" } }, { status: 400 })
+  if (data.previous_response_id != null && typeof data.previous_response_id !== "string")
+    return Response.json({ error: { message: "Invalid previous response ID" } }, { status: 400 })
+  let streaming = false, includeUsage = false, rewritten: Buffer | undefined
+  if (chat) {
+    streaming = data.stream === true
+    includeUsage = data.stream_options?.include_usage === true
+    data = chatRequest(data, pullfrogModel)
+    if (!data) return Response.json({ error: { message: "Unsupported chat request" } }, { status: 400 })
+    rewritten = Buffer.from(JSON.stringify(data))
+  }
+  const payload: ModelBody = {
+    model: data.model,
+    prompt_cache_key: typeof data.prompt_cache_key === "string" ? data.prompt_cache_key : undefined,
+    previous_response_id: typeof data.previous_response_id === "string" ? data.previous_response_id : undefined,
+  }
+  return { payload, streaming, includeUsage, body: rewritten }
+}
 
 function codexSession(headers: Headers) {
   return headers.get("thread-id") || headers.get("session-id") || headers.get("session_id")
@@ -160,7 +194,7 @@ export class Pool {
     const owner = this.#owner("websocket-session", sessionId)
     if (owner && owner !== limit.account) return false
     const candidates = this.accounts.filter(a => a.credentials.account_id !== limit.account.credentials.account_id &&
-      !a.needsLogin && Date.parse(a.credentials.expired) > now + 60_000 &&
+      !a.needsLogin && accountExpiresAt(a) > now + 60_000 &&
       a.checked && now - a.checked <= quotaInterval + 60_000 &&
       [a.session, a.week].some(w => w && (!w.renews || w.renews > now)))
     const next = this.router.choose(candidates, "codex", model, undefined, now)
@@ -232,97 +266,94 @@ export class Pool {
       headers.delete("authorization")
       headers.set("x-api-key", this.#anthropicKey)
       headers.set("anthropic-version", headers.get("anthropic-version") || "2023-06-01")
-      return this.http(target, { method: "POST", headers, body: body && new Uint8Array(body), redirect: "manual", signal })
+      return this.http(target, { method: "POST", headers, body: bodyView(body), redirect: "manual", signal })
     }
     const version = this.env.TELEPROXY_CODEX_CATALOG_VERSION
     const list = endpoint === "/v1/models" && version && !query.has("client_version")
     if (list) query = new URLSearchParams({ client_version: version })
-    let payload: ModelBody = {}
-    let streaming = false, includeUsage = false
     const chat = endpoint === "/v1/chat/completions"
-    if (body) {
-      let data
-      try {
-        data = JSON.parse(body.toString("utf8"))
-      } catch {
-        return Response.json({ error: { message: "Invalid JSON" } }, { status: 400 })
-      }
-      if (!data || typeof data !== "object" || typeof data.model !== "string")
-        return Response.json({ error: { message: "A model is required" } }, { status: 400 })
-      if (data.previous_response_id != null && typeof data.previous_response_id !== "string")
-        return Response.json({ error: { message: "Invalid previous response ID" } }, { status: 400 })
-      if (chat) {
-        streaming = data.stream === true
-        includeUsage = data.stream_options?.include_usage === true
-        data = chatRequest(data, this.env.TELEPROXY_PULLFROG_MODEL)
-        if (!data) return Response.json({ error: { message: "Unsupported chat request" } }, { status: 400 })
-        body = Buffer.from(JSON.stringify(data))
-        endpoint = "/v1/responses"
-        input.set("accept", "text/event-stream")
-      }
-      payload = data
+    const parsed = parseRequestBody(body, chat, this.env.TELEPROXY_PULLFROG_MODEL)
+    if (parsed instanceof Response) return parsed
+    const { payload, streaming, includeUsage } = parsed
+    if (parsed.body) {
+      body = parsed.body
+      endpoint = "/v1/responses"
+      input.set("accept", "text/event-stream")
     }
     const excluded = new Set<string>()
+    const drains: Promise<unknown>[] = []
     const continuation = payload.previous_response_id || input.has(turnStateHeader) || this.#webSocketOwner(input)
-    for (;;) {
-      const account = await this.select(payload, input, excluded)
-      if (!account) {
-        const until = this.pinnedLimit(payload, input)
-        if (until) return Response.json(usageError(until), { status: 429 })
-        return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
-      }
-      const { target, headers } = this.upstream(account, endpoint, input, query)
-      account.busy++
-      let result: Response
-      try {
-        result = await this.http(target, { method: body ? "POST" : "GET", headers, body: body && new Uint8Array(body), redirect: "manual", signal })
-      } finally {
-        account.busy--
-      }
-      const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
-      if (result.status === 401) account.needsLogin = true
-      if (result.status !== 429) {
-        if (list && result.ok) {
-          const catalog: { models: { slug: string }[] } = await result.json()
-          const ids = new Set(catalog.models.map(m => m.slug))
-          if (this.env.TELEPROXY_PULLFROG_MODEL) ids.add("pullfrog")
-          return Response.json({ object: "list", data: [...ids].map(id => ({ id, object: "model", owned_by: "openai" })) })
+    try {
+      for (;;) {
+        const account = await this.select(payload, input, excluded)
+        if (!account) {
+          if (drains.length) await Promise.allSettled(drains)
+          const until = this.pinnedLimit(payload, input)
+          if (until) return Response.json(usageError(until), { status: 429 })
+          return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
         }
-        if (chat) return chatReply(result, streaming, includeUsage)
-        if (result.ok && endpoint === "/v1/responses") {
-          this.bindTurnState(result.headers.get(turnStateHeader), account)
-          return trackResponseIds(result, id => this.#bind("response", id, account), limited)
+        const { target, headers } = this.upstream(account, endpoint, input, query)
+        account.busy++
+        let result: Response
+        try {
+          result = await this.http(target, { method: body ? "POST" : "GET", headers, body: bodyView(body), redirect: "manual", signal })
+        } finally {
+          account.busy--
         }
-        return result
+        const limited = (resetAt?: number) => this.usageLimit(input, account, resetAt)
+        if (result.status === 401) account.needsLogin = true
+        if (result.status !== 429) {
+          if (list && result.ok) {
+            const catalog: { models: { slug: string }[] } = await result.json()
+            const ids = new Set(catalog.models.map(m => m.slug))
+            if (this.env.TELEPROXY_PULLFROG_MODEL) ids.add("pullfrog")
+            return Response.json({ object: "list", data: [...ids].map(id => ({ id, object: "model", owned_by: "openai" })) })
+          }
+          if (chat) return await chatReply(result, streaming, includeUsage)
+          if (result.ok && endpoint === "/v1/responses") {
+            this.bindTurnState(result.headers.get(turnStateHeader), account)
+            return trackResponseIds(result, id => this.#bind("response", id, account), limited)
+          }
+          return result
+        }
+        account.blockedUntil = Math.max(account.blockedUntil, retryAt(result.headers.get("retry-after"), Date.now()))
+        excluded.add(account.id)
+        // No replay of a continuation, a network failure, or a started stream.
+        if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
+          && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
+          return endpoint === "/v1/responses" ? trackResponseIds(result, () => {}, limited) : result
+        }
+        // A retry can still succeed, so record exhaustion only for the account while overlapping the drain with the retry.
+        const drain = endpoint === "/v1/responses"
+          ? discardLimitResponse(result, resetAt => this.usageLimit(undefined, account, resetAt))
+          : result.body?.cancel()
+        if (drain) drains.push(drain.catch(() => {}))
       }
-      account.blockedUntil = Math.max(account.blockedUntil, retryAt(result.headers.get("retry-after"), Date.now()))
-      excluded.add(account.id)
-      // No replay of a continuation, a network failure, or a started stream.
-      if (continuation || !this.accounts.some(a => !a.needsLogin && !excluded.has(a.id)
-        && a.blockedUntil <= Date.now() && remaining(a, Date.now(), payload.model).left > 0)) {
-        return endpoint === "/v1/responses" ? trackResponseIds(result, () => {}, limited) : result
-      }
-      // A retry can still succeed, so record exhaustion only for the account.
-      if (endpoint === "/v1/responses")
-        await discardLimitResponse(result, resetAt => this.usageLimit(undefined, account, resetAt))
-      else await result.body?.cancel()
+    } finally {
+      if (drains.length) await Promise.allSettled(drains)
     }
   }
 
   async tick() {
-    for (const account of this.accounts) {
-      const now = Date.now()
-      if (account.needsLogin || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
-      try {
-        if (!account.checked || now - account.checked >= quotaInterval || (account.week?.renews ?? Infinity) <= now)
-          await this.quota(account)
-        await this.warm(account, now)
-      } catch {
-        // A provider outage for one subscription must not stop updates for the rest.
-        account.checkAfter = Math.max(account.checkAfter ?? 0, now + 60_000)
+    let index = 0
+    const codex = Promise.all(Array.from({ length: Math.min(pollConcurrency, this.accounts.length) }, async () => {
+      while (index < this.accounts.length) {
+        const account = this.accounts[index++]
+        const now = Date.now()
+        if (account.needsLogin || account.blockedUntil > now || (account.checkAfter ?? 0) > now) continue
+        try {
+          if (accountExpiresAt(account) <= now + refreshLead)
+            await fresh(account, this.env, this.http, refreshLead)
+          if (!account.checked || now - account.checked >= quotaInterval || (account.week?.renews ?? Infinity) <= now)
+            await this.quota(account)
+          await this.warm(account, now)
+        } catch {
+          // A provider outage for one subscription must not stop updates for the rest.
+          account.checkAfter = Math.max(account.checkAfter ?? 0, now + 60_000)
+        }
       }
-    }
-    await pollClaude(this, this.#claudeChecks)
+    }))
+    await Promise.allSettled([codex, pollClaude(this, this.#claudeChecks)])
   }
 
   reserve(id: string, week: Window, now: number) {

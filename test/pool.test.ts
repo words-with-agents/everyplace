@@ -15,7 +15,8 @@ function localService(t: TestContext) {
   const request = t.mock.method(http, "get", (options: http.RequestOptions, respond: (response: Readable) => void) => {
     assert.equal(options.hostname, "127.0.0.1")
     assert.equal(options.port, 8317)
-    assert.equal(options.agent, false)
+    assert.ok(options.agent instanceof http.Agent)
+    assert.equal(options.agent.keepAlive, true)
     assert.deepEqual(options.headers, { authorization: "Bearer local-secret" })
     requests.push(options.path!)
     const reply = replies.shift()
