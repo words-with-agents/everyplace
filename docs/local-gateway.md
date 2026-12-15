@@ -72,11 +72,17 @@ Use `describe` to check the destination tool's input fields, and inspect an earl
 
 The pointer must reach one non-empty string, a number or a boolean, such as a cursor or an ID. It applies to the result the client would receive, after watch data and sensitive results have been withheld. The gateway rejects the whole batch before any read when `from` does not point to an earlier read, the pointer is malformed or a field is also set in `input`. If the selected value is missing when the read is due, it stops there and makes no further calls. `call` accepts no `use`.
 
+### What happens on the first search
+
+The first `search` lists tools on the live connections. The public ViteHub docs server at `https://vitehub.dev/mcp` needs no sign-in. If you grant `get-page` or `list-pages`, the gateway checks whether it can skip OAuth discovery for the search.
+
+This works with the default `auto` credential store and no extra authentication on the docs endpoint. Any other enabled servers must use stdio or the Landingfolio endpoint with a header helper. The gateway replaces this search thread before a read or prompt. Your profile settings stay in effect for all reads and prompts.
+
 When all selected tools are available, the gateway keeps their paths and descriptions in memory for up to 30 seconds. Only the same client can reuse this list for another `search`. Incomplete lists refresh on every search. A `describe`, `call` or `execute` request discards the list and checks the live connection before returning a schema or reading data.
 
-Each live check starts a fresh, ephemeral Codex app-server thread with a 45-second deadline. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected profile, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. These checks cannot identify all private content. A successful read can return private information to the client.
+Live checks inspect server status with a 45-second deadline. The gateway reuses an ephemeral Codex app-server thread for profiles with `mcp_oauth_credentials_store = "file"` and for known non-OAuth servers. When Codex may use the OS keyring, OAuth reads start a fresh process so account changes take effect on the next request. The gateway recycles warm threads after 60 seconds idle, on changes to `config.toml`, `auth.json` or `.credentials.json`, and on transport errors or timeouts. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected profile, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. These checks cannot identify all private content. A successful read can return private information to the client.
 
-This gateway requires a Codex CLI with `mcpServerStatus/list` and `mcpServer/tool/call` support. It was tested with version 0.177.1. Existing clients keep their current servers until you change their configuration.
+This gateway requires a Codex CLI with `config/read`, `mcpServerStatus/list` and `mcpServer/tool/call` support. It was tested with version 0.177.4. Existing clients keep their current servers until you change their configuration.
 
 ## Get Drop’s watch prompt
 

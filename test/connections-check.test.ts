@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { createCodexMcpSession, withCodexMcp } from "../cli/src/connections.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 
@@ -221,4 +223,141 @@ test("uses fixed errors for invalid input, Codex errors and missing programs", a
   mkdirSync(join(root, "workspace"))
   writeFileSync(join(root, "workspace", "connections.json"), "[]")
   await assert.rejects(check(), /Cannot check MCP servers/)
+})
+
+test("warm Codex session reuses one process, recycles on config/auth change, and recovers from crash, timeout and idle", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-warm-session-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const codexHome = join(root, "codex-home")
+  mkdirSync(codexHome)
+  writeFileSync(join(codexHome, "config.toml"), 'mcp_oauth_credentials_store = "file"\n')
+  const spawns = join(root, "spawns")
+  writeFileSync(join(root, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+fs.appendFileSync(${JSON.stringify(spawns)}, String(process.pid) + "\\n")
+const server = { name: "docs", runtimeStatus: "connected", authStatus: "oAuth", environmentId: "scope", tools: { echo: { name: "echo" } } }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
+  if (method === "mcpServerStatus/list") return console.log(JSON.stringify({ id, result: { data: [server] } }))
+  if (method === "mcpServer/tool/call") {
+    if (params.arguments.mode === "crash") process.exit(1)
+    if (params.arguments.mode === "hang") return
+    return console.log(JSON.stringify({ id, result: { ok: params.arguments.mode ?? "ok", pid: process.pid } }))
+  }
+  console.log(JSON.stringify({ id, result: {} }))
+})
+`, { mode: 0o700 })
+
+  const env = { PATH: root, CODEX_HOME: codexHome }
+  const session = createCodexMcpSession(env, codexHome, { idleMs: 80, timeoutMs: 150 })
+  t.after(() => session.close())
+  const spawnCount = () => readFileSync(spawns, "utf8").trim().split("\n").length
+  const call = (mode = "ok") => session.use(
+    (servers: any[], invoke: any) => invoke(servers[0], "echo", { mode }),
+    { waitFor: "docs" },
+  )
+
+  const first = await call("one")
+  const second = await call("two")
+  assert.equal(first.pid, second.pid)
+  assert.equal(spawnCount(), 1)
+
+  // Updating config.toml recycles the warm session on the next request.
+  writeFileSync(join(codexHome, "config.toml"), 'mcp_oauth_credentials_store = "file"\n# changed config\n')
+  const afterConfig = await call("config")
+  assert.notEqual(afterConfig.pid, first.pid)
+  assert.equal(spawnCount(), 2)
+
+  // Creating or updating auth.json recycles the warm session too.
+  writeFileSync(join(codexHome, "auth.json"), '{"token":"refreshed"}\n')
+  const afterAuth = await call("auth")
+  assert.notEqual(afterAuth.pid, afterConfig.pid)
+  assert.equal(spawnCount(), 3)
+
+  // A crash during a tool call fails that call and recovers on the next request.
+  await assert.rejects(call("crash"), /Missing Codex response/)
+  const afterCrash = await call("recovered")
+  assert.notEqual(afterCrash.pid, afterAuth.pid)
+  assert.equal(spawnCount(), 4)
+
+  // A hung tool call times out, evicts the child, and recovers on the next request.
+  await assert.rejects(call("hang"), /timed out/)
+  const afterTimeout = await call("recovered-timeout")
+  assert.notEqual(afterTimeout.pid, afterCrash.pid)
+  assert.equal(spawnCount(), 5)
+
+  // Idle eviction closes the child so a later request spawns fresh.
+  await new Promise(resolve => setTimeout(resolve, 140))
+  const afterIdle = await call("after-idle")
+  assert.notEqual(afterIdle.pid, afterTimeout.pid)
+  assert.equal(spawnCount(), 6)
+})
+
+for (const store of ["file", "keyring", "auto"]) {
+  test(`warm session respects MCP account replacement and logout with ${store} storage`, async t => {
+    const home = mkdtempSync(join(tmpdir(), "everyplace-account-"))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    writeFileSync(join(home, "config.toml"), `mcp_oauth_credentials_store = "${store}"\n`)
+    writeFileSync(join(home, "auth.json"), "{}")
+    const credentials = store === "file" ? ".credentials.json" : "mock-keyring"
+    writeFileSync(join(home, "codex"), `#!${process.execPath}
+const fs = require("node:fs")
+const store = ${JSON.stringify(credentials)}
+const account = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, "utf8")).account : null
+const server = { name: "docs", runtimeStatus: "connected", authStatus: account ? "oAuth" : "notLoggedIn" }
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line)
+  if (method === "initialized") return
+  let result = {}
+  if (method === "thread/start") result = { thread: { id: "t" } }
+  if (method === "mcpServerStatus/list") result = { data: [server] }
+  if (method === "mcpServer/tool/call") result = { account }
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+    const session = createCodexMcpSession({ PATH: home, CODEX_HOME: home }, home)
+    t.after(() => session.close())
+    const read = () => session.use(
+      async ([server]: any[], invoke: any) => server.authStatus === "notLoggedIn" ? null : (await invoke(server, "read", {})).account,
+      { waitFor: "docs" },
+    )
+    writeFileSync(join(home, credentials), '{"account":"A"}')
+    assert.equal(await read(), "A")
+    writeFileSync(join(home, credentials), '{"account":"B"}')
+    assert.equal(await read(), "B")
+    rmSync(join(home, credentials))
+    assert.equal(await read(), null)
+  })
+}
+
+test("startup wait expiry keeps the Codex reader open for subsequent tool calls", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-startup-reader-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, "codex"), `#!${process.execPath}
+let statusCalls = 0
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialized") return
+  if (method === "thread/start") return console.log(JSON.stringify({ id, result: { thread: { id: "t1" } } }))
+  if (method === "mcpServerStatus/list") {
+    statusCalls++
+    if (statusCalls === 1) {
+      return console.log(JSON.stringify({ id, result: { data: [{ name: "busy", runtimeStatus: "starting", environmentId: "scope", tools: { ping: { name: "ping" } } }] } }))
+    }
+    return // Stall on refresh so startup wait expires.
+  }
+  if (method === "mcpServer/tool/call") {
+    return console.log(JSON.stringify({ id, result: { content: [{ type: "text", text: "pong:" + params.tool }] } }))
+  }
+  console.log(JSON.stringify({ id, result: {} }))
+})
+`, { mode: 0o700 })
+
+  const env = { PATH: root, CODEX_HOME: root }
+  const reply = await withCodexMcp(env, root, (servers: any[], invoke: any) => invoke(servers[0], "ping", {}), {
+    waitFor: "busy", startupWaitMs: 120,
+  })
+  assert.deepEqual(reply, { content: [{ type: "text", text: "pong:ping" }] })
 })

@@ -2,11 +2,13 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test, type TestContext } from "node:test"
 import { transformSync } from "esbuild"
+import { Empty } from "vite-hub/ui"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import { renderToString } from "vue/server-renderer"
 import * as usageView from "../shared/usage-view.ts"
 
+const loadError = parse(readFileSync(new URL("../app/components/everyplace/LoadError.vue", import.meta.url), "utf8")).descriptor
 const workspace = { id: "personal", machines: [{ id: "one", name: "Laptop" }, { id: "two", name: "Desktop" }, { id: "three", skillsOnly: true }] }
 const machines = [{ id: "one", name: "Laptop", reporting: true }, { id: "two", name: "Desktop", reporting: false }]
 const report = {
@@ -42,7 +44,8 @@ function mount(t: TestContext, filename = "UsageLimitations.vue") {
   async function html() {
     const render = vue.compile(descriptor.template!.content)
     const preview = vue.createSSRApp({ setup: () => ({ ...view, workspace }), render })
-    for (const name of ["UiButton", "UiIcon"]) preview.component(name, { render: () => vue.h("button") })
+    preview.component("LoadError", { components: { Empty }, props: ["title", "description", "label", "loading"], render: vue.compile(loadError.template!.content) })
+    preview.component("UiButton", { props: ["label"], render() { return vue.h("button", this.label) } })
     return renderToString(preview)
   }
   return { requests, view, scope, html }
@@ -91,11 +94,18 @@ test("fleet filters apply together, restart pagination and cancel the old select
   assert.equal(requests[3].query.machineId, "one")
   requests[3].reject(new Error("PRIVATE"))
   await vue.nextTick()
-  assert.match(await html(), /role="alert".*load limitations/)
+  assert.match(await html(), /role="alert".*Limitations unavailable/)
+  assert.match(await html(), /Retry limitations/)
   assert.doesNotMatch(await html(), /PRIVATE/)
+  view.refresh++
+  await vue.nextTick()
+  assert.deepEqual(requests[4].query, requests[3].query)
+  requests[4].resolve(report)
+  await vue.nextTick()
+  assert.doesNotMatch(await html(), /role="alert"/)
   scope.value = "three"
   await vue.nextTick()
-  assert.equal(requests.length, 4)
+  assert.equal(requests.length, 5)
   assert.match(await html(), /syncs skills only/)
 })
 

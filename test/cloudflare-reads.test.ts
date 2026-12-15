@@ -125,3 +125,30 @@ test("the gateway bounds D1 text but retains the screened structured results", a
     assert.deepEqual(outcome.rows.slice(1), rows.slice(1, 20))
   }
 })
+
+test("D1 outcome redaction catches camelCase and secret column names while allowing clean wide tables", async t => {
+  for (const [column, value] of [
+    ["apiKey", "example-key-value"],
+    ["api_key", "example-key-value"],
+    ["api-key", "example-key-value"],
+    ["accountId", accountId],
+    ["account_id", accountId],
+    ["token", "example-token-value"],
+    ["user-token", "example-token-value"],
+    ["secret", "example-secret-value"],
+    ["passwd", "example-passwd-value"],
+  ] as const) {
+    const outcome = { kind: "rows", columns: ["id", column, "name"], rows: [["1", "", "ok"], ["2", value, "ok"]] }
+    const { run } = gateway(t, { d1_studio: toolResult({ database, answer: { outcome } }) })
+    const [read] = await run([request("call", { path: "cloudflare.d1_studio", input: d1Input })], ["d1_studio"])
+    assert.equal(read.result.isError, true, column)
+    assert.match(read.result.content[0].text, /potentially sensitive data/, column)
+  }
+
+  const columns = Array.from({ length: 15 }, (_, index) => `col_${index}`)
+  const rows = Array.from({ length: 200 }, (_, row) => columns.map((_, col) => `row-${row}-col-${col}`))
+  const { run } = gateway(t, { d1_studio: toolResult({ database, answer: { outcome: { kind: "rows", columns, rows } } }) })
+  const [clean] = await run([request("call", { path: "cloudflare.d1_studio", input: d1Input })], ["d1_studio"])
+  assert.equal(clean.result.isError, undefined)
+  assert.equal(clean.result.structuredContent.answer.outcome.rows.length, 200)
+})

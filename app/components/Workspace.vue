@@ -17,6 +17,7 @@ export type { View } from "../../shared/workspace-routes"
 </script>
 
 <script setup lang="ts">
+import LoadError from "./everyplace/LoadError.vue"
 import type { OrganizationList } from "../../shared/organizations"
 import { PrimitiveRail, PrimitiveRailGroup, PrimitiveRailItem } from "vite-hub/ui/primitive-rail"
 import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery } from "@vueuse/core"
@@ -536,18 +537,9 @@ const accountMenu = computed(() => [
           <p class="font-medium">Organization unavailable</p>
           <UiButton :label="'Back to ' + current.name" @click="go('home')" />
         </div>
-        <div v-else-if="error" class="everyplace-empty">
-          <UiIcon name="i-mingcute-wifi-off-line" class="text-xl text-muted" />
-          <p class="font-medium">This library didn't load</p>
-          <p class="text-sm text-muted">Check your connection, then try again.</p>
-          <UiButton class="rounded-full" variant="outline" label="Try again" @click="refresh()" />
-        </div>
+        <LoadError v-else-if="error" title="Library unavailable" label="Retry library" @retry="refresh()" />
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
-        <div v-else-if="!workspace" class="everyplace-empty">
-          <UiIcon name="i-mingcute-layers-line" class="text-xl text-muted" />
-          <p class="font-medium">Couldn’t load your account</p>
-          <UiButton label="Try again" @click="refreshList()" />
-        </div>
+        <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
           <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" @go="go" @refresh="refresh" />
           <SkillsView

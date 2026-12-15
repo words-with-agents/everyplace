@@ -1,84 +1,337 @@
 import { execFile, spawn } from "node:child_process"
 import { once } from "node:events"
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
+import { parse as parseToml } from "smol-toml"
 import { containsSecret } from "./redaction.mjs"
+import { LANDINGFOLIO_MCP } from "./shared.mjs"
+
+const REQUEST_TIMEOUT_MS = 45_000
+const STARTUP_WAIT_MS = 5_000
+const DEFAULT_IDLE_MS = 60_000
+const BACKOFF_MS = [25, 50, 100, 200]
+
+class CodexError extends Error {
+  constructor(message, code) {
+    super(message)
+    this.code = code
+  }
+}
+
+function fileStamp(path) {
+  const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+  return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : ""
+}
+
+function configStamp(home) {
+  return ["config.toml", "auth.json", ".credentials.json"].map(file => fileStamp(join(home, file))).join("|")
+}
+
+function usesFileCredentials(home) {
+  try {
+    const config = parseToml(readFileSync(join(home, "config.toml"), "utf8"), { integersAsBigInt: "asNeeded" })
+    return config.mcp_oauth_credentials_store === "file"
+  } catch {
+    return false
+  }
+}
+
+// Codex probes public HTTP endpoints for OAuth metadata on every status request.
+// Only skip that work on a catalog thread when none of its servers needs stored OAuth.
+const publicDocs = "https://vitehub.dev/mcp"
+function publicCatalog(config, aliases) {
+  const servers = config?.mcp_servers
+  if (!servers || config.mcp_oauth_credentials_store !== "auto") return
+  const endpoints = new Map()
+  for (const [name, server] of Object.entries(servers)) {
+    if (server.enabled === false) continue
+    if (server.auth || server.oauth || server.oauth_resource || server.scopes) return
+    if (server.command && !server.url) {
+      endpoints.set(name, null)
+      continue
+    }
+    if (server.url === publicDocs) {
+      if (server.http_headers || server.env_http_headers || server.bearer_token_env_var || server.http_headers_helper) return
+    } else if (server.url !== LANDINGFOLIO_MCP || !server.http_headers_helper) return
+    endpoints.set(name, server.url)
+  }
+  const selected = [...aliases]
+  if (selected.every(name => endpoints.has(name)) && selected.some(name => endpoints.get(name) === publicDocs))
+    return endpoints
+}
 
 // An ephemeral thread starts Codex's configured MCP clients. Never start a turn or answer approvals.
-export async function withCodexMcp(env, cwd, use, { overrides = [], waitFor, deferClose } = {}) {
-  const timeout = 45_000
-  const deadline = performance.now() + timeout
+async function openCodexMcp(env, cwd, { overrides = [], deadline, startupWaitMs = STARTUP_WAIT_MS, docsAliases, search }) {
   const child = spawn("codex", [...overrides, "app-server", "--stdio"], {
-    env, cwd, stdio: ["pipe", "pipe", "ignore"], timeout, killSignal: "SIGKILL",
+    env, cwd, stdio: ["pipe", "pipe", "ignore"],
   })
   await once(child, "spawn")
   const exited = once(child, "exit")
-  child.stdin.on("error", () => child.kill())
+  exited.catch(() => {})
+
+  let dead = false
+  let closing = null
+  const pending = new Map()
   const reader = createInterface({ input: child.stdout })
-  const lines = reader[Symbol.asyncIterator]()
+
+  function failPending(message, code) {
+    dead = true
+    const error = new CodexError(message, code)
+    for (const entry of pending.values()) entry.reject(error)
+    pending.clear()
+  }
+
+  child.stdin.on("error", () => {
+    failPending("Missing Codex response", "CODEX_TRANSPORT")
+    child.kill("SIGKILL")
+  })
+  reader.on("close", () => failPending("Missing Codex response", "CODEX_TRANSPORT"))
+  child.once("exit", () => failPending("Missing Codex response", "CODEX_TRANSPORT"))
+  child.once("error", () => failPending("Missing Codex response", "CODEX_TRANSPORT"))
+
+  reader.on("line", line => {
+    let message
+    try {
+      message = JSON.parse(line)
+    } catch {
+      failPending("Invalid Codex response", "CODEX_TRANSPORT")
+      return
+    }
+    if (message.method !== undefined || message.id === undefined) return
+    const entry = pending.get(message.id)
+    if (!entry) return
+    pending.delete(message.id)
+    if (message.error) entry.reject(new CodexError("Codex request failed", "CODEX_RPC"))
+    else entry.resolve(message.result)
+  })
+
   let id = 0
   const send = message => child.stdin.write(JSON.stringify(message) + "\n")
-  async function request(method, params) {
-    send({ id: ++id, method, params })
-    while (true) {
-      const line = await lines.next()
-      if (line.done) throw new Error("Missing Codex response")
-      const message = JSON.parse(line.value)
-      if (message.id !== id || message.method) continue
-      if (message.error) throw new Error("Codex request failed")
-      return message.result
+
+  function request(method, params, requestDeadline) {
+    if (dead) return Promise.reject(new CodexError("Missing Codex response", "CODEX_TRANSPORT"))
+    const remaining = requestDeadline - performance.now()
+    if (remaining <= 0) return Promise.reject(new CodexError("Codex request timed out", "CODEX_TIMEOUT"))
+    const reqId = ++id
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(reqId)
+        reject(new CodexError("Codex request timed out", "CODEX_TIMEOUT"))
+      }, remaining)
+      timer.unref?.()
+      pending.set(reqId, {
+        resolve: value => { clearTimeout(timer); resolve(value) },
+        reject: error => { clearTimeout(timer); reject(error) },
+      })
+      send({ id: reqId, method, params })
+    })
+  }
+
+  function close({ force = false } = {}) {
+    if (closing) return closing
+    failPending("Codex session closed", "CODEX_TRANSPORT")
+    reader.close()
+    child.stdin.end()
+    if (child.exitCode !== null || child.signalCode !== null) {
+      closing = Promise.resolve()
+      return closing
+    }
+    if (force) child.kill("SIGTERM")
+    closing = new Promise(resolve => {
+      const timer = setTimeout(() => child.kill("SIGKILL"), force ? 200 : 1500)
+      timer.unref?.()
+      exited.then(() => { clearTimeout(timer); resolve() })
+    })
+    return closing
+  }
+
+  let thread, endpoints
+  try {
+    await request("initialize", { clientInfo: { name: "everyplace", version: "1.0" }, capabilities: { experimentalApi: true } }, deadline)
+    send({ method: "initialized", params: {} })
+    if (docsAliases) endpoints = publicCatalog((await request("config/read", { cwd }, deadline)).config, docsAliases)
+    ;({ thread } = await request("thread/start", {
+      config: search && endpoints ? { mcp_oauth_credentials_store: "disabled" } : undefined,
+      ephemeral: true, cwd, approvalPolicy: "never", sandbox: "read-only",
+    }, deadline))
+  } catch (error) {
+    await close({ force: true })
+    throw error
+  }
+
+  async function snapshot(serverName, requestDeadline) {
+    const servers = []
+    let cursor
+    do {
+      const page = await request("mcpServerStatus/list", {
+        threadId: thread.id, serverName, detail: "toolsAndAuthOnly", cursor,
+      }, requestDeadline)
+      servers.push(...page.data)
+      cursor = page.nextCursor
+    } while (cursor)
+    if (search && endpoints && servers.some(server => docsAliases.has(server.name)
+        && (server.pluginId != null || endpoints.get(server.name) !== server.httpUrl))) {
+      throw new Error("MCP registration changed during search")
+    }
+    return servers
+  }
+
+  async function listServers({ waitFor, waitForSet, deadline: reqDeadline }) {
+    let servers = await snapshot(waitFor, reqDeadline)
+    const pendingServers = () => servers.some(server => server.runtimeStatus === "starting" && (
+      waitFor !== undefined ? server.name === waitFor
+        : waitForSet !== undefined ? waitForSet.has(server.name)
+          : true
+    ))
+    if (!pendingServers()) return servers
+    const startupDeadline = Math.min(reqDeadline, performance.now() + startupWaitMs)
+    let attempt = 0
+    while (pendingServers()) {
+      const remaining = startupDeadline - performance.now()
+      if (remaining <= 0) break
+      const waitMs = Math.min(BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)], remaining)
+      await delay(waitMs)
+      if (performance.now() >= startupDeadline) break
+      try {
+        servers = await snapshot(waitFor, startupDeadline)
+      } catch (error) {
+        if (error?.code === "CODEX_TIMEOUT" && performance.now() < reqDeadline) break
+        throw error
+      }
+    }
+    return servers
+  }
+
+  const callTool = (server, tool, args, reqDeadline) => request("mcpServer/tool/call", {
+    threadId: thread.id, server: server.name, environmentId: server.environmentId, tool, arguments: args,
+  }, reqDeadline)
+
+  return {
+    get dead() { return dead },
+    canServe: nextSearch => !endpoints || search === nextSearch,
+    listServers,
+    callTool,
+    close,
+  }
+}
+
+export function createCodexMcpSession(env, cwd, {
+  docsAliases, overrides = [], idleMs = DEFAULT_IDLE_MS, timeoutMs = REQUEST_TIMEOUT_MS, startupWaitMs = STARTUP_WAIT_MS,
+} = {}) {
+  const home = env?.CODEX_HOME || join(env?.HOME || homedir(), ".codex")
+  let current = null
+  let idleTimer = null
+  let closed = false
+
+  function clearIdle() {
+    if (!idleTimer) return
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+
+  function armIdle() {
+    clearIdle()
+    if (closed || !current || idleMs <= 0) return
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      const stale = current
+      current = null
+      stale?.conn.close().catch(() => {})
+    }, idleMs)
+    idleTimer.unref?.()
+  }
+
+  async function evict(options) {
+    clearIdle()
+    const stale = current
+    current = null
+    if (stale) await stale.conn.close(options)
+  }
+
+  // Auto storage can use the OS keyring. A thread starts clients even for aliases
+  // omitted from a targeted status request, so unseen aliases need a fresh child too.
+  function canReuse({ conn, fileCredentials, reusable }, waitFor, waitForSet, search) {
+    // A public catalog thread must never serve a read or a prompt.
+    if (!conn.canServe(search)) return false
+    if (fileCredentials) return true
+    if (waitFor !== undefined) return reusable.has(waitFor)
+    return waitForSet !== undefined && [...waitForSet].every(alias => reusable.has(alias))
+  }
+
+  async function ensure(deadline, waitFor, waitForSet, search) {
+    const stamp = configStamp(home)
+    if (current && (current.conn.dead || current.stamp !== stamp || !canReuse(current, waitFor, waitForSet, search))) await evict()
+    if (current) return { conn: current.conn, reused: true }
+    const conn = await openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs, docsAliases, search })
+    if (closed) {
+      await conn.close({ force: true })
+      throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
+    }
+    current = { conn, stamp, fileCredentials: !overrides.length && usesFileCredentials(home), reusable: new Set() }
+    return { conn, reused: false }
+  }
+
+  async function use(callback, { waitFor, waitForSet, search = false } = {}) {
+    if (closed) throw new CodexError("Codex session closed", "CODEX_TRANSPORT")
+    clearIdle()
+    const deadline = performance.now() + timeoutMs
+    let { conn, reused } = await ensure(deadline, waitFor, waitForSet, search)
+    let servers
+    try {
+      try {
+        servers = await conn.listServers({ waitFor, waitForSet, deadline })
+      } catch (error) {
+        const retryable = reused && error?.code === "CODEX_TRANSPORT"
+        await evict({ force: error?.code === "CODEX_TIMEOUT" })
+        if (!retryable) throw error
+        ;({ conn } = await ensure(deadline, waitFor, waitForSet, search))
+        servers = await conn.listServers({ waitFor, waitForSet, deadline })
+      }
+      if (!current.fileCredentials) {
+        current.reusable.clear()
+        for (const server of servers) {
+          if (server.authStatus === "bearerToken" || server.authStatus === "unsupported") current.reusable.add(server.name)
+        }
+      }
+      if (search) return await callback(servers)
+      return await callback(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
+    } catch (error) {
+      if (conn.dead || error?.code === "CODEX_TIMEOUT" || error?.code === "CODEX_TRANSPORT") {
+        await evict({ force: error?.code === "CODEX_TIMEOUT" })
+      }
+      throw error
+    } finally {
+      if (current?.conn.dead) await evict()
+      else armIdle()
     }
   }
 
+  async function close(options) {
+    closed = true
+    await evict(options)
+  }
+
+  return { use, close }
+}
+
+export async function withCodexMcp(env, cwd, use, {
+  overrides = [], waitFor, waitForSet, deferClose, timeoutMs = REQUEST_TIMEOUT_MS, startupWaitMs = STARTUP_WAIT_MS,
+} = {}) {
+  const deadline = performance.now() + timeoutMs
+  const conn = await openCodexMcp(env, cwd, { overrides, deadline, startupWaitMs })
+  let timedOut = false
   try {
-    await request("initialize", { clientInfo: { name: "everyplace", version: "1.0" }, capabilities: { experimentalApi: true } })
-    send({ method: "initialized", params: {} })
-    const { thread } = await request("thread/start", {
-      ephemeral: true, cwd, approvalPolicy: "never", sandbox: "read-only",
-    })
-    async function snapshot() {
-      const servers = []
-      let cursor
-      do {
-        const page = await request("mcpServerStatus/list", { threadId: thread.id, serverName: waitFor, detail: "toolsAndAuthOnly", cursor })
-        servers.push(...page.data)
-        cursor = page.nextCursor
-      } while (cursor)
-      return servers
-    }
-    const run = servers => use(servers, (server, tool, args) => request("mcpServer/tool/call", {
-      threadId: thread.id, server: server.name, environmentId: server.environmentId, tool, arguments: args,
-    }))
-    let servers = await snapshot()
-    const pending = () => servers.some(server => server.runtimeStatus === "starting" &&
-      (waitFor === undefined || server.name === waitFor))
-    if (!pending()) return await run(servers)
-    const startupDeadline = Math.min(deadline, performance.now() + 5_000)
-    let expired = false
-    const startupTimer = setTimeout(() => {
-      expired = true
-      reader.close()
-    }, startupDeadline - performance.now())
-    try {
-      while (pending()) {
-        await delay(200)
-        if (expired || performance.now() >= startupDeadline) break
-        servers = await snapshot()
-      }
-    } catch (error) {
-      if (!expired && performance.now() < deadline) throw error
-    } finally {
-      clearTimeout(startupTimer)
-    }
-    return await run(servers)
+    const servers = await conn.listServers({ waitFor, waitForSet, deadline })
+    return await use(servers, (server, tool, args) => conn.callTool(server, tool, args, deadline))
+  } catch (error) {
+    timedOut = error?.code === "CODEX_TIMEOUT"
+    throw error
   } finally {
-    reader.close()
-    child.stdin.end()
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 1500)
-    const closed = exited.then(() => clearTimeout(timeout))
+    const closed = conn.close({ force: timedOut })
     if (deferClose) deferClose(closed)
     else await closed
   }
@@ -175,7 +428,11 @@ export async function checkConnections(store, env, log, json) {
   let report
   try {
     const cwd = process.cwd()
-    report = compare(workspace, await configuredMcpServers(env, cwd), await withCodexMcp(env, cwd, servers => servers))
+    const [configured, runtime] = await Promise.all([
+      configuredMcpServers(env, cwd),
+      withCodexMcp(env, cwd, servers => servers),
+    ])
+    report = compare(workspace, configured, runtime)
   } catch {
     throw new Error("Cannot check MCP servers. Check Codex and the selected CODEX_HOME.")
   }
