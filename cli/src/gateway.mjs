@@ -279,7 +279,8 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
   const allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
   const promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
   const skillsModule = manifest === undefined ? null : await import("./gateway-skills.mjs")
-  const session = createCodexMcpSession(profile, home)
+  const docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
+  const session = createCodexMcpSession(profile, home, { docsAliases })
   // MCP prompts are served from tool calls: Drop's watch tool under --allow, any other tool only under --prompt.
   const prompted = async (read, path) => {
     const paths = path === undefined
@@ -308,7 +309,7 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
     const reply = await read(steps, ...args)
     if (steps.length && workflows?.record) {
       for (const step of steps) step.clientStatus = reply.error || reply.result.isError ? "failure" : "success"
-      workflows.record(at, steps)
+      return { ...reply, afterReply: () => workflows.record(at, steps) }
     }
     return reply
   }
@@ -360,7 +361,7 @@ export async function serveGateway({ env, workflows, home, netlifyTeam, allowed 
       searchIndex = undefined
       const paths = name === "search" ? allowed : calls.map(call => call.path).filter(callPath => allowedSet.has(callPath))
       const wait = name === "search"
-        ? waitTarget(allowedAliases)
+        ? { ...waitTarget(allowedAliases), search: true }
         : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
       try {
         return await session.use(async (servers, invoke) => {

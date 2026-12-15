@@ -76,9 +76,11 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     }
     const valid = request?.jsonrpc === "2.0" && typeof request.method === "string"
     if (valid && request.id === undefined) continue
-    const reply = valid && ["number", "string"].includes(typeof request.id)
+    const { afterReply, ...reply } = valid && ["number", "string"].includes(typeof request.id)
       ? { id: request.id, ...await handle(request) }
       : { id: null, ...error(-32600, "Invalid Request") }
     await writeReply(output, reply)
+    // Finish local bookkeeping before the next request can inspect it.
+    afterReply?.()
   }
 }
