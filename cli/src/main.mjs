@@ -36,10 +36,11 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
                                                                keep sync --watch running in the background (systemd or launchd)
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
+  everyplace decisions [--workspace <id> --server <url>]         count deferred decisions locally in the paired workspace
   everyplace workflows [--page N]                             show local workflows for the last seven UTC days
   everyplace workflows --workflow-project <dir> --workflow-source <t3|claude|codex> --workflow-tool <server.tool> [--share-workflows]
   everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
-  everyplace mcp [--share-usage] [--workflows]                  serve local usage over stdio (read only by default)
+  everyplace mcp [--share-usage] [--workflows] [--decisions]    serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway --codex-home <dir> (--allow <server.tool> | --prompt <server.tool>)... [--skills-from <manifest> [--skill-files]] serve selected reads over stdio
@@ -390,6 +391,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "no-share-activity": { type: "boolean" },
       "sample-skills": { type: "boolean" },
       "share-usage": { type: "boolean" },
+      decisions: { type: "boolean" },
       workflows: { type: "boolean" },
       "collect-workflows": { type: "boolean" },
       "clear-workflows": { type: "boolean" },
@@ -480,6 +482,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "gateway" && (values.allow || values.prompt || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
     throw new Error("--allow, --prompt, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
+  if (command === "decisions") {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["workspace", "server", "json"].includes(key)))
+      throw new Error("Run everyplace decisions [--workspace <id> --server <url>].")
+    const { decisionReport } = await import("./usage/decisions.mjs")
+    const config = readConfig(where.config)
+    checkDestination(config, values)
+    log(JSON.stringify(decisionReport(where.data, config?.workspaceId)))
+    return 0
+  }
+  if (values.decisions && command !== "mcp" && command !== "gateway") throw new Error("Use --decisions with mcp or gateway.")
   if (values.workflows && command !== "mcp" && command !== "gateway") throw new Error("Use --workflows with mcp or gateway.")
   if (values["collect-workflows"] && command !== "gateway") throw new Error("Use --collect-workflows with gateway.")
   const history = values["workflow-source"] || values["workflow-project"] || values["workflow-tool"]
@@ -490,7 +502,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     !["workflow-project", "workflow-source", "workflow-tool", "share-workflows", "clear-workflows", "workspace", "server", "page", "json"].includes(key))))
     throw new Error("Check the workflow selectors and destination.")
   let workflows
-  if (command === "workflows" || scan || values.workflows || values["collect-workflows"]) {
+  if (command === "workflows" || scan || values.decisions || values.workflows || values["collect-workflows"]) {
     const { workflowClient } = await import("./usage/workflows.mjs")
     const config = readConfig(where.config)
     if (command !== "sync") checkDestination(config, values)
@@ -507,7 +519,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
   }
   if (command === "gateway") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files", "workflows", "collect-workflows"].includes(key))) {
+    if (positionals.length !== 1 || Object.keys(values).some(key => !["allow", "prompt", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
