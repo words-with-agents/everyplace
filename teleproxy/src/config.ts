@@ -1,3 +1,4 @@
+import { createPublicKey, type KeyObject } from "node:crypto"
 import { lstatSync, readFileSync } from "node:fs"
 import { Pool } from "./pool.ts"
 
@@ -8,6 +9,7 @@ interface Listener {
   port: number
   clientToken: string
   clientTokenHashes?: string[]
+  actions?: { key: KeyObject, machineId: string }
   maxTokens: number
   timeoutMs: number
 }
@@ -28,14 +30,24 @@ export function loadConfig(env: NodeJS.ProcessEnv): TeleproxyConfig {
   if (host !== "127.0.0.1" && host !== "::1") throw new Error("TELEPROXY_HOST must be 127.0.0.1 or ::1")
 
   const clientToken = env.TELEPROXY_CLIENT_TOKEN ?? ""
-  if (clientToken.length < 32) throw new Error("TELEPROXY_CLIENT_TOKEN must be at least 32 characters")
+  const publicKey = env.TELEPROXY_ACTIONS_PUBLIC_KEY
+  const machineId = env.TELEPROXY_ACTIONS_MACHINE_ID
+  let actions
+  if (publicKey || machineId) {
+    if (!publicKey || !machineId || !/^mc_[a-z0-9]{1,40}$/.test(machineId) || clientToken || env.TELEPROXY_CLIENT_TOKEN_HASHES || env.TELEPROXY_POOL_DIR)
+      throw new Error("Use a dedicated upstream listener with only TELEPROXY_ACTIONS_PUBLIC_KEY and TELEPROXY_ACTIONS_MACHINE_ID for authentication")
+    const key = createPublicKey(atob(publicKey))
+    if (key.asymmetricKeyType !== "ed25519") throw new Error("Use an Ed25519 Actions public key")
+    actions = { key, machineId }
+  }
+  if (!actions && clientToken.length < 32) throw new Error("TELEPROXY_CLIENT_TOKEN must be at least 32 characters")
 
   const clientTokenHashes = env.TELEPROXY_CLIENT_TOKEN_HASHES?.split(",")
   if (clientTokenHashes?.some(value => !/^[0-9a-f]{64}$/.test(value)))
     throw new Error("Specify comma-separated SHA-256 client token hashes")
 
   const common: Listener = {
-    host, clientTokenHashes,
+    host, clientTokenHashes, actions,
     port: integer(env, "TELEPROXY_PORT", 8318, 0, 65535),
     clientToken,
     maxTokens: integer(env, "TELEPROXY_MAX_TOKENS", 4096, 1, 1_000_000),

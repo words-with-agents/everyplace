@@ -10,6 +10,7 @@ import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
+import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
 
@@ -147,6 +148,33 @@ export default [
     async run({ id, machineId, previous }, context) {
       const { db, user } = await session(context)
       return setPrimary(db, user.id, id, machineId, previous)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.actions-access", section, kind: "read",
+    description: "List Teleproxy GitHub Actions grants or check one repositoryId. Returns the primary, last token exchange and workflow step. Use id-token: write and a dedicated Teleproxy Actions base URL.",
+    input: ActionsQuery, cli: workspace,
+    async run(input, context) {
+      const { db, user, env } = await session(context)
+      return actionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input, !!env.everyplace.actionsSigningKey.unseal())
+    },
+  }),
+  defineOperation({
+    name: "everyplace.grant-actions-access", section, kind: "destructive",
+    description: "Allow one workflow_dispatch workflow to use the primary Teleproxy. Confirm machineId from actions-access, repository (owner/name), repositoryId and ownerId from GitHub, workflow filename and trusted branch. Defaults to pullfrog.yml on main. Never pass secrets.",
+    input: ActionsGrant, cli: workspace,
+    async run(input, context) {
+      const { db, user, env } = await session(context)
+      return changeActionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.revoke-actions-access", section, kind: "destructive",
+    description: "Stop new Teleproxy token exchanges for a repositoryId and machineId from actions-access. Issued tokens last two hours plus 30 seconds of clock tolerance.",
+    input: ActionsRevoke, cli: workspace,
+    async run(input, context) {
+      const { db, user, env } = await session(context)
+      return changeActionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input)
     },
   }),
   defineOperation({

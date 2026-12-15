@@ -72,6 +72,7 @@ export default defineNuxtConfig({
           projectToken: env({ secret: true, source: env.source("POSTHOG_PROJECT_TOKEN"), default: "" }),
         },
         everyplace: {
+          actionsSigningKey: env({ secret: true, source: env.source("EVERYPLACE_TELEPROXY_ACTIONS_PRIVATE_KEY"), default: "" }),
           teleproxyUsers: env({ secret: true, source: env.source(["EVERYPLACE_TELEPROXY_USERS", "LOADOUT_TELEPROXY_USERS"]), default: "" }),
           members: env({ secret: true, source: env.source(["EVERYPLACE_MEMBERS", "LOADOUT_MEMBERS"]), default: "" }),
         },
