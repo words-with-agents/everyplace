@@ -27,7 +27,7 @@ import { hasNewRelease, latestRelease } from "../utils/releases"
 import { linkedTargetId, navigateWorkspace, openOrganizationRoute, openWorkspaceItem, replaceWithCreatedSkill, workspaceDestination } from "../utils/workspace-navigation"
 import WorkspaceSettings from "./everyplace/WorkspaceSettings.vue"
 import { connectionCatalog, type CatalogApp } from "../utils/connection-catalog"
-import { connectionRows, inventoryDisplay } from "../utils/connection-migration"
+import { connectionRows, indexCatalog, inventoryDisplay } from "../utils/connection-migration"
 import "./everyplace/workspace.css"
 import Changelog from "./everyplace/Changelog.vue"
 import CommandPalette, { type PaletteTarget } from "./everyplace/CommandPalette.vue"
@@ -117,7 +117,7 @@ const {
     const update = await requestFetch<WorkspaceUpdate & { inventory: Inventory }>(path, { signal, query: { since: previous.revision } })
     return { ...update, items: update.items ?? previous.items }
   },
-  { watch: [workspaceId, () => organization.value?.slug] },
+  { watch: [workspaceId, () => organization.value?.slug], deep: false },
 )
 
 const workspace = computed(() => !organization.value && detail.value?.id === workspaceId.value ? detail.value : null)
@@ -171,19 +171,26 @@ function followBreadcrumb(next: "home" | "skills") {
   return visit(next, () => main.value?.querySelector("h1")?.focus({ preventScroll: true }))
 }
 
-const count = (kind: Kind) => workspace.value?.items.filter((item) => item.kind === kind).length ?? 0
-const connections = computed(() => workspace.value?.items.filter(item => item.kind === "connection") ?? [])
+const items = computed(() => workspace.value?.items)
+const itemCounts = computed(() => {
+  const counts: Record<Kind, number> = { skill: 0, connection: 0, script: 0, instruction: 0 }
+  for (const item of items.value ?? []) counts[item.kind]++
+  return counts
+})
+const count = (kind: Kind) => itemCounts.value[kind]
+const connections = computed(() => items.value?.filter(item => item.kind === "connection") ?? [])
 const inventory = computed(() => inventoryDisplay(workspace.value?.inventory, connections.value))
 const { data: catalog, status: catalogStatus, execute: loadCatalog } = useFetch<CatalogApp[]>("/executor-catalog.json", {
   server: false, deep: false, transform: connectionCatalog, immediate: false,
 })
+const catalogIndex = computed(() => catalog.value ? indexCatalog(catalog.value) : undefined)
 const needsCatalog = computed(() => inventory.value.length > 0 || (view.value === "connections" && (connections.value.length > 0 || !!linkedAppId.value)))
 function loadCatalogIfNeeded() {
   if (needsCatalog.value && catalogStatus.value === "idle") void loadCatalog()
 }
 onMounted(loadCatalogIfNeeded)
 watch(needsCatalog, loadCatalogIfNeeded)
-const rows = computed(() => connectionRows(connections.value, inventory.value, catalog.value ?? []))
+const rows = computed(() => connectionRows(connections.value, inventory.value, catalogIndex.value ?? []))
 const permitted = (link: { view: View }) => props.user.views.includes(link.view)
 const library = computed(() => [
   { view: "skills" as const, label: "Skills", icon: "i-mingcute-book-6-line", count: count("skill") },

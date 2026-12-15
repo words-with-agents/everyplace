@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { currentConnection, inventoryDisplay, connectionRows, matchesConnection, readPreference, readPreferenceComputer, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
+import { currentConnection, indexCatalog, inventoryDisplay, connectionRows, linkedConnection, matchesConnection, readPreference, readPreferenceComputer, type ConnectionInventoryApp } from "../app/utils/connection-migration.ts"
 import { connectionCatalog } from "../app/utils/connection-catalog.ts"
 import snapshot from "../public/executor-catalog.json" with { type: "json" }
 
@@ -114,4 +114,37 @@ test("the read preference covers verified apps on one computer and profile only"
   assert.match(text, /Say which reason applies/)
   assert.equal(readPreferenceComputer(text), "mc_laptop")
   assert.equal(readPreferenceComputer(text.replace("`mc_laptop`", "laptop")), undefined)
+})
+
+test("indexCatalog preserves first-match semantics and matches array lookups in connectionRows and linkedConnection", () => {
+  const entries = connectionCatalog(snapshot)
+  const indexed = indexCatalog(entries)
+  const apps: ConnectionInventoryApp[] = [
+    github,
+    { name: "Perplexityai", slug: "perplexityai", accounts: [], status: "pending" },
+    { name: "Slack", slug: "slack", accounts: [], status: "pending" },
+  ]
+  const saved = [
+    legacy,
+    { name: "Custom", body: "https://docs.example/mcp" },
+  ]
+  assert.deepEqual(connectionRows(saved, apps, indexed), connectionRows(saved, apps, entries))
+  assert.deepEqual(linkedConnection("slack", [], indexed), linkedConnection("slack", [], entries))
+
+  const dup = indexCatalog([
+    { id: "dup", name: "Same", category: "A", icon: 1, url: "https://same.example/mcp" },
+    { id: "dup", name: "Same", category: "B", icon: 2, url: "https://same.example/other" },
+  ])
+  assert.equal(dup.byId.get("dup")?.icon, 1)
+  assert.equal(dup.byHost.get("same.example")?.icon, 1)
+  assert.equal(dup.byName.get("Same")?.icon, 1)
+})
+
+test("inventoryDisplay matches the first saved item case-insensitively when unlinked", () => {
+  const inventory = { version: 1, apps: [{ slug: "my-app", accounts: ["saved" as const] }] }
+  const items = [
+    { id: "it_1", version: 1, name: "My App", body: "https://executor.example/mcp?connection=first" },
+    { id: "it_2", version: 1, name: "MY APP", body: "https://executor.example/mcp?connection=second" },
+  ]
+  assert.equal(inventoryDisplay(inventory, items)[0]?.name, "My App")
 })

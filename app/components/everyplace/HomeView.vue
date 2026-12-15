@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { diagnose } from "../../../shared/doctor"
+import { diagnoseItems, diagnoseMachines, mergeFindings } from "../../../shared/doctor"
 import { chats } from "~~/shared/chat"
 import ChatSetup from "./ChatSetup.vue"
 import SyncButton from "./SyncButton.vue"
@@ -21,9 +21,17 @@ const now = useClock(15_000)
 const machines = useScopedMachines(() => props.workspace)
 const online = computed(() => machines.value.filter((m) => now.value.getTime() - m.lastSeen < 120_000).length)
 const current = computed(() => machines.value.filter((m) => m.revision >= props.workspace.revision).length)
-const findings = computed(() => diagnose({ ...props.workspace, machines: machines.value }, now.value.getTime()))
+const items = computed(() => props.workspace.items)
+const itemFindings = computed(() => diagnoseItems(items.value))
+const machineFindings = computed(() => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: machines.value }, now.value.getTime()))
+const findings = computed(() => mergeFindings(machineFindings.value, itemFindings.value))
 const checked = computed(() => machines.value.filter(m => m.doctor?.result).length)
-const count = (kind: string) => props.workspace.items.filter((item) => item.kind === kind).length
+const itemCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const item of items.value) counts[item.kind] = (counts[item.kind] ?? 0) + 1
+  return counts
+})
+const count = (kind: string) => itemCounts.value[kind] ?? 0
 
 const pending = computed(() => [
   { done: count("skill") > 0, title: "Add a skill", view: "add-skill" as const },
