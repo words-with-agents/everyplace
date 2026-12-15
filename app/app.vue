@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { entryRoute } from "./utils/entry-route"
+import { entryRoute, isStaticPublicRoute } from "./utils/entry-route"
 import type Workspace from "./components/Workspace.vue"
 
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
@@ -8,7 +8,10 @@ const url = useRequestURL()
 const path = url.pathname
 const router = useRouter()
 const $auth = useAuthClient()
-const { data: session, refresh } = await useEveryplaceSession()
+const staticPublic = isStaticPublicRoute(url)
+const { data: session, refresh } = staticPublic
+  ? { data: ref(null), refresh: async () => {} }
+  : await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
 const providers = computed(() => session.value?.providers ?? null)
 

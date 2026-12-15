@@ -1,20 +1,18 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue"
-import guide from "~~/docs/guide.md?raw"
-import privacy from "~~/docs/privacy.md?raw"
-import terms from "~~/docs/terms.md?raw"
 import { HOSTED_ORIGIN, isHostedOrigin } from "~~/shared/origin"
 
 const { page = "docs" } = defineProps<{ page?: "docs" | "privacy" | "terms" }>()
 const pages = {
-  docs: ["Documentation", guide],
-  privacy: ["Privacy policy", privacy],
-  terms: ["Terms of service", terms],
+  docs: ["Documentation", () => import("~~/docs/guide.md?raw")],
+  privacy: ["Privacy policy", () => import("~~/docs/privacy.md?raw")],
+  terms: ["Terms of service", () => import("~~/docs/terms.md?raw")],
 } as const
-const [heading, content] = pages[page]
+const [heading, loadDoc] = pages[page]
 useHead({ title: heading + " · Everyplace" })
 if (import.meta.server) prioritizeText(injectHead())
 
+const content = (await loadDoc()).default
 // A self-hosted Everyplace shows its own address in commands and links.
 const origin = useRequestURL().origin
 const sections = content.trim().split(/^## /m).filter(Boolean).flatMap(section => {

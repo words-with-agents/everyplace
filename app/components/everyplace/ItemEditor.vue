@@ -6,7 +6,6 @@ import { useEventListener, useTimeAgo } from "@vueuse/core"
 import { InlineEdit } from "vite-hub/ui"
 import { SKILL_NAME } from "../../../shared/item-rules"
 import { FRONT, skillFields, withField } from "../../../shared/skill-fields"
-import { importFailure, importSkills } from "../../utils/skill-import"
 import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import ChatSetup from "./ChatSetup.vue"
 import BlockEditor from "./BlockEditor.vue"
@@ -230,6 +229,7 @@ const upstreamState = ref<"idle" | "checking" | "same" | "changed" | "missing" |
 const upstreamError = ref("")
 async function checkSource() {
   upstreamState.value = "checking"
+  const { importFailure, importSkills } = await import("../../utils/skill-import")
   try {
     const skills = await importSkills(source.value)
     const match = skills.find((skill) => skill.name === props.item.name) ?? (skills.length === 1 ? skills[0] : undefined)

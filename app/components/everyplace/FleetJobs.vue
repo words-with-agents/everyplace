@@ -1,3 +1,8 @@
+<script lang="ts">
+const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+const timestamp = (time: number) => TIMESTAMP_FORMAT.format(time)
+</script>
+
 <script setup lang="ts">
 import LoadError from "./LoadError.vue"
 import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
@@ -13,19 +18,30 @@ function poll() {
 }
 watch(visibility, poll)
 useIntervalFn(poll, 15_000)
-const now = useClock(props.analytics ? 15_000 : 1000)
+const now = useClock(15_000)
+const liveNow = ref(Date.now())
 const lane = ref("")
 const selected = useComputerScope()
 const machines = computed(() => props.workspace.machines.filter(m => m.sharesJobs))
+const machineNames = computed(() => new Map(machines.value.map(m => [m.id, m.name])))
 const reports = computed(() => {
   const id = props.analytics ? selected.value : props.machineId
-  return (data.value ?? []).filter(r => (!id || id === r.machineId) && machines.value.some(m => m.id === r.machineId))
+  return (data.value ?? []).filter(r => (!id || id === r.machineId) && machineNames.value.has(r.machineId))
 })
-const name = (id: string) => machines.value.find(m => m.id === id)?.name
+const name = (id: string) => machineNames.value.get(id)
 const stale = (report: MachineJobs) => now.value.getTime() - report.reportedAt >= 120_000
 const fresh = computed(() => reports.value.filter(r => !stale(r)))
 const queue = computed(() => fresh.value.flatMap(r => r.queue.map(job => ({ ...job, machine: name(r.machineId) })))
   .sort((a, b) => a.submittedAt - b.submittedAt))
+const liveTick = useIntervalFn(() => { liveNow.value = Date.now() }, 1000, { immediate: false })
+watch([() => !props.analytics && queue.value.length > 0, visibility], ([hasLiveQueue, state]) => {
+  if (hasLiveQueue && state !== "hidden") {
+    liveNow.value = Date.now()
+    liveTick.resume()
+  } else {
+    liveTick.pause()
+  }
+}, { immediate: true })
 const running = computed(() => queue.value.filter(job => job.startedAt != null).length)
 const liveCount = computed(() => fresh.value.reduce((n, r) => n + r.liveCount, 0))
 const recent = computed(() => reports.value.flatMap(r => r.recent.map(job => ({ ...job, machine: name(r.machineId) })))
@@ -34,8 +50,7 @@ const today = computed(() => Math.floor(now.value.getTime() / 86_400_000))
 const usage = computed(() => jobUsage(reports.value, lane.value, today.value * 86_400_000))
 const projects = computed(() => reports.value.flatMap(r => r.projects.map(p => ({ ...p, machine: name(r.machineId) })))
   .sort((a, b) => b.runMs - a.runMs).slice(0, 10))
-const elapsed = (start: number) => formatDuration(Math.max(0, now.value.getTime() - start))
-const timestamp = (time: number) => new Date(time).toLocaleString("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - start))
 </script>
 
 <template>
@@ -68,8 +83,8 @@ const timestamp = (time: number) => new Date(time).toLocaleString("en", { month:
           <div class="shrink-0 text-right">
             <p>{{ job.startedAt ? 'Running' : 'Queued' }} · {{ elapsed(job.startedAt ?? job.submittedAt) }}</p>
             <p v-if="job.startedAt" class="text-xs text-muted">Waited {{ formatDuration(job.startedAt - job.submittedAt) }}</p>
-            <p v-if="job.startedAt && job.estimateMs && job.startedAt + job.estimateMs > now.getTime()" class="text-xs text-muted">
-              About {{ formatDuration(job.startedAt + job.estimateMs - now.getTime()) }} left
+            <p v-if="job.startedAt && job.estimateMs && job.startedAt + job.estimateMs > liveNow" class="text-xs text-muted">
+              About {{ formatDuration(job.startedAt + job.estimateMs - liveNow) }} left
             </p>
             <p v-else-if="job.estimateMs" class="text-xs text-muted">Est. run {{ formatDuration(job.estimateMs) }}</p>
           </div>

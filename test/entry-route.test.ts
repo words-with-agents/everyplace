@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { signInTarget } from "../shared/workspace-routes.ts"
-import { entryRoute } from "../app/utils/entry-route.ts"
+import { entryRoute, isStaticPublicRoute } from "../app/utils/entry-route.ts"
 
 const url = (path: string) => new URL(path, "https://everyplace.example")
 
@@ -55,4 +55,13 @@ test("the web chats guide links to the dashboard instead of the public homepage"
   const guide = readFileSync(new URL("../docs/guide.md", import.meta.url), "utf8")
   const target = guide.match(/## Web chats\s+1\..*?\[[^\]]+\]\(([^)]+)\)/)?.[1]
   assert.equal(target, "/dashboard")
+})
+
+test("static public routes skip session checks while root and app routes still check", () => {
+  for (const path of ["/docs", "/privacy", "/privacy/", "/terms", "/terms/", "/landing", "/landing/"]) {
+    assert.equal(isStaticPublicRoute(url(path)), true, path)
+  }
+  for (const path of ["/", "/?utm_source=guide", "/dashboard", "/oauth", "/skills", "/privacy/other"]) {
+    assert.equal(isStaticPublicRoute(url(path)), false, path)
+  }
 })

@@ -13,7 +13,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ installed: [itemId: string]; changed: []; cli: []; members: [] }>()
 const { slug, role } = props.organization
-const { run, pending, error } = useSkillActions(props.workspace.id, "organizations")
+const { run, pending: actionPending, error } = useSkillActions(props.workspace.id, "organizations")
+const loading = ref(false)
+const pending = computed(() => actionPending.value || (loading.value ? "load" : undefined))
 const skills = shallowRef<SkillLibrary["skills"]>([])
 const preview = shallowRef<SkillRelease>()
 const members = shallowRef<OrganizationMembers>()
@@ -21,12 +23,32 @@ const issued = ref<string>()
 
 async function load() {
   issued.value = undefined
-  if (props.section !== "Members") {
-    const result = await run<SkillLibrary>({ action: "skills", slug, input: { action: "list" } })
-    if (!result) return
-    skills.value = result.skills
+  if (props.section === "Members") {
+    members.value = await run<OrganizationMembers>({ action: "members", slug })
+    return
   }
-  if (props.section !== "Skills") members.value = await run<OrganizationMembers>({ action: "members", slug })
+  if (props.section === "Skills") {
+    const result = await run<SkillLibrary>({ action: "skills", slug, input: { action: "list" } })
+    if (result) skills.value = result.skills
+    return
+  }
+  if (pending.value) return
+  loading.value = true
+  error.value = ""
+  try {
+    const endpoint = `/api/workspaces/${props.workspace.id}/organizations`
+    const [skillResult, memberResult] = await Promise.all([
+      $fetch<SkillLibrary>(endpoint, { method: "POST", body: { action: "skills", slug, input: { action: "list" } } }),
+      $fetch<OrganizationMembers>(endpoint, { method: "POST", body: { action: "members", slug } }),
+    ])
+    skills.value = skillResult.skills
+    members.value = memberResult
+  } catch (cause) {
+    const message = (cause as { data?: { message?: string } }).data?.message
+    error.value = message || "Couldn’t complete that request. Try again."
+  } finally {
+    loading.value = false
+  }
 }
 onMounted(load)
 

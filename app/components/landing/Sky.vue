@@ -2,11 +2,13 @@
 import { ref, watch } from "vue"
 
 const props = defineProps<{ night: boolean }>()
+const showNight = ref(props.night)
 const turns = ref(0)
 const phase = ref(19)
 const meteor = ref<HTMLElement>()
 
 watch(() => props.night, (night, _, onCleanup) => {
+  if (night) showNight.value = true
   turns.value++
   if (!night) return
   phase.value = (phase.value + 1) % 28
@@ -34,14 +36,14 @@ watch(() => props.night, (night, _, onCleanup) => {
   <div class="sky" :class="{ night }" :style="{ '--ep-turn': turns }" aria-hidden="true">
     <div class="valley">
       <img src="/horizon/park.webp" alt="" fetchpriority="high" width="1536" height="1024">
-      <img src="/horizon/dusk.webp" alt="" fetchpriority="low" width="1536" height="1024" class="dusk">
-      <img src="/horizon/night.webp" alt="" fetchpriority="low" width="1536" height="1024" class="after-dark">
+      <img v-if="showNight" src="/horizon/dusk.webp" alt="" fetchpriority="low" decoding="async" width="1536" height="1024" class="dusk">
+      <img v-if="showNight" src="/horizon/night.webp" alt="" fetchpriority="low" decoding="async" width="1536" height="1024" class="after-dark">
       <div class="orbit">
         <div class="disc sun" />
-        <div class="disc moon" :style="{ backgroundPosition: (phase % 7) * 100 / 6 + '% ' + Math.floor(phase / 7) * 100 / 3 + '%' }" />
+        <div v-if="showNight" class="disc moon" :style="{ backgroundPosition: (phase % 7) * 100 / 6 + '% ' + Math.floor(phase / 7) * 100 / 3 + '%' }" />
       </div>
     </div>
-    <div class="stars">
+    <div v-if="showNight" class="stars">
       <i v-for="i in 91" :key="i" :style="{ left: 12 + (i * 43.82) % 76 + '%', top: (i * i * 7.61) % 95 + '%', opacity: .25 + (i % 6) / 9 }" />
       <span ref="meteor" />
     </div>
