@@ -7,10 +7,12 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
+import { fileURLToPath } from "node:url"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
-const { authServer, CALENDAR_READ_PATHS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, snapshot, text } = harness as any
+const { authServer, CALENDAR_READ_PATHS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, sha256, snapshot, text } = harness as any
 
+const repo = fileURLToPath(new URL("..", import.meta.url))
 const DRIVE_URL = "https://drivemcp.googleapis.com/mcp/v1"
 const NOTION_URL = "https://mcp.notion.com/mcp"
 const GOOGLE_AUTH = /https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?\S+/
@@ -464,3 +466,39 @@ test("setup C6+C4: check names the next setup command", { timeout: 30_000 }, asy
 
 // ---------------------------------------------------------------------------------------------
 // C8: the skill message and the restored skill.
+
+function skillStore(box: any) {
+  const body = "---\nname: deploy\ndescription: Ship it\n---\nBuild, then ship.\n"
+  const store = join(box.root, "skills-store")
+  mkdirSync(join(store, "skills", "deploy"), { recursive: true })
+  writeFileSync(join(store, "skills", "deploy", "SKILL.md"), body)
+  const manifest = join(store, ".everyplace-manifest.json")
+  writeFileSync(manifest, JSON.stringify({ files: { "skills/deploy/SKILL.md": sha256(body) }, links: {} }))
+  return manifest
+}
+
+test("setup C8: an unknown skill name says so", { timeout: 30_000 }, async t => {
+  const box = calendarBox(t)
+  const gw = box.gateway(["--allow", "google_calendar.list_events", "--skills-from", skillStore(box)])
+  const known = await gw.call("skills", { name: "deploy" })
+  assert.equal(isError(known), false)
+  assert.equal(text(await gw.call("skills", { name: "google-access" })), "No skill named google-access in this gateway.")
+  await gw.close()
+})
+
+test("setup C8: an unreadable skill store keeps its message", { timeout: 30_000 }, async t => {
+  const box = calendarBox(t)
+  const gw = box.gateway(["--allow", "google_calendar.list_events", "--skills-from", join(box.root, "missing", ".everyplace-manifest.json")])
+  assert.equal(text(await gw.call("skills", { name: "deploy" })), "Could not read the skills for this gateway. Check sync status.")
+  await gw.close()
+})
+
+test("setup C8: google-access is restored around check --probe and scripts", () => {
+  const file = join(repo, "skills", "google-access", "SKILL.md")
+  assert.ok(existsSync(file), "skills/google-access/SKILL.md exists")
+  const body = readFileSync(file, "utf8")
+  assert.match(body, /^---\n[\s\S]*?^name: google-access$[\s\S]*?^---$/m)
+  assert.match(body, /connections check --probe/)
+  assert.match(body, /\bexecute\b/)
+  assert.doesNotMatch(body, /\bdescribe\b/, "no describe tool")
+})
