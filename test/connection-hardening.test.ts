@@ -90,21 +90,6 @@ test("grants import refuses a path that is both a read and a write and prints th
   ])
 })
 
-test("gateway launcher makes a private bin folder and warns about a checkout and a loose folder", t => {
-  const box = computer(t)
-  const bin = join(box.data, "bin")
-  const result = box.run(["gateway", "launcher"])
-  assert.equal(result.code, 0, result.stderr)
-  assert.equal(statSync(bin).mode & 0o777, 0o700)
-  assert.match(result.stdout, /^Warning: \S+everyplace\.mjs is inside a git checkout, .+ Run this command from an installed release\.$/m)
-  assert.doesNotMatch(result.stdout, new RegExp(`Warning: ${bin} `))
-
-  chmodSync(bin, 0o777)
-  const loose = box.run(["gateway", "launcher"])
-  assert.equal(loose.code, 0, loose.stderr)
-  assert.ok(loose.stdout.includes(`Warning: ${bin} can be changed by other users.`))
-})
-
 test("gateway launcher restores its own mode when the file was loosened", t => {
   const box = computer(t)
   const launcher = join(box.data, "bin", "gateway")
@@ -121,4 +106,19 @@ test("gateway launcher refuses to run inside a gateway", t => {
   assert.notEqual(result.code, 0)
   assert.match(result.stderr, /outside the gateway/)
   assert.equal(existsSync(join(box.data, "bin")), false)
+})
+
+test("gateway launcher makes a private bin folder and warns about a checkout and a loose folder", t => {
+  const box = computer(t)
+  const bin = join(box.data, "bin")
+  const result = box.run(["gateway", "launcher"])
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(statSync(bin).mode & 0o777, 0o700)
+  assert.match(result.stdout, /^Warning: \S+everyplace\.mjs is inside a git checkout, .+ Run this command from an installed release\.$/m)
+  assert.doesNotMatch(result.stdout, new RegExp(`Warning: ${bin} `))
+
+  chmodSync(bin, 0o777)
+  const loose = box.run(["gateway", "launcher"])
+  assert.equal(loose.code, 0, loose.stderr)
+  assert.ok(loose.stdout.includes(`Warning: ${bin} can be changed by other users.`))
 })
