@@ -31,7 +31,7 @@ const draft = reactive<Record<string, string | number>>({
   reasoning: "", verbosity: "", ...props.rule?.defaults, ...(props.preset && { contextWindow: 271000 }),
 })
 const values = computed(() => Object.fromEntries(Object.entries(draft).filter(([, value]) => value !== "")))
-const scope = computed(() => machineId.value ? props.workspace.machines.find(m => m.id === machineId.value)?.name ?? "Unpaired computer" : "Workspace")
+const scope = computed(() => machineId.value ? props.workspace.machines.find(m => m.id === machineId.value)?.name ?? "Unpaired computer" : "Profile")
 const model = computed(() => family.value ? family.value[0]!.toUpperCase() + family.value.slice(1) : exact.value)
 const description = computed(() => props.rule ? `${model.value} · ${scope.value}` : "Computers apply these settings on their next sync.")
 const invalid = computed(() => {
@@ -81,7 +81,7 @@ async function save(remove = false) {
       try {
         await props.refresh()
         revision.value = props.workspace.revision
-        error.value = "The workspace changed. Review your values and try again."
+        error.value = "The profile changed. Review your values and try again."
       } catch {
         error.value = "Couldn’t load the latest settings. Check your connection and try again."
       }
@@ -105,16 +105,16 @@ async function save(remove = false) {
     :busy="!!busy" :fallback-focus="fallbackFocus" :initial-focus="coarsePointer ? 'content' : firstField" @update:open="!$event && !busy && emit('close')"
   >
     <template #body>
-      <p v-if="confirming" class="text-sm">On the next sync, {{ machineId ? 'this computer will use the workspace or local defaults' : 'computers without an override will use local defaults' }}.</p>
+      <p v-if="confirming" class="text-sm">On the next sync, {{ machineId ? 'this computer will use the profile or local defaults' : 'computers without an override will use local defaults' }}.</p>
       <form v-else id="model-settings" ref="form" autocomplete="off" class="text-sm" @submit.prevent="save()">
         <fieldset class="flex min-w-0 flex-col gap-4" :disabled="!!busy">
           <template v-if="!rule">
             <UiFormField label="Apply to">
               <select v-model="machineId" class="pointer-coarse:min-h-11" data-slot="select-trigger" aria-describedby="scope-hint">
-                <option value="">Entire workspace</option>
+                <option value="">Entire profile</option>
                 <option v-for="machine in workspace.machines" :key="machine.id" :value="machine.id" :disabled="machine.skillsOnly">{{ machine.name }}{{ machine.skillsOnly ? " (skills only)" : "" }}</option>
               </select>
-              <span id="scope-hint" aria-hidden="true" class="text-xs text-muted">Computer settings replace workspace settings for the same selection.</span>
+              <span id="scope-hint" aria-hidden="true" class="text-xs text-muted">Computer settings replace profile settings for the same selection.</span>
             </UiFormField>
             <UiFormField label="Models">
               <select v-model="family" class="pointer-coarse:min-h-11" data-slot="select-trigger" :aria-invalid="invalid?.field === 'family'" :aria-describedby="invalid?.field === 'family' ? 'model-error' : 'model-hint'">

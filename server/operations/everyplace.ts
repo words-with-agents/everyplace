@@ -5,15 +5,17 @@ import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
-import { Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { ActionLogQuery, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
+import { workspaceActions } from "../utils/actions.ts"
 import { clearLimitations, contributeLimitations, workspaceLimitations } from "../utils/limitations.ts"
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
 import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
+import { createWebhook, deleteWebhook, listWebhooks, rotateWebhookToken, setWebhookEnabled, WebhookBody, WebhookEnabled, WebhookParams } from "../utils/webhooks.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
 async function session(context: OperationContext) {
@@ -46,7 +48,7 @@ export async function searchConnectionCatalog({ query = "", category = "All cate
 export default [
   defineOperation({
     name: "everyplace.link-console", section, kind: "destructive",
-    description: "Accept a pending Console link requested in Account. Confirm the verified Everyplace email with the owner first.",
+    description: "Accept a pending Console link requested in Settings, under Sign-in. Confirm the verified Everyplace email with the owner first.",
     input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: false,
     async run({ email }, context) {
       const { db } = await import("vite-hub/database")
@@ -55,7 +57,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.workspaces", section, kind: "read",
-    description: "List your Everyplace workspaces and their IDs.",
+    description: "List your Everyplace profiles and their IDs.",
     input: v.object({}),
     async run(_, context) {
       const { db, user } = await session(context)
@@ -90,8 +92,17 @@ export default [
     },
   }),
   defineOperation({
+    name: "everyplace.actions", section, kind: "read",
+    description: "List what Everyplace did automatically on this profile's computers, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has a kind, actor, cause, outcome, time and a hashed subject. Titles and error text stay on the computer. Pass nextCursor as before for older actions.",
+    input: ActionLogQuery, cli: workspace,
+    async run({ id, ...query }, context) {
+      const { db, user } = await session(context)
+      return workspaceActions(db, user.id, id, query)
+    },
+  }),
+  defineOperation({
     name: "everyplace.private-reports", section, kind: "read", mcp: false,
-    description: "Review your workspace's limitation reports and machine totals. Set includeDetails only to read private examples from direct reports.",
+    description: "Review your profile's limitation reports and machine totals. Set includeDetails only to read private examples from direct reports.",
     input: LimitationQuery, cli: workspace,
     async run(query, context) {
       const { db, user } = await session(context)
@@ -109,7 +120,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.clear-limitations", section, kind: "destructive",
-    description: "Delete all private reports sent directly to this workspace. Retract computer summaries on the originating computers.",
+    description: "Delete all private reports sent directly to this profile. Retract computer summaries on the originating computers.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
@@ -139,7 +150,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.remove", section, kind: "destructive",
-    description: "Remove a library entry from the workspace and every computer on its next sync.",
+    description: "Remove a library entry from the profile and every computer on its next sync.",
     input: ItemParams, cli: { positional: ["id", "itemId"] },
     async run({ id, itemId }, context) {
       const { db, user } = await session(context)
@@ -157,7 +168,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.sync-scope", section, kind: "destructive",
-    description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes workspace sync, including connection URLs.",
+    description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes profile sync, including connection URLs.",
     input: v.strictObject({ ...MachineParams.entries, ...SyncScope.entries }), cli: { positional: ["id", "machineId"] },
     async run({ id, machineId, skillsOnly }, context) {
       const { db, user } = await session(context)
@@ -255,6 +266,51 @@ export default [
     },
   }),
   defineOperation({
+    name: "everyplace.webhooks", section, kind: "read",
+    description: "List webhooks, which start an agent session on a paired computer from an incoming HTTP request, with their last 50 deliveries and the outcome of each. Tokens and signing secrets are never returned.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, context) {
+      const { db, user } = await session(context)
+      return listWebhooks(db, user.id, id)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.create-webhook", section, kind: "write", mcp: false,
+    description: "Create a webhook. Pass name, prompt, provider, model, project and optionally machineId (omit for any computer with quota), worktreeBase, options, fields, filters, replayKey, signature, maxPerHour and maxAgeSeconds. The returned URL holds the only credential and is shown once.",
+    input: WebhookBody, cli: workspace,
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return createWebhook(db, user.id, input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.set-webhook", section, kind: "destructive",
+    description: "Enable or disable a webhook. A disabled webhook answers 410 and starts nothing.",
+    input: WebhookEnabled, cli: { positional: ["id", "webhookId"] },
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return setWebhookEnabled(db, user.id, input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.rotate-webhook-token", section, kind: "destructive", mcp: false,
+    description: "Replace a webhook's URL token. The old URL stops working at once; the new one is shown once.",
+    input: WebhookParams, cli: { positional: ["id", "webhookId"] },
+    async run({ id, webhookId }, context) {
+      const { db, user } = await session(context)
+      return rotateWebhookToken(db, user.id, id, webhookId)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.delete-webhook", section, kind: "destructive",
+    description: "Delete a webhook and its deliveries.",
+    input: WebhookParams, cli: { positional: ["id", "webhookId"] },
+    async run({ id, webhookId }, context) {
+      const { db, user } = await session(context)
+      return deleteWebhook(db, user.id, id, webhookId)
+    },
+  }),
+  defineOperation({
     name: "everyplace.catalog", section, kind: "read",
     description: "Search the connections catalog by name or category, including Direct MCP. Apps without direct endpoints require a scoped Executor MCP URL.",
     input: v.object({ query: v.optional(v.string()), category: v.optional(v.string()), page: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))) }),
@@ -265,7 +321,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.config", section, kind: "read",
-    description: "Read the workspace's HTTP MCP client configuration. Keep server URLs private.",
+    description: "Read the profile's HTTP MCP client configuration. Keep server URLs private.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)

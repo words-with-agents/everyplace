@@ -5,7 +5,7 @@ import ChatSetup from "./ChatSetup.vue"
 import SyncButton from "./SyncButton.vue"
 import PageHeader from "./PageHeader.vue"
 import CopyPrompt from "./CopyPrompt.vue"
-// Home answers two questions: is every computer current, and what's left to set up in this workspace.
+// Home answers two questions: is every computer current, and what's left to set up in this profile.
 import type { View, WorkspaceDetail } from "../Workspace.vue"
 import MachineStatus from "./MachineStatus.vue"
 import ExecutorImport from "./ExecutorImport.vue"

@@ -8,7 +8,7 @@ import { type Db, batchQueries, etagMatches, sha256 } from "./everyplace.ts"
 import { isMember } from "./access.ts"
 import { skillRelease } from "./skill-library.ts"
 
-const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid skill token for this workspace or skill." })
+const unauthorized = () => new HTTPError({ status: 401, message: "Use a valid skill token for this profile or skill." })
 
 function bearerHash(authorization: string | null) {
   const match = authorization?.match(/^Bearer (ep_[a-f0-9-]+)$/i)

@@ -85,7 +85,7 @@ export function limitationReport(snapshots, workflows, query = {}, expectedMachi
   const { includeDetails = false, server, tool, minReports = 1, impact, page } = query
   if (typeof includeDetails !== "boolean") throw new Error("Use a boolean for includeDetails.")
   const { coverage, selected } = workflowScope(snapshots, query, expectedMachines, now)
-  // Reports submitted directly to a workspace don't count as reporting computers.
+  // Reports submitted directly to a profile don't count as reporting computers.
   for (const [day, reports] of Map.groupBy(direct, report => new Date(report.at).toISOString().slice(0, 10))) {
     if (day >= coverage.from && day <= coverage.to)
       selected.push({ day, rows: summarizeLimitations(reports), reports })

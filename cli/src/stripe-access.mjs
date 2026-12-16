@@ -13,10 +13,10 @@ const isObject = value => typeof value === "object" && value !== null && !Array.
 const deny = (reason, kind) => ({ ok: false, kind, reason })
 
 function checkBinding(binding) {
-  if (!isObject(binding)) return "Name the connection, profile, registration, account and mode."
+  if (!isObject(binding)) return "Name the connection, Codex home, registration, account and mode."
   const { connection, profile, registration, account, mode } = binding
   if (typeof connection !== "string" || !connection.trim()) return "Name the connection."
-  if (typeof profile !== "string" || !isAbsolute(profile)) return "Give the profile as an absolute path."
+  if (typeof profile !== "string" || !isAbsolute(profile)) return "Give the Codex home as an absolute path."
   if (typeof registration !== "string" || !NAME.test(registration)) return "Give the exact registration name."
   if (typeof account !== "string" || !ACCOUNT.test(account)) return "Give the expected account ID as acct_…."
   if (!MODES.has(mode)) return "Give the expected mode as live or sandbox."
@@ -24,16 +24,16 @@ function checkBinding(binding) {
 
 export function checkRegistration(registrations, name) {
   if (!isObject(registrations) || !Object.hasOwn(registrations, name) || !isObject(registrations[name])) {
-    return deny("No such registration in the selected profile's config.toml.", "missing-evidence")
+    return deny("No such registration in the selected Codex home’s config.toml.", "missing-evidence")
   }
   const entry = registrations[name]
-  if (entry.enabled !== undefined && entry.enabled !== true) return deny("The profile registration is disabled or invalid.", "missing-evidence")
-  if (entry.command !== undefined || !ENDPOINTS.has(entry.url)) return deny("The profile registration does not point to Stripe's hosted MCP server.", "mismatch")
+  if (entry.enabled !== undefined && entry.enabled !== true) return deny("The Codex home registration is disabled or invalid.", "missing-evidence")
+  if (entry.command !== undefined || !ENDPOINTS.has(entry.url)) return deny("The Codex home registration does not point to Stripe's hosted MCP server.", "mismatch")
   if (["http_headers", "env_http_headers", "http_headers_helper", "http_headers_helper_env_vars"].some(key => Object.hasOwn(entry, key))) {
-    return deny("The profile registration configures extra headers, which can select another account.", "ambiguous")
+    return deny("The Codex home registration configures extra headers, which can select another account.", "ambiguous")
   }
   if (entry.bearer_token_env_var !== undefined) {
-    if (typeof entry.bearer_token_env_var !== "string" || !entry.bearer_token_env_var.trim()) return deny("The profile registration's bearer token setting is invalid.", "missing-evidence")
+    if (typeof entry.bearer_token_env_var !== "string" || !entry.bearer_token_env_var.trim()) return deny("The Codex home registration's bearer token setting is invalid.", "missing-evidence")
     return deny("Sign-in is unverified. Agent keys are unsupported: the account info read does not prove live or sandbox mode.", "missing-evidence")
   }
   return deny("Sign-in is unverified. OAuth identity verification is unsupported: no identity-only account and mode read has been confirmed through the Everyplace gateway.", "missing-evidence")
@@ -45,7 +45,7 @@ function readRegistration({ profile, registration }) {
     const config = parseToml(text, { integersAsBigInt: "asNeeded" })
     return checkRegistration(config.mcp_servers, registration)
   } catch {
-    return deny("Couldn't read or parse config.toml in the selected Codex profile.", "missing-evidence")
+    return deny("Couldn't read or parse config.toml in the selected Codex home.", "missing-evidence")
   }
 }
 
@@ -58,7 +58,7 @@ export function verifyIdentity(binding) {
   return { ...readRegistration(binding), connection: binding.connection, permissions: PERMISSIONS }
 }
 
-/** Two connections can't share one profile registration. */
+/** Two connections can’t share one Codex home registration. */
 export function verifyConnections(list) {
   if (!Array.isArray(list) || !list.length) return [deny("Give one binding per connection.", "missing-evidence")]
   const seen = new Map()
@@ -68,7 +68,7 @@ export function verifyConnections(list) {
   return list.map((binding) => {
     const { connection, profile, registration } = binding ?? {}
     if (seen.get(`connection ${connection}`) > 1) return { ...deny("Two entries name this connection.", "ambiguous"), connection, permissions: PERMISSIONS }
-    if (seen.get(`registration ${profile}#${registration}`) > 1) return { ...deny("Another connection uses the same profile registration.", "ambiguous"), connection, permissions: PERMISSIONS }
+    if (seen.get(`registration ${profile}#${registration}`) > 1) return { ...deny("Another connection uses the same Codex home registration.", "ambiguous"), connection, permissions: PERMISSIONS }
     return verifyIdentity(binding)
   })
 }

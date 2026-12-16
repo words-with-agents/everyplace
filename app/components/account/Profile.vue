@@ -18,16 +18,16 @@ async function save() {
   try {
     const result = await auth.updateUser(fields)
     if (result.error) {
-      error.value = result.error.message || "Couldn't update your profile."
+      error.value = result.error.message || "Couldn't update your account."
       return
     }
     const current = session.value
     if (!current?.user || current.user.id !== userId) return
     session.value = { ...current, user: { ...current.user, ...fields } }
     name.value = fields.name
-    toast.add({ title: "Profile updated" })
+    toast.add({ title: "Account updated" })
   } catch {
-    error.value = "Couldn't save your profile. Try again."
+    error.value = "Couldn't save your account. Try again."
   } finally {
     saving.value = false
   }

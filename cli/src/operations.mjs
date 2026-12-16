@@ -37,10 +37,10 @@ const page = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1_000_000
 const day = v.pipe(v.string(), v.description("Inclusive UTC day, YYYY-MM-DD"))
 const name = v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$/))
 const windowDays = v.picklist([1, 7, 30])
-// The saved pairing may be checked against the workspace and server a person copied from the dashboard.
+// The saved pairing may be checked against the profile and server a person copied from the dashboard.
 const destination = {
-  workspace: v.optional(v.pipe(v.string(), v.description("Workspace id to check against this computer's pairing. Use with server."))),
-  server: v.optional(v.pipe(v.string(), v.description("Server URL to check against this computer's pairing. Use with workspace."))),
+  workspace: v.optional(v.pipe(v.string(), v.description("Profile id to check against this computer's pairing. Use with server."))),
+  server: v.optional(v.pipe(v.string(), v.description("Server URL to check against this computer's pairing. Use with the profile id."))),
 }
 const workflowQuery = {
   days: v.optional(v.pipe(windowDays, v.description("UTC days to read: 1, 7 or 30."))),
@@ -106,14 +106,14 @@ const share = operation({
   name: "usage.share",
   kind: "destructive",
   openWorld: true,
-  description: "With approval, send changed daily totals and names from all projects for the last 30 UTC days to the paired workspace.",
+  description: "With approval, send changed daily totals and names from all projects for the last 30 UTC days to the paired profile.",
   input: json(v.strictObject({})),
   allow: ctx => ctx.app.upload ? true : { needs: "a pairing and the --share-usage flag on everyplace mcp" },
   run: guarded("share_usage", async (_input, { app }) => {
     await app.upload()
     return { synced: true }
   }),
-  report: () => "Shared the last 30 UTC days of usage totals with the paired workspace.",
+  report: () => "Shared the last 30 UTC days of usage totals with the paired profile.",
   mcp: { tool: "share_usage", title: "Share usage" },
   exclude: { cli: "Run everyplace sync --share-usage, which shares the same totals with the pairing." },
 })
@@ -146,7 +146,7 @@ const decisions = operation({
   name: "decisions.read",
   kind: "read",
   openWorld: false,
-  description: "Count deferred decision rounds by observed stage, including outstanding answers and resumptions, in this workspace's local log.",
+  description: "Count deferred decision rounds by observed stage, including outstanding answers and resumptions, in this profile's local log.",
   input: json(v.strictObject(destination)),
   ...grant("decisions"),
   run: reading("get_decisions", (input, { app }) => {
@@ -162,11 +162,11 @@ const fleet = operation({
   name: "limitations.fleet",
   kind: "read",
   openWorld: false,
-  description: "Read private limitation counts from computers in this pairing’s workspace. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
+  description: "Read private limitation counts from computers in this pairing’s profile. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
   input: json(v.strictObject({
     ...workflowQuery,
     workspace: destination.workspace,
-    pairingServer: v.optional(v.pipe(v.string(), v.description("Server URL to check against this computer's pairing. Use with workspace."))),
+    pairingServer: v.optional(v.pipe(v.string(), v.description("Server URL to check against this computer's pairing. Use with the profile id."))),
     machineId: v.optional(v.pipe(v.string(), v.regex(/^mc_[a-z0-9]{1,40}$/), v.description("Computer id, mc_ followed by its code."))),
     server: v.optional(v.pipe(name, v.description("Exact server name to keep."))),
     tool: v.optional(v.pipe(name, v.description("Exact bare tool name to keep."))),
@@ -204,7 +204,7 @@ const sharing = operation({
   name: "limitations.sharing",
   kind: "write",
   idempotent: true,
-  description: "Show, enable, pause or withdraw automatic sharing of limitation counts with the paired workspace. Enabling replaces the list of approved names. Report text stays on this computer.",
+  description: "Show, enable, pause or withdraw automatic sharing of limitation counts with the paired profile. Enabling replaces the list of approved names. Report text stays on this computer.",
   input: json(v.strictObject({
     action: v.pipe(v.picklist(["status", "sync", "pause", "withdraw"]), v.description("status shows it, sync enables it, pause keeps shared counts, withdraw retracts them.")),
     limitationTool: v.optional(v.pipe(v.array(v.string()), v.description("Approved name as server.tool. Only with sync."))),

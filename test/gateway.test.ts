@@ -192,13 +192,13 @@ test("a connector that did not load is named with its cause while the others sti
   assert.equal(search.result.isError, undefined)
   assert.deepEqual(JSON.parse(search.result.content[0].text).map((entry: { path: string }) => entry.path), [read.path])
   assert.equal(search.result.content[1].text,
-    "Not loaded, so their tools are missing from this list although they may exist: offline (did not start), malformed (did not start), broken (answered an error when asked for its tools), logged-out (is not signed in), gone (is not enabled in the selected Codex profile). Retry once. If it repeats, sign in to or check that server in the selected Codex profile.")
+    "Not loaded, so their tools are missing from this list although they may exist: offline (did not start), malformed (did not start), broken (answered an error when asked for its tools), logged-out (is not signed in), gone (is not enabled in the selected Codex home). Retry once. If it repeats, sign in to or check that server in the selected Codex home.")
   assert.match(describe.result.content[0].text, unavailable("offline", "did not start"))
   assert.match(call.result.content[0].text, unavailable("logged-out", "is not signed in"))
   assert.match(batch.result.content[0].text, unavailable("broken", "answered an error when asked for its tools"))
   for (const reply of [ungranted, executor, duplicate]) {
     assert.equal(reply.result.isError, true)
-    assert.equal(reply.result.content[0].text, "Tool unavailable. Search this profile for allowed tools.")
+    assert.equal(reply.result.content[0].text, "Tool unavailable. Search this gateway for allowed tools.")
   }
   assert.deepEqual(calls(), [])
 })
@@ -217,7 +217,7 @@ test("a single-server read does not wait for an unrelated connection to refresh"
 
 const publicDocs = "https://vitehub.dev/mcp"
 
-test("a cold search skips OAuth discovery for public docs, then reads with the profile settings", async t => {
+test("a cold search skips OAuth discovery for public docs, then reads with the Codex home settings", async t => {
   const { home, env, run, setEndpoint, calls } = fixture(t)
   setEndpoint(publicDocs)
   writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "auto"\n')
@@ -493,7 +493,7 @@ test("endpoint checks use the live tool target and stop before sending inputs", 
   assert.deepEqual(calls(), ["hello"])
 })
 
-test("gateway advertises four MCP tools and filters the selected profile before search and describe", async t => {
+test("gateway advertises four MCP tools and filters the selected Codex home before search and describe", async t => {
   const { run, calls } = fixture(t)
   const [init, list, search, describe, empty] = await run([
     { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "tools/list" },
@@ -806,9 +806,9 @@ test("an upstream error stops the batch and neither errors nor metadata leak", a
 
 test("codex failures name the cause class and next step and never echo the error text", () => {
   const failed = (code: string | undefined) => codexFailure(Object.assign(new Error("account a@b.example"), { code }), "Read 2 (docs.get)", true)
-  assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex profile.")
+  assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex home.")
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
-  assert.match(failed("ENOENT"), /not on PATH or the profile directory is missing/)
+  assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
   for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
 })
@@ -1133,4 +1133,139 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.deepEqual(replies.slice(1).map(r => r.result.content[0].text), ["alpha", "beta", "alpha", "beta", "gamma"])
   // 1 warm spawn serves search + alpha + beta + alpha + beta; gamma (oAuth) triggers 1 fresh spawn.
   assert.equal(readFileSync(join(home, "starts"), "utf8").trim().split("\n").length, 2)
+})
+
+const script = (code: string, endpoints?: object) => request("execute", { code, ...endpoints && { endpoints } })
+const page = (name: string) => `(await call("my-docs.get-page", { page: "${name}" })).structuredContent.page`
+
+test("with --code, execute runs a script that pages and filters reads and returns only its value", async t => {
+  const { run, home, calls } = fixture(t)
+  const flags = ["--codex-home", home, "--allow", read.path, "--code"]
+  const [list, paged, parallel, empty, batch] = await run([
+    { method: "tools/list" },
+    script(`const pages = []\nfor (const name of ["one", "two", "three"]) pages.push(${page("\" + name + \"")})\nreturn pages.filter(name => name !== "two")`),
+    script(`return (await Promise.all(["a", "b"].map(page => call("my-docs.get-page", { page })))).map(read => read.content[0].text)`),
+    script(`await call("my-docs.get-page", { page: "kept" })`), request("execute", { calls: [read] }),
+  ], flags)
+  const execute = list.result.tools.find((tool: { name: string }) => tool.name === "execute")
+  assert.deepEqual(Object.keys(execute.inputSchema.properties), ["code", "endpoints"])
+  assert.equal(execute.annotations.readOnlyHint, true)
+  assert.equal(paged.result.content[0].text, '["one","three"]')
+  assert.equal(parallel.result.content[0].text, '["a","b"]')
+  assert.equal(empty.result.content[0].text, "null")
+  assert.equal(batch.error.code, -32602)
+  assert.deepEqual(calls(), ["one", "two", "three", "a", "b", "kept"])
+  await assert.rejects(run([], ["--codex-home", home, "--netlify-team", "netlify-work:team", "--code"]), /netlify-team/)
+  await assert.rejects(main(["status", "--code"], { env: {}, log: () => {} }), /apply only/)
+})
+
+test("a script has no way out of the sandbox except call", async t => {
+  const { run, home, calls } = fixture(t)
+  const [globals, imported, escaped] = await run([
+    script(`// "my-docs.get-page"\nreturn [typeof process, typeof require, typeof fetch, typeof setTimeout, typeof WebAssembly, typeof console]`),
+    script(`// "my-docs.get-page"\nreturn typeof await import("node:fs")`),
+    script(`// "my-docs.get-page"\nreturn this.constructor.constructor("return typeof process")()`),
+  ], ["--codex-home", home, "--allow", read.path, "--code"])
+  assert.deepEqual(JSON.parse(globals.result.content[0].text), Array(6).fill("undefined"))
+  assert.equal(imported.result.isError, true)
+  assert.equal(escaped.result.content[0].text, '"undefined"')
+  assert.deepEqual(calls(), [])
+})
+
+test("a script cannot catch a refused read, reach other tools or return a secret it assembled", async t => {
+  const { run, home, calls, setEndpoint } = fixture(t)
+  const drop = "my-docs.read_drop"
+  const file = join(home, "writes.json")
+  setEndpoint(mobbinEndpoint)
+  const flags = ["--codex-home", home, "--allow", read.path, "--allow", drop, "--allow", watch.path, "--code"]
+  const swallow = (name: string) => script(`try { ${page(name)} } catch {}\nreturn ${page("after-" + name)}`)
+  const replies = await run([
+    swallow("json-text"), swallow("fail"), swallow("down"),
+    script(`return ["tok", "en=", ${page("assembled")}, "-document-value"].join("")`),
+    script(`return { note: ["api_key: \\"", ${page("escaped8")}, "\\""].join("") }`),
+    script(`throw new Error(["tok", "en=", ${page("thrown")}, "-document-value"].join(""))`),
+    // The drop path is granted, but the script names it only without quotes.
+    script(`// my-docs.read_drop\nawait call("my-docs.get-page", { page: "first" })\nreturn await call("my-docs." + "read_drop", { page: "computed" })`),
+    script(`// "my-docs.get-page"\nreturn await call("${watch.path}", ${JSON.stringify(watch.input)})`),
+    script(`return await call("my-docs.write", { page: "ungranted" })`),
+    script(`return await call("${watch.path}", ${JSON.stringify(watch.input)})`),
+    script(`return await call("my-docs.get-page", ["list"])`),
+    script(`return ${page("pinned")}`, { [read.path]: "https://other.example/mcp" }),
+    script(`return ${page("pinned")}`, { [drop]: mobbinEndpoint }),
+    script(`return await new Promise(() => {})\n// "my-docs.get-page"`),
+    script(`// "my-docs.get-page"\nconst value = undefined\nreturn value.page`),
+    script(`return 10n\n// "my-docs.get-page"`), script(`return await call("my-docs.get-page", { page: "x".repeat(65_536) })`),
+    script(" "), script("x".repeat(16_385)),
+  ], flags)
+  assert.ok(replies.every(reply => reply.error?.code === -32602 || reply.result.isError))
+  assert.doesNotMatch(replies[5].result.content[0].text, /Script error/)
+  assert.match(replies[14].result.content[0].text, /^Script error: TypeError/)
+  assert.match(replies[15].result.content[0].text, /not JSON/)
+  assert.match(replies[16].result.content[0].text, /at most 65536 characters/)
+  assert.deepEqual(calls(), ["json-text", "fail", "down", "assembled", "escaped8", "thrown", "first"])
+  const [offline] = await run([script(`await call("my-docs.get-page", { page: "never" })\nreturn await call("offline.get-page")`)],
+    [...flags, "--allow", "offline.get-page"])
+  assert.equal(offline.result.isError, true)
+  const [stripped, pinned] = await run([
+    script(`return Object.keys((await call("${drop}", { page: "doc" })).structuredContent)`),
+    script(`return ${page("pinned")}`, { [read.path]: mobbinEndpoint }),
+  ], flags)
+  assert.equal(stripped.result.content[0].text, '["content"]')
+  assert.equal(pinned.result.content[0].text, '"pinned"')
+  const grant = { endpoint: mobbinEndpoint, match: { project: "demo" } }
+  writeFileSync(file, JSON.stringify({ "my-docs.save": grant }))
+  const save = `return await call("my-docs.save", { project: "demo", page: "written" })`
+  const written = await run([script(save), script(`// "my-docs.get-page"\n${save}`)],
+    ["--codex-home", home, "--writes-from", file, "--allow", read.path, "--code"])
+  assert.ok(written.every(reply => reply.result.isError))
+  assert.deepEqual(calls().slice(7), ["doc", "pinned"])
+})
+
+test("a script stops at its limits for time, memory, reads and output", async t => {
+  const { run, home, calls } = fixture(t)
+  const named = `// "my-docs.get-page"\n`
+  const [spin, native, getter, memory, deep, nested, flood, many, large, after] = await run([
+    script(`${named}while (true) {}`),
+    // One call into the engine's own string search, which never checks back with the script.
+    script(`${named}const text = "a".repeat(120_000)\nreturn text.indexOf("a".repeat(60_000) + "b")`),
+    script(`Object.defineProperty(Object.prototype, "then", { get() { const end = Date.now() + 900; while (Date.now() < end); } })\n`
+      + `for (let count = 0; count < 8; count++) ${page("slow")}`),
+    script(`${named}const kept = []\nwhile (true) kept.push("x".repeat(1_000_000) + kept.length)`),
+    script(`${named}const dive = () => dive()\ndive()`),
+    script(`${named}return JSON.parse("[".repeat(200_000) + "]".repeat(200_000))`),
+    script(`for (let count = 0; count < 10_000; count++) call("my-docs.get-page", { page: "flood" })`),
+    script(`for (let count = 0; count < 40; count++) ${page("n")}\nreturn "done"`),
+    script(`return ${page("x")}.repeat(32_767)`), script(`return ${page("after")}`),
+  ], ["--codex-home", home, "--allow", read.path, "--code"])
+  for (const reply of [spin, native, getter]) assert.match(reply.result.content[0].text, /more than 2 seconds/)
+  assert.match(memory.result.content[0].text, /out of memory/)
+  assert.ok([deep, nested].every(reply => reply.result.isError))
+  for (const reply of [flood, many]) assert.match(reply.result.content[0].text, /more than 30 reads/)
+  assert.match(large.result.content[0].text, /more than 32768 characters/)
+  assert.equal(after.result.content[0].text, '"after"')
+  const made = calls()
+  assert.ok(made.filter(name => name === "slow").length < 8)
+  assert.deepEqual(made.filter(name => name !== "slow"), [...Array(30).fill("n"), "x", "after"])
+})
+
+test("with --collect-workflows, a script's reads are counted and its code is not kept", async t => {
+  const { run, home, env } = fixture(t)
+  const flags = ["--codex-home", home, "--allow", read.path, "--code"]
+  await run([script(`const marker = "private-marker"\nreturn [${page("one")}, ${page("fail")}, marker]`)], [...flags, "--collect-workflows"])
+  const [report] = await run([request("get_workflows")], [...flags, "--workflows"])
+  const rows = JSON.parse(report.result.content[0].text).rows.filter((row: any) => row.tool === "get-page")
+  assert.equal(rows.reduce((sum: number, row: any) => sum + row.attempts, 0), 2)
+  assert.equal(rows.reduce((sum: number, row: any) => sum + row.failures, 0), 1)
+  assert.ok(!readFileSync(join(env.EVERYPLACE_HOME, "workflows", "local", "workflows.db")).includes("private-marker"))
+})
+
+test("a script that finishes while the gateway is busy still returns its value", async () => {
+  const { runScript } = await import("../cli/src/gateway-code.mjs")
+  for (const code of ["return 42", "const ="]) {
+    const running = runScript(code, async () => ({ result: {} }))
+    const busy = performance.now() + 400
+    while (performance.now() < busy);
+    const { text, stopped } = await running
+    assert.match(text ?? stopped, /^42$|^Script error: SyntaxError/)
+  }
 })

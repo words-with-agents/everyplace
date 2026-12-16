@@ -73,7 +73,7 @@ export async function organizationRequest(
     }).from(everyplaceWorkspaces)
       .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
       .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-    if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+    if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
     owner = row
   }
   if (!owner.email || !owner.emailVerified) throw new HTTPError({ status: 403, message: "Verify your email to use organizations." })

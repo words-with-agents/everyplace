@@ -28,7 +28,7 @@ async function remove() {
   busy.value = true
   try {
     await $fetch(`/api/workspaces/${props.workspace.id}/machines/${props.machine.id}`, { method: "DELETE" })
-    toast.add({ title: `Removed ${props.machine.name}`, description: "It stops receiving updates from this workspace." })
+    toast.add({ title: `Removed ${props.machine.name}`, description: "It stops receiving updates from this profile." })
     removing.value = false
     await props.refresh()
   } catch {
@@ -61,7 +61,7 @@ async function remove() {
       <span>
         <strong class="text-base font-semibold">Skills only</strong>
         <span class="mt-1.5 block text-muted">
-          Sync skills instead of workspace MCP connections, instructions, scripts and model settings.
+          Sync skills instead of profile MCP connections, instructions, scripts and model settings.
           The next sync removes unchanged files managed by Everyplace. Local edits and previously applied agent preferences stay in place.
         </span>
       </span>
@@ -84,7 +84,7 @@ async function remove() {
     </div>
     <UiModal
       v-model:open="removing" :title="`Remove ${machine.name}?`"
-      :description="`It keeps the files it already has but stops receiving updates. Pair it again any time.${primary ? ' This workspace will have no primary computer.' : ''}`"
+      :description="`It keeps the files it already has but stops receiving updates. Pair it again any time.${primary ? ' This profile will have no primary computer.' : ''}`"
     >
       <template #footer>
         <div class="flex w-full flex-wrap justify-end gap-2">

@@ -134,7 +134,7 @@ test("upstream errors and unsafe or oversized content become errors without cont
   assert.equal(calls().length, modes.length)
 })
 
-test("prompt grants stay inside the selected profile", async t => {
+test("prompt grants stay inside the selected Codex home", async t => {
   const work = profile(t, [notes])
   const home = profile(t, [drop])
   const flags = ["--prompt", "notes.brief", "--prompt", "reviews.get_watch_prompt"]

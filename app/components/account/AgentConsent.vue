@@ -66,7 +66,7 @@ async function answer(accept: boolean) {
     <h1 class="text-2xl font-semibold">Connect an agent to Everyplace</h1>
     <template v-if="!valid || failed">
       <p role="alert">This request is invalid or has expired. Start again from your agent.</p>
-      <p v-if="accessMayHaveChanged">Workspace access changes may already be in effect for agents you previously authorized. Review Agent access under Library settings.</p>
+      <p v-if="accessMayHaveChanged">Profile access changes may already be in effect for agents you previously authorized. Review Agent access under Library settings.</p>
     </template>
     <template v-else>
       <p class="break-words">You’re signed in as <strong>{{ email }}</strong>. Only continue if you started this request and trust the destination.</p>
@@ -76,33 +76,33 @@ async function answer(accept: boolean) {
       </div>
       <div class="space-y-2">
         <h2 class="text-base font-semibold">What this agent can access</h2>
-        <p>This agent can read skills, instructions, connection names and paired computer details in every workspace where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports.</p>
+        <p>This agent can read skills, instructions, connection names and paired computer details in every profile where you enable agent access, now or later. Computer details include names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports.</p>
         <p>Reports include resource readings, instruction file status, memory file counts and MCP registration counts. It can read shared daily totals only where you also allow connector usage access.</p>
-        <p>Where you allow publishing, it can create and edit skills on all paired computers, request new checks and change workspace logos and computer images.</p>
+        <p>Where you allow publishing, it can create and edit skills on all paired computers, request new checks and change profile logos and computer images.</p>
       </div>
       <fieldset v-if="workspaces?.length" class="space-y-2" :disabled="pending">
-        <legend class="text-base font-semibold">Agent access by workspace</legend>
-        <p class="text-muted">Access is set per workspace and applies to every agent you authorize, including ones you connect later. Your choices save when you click Allow access.</p>
+        <legend class="text-base font-semibold">Agent access by profile</legend>
+        <p class="text-muted">Access is set per profile and applies to every agent you authorize, including ones you connect later. Your choices save when you click Allow access.</p>
         <label v-for="workspace in workspaces" :key="workspace.id" class="flex flex-wrap items-center justify-between gap-2">
           <span class="min-w-0 break-words">{{ workspace.name }}</span>
           <select class="rounded-lg border border-default bg-default px-2 py-1.5" :value="choice(workspace)" @change="choices[workspace.id] = ($event.target as HTMLSelectElement).value as Access">
             <option v-for="level in accessLevels" :key="level.value" :value="level.value">{{ level.label }}</option>
           </select>
         </label>
-        <p v-if="nothingEnabled(workspaces, choices)" class="text-muted">Every workspace is off, so the agent will see nothing until you enable one.</p>
+        <p v-if="nothingEnabled(workspaces, choices)" class="text-muted">Every profile is off, so the agent will see nothing until you enable one.</p>
       </fieldset>
       <div v-else-if="workspaces" class="space-y-2">
         <p class="text-muted">Set up Personal to choose agent access. Access starts off.</p>
         <p v-if="setupFailed" role="alert">Couldn’t set up Personal. Try again before allowing access.</p>
         <UiButton label="Set up Personal" variant="outline" :disabled="!mounted || pending || settingUp" :loading="settingUp" @click="setUpWorkspaces" />
       </div>
-      <p v-else-if="status === 'pending'">Loading workspace access…</p>
+      <p v-else-if="status === 'pending'">Loading profile access…</p>
       <div v-else>
-        <p role="alert">Couldn’t load workspace access. Try again before allowing access.</p>
+        <p role="alert">Couldn’t load profile access. Try again before allowing access.</p>
         <UiButton label="Retry" variant="outline" :disabled="!mounted || pending || settingUp" @click="refresh()" />
       </div>
       <p v-if="saveFailed" role="alert">The agent was not authorized. Some changes may already be in effect for agents you previously authorized. Review the current levels before trying again.</p>
-      <p class="text-muted">This can include profile access and access while signed out. Disconnect the agent in Account.</p>
+      <p class="text-muted">This can include access to your account details and access while signed out. Disconnect the agent in Settings, under Sign-in.</p>
       <div class="flex justify-end gap-2">
         <UiButton label="Deny" variant="outline" :disabled="!mounted || pending || settingUp" @click="answer(false)" />
         <UiButton label="Allow access" :disabled="!mounted || pending || settingUp || !workspaces?.length" :loading="pending" @click="answer(true)" />

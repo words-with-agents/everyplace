@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: Everyplace
-description: A quiet workspace with jade accents and a branching E.
+description: A quiet interface with jade accents and a branching E.
 colors:
   primary: "#007d6c"
   jade-on-dark: "#5fd6bd"
@@ -111,11 +111,11 @@ Center 1120 px of content with at least 24 px gutters. Give the hero five column
 
 ## Elevation & Depth
 
-Use a 1 px rule between rows. A foreground workspace may cast `0 1px 3px rgb(0 0 0 / 6%)`. Keep the page and step cards flat.
+Use a 1 px rule between rows. A foreground panel may cast `0 1px 3px rgb(0 0 0 / 6%)`. Keep the page and step cards flat.
 
 ## Shapes
 
-Use 6 px corners on controls, 8 px on icon tiles and 12 px on the workspace. Align each branch with the center of its row. Join the inputs and destinations at the Rutas tile.
+Use 6 px corners on controls, 8 px on icon tiles and 12 px on the panel. Align each branch with the center of its row. Join the inputs and destinations at the Rutas tile.
 
 ## Components
 
@@ -128,7 +128,7 @@ Use one solid main action per section. Secondary actions are text links. Give ke
 - **Problems.** Show one illustration per situation. Start with the same skill in two agent folders, compare versions across machines, then show scattered MCP settings. Keep the three cards in that order on phones.
 - **Team sharing.** Give “Share skills with your team” its own full-width section after Problems. Label it “Planned” and show one checkout review skill branching to three coworkers using different agents. Avoid live sharing controls.
 - **From ChatGPT to Claude Code.** Use three equal columns with one legible crop per step. Repeat “Checkout review” to connect the conversation, library and terminal. Stack in that order on phones.
-- **Features.** Pair each capability with one detail from the workspace. Keep the four examples in a two-column grid on desktop.
+- **Features.** Pair each capability with one detail from the profile. Keep the four examples in a two-column grid on desktop.
 - **FAQ.** Use expandable questions with a visible focus ring and a thin divider between rows. Explain what syncs and what still needs the user’s permission.
 - **Closing action.** Use a single rule and “Read the setup guide”. Both actions lead to the docs.
 

@@ -42,7 +42,7 @@ async function logout() {
   await refresh()
 }
 
-// Passkey sign-in opens the workspace without a page load.
+// Passkey sign-in opens the profile without a page load.
 const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => {})
 </script>
 
