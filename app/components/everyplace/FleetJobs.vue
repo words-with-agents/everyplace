@@ -16,10 +16,13 @@ const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string; anal
 const { data, error, refresh, status } = useLazyFetch<MachineJobs[]>(`/api/workspaces/${props.workspace.id}/jobs`, { server: false, deep: false })
 const visibility = useDocumentVisibility()
 function poll() {
-  if (visibility.value === "visible" && status.value !== "pending") void refresh()
+  if (visibility.value !== "visible" || status.value === "pending") return
+  void refresh()
+  timer.resume()
 }
+// Resuming restarts the 15 seconds, so the ring and the next refresh stay together.
+const timer = useIntervalFn(poll, 15_000)
 watch(visibility, poll)
-useIntervalFn(poll, 15_000)
 const now = useClock(15_000)
 const liveNow = ref(Date.now())
 const lane = ref("")
@@ -70,13 +73,13 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
         <option value="">All computers</option>
         <option v-for="m in workspace.machines" :key="m.id" :value="m.id">{{ m.name }}</option>
       </select>
-      <LiveRing v-else :status="status" :seconds="15" @refresh="refresh()" />
+      <LiveRing v-else :status="status" :seconds="15" @refresh="poll()" />
     </header>
     <LoadError v-if="error" title="Job reports unavailable" label="Retry jobs" :loading="status === 'pending'" @retry="refresh()" />
     <p v-else-if="!data" role="status">Loading jobs…</p>
     <p v-else-if="!reports.length" class="text-muted">No job reports available.</p>
     <template v-else>
-      <JobDials v-if="!analytics" class="my-4" :computers="dials" :now="liveNow" :active="active" />
+      <JobDials v-if="!analytics" class="my-4" :computers="dials" :now="liveNow" :active="queue.some(job => job.key === active) ? active : undefined" />
       <section v-if="!analytics">
         <h2 class="mb-2 flex flex-wrap items-baseline gap-2 font-medium">
           Live queue

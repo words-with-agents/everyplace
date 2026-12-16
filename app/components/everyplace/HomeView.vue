@@ -20,7 +20,12 @@ if (import.meta.server) prioritizeText(injectHead())
 
 const setup = ref<InstanceType<typeof ChatSetup>>()
 const now = useClock(15_000)
-// Home always lists every computer. Opening one sets the computer filter for the other pages.
+// Home always lists every computer. Opening one, or its Doctor, sets the computer filter for the other pages.
+const scope = useComputerScope()
+function openDoctor(id: string) {
+  scope.value = id
+  emit("go", "doctor")
+}
 const machines = computed(() => props.workspace.machines)
 const items = computed(() => props.workspace.items)
 const itemFindings = computed(() => diagnoseItems(items.value))
@@ -39,14 +44,18 @@ const pending = computed(() => [
 const { data: activity, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
   `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
 )
-watch(now, () => { void refreshActivity() })
+watch(now, () => { if (machines.value.length) void refreshActivity() })
+// The row already names the computer.
+function shortTitle(title: string, name: string) {
+  const prefix = [`${name} is `, `${name} `].find(text => title.startsWith(text)) ?? ""
+  return title.slice(prefix.length, title.endsWith(` on ${name}`) ? -` on ${name}`.length : undefined)
+}
 const computers = computed(() => machines.value.map(machine => {
   const sessions = activity.value?.sessions.filter(s => s.machineId === machine.id) ?? []
   const findings = mergeFindings(diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime()), [])
   return {
     machine, finding: findings[0], more: findings.length - 1,
-    // The row already names the computer.
-    title: findings[0]?.title.replace(` on ${machine.name}`, "").replace(`${machine.name} `, "") ?? (machine.doctor?.result ? "No findings" : "Not checked"),
+    title: findings[0] ? shortTitle(findings[0].title, machine.name) : (machine.doctor?.result ? "No findings" : "Not checked"),
     online: online(machine, now.value),
     running: sessions.filter(s => s.status === "running").length,
     waiting: sessions.filter(s => s.status === "waiting").length,
@@ -100,11 +109,11 @@ const computers = computed(() => machines.value.map(machine => {
                 </button>
               </td>
               <td class="tabular-nums">
-                <span :class="!row.running && 'text-dimmed'">{{ activity ? row.running : "–" }}</span>
+                <span :class="!row.running && 'text-dimmed'">{{ activity ? row.running : "–" }}</span>{{ " " }}
                 <span v-if="row.waiting" class="ml-2 text-xs text-action">{{ row.waiting }} {{ row.waiting === 1 ? "needs" : "need" }} input</span>
               </td>
               <td>
-                <button type="button" class="flex min-h-11 w-full min-w-0 items-center gap-2 text-left underline-offset-4 hover:underline" @click="emit('go', 'doctor')">
+                <button type="button" class="flex min-h-11 w-full min-w-0 items-center gap-2 text-left underline-offset-4 hover:underline" @click="openDoctor(row.machine.id)">
                   <UiIcon :name="row.finding?.icon ?? (row.machine.doctor?.result ? 'i-lucide-check' : 'i-lucide-minus')" class="shrink-0" :class="row.finding?.level === 'act' ? 'text-action' : 'text-muted'" />
                   <span class="min-w-0 wrap-anywhere first-letter:uppercase" :class="row.finding?.level !== 'act' && 'text-muted'">
                     {{ row.title }}<span v-if="row.more > 0" class="text-muted">, {{ row.more }} more</span>

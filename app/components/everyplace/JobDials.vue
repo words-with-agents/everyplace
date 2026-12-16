@@ -16,7 +16,7 @@ const dials = computed(() => props.computers.map(({ machine, jobs, stale }) => {
   return {
     machine, waiting, stale,
     orbits: running.map((job, index) => {
-      const share = job.estimateMs ? (props.now - job.startedAt!) / job.estimateMs : null
+      const share = job.estimateMs ? Math.max(0, props.now - job.startedAt!) / job.estimateMs : null
       return { key: job.key, late: share != null && share > 1, open: share == null, style: { "--radius": `${OUTER - index * step}px`, "--progress": Math.min(share ?? 1, 1) } }
     }),
     note: stale ? "No recent report" : running.length || waiting.length
@@ -27,7 +27,7 @@ const dials = computed(() => props.computers.map(({ machine, jobs, stale }) => {
 </script>
 
 <template>
-  <ul class="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-6">
+  <ul class="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-6 sm:grid-cols-[repeat(auto-fit,minmax(176px,1fr))]">
     <li v-for="dial in dials" :key="dial.machine.id" class="flex flex-col items-center gap-3 text-center" :style="{ '--color': computerColor(dial.machine.icon) }">
       <span class="dial" aria-hidden="true">
         <span v-if="dial.waiting.length" class="dial-waiting">

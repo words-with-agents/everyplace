@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One card per service. Each reads its own endpoint, so one that fails leaves the others in place.
 import { jobUsage, type MachineJobs } from "../../../shared/jobs"
-import { hasQuota, limitingQuota, remainingTime } from "../../../shared/teleproxy"
+import { hasQuota, limitingQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatTokens, mergeUsage } from "../../../shared/usage-cost"
 import type { UsageRow } from "../../../shared/usage-view"
 import { deliveryFailed, type Delivery } from "../../utils/webhook"
@@ -9,7 +9,7 @@ import type { Machine, View, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machines: Machine[]; views: readonly View[] }>()
 const emit = defineEmits<{ go: [view: View]; jobs: [] }>()
-const clock = useClock(15_000)
+const clock = useClock(30_000)
 const now = computed(() => clock.value.getTime())
 const ids = computed(() => new Set(props.machines.map(m => m.id)))
 const api = `/api/workspaces/${props.workspace.id}` as const
@@ -19,7 +19,10 @@ const teleproxy = useLazyFetch(`${api}/teleproxy` as const, { ...options, immedi
 const usage = useLazyFetch<{ rows: UsageRow[] }>(`${api}/usage`, { ...options, query: { days: 7 } })
 const jobs = useLazyFetch<MachineJobs[]>(`${api}/jobs`, options)
 const webhooks = useLazyFetch<{ webhooks: unknown[]; deliveries: Delivery[] }>(`${api}/webhooks`, options)
-watch(clock, () => { void jobs.refresh() })
+watch(clock, () => {
+  for (const source of [usage, jobs, webhooks]) void source.refresh()
+  if (props.views.includes("teleproxy")) void teleproxy.refresh()
+})
 
 type Bar = { height: number; tone?: "now" | "bad" }
 type Card = { label: string; icon: string; open: () => void; value: string | number; of?: number; note: string; alert?: string; bars?: Bar[]; track?: boolean }
@@ -28,17 +31,20 @@ const scaled = (values: number[]): Bar[] => {
   return values.map((value, index) => ({ height: value / peak * 100, tone: index === values.length - 1 ? "now" : undefined }))
 }
 
+// An Antigravity account still works while one of its model groups has quota.
+const bestQuota = (a: ProxyAccount) => a.provider === "antigravity" ? a.models.toSorted((x, y) => y.left - x.left)[0] ?? null : limitingQuota(a)
 function teleproxyCard() {
   const report = teleproxy.data.value?.report
   const accounts = report?.machineId === props.workspace.primaryMachineId ? report?.accounts ?? [] : []
   if (!accounts.length) return { value: "–", note: "No accounts reported" }
-  const ready = accounts.filter(a => hasQuota(a, now.value))
-  const renewals = accounts.filter(a => !ready.includes(a)).map(a => limitingQuota(a)?.renews ?? Infinity)
+  if (now.value - report!.updatedAt > 600_000) return { value: "–", note: "No recent report" }
+  const ready = accounts.filter(a => hasQuota(a, now.value, bestQuota(a)))
+  const renewals = accounts.filter(a => a.state === "ready" && !ready.includes(a)).map(a => bestQuota(a)?.renews ?? Infinity)
   const next = Math.min(...renewals)
   return {
     value: ready.length, of: accounts.length, track: true,
     note: `accounts with quota${Number.isFinite(next) ? `, next in ${remainingTime(next, now.value)}` : ""}`,
-    bars: accounts.map(a => ({ height: limitingQuota(a)?.left ?? (ready.includes(a) ? 100 : 0) })).sort((a, b) => b.height - a.height),
+    bars: accounts.map(a => ({ height: ready.includes(a) ? bestQuota(a)?.left ?? 100 : 0 })).sort((a, b) => b.height - a.height),
   }
 }
 function usageCard() {
@@ -50,10 +56,11 @@ function usageCard() {
 function jobsCard() {
   const reports = jobs.data.value!.filter(r => ids.value.has(r.machineId))
   if (!reports.length) return { value: "–", note: "No jobs shared" }
-  const queue = reports.filter(r => now.value - r.reportedAt < 120_000).flatMap(r => r.queue)
+  const fresh = reports.filter(r => now.value - r.reportedAt < 120_000)
+  const queue = fresh.flatMap(r => r.queue)
   const running = queue.filter(job => job.startedAt != null).length
   return {
-    value: running, note: `running, ${queue.length - running} waiting`,
+    ...fresh.length ? { value: running, note: `running, ${queue.length - running} waiting` } : { value: "–", note: "No recent report" },
     bars: scaled(jobUsage(reports, "", now.value).days.map(day => day.count)),
   }
 }
@@ -88,7 +95,7 @@ const cards = computed<Card[]>(() => ([
 </script>
 
 <template>
-  <section class="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Services">
+  <section class="grid grid-cols-2 gap-3 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none" aria-label="Services">
     <button v-for="card in cards" :key="card.label" type="button" class="home-card" @click="card.open()">
       <span class="flex items-center gap-2 text-sm text-muted"><UiIcon :name="card.icon" />{{ card.label }}</span>
       <span class="min-w-0">
