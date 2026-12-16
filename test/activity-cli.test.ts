@@ -11,7 +11,7 @@ import { ask } from "../cli/src/share-activity.mjs"
 
 test("activity sharing targets the current workspace and server with the configured CLI archive", () => {
   assert.equal(activityShareCommand("https://preview.example.test", "ws_one", "everyplace-cli/abc.tgz"),
-    "npx --yes --package=https://preview.example.test/everyplace-cli/abc.tgz everyplace sync --share-activity --workspace 'ws_one' --server 'https://preview.example.test'")
+    "npx --yes --package=https://preview.example.test/everyplace-cli/abc.tgz everyplace sync --share-activity --profile 'ws_one' --server 'https://preview.example.test'")
   assert.match(activityShareCommand("https://example.test", "ws_two"), /example\.test\/everyplace\.tgz /)
 })
 
