@@ -49,6 +49,7 @@ const watchAlone = failure("Read the Drop watch prompt in a script of its own. N
 // Clients built for the removed tools get this in place of a JSON-RPC error, so the agent learns the new way to read.
 const removed = failure("describe, call and execute with calls were removed. search returns each tool's input schema. "
   + "Read with execute and a script, for example: return await call(\"server.tool\", {}). No calls were made.")
+const wrongTool = failure("Use write for a granted change and execute for reads.")
 const netlifyOnly = "Only the configured Netlify lists are available."
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 const skills = attachments => {
@@ -421,10 +422,11 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   const promptGrantSet = new Set(promptGrants)
   // A script may read only granted tools whose path it spells out, so each is checked before it starts.
   const readable = allowed.filter(path => !writes.has(path))
+  // Quoted, so naming my-docs.get-page does not also name docs.get-page.
+  const quoted = (source, paths) => paths.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
-    // Quoted, so naming my-docs.get-page does not also name docs.get-page.
-    const named = readable.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
+    const named = quoted(source, readable)
     if (Object.entries(endpoints).some(([path, endpoint]) => !named.includes(path) || !validEndpoint(endpoint))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }
@@ -574,13 +576,14 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       } else {
         calls = scriptCalls(args)
         if (!calls) return invalid
+        if (!calls.length && quoted(args.code, [...writes.keys()]).length) return wrongTool
         if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
         if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
       }
 
       firstRequest = false
       searchIndex = undefined
-      if (writing && !writes.has(args.path)) return failure("Use write for a granted change and execute for reads.")
+      if (writing && !writes.has(args.path)) return wrongTool
       const paths = calls ? calls.map(call => call.path) : allowed
       const wait = calls
         ? waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
@@ -630,6 +633,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
           }
           const run = await runScript(args.code, (path, input, position) => {
             const target = available.get(path)
+            if (writes.has(path)) return { reply: wrongTool }
             if (!target) return { reply: failure(`Read ${position} used a path that is not an allowed read written as a quoted string. No further calls were made.`) }
             if (lists && !isDeepStrictEqual(input, lists.get(path))) return { reply: failure(netlifyOnly) }
             subject = `Read ${position} (${path})`
