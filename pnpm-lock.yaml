@@ -181,6 +181,9 @@ importers:
       fleethosts:
         specifier: 0.4.0
         version: 0.4.0
+      fleetlink:
+        specifier: https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@1acb5b75560cdb34ca35b7af039f0c1a25e98c29
+        version: https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@1acb5b75560cdb34ca35b7af039f0c1a25e98c29
       h3:
         specifier: 2.0.8
         version: 2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)
@@ -4604,6 +4607,11 @@ packages:
 
   fleethosts@0.4.0:
     resolution: {integrity: sha512-vkrs/6Mg1EXWbCvZdTOtW5QQOsqkJmUgqzJpbmQhM8MyANT7QR9O5tsB9h+wna42+hMmtPUQwxdG/LIOK5xG6Q==}
+    engines: {node: '>=22.20.0'}
+
+  fleetlink@https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@1acb5b75560cdb34ca35b7af039f0c1a25e98c29:
+    resolution: {integrity: sha512-b0q+USkkWTKHLGRGXBp1+8CaoPWxPWgSf0SBH4v8j4tnhpAEJUHi71Q1stnFWDnEehROtgRh4iZWl+3CbKCtzw==, tarball: https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@1acb5b75560cdb34ca35b7af039f0c1a25e98c29}
+    version: 0.0.0
     engines: {node: '>=22.20.0'}
 
   flru@1.0.2:
@@ -10470,6 +10478,8 @@ snapshots:
   fleethosts@0.2.0: {}
 
   fleethosts@0.4.0: {}
+
+  fleetlink@https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@1acb5b75560cdb34ca35b7af039f0c1a25e98c29: {}
 
   flru@1.0.2: {}
 
