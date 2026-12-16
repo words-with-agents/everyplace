@@ -57,7 +57,11 @@ export default defineAuth(({ env, requestOrigin }) => {
     database: drizzleAdapter(db, { provider: "sqlite", schema }),
     secret: env.auth.secret.unseal(),
     route: false,
-    advanced: origin.startsWith("https://") ? { useSecureCookies: true } : {},
+    advanced: {
+      ...(origin.startsWith("https://") ? { useSecureCookies: true } : {}),
+      // A dev server behind `tailscale serve` needs the https origin its browser used, or it refuses every sign-in.
+      ...(import.meta.dev ? { trustedProxyHeaders: true } : {}),
+    },
     socialProviders: {
       ...(providers.github
         ? {

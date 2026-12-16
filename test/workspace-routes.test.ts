@@ -35,6 +35,18 @@ test("dashboard links and Teleproxy endpoints follow the same account grants", (
   assert.equal(workspaceView("/skills/new", ["home", "skills"]), "home")
 })
 
+test("only product administrators get the link playground", () => {
+  for (const admins of ["", "other", "me-too", "*"]) {
+    assert.equal(workspaceView("/link", dashboardRole("me", "", admins).statements.dashboard), "home")
+    assert.equal(workspaceView("/link", dashboardRole("me", "me", admins).statements.dashboard), "home")
+  }
+  assert.equal(workspaceView("/link", dashboardRole("me", "", "other, me").statements.dashboard), "link")
+  const both = dashboardRole("me", "me", "me").statements.dashboard
+  assert.equal(workspaceView("/link", both), "link")
+  assert.equal(workspaceView("/teleproxy", both), "teleproxy")
+  assert.equal(workspaceView("/teleproxy", dashboardRole("me", "", "me").statements.dashboard), "home")
+})
+
 test("legacy links keep workspace, item and dialog state without redirecting other routes", async () => {
   const result = await links(mockEvent(url("/?view=connections&workspace=ws_one&item=it_one&changelog=1")))
   assert.equal(result?.headers.get("location"), "/connections?workspace=ws_one&item=it_one&changelog=1")

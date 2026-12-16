@@ -1,0 +1,185 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { isHostError } from "fleetlink"
+import { newTrace } from "fleetlink/trace"
+import { startLink } from "../cli/src/link.mjs"
+import { CLAUDE_ID, CODEX_ID, SITE, at, cli, fixtures, freePort, line, pairDevice, until } from "./link-fixtures.mjs"
+
+const PLAIN_ID = "0199abcd-3333-4333-8333-333333333333"
+const SIGNED_OUT_ID = "0199abcd-4444-4444-8444-444444444444"
+const HOSTILE = "-p --help \"double\" 'single' $(touch pwned) `touch pwned` ; echo $HOME\nsecond line\n\tünïcödé ✓"
+
+/** One script for `t3`, `claude` and `codex`: records argv, stdin and cwd, then writes the turn into the transcript. */
+const FAKE = `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { basename, join } from "node:path"
+const tool = basename(process.argv[1])
+const args = process.argv.slice(2)
+const stdin = readFileSync(0)
+const env = process.env
+writeFileSync(join(env.FAKE_LOG, tool + "-" + process.pid + ".json"), JSON.stringify({ tool, args, stdin: stdin.toString("base64"), cwd: process.cwd(), config: env.CLAUDE_CONFIG_DIR ?? null, pid: process.pid }))
+const target = tool === "t3" ? args[4] : tool === "claude" ? args[args.indexOf("--resume") + 1] : args.at(-2)
+const { path, format, session, cwd } = JSON.parse(env.FAKE_TRANSCRIPTS)[target]
+const now = new Date().toISOString()
+const record = (role, text) => format === "codex"
+  ? { timestamp: now, type: "response_item", payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] } }
+  : { sessionId: session, cwd, version: "2.0.0", type: role, uuid: role + process.pid, parentUuid: null, timestamp: now, message: { role, content: role === "user" ? text : [{ type: "text", text }] } }
+appendFileSync(path, JSON.stringify(record("user", stdin.toString("utf8"))) + "\\n")
+while (tool !== "t3" && existsSync(env.FAKE_HOLD)) await new Promise(resolve => setTimeout(resolve, 25))
+appendFileSync(path, JSON.stringify(record("assistant", "pong")) + "\\n")
+`
+
+function setup(root) {
+  const work = join(root, "work")
+  const base = fixtures(root, work)
+  const { env, where, project, claude, codex } = base
+  for (const folder of ["demo", "other"]) mkdirSync(join(work, folder), { recursive: true })
+  const account = join(where.data, "accounts", "claude", "work")
+  copyFileSync(new URL("../teleproxy/src/claude-launch.mjs", import.meta.url), join(account, "launch.mjs"))
+  chmodSync(join(account, "launch.mjs"), 0o700)
+  const plain = join(project, `${PLAIN_ID}.jsonl`)
+  const claudeRecord = (id, uuid, role, content) => line({ sessionId: id, cwd: join(work, "demo"), version: "2.0.0", type: role, uuid, parentUuid: null, timestamp: at(0), message: { role, content } })
+  writeFileSync(plain, claudeRecord(PLAIN_ID, "p1", "user", "Plain session"))
+  const signedOut = join(where.data, "accounts", "claude", "gone", "projects", "-work-demo")
+  mkdirSync(signedOut, { recursive: true })
+  writeFileSync(join(signedOut, `${SIGNED_OUT_ID}.jsonl`), claudeRecord(SIGNED_OUT_ID, "s1", "user", "Signed out"))
+
+  const bin = join(root, "bin")
+  const log = join(root, "log")
+  mkdirSync(bin)
+  mkdirSync(log)
+  for (const tool of ["t3", "claude", "codex"]) writeFileSync(join(bin, tool), FAKE, { mode: 0o755 })
+  Object.assign(env, {
+    PATH: `${bin}:${process.env.PATH}`,
+    FAKE_LOG: log,
+    FAKE_HOLD: join(root, "hold"),
+    FAKE_TRANSCRIPTS: JSON.stringify({
+      "thread-1": { path: claude, format: "claude", session: CLAUDE_ID, cwd: join(work, "demo") },
+      [PLAIN_ID]: { path: plain, format: "claude", session: PLAIN_ID, cwd: join(work, "demo") },
+      [CODEX_ID]: { path: codex, format: "codex" },
+    }),
+  })
+  const calls = () => readdirSync(log).map(name => JSON.parse(readFileSync(join(log, name), "utf8")))
+  return { ...base, work, account, calls }
+}
+
+const procStart = pid => {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+}
+
+test("session.send hands a message to T3, Claude Code and Codex and follows its turn", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-send-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where, work, account, calls } = setup(root)
+  const wide = []
+  const logger = { info: event => wide.push(event), warn: event => wide.push(event) }
+  const port = await freePort()
+  const served = await startLink({ where, env, siteOrigin: SITE, logger, port, tailscale: false })
+  t.after(() => served.close())
+
+  const reader = (await pairDevice(env, "reader")).open()
+  const writerDevice = await pairDevice(env, "writer", "--send")
+  const writer = writerDevice.open()
+  t.after(() => { reader.close(); writer.close() })
+
+  const sends = async () => Object.fromEntries((await writer.request("sessions.list", {})).sessions.map(session => [session.id, session.send]))
+  assert.deepEqual(await sends(), {
+    [`claude:${CLAUDE_ID}`]: { via: "t3" },
+    [`claude:${PLAIN_ID}`]: { via: "claude" },
+    [`claude:${SIGNED_OUT_ID}`]: null,
+    [`codex:${CODEX_ID}`]: { via: "codex" },
+  })
+  const registry = join(account, "sessions")
+  mkdirSync(registry)
+  writeFileSync(join(registry, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: PLAIN_ID, procStart: procStart(process.pid) }))
+  assert.deepEqual((await sends())[`claude:${PLAIN_ID}`], { via: "claude", caveat: "open-elsewhere" })
+  writeFileSync(join(registry, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: PLAIN_ID, procStart: "1" }))
+  assert.deepEqual((await sends())[`claude:${PLAIN_ID}`], { via: "claude" })
+
+  await assert.rejects(reader.request("session.send", { id: `claude:${PLAIN_ID}`, text: "hi" }), { code: "insufficient_scope" })
+  for (const [text, reason] of [["", "text_empty"], [" \n\t", "text_empty"], ["a\0b", "text_nul"], ["x".repeat(32 * 1024 + 1), "text_too_long"], [42, "text_empty"]])
+    await assert.rejects(writer.request("session.send", { id: `claude:${PLAIN_ID}`, text }), { code: `host:${reason}` })
+  await assert.rejects(writer.request("session.send", { id: `claude:${SIGNED_OUT_ID}`, text: "hi" }), { code: "host:send_unsupported" })
+  await assert.rejects(writer.request("session.send", { id: "claude:nope", text: "hi" }), { code: "host:session_unknown" })
+  assert.equal(calls().length, 0)
+
+  const cases = [
+    { id: `claude:${CLAUDE_ID}`, via: "t3", tool: "t3", args: ["thread", "send", "--base-dir", join(where.home, ".t3"), "thread-1", "-"], result: { accepted: true, via: "t3", threadId: "thread-1" } },
+    { id: `claude:${PLAIN_ID}`, via: "claude", tool: "claude", args: ["-p", "--resume", PLAIN_ID], cwd: join(work, "demo"), config: account, result: { accepted: true, via: "claude" } },
+    { id: `codex:${CODEX_ID}`, via: "codex", tool: "codex", args: ["exec", "resume", "--skip-git-repo-check", CODEX_ID, "-"], cwd: join(work, "other"), result: { accepted: true, via: "codex" } },
+  ]
+  for (const sent of cases) {
+    const received = []
+    const stop = writer.subscribe(`session:${sent.id}`, message => received.push(message))
+    await until(() => received.find(message => message.kind === "snapshot"), `the ${sent.via} snapshot`)
+    const trace = newTrace()
+    assert.deepEqual(await writer.request("session.send", { id: sent.id, text: HOSTILE }, { trace }), sent.result)
+    const events = await until(() => {
+      const found = received.filter(message => message.kind === "event")
+      return found.length >= 2 && found
+    }, `the ${sent.via} turn`)
+    assert.deepEqual(events.map(event => [event.data.message.role, event.data.message.text, event.trace?.traceId]), [
+      ["user", HOSTILE, trace.traceId],
+      ["assistant", "pong", trace.traceId],
+    ])
+    stop()
+
+    const call = await until(() => calls().find(entry => entry.tool === sent.tool), `the ${sent.tool} call`)
+    assert.deepEqual(call.args, sent.args)
+    assert.equal(Buffer.from(call.stdin, "base64").toString("utf8"), HOSTILE)
+    if (sent.cwd) assert.equal(call.cwd, sent.cwd)
+    if (sent.config) assert.equal(call.config, sent.config)
+
+    const { spans } = await writer.request("trace.get", { traceId: trace.traceId })
+    const handler = spans.find(span => span.name === "handler.session.send")
+    const hops = spans.filter(span => span.name.startsWith("send."))
+    assert.deepEqual(hops.map(span => [span.name, span.code]), [
+      ["send.adapter.choose", "ok"],
+      [`send.adapter.${sent.via}`, "ok"],
+      ["send.transcript.user", "ok"],
+      ["send.transcript.reply", "ok"],
+    ])
+    for (const span of hops) assert.equal(span.parentId, handler.spanId)
+    assert.ok(!JSON.stringify(spans).includes("pwned"))
+  }
+  assert.equal(existsSync(join(work, "demo", "pwned")), false)
+  assert.equal(existsSync(join(work, "other", "pwned")), false)
+  assert.ok(!JSON.stringify(wide).includes("pwned"))
+
+  writeFileSync(env.FAKE_HOLD, "")
+  const plain = { id: `claude:${PLAIN_ID}`, text: "first" }
+  assert.deepEqual(await writer.request("session.send", plain), { accepted: true, via: "claude" })
+  await assert.rejects(writer.request("session.send", { ...plain, text: "second" }), error => isHostError(error, "host:session_busy"))
+  const both = await Promise.all([1, 2].map(n => writer.request("session.send", { id: `claude:${CLAUDE_ID}`, text: `queued ${n}` })))
+  assert.deepEqual(both.map(result => result.via), ["t3", "t3"])
+  unlinkSync(env.FAKE_HOLD)
+  const exited = () => wide.filter(event => event.link?.event === "send_exited")
+  await until(() => exited().length === 3, "the held turn to end")
+  assert.deepEqual(exited().map(event => [event.link.via, event.link.code]), [["claude", 0], ["codex", 0], ["claude", 0]])
+  assert.deepEqual(await writer.request("session.send", { ...plain, text: "third" }), { accepted: true, via: "claude" })
+  await until(() => exited().length === 4, "the third turn to end")
+
+  await served.close()
+  writeFileSync(env.FAKE_HOLD, "")
+  const child = spawn(process.execPath, [cli, "link", "serve", "--no-tailscale", "--port", String(port)], { env, stdio: ["ignore", "pipe", "inherit"] })
+  t.after(() => child.exitCode === null && child.kill("SIGKILL"))
+  let stdout = ""
+  child.stdout.on("data", chunk => { stdout += chunk })
+  await until(() => stdout.includes("Serving agent sessions at"), "serve to start", 15_000)
+  const again = writerDevice.open()
+  t.after(() => again.close())
+  assert.equal((await again.request("sessions.list", {})).sessions.length, 4)
+  const before = calls().length
+  assert.deepEqual(await again.request("session.send", { id: `codex:${CODEX_ID}`, text: "held" }), { accepted: true, via: "codex" })
+  const held = await until(() => calls().length > before && calls().find(entry => entry.tool === "codex" && Buffer.from(entry.stdin, "base64").toString() === "held"), "the held codex call")
+  child.kill("SIGTERM")
+  const [code] = await once(child, "exit")
+  assert.equal(code, 0)
+  assert.throws(() => process.kill(held.pid, 0), { code: "ESRCH" })
+})
