@@ -534,6 +534,31 @@ test("search matches every word across the path and description and ranks path m
   assert.deepEqual(calls(), [])
 })
 
+test("a search that finds nothing says what the gateway holds, apart from connectors that did not load", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "my-docs.save": { endpoint: mobbinEndpoint, match: { project: "demo" } } }))
+  const allow = (...paths: string[]) => ["--codex-home", home, ...paths.flatMap(path => ["--allow", path])]
+  const texts = (reply: { result: { content: { text: string }[] } }) => reply.result.content.map(block => block.text)
+  const held = (servers: string) => `No tool here has every word of the query. This gateway offers only: ${servers}. Search with fewer words to list them. Any other server or tool, such as a change with no write grant, is not available through this gateway.`
+  const notLoaded = /^Not loaded, so their tools are missing from this list although they may exist: offline \(did not start\)\./
+  const [found, ungranted] = await run([request("search", { query: "docs read" }), request("search", { query: "docs publish" })],
+    [...allow(read.path, "my-docs.read_drop", watch.path), "--writes-from", file])
+  assert.equal(found.result.content.length, 1)
+  assert.deepEqual(texts(ungranted), ["[]", held("my-docs (2 reads, 1 write), reviews (1 read)")])
+  const [partly] = await run([request("search", { query: "publish" })], allow(read.path, "offline.get-page"))
+  assert.deepEqual(texts(partly).slice(0, 2), ["[]", held("my-docs (1 read)")])
+  assert.match(texts(partly)[2], notLoaded)
+  const [down] = await run([request("search", { query: "publish" })], allow("offline.get-page"))
+  assert.equal(down.result.content.length, 2)
+  assert.match(texts(down)[1], notLoaded)
+  const [prompts] = await run([request("search", { query: "publish" })], ["--codex-home", home, "--prompt", read.path])
+  assert.deepEqual(texts(prompts), ["[]", "This gateway has no tools to search."])
+  assert.deepEqual(calls(), [])
+})
+
 test("search reuses a complete list briefly, but a read checks the live endpoint", async t => {
   const { home, env, calls, setEndpoint, starts, checks } = fixture(t)
   const input = new PassThrough()
