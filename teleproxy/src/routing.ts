@@ -24,6 +24,14 @@ export function remaining(account: Limits, now: number, model?: string) {
   }
 }
 
+export function backAt(time: number, now: number) {
+  const minutes = Math.ceil((time - now) / 60_000)
+  const wait = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+    : `${Math.floor(minutes / 1440)} d ${Math.floor(minutes % 1440 / 60)} h`
+  const clock = new Date(time).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" })
+  return `in ${wait} (${clock})`
+}
+
 // A stable provider cache key takes precedence over balancing between accounts.
 // Never retain a prompt, a bearer token, or the user's raw session identifier.
 export function affinityKey(provider: Provider, model: string, session: unknown) {

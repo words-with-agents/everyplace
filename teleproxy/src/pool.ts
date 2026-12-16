@@ -9,7 +9,7 @@ import { replaceFile } from "./claude-launch.mjs"
 import { chatRequest, chatReply } from "./chat.ts"
 import { accountExpiresAt, fresh, readAccounts, type Account } from "./accounts.ts"
 import { discardLimitResponse, trackResponseIds, turnStateHeader } from "./continuations.ts"
-import { affinityKey, affinityTtl, parseLimits, remaining, Router, type Window } from "./routing.ts"
+import { affinityKey, affinityTtl, backAt, parseLimits, remaining, Router, type Window } from "./routing.ts"
 
 const codexApi = "https://chatgpt.com/backend-api/codex"
 const quotaBase = "https://chatgpt.com/backend-api/wham/"
@@ -415,18 +415,18 @@ export function parseRequestBody(body: Buffer | undefined, chat: boolean, pullfr
   try {
     data = JSON.parse(body.toString("utf8"))
   } catch {
-    return Response.json({ error: { message: "Invalid JSON" } }, { status: 400 })
+    return Response.json({ error: { message: "Invalid JSON: the request body is not valid JSON. Send one JSON object." } }, { status: 400 })
   }
   if (!data || typeof data !== "object" || typeof data.model !== "string")
-    return Response.json({ error: { message: "A model is required" } }, { status: 400 })
+    return Response.json({ error: { message: 'A model is required: the request body must be a JSON object with a "model" field that is a string.' } }, { status: 400 })
   if (data.previous_response_id != null && typeof data.previous_response_id !== "string")
-    return Response.json({ error: { message: "Invalid previous response ID" } }, { status: 400 })
+    return Response.json({ error: { message: `Invalid previous response ID: "previous_response_id" must be a string or null, not ${typeof data.previous_response_id}.` } }, { status: 400 })
   let streaming = false, includeUsage = false, rewritten: Buffer | undefined
   if (chat) {
     streaming = data.stream === true
     includeUsage = data.stream_options?.include_usage === true
     data = chatRequest(data, pullfrogModel)
-    if (!data) return Response.json({ error: { message: "Unsupported chat request" } }, { status: 400 })
+    if (!data) return Response.json({ error: { message: "Unsupported chat request: Chat Completions accepts only text messages, function tools and tool results. It rejects unknown options, non-text content and a model Teleproxy cannot resolve (the pullfrog alias needs TELEPROXY_PULLFROG_MODEL)." } }, { status: 400 })
     rewritten = Buffer.from(JSON.stringify(data))
   }
   const payload: ModelBody = {
@@ -479,12 +479,20 @@ function codexSession(headers: Headers) {
   return headers.get("thread-id") || headers.get("session-id") || headers.get("session_id")
 }
 
-export function usageError(until: number) {
-  return { error: { type: "usage_limit_reached", message: "Usage limit reached", resets_at: Math.floor(until / 1000) } }
+export const anthropicDisabled = "Anthropic API access is disabled. This endpoint serves Codex only. For Claude, run `everyplace teleproxy claude` to use your Claude profiles, or set TELEPROXY_ANTHROPIC_API_KEY on the Teleproxy service to allow API-key access."
+
+// Without `pinned`, every subscription is out of quota and `until` is when the first one is back.
+// With it, only the subscription the conversation is pinned to is, and `others` says whether a new conversation would get another now.
+export function usageError(until: number, pinned?: { others: boolean }) {
+  const back = backAt(until, Date.now())
+  const message = !pinned ? `Every Codex subscription is out of quota. The first one is back ${back}.`
+    : `This conversation is pinned to a Codex subscription that is out of quota. It is back ${back}. `
+      + (pinned.others ? "A new conversation can use another subscription." : "No other Codex subscription has quota right now either.")
+  return { error: { type: "usage_limit_reached", message, resets_at: Math.floor(until / 1000) } }
 }
 
-export function usageResponse(until: number) {
-  return Response.json(usageError(until), { status: 429, headers: { "retry-after": String(retryAfter(until)) } })
+export function usageResponse(until: number, body = usageError(until)) {
+  return Response.json(body, { status: 429, headers: { "retry-after": String(retryAfter(until)) } })
 }
 
 export function retryAfter(until: number) {
@@ -496,14 +504,6 @@ function auth(account: Account, input?: Headers) {
   headers.set("authorization", "Bearer " + account.credentials.access_token)
   headers.set("chatgpt-account-id", account.credentials.account_id)
   return headers
-}
-
-function backAt(time: number, now: number) {
-  const minutes = Math.ceil((time - now) / 60_000)
-  const wait = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min`
-    : `${Math.floor(minutes / 1440)} d ${Math.floor(minutes % 1440 / 60)} h`
-  const clock = new Date(time).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" })
-  return `in ${wait} (${clock})`
 }
 
 export function retryAt(header: string | null, now: number) {
@@ -664,8 +664,16 @@ export class Pool {
     const now = Date.now()
     if (owner.usageBlockedUntil && owner.usageBlockedUntil > now)
       return this.usageLimit(headers, owner, owner.usageBlockedUntil)
-    const depleted = [owner.session, owner.week].find(w => w?.left === 0 && (!w.renews || w.renews > now))
-    if (depleted) return this.usageLimit(headers, owner, depleted.renews ?? undefined)
+    // With both windows spent, the subscription is back only when the later one renews.
+    const depleted = [owner.session, owner.week].filter(w => w?.left === 0 && (!w.renews || w.renews > now))
+    if (depleted.length) return this.usageLimit(headers, owner, depleted.some(w => !w!.renews) ? undefined : Math.max(...depleted.map(w => w!.renews!)))
+  }
+
+  // For a conversation pinned to a depleted subscription. The pinned one is already blocked, so it never counts as another.
+  pinnedUsageError(until: number, model?: string) {
+    const now = Date.now()
+    const others = this.accounts.some(a => !a.needsLogin && a.blockedUntil <= now && remaining(a, now, model).left > 0)
+    return usageError(until, { others })
   }
 
   recoverCodex({ sessionId, failedAt, model }: { sessionId?: string, failedAt?: string, model?: string }) {
@@ -775,7 +783,7 @@ export class Pool {
   async request(endpoint: string, query: URLSearchParams, input: Headers, body: RequestBody, signal: AbortSignal) {
     if (endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens") {
       if (!this.#anthropicKey) return Response.json({
-        type: "error", error: { type: "permission_error", message: "Anthropic API access is disabled. Use Claude Code directly for subscription access." },
+        type: "error", error: { type: "permission_error", message: anthropicDisabled },
       }, { status: 403 })
       const target = new URL(endpoint, "https://api.anthropic.com")
       target.search = query.toString()
@@ -811,8 +819,10 @@ export class Pool {
         const account = await this.select(payload, input, excluded)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
-          const until = this.pinnedLimit(payload, input) ?? this.depletedUntil(payload, input)
-          if (until) return usageResponse(until)
+          const pinned = this.pinnedLimit(payload, input)
+          if (pinned) return usageResponse(pinned, this.pinnedUsageError(pinned, payload.model))
+          const depleted = this.depletedUntil(payload, input)
+          if (depleted) return usageResponse(depleted)
           return Response.json({ error: { message: this.unavailable(payload, input) } }, { status: 503 })
         }
         const { target, headers } = this.upstream(account, endpoint, input, query)

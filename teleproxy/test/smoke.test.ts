@@ -333,6 +333,10 @@ describe("teleproxy pilot smoke", () => {
       const reply = await call(native.url, options.path ?? "/v1/messages", options)
       assert.equal(reply.status, status, `${status} for ${JSON.stringify(options.headers ?? options.path ?? options.method)}`)
       assert.ok(!reply.text.includes(clientToken))
+      if (status === 401) {
+        assert.match(JSON.parse(reply.text).error.message, /^invalid client token: the request carried no token or a wrong one\./)
+        assert.ok(!reply.text.includes("wrong-token"))
+      }
     }
     assert.equal(seen.length, before, "no rejected request reached upstream")
   })
@@ -403,6 +407,7 @@ describe("teleproxy pilot smoke", () => {
     const impatient = await startPilot({ TELEPROXY_TIMEOUT_MS: "300" })
     const slow = await call(impatient.url, "/v1/responses", { body: { ...askResponses, model: "slow" } })
     assert.equal(slow.status, 504)
+    assert.equal(JSON.parse(slow.text).error.message, "upstream timed out: the configured upstream did not answer within 0.3 s. No reply had started, so retrying is safe.")
 
     const closed = createServer()
     await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve))
@@ -411,7 +416,7 @@ describe("teleproxy pilot smoke", () => {
     const orphan = await startPilot({ TELEPROXY_UPSTREAM_URL: `http://127.0.0.1:${closedPort}` })
     const down = await call(orphan.url, "/v1/messages", { body: ask })
     assert.equal(down.status, 502)
-    assert.deepEqual(JSON.parse(down.text), { type: "error", error: { type: "api_error", message: "upstream unreachable" } })
+    assert.deepEqual(JSON.parse(down.text), { type: "error", error: { type: "api_error", message: "upstream unreachable: Teleproxy could not connect to the configured upstream. No reply had started, so retrying is safe." } })
   })
 
   test("routes Messages clients to a Responses upstream", async () => {
