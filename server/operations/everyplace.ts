@@ -46,7 +46,7 @@ export async function searchConnectionCatalog({ query = "", category = "All cate
 export default [
   defineOperation({
     name: "everyplace.link-console", section, kind: "destructive",
-    description: "Accept a pending Console link requested in Account. Confirm the verified Everyplace email with the owner first.",
+    description: "Accept a pending Console link requested in Settings, under Sign-in. Confirm the verified Everyplace email with the owner first.",
     input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: false,
     async run({ email }, context) {
       const { db } = await import("vite-hub/database")

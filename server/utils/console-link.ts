@@ -41,7 +41,7 @@ export async function acceptConsoleLink(db: Db, context: OperationContext, email
     notExists(db.select().from(user).where(and(eq(user.email, caller.email), eq(user.emailVerified, true)))),
     notExists(db.select().from(consoleLinks).where(eq(consoleLinks.consoleId, caller.id))),
   )).returning({ id: consoleLinks.id })
-  if (!linked) throw new HTTPError({ status: 403, message: "Check the pending request and both verified email addresses in Account." })
+  if (!linked) throw new HTTPError({ status: 403, message: "Check the pending request and both verified email addresses in Settings, under Sign-in." })
   return { linked: true }
 }
 
