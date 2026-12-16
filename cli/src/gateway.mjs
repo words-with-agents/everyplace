@@ -310,7 +310,7 @@ async function dispatch(invoke, target, input, step) {
   }
 }
 
-export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, operations, prepare, data, home, netlifyTeam, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
   const writes = writeGrants(writesFrom)
   if (writes.size) {
     if (prepare || [...allowed, ...promptGrants].some(path => writes.has(path)))
@@ -432,7 +432,6 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     })
   }
-  if (workflows?.tools) offered.push(...workflows.tools)
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
@@ -442,7 +441,6 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   process.on("SIGTERM", onSignal)
   try {
     await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
-      if (workflows?.tools?.some(tool => tool.name === name)) return workflows.call(name, args)
       if (name === "skills") {
         const { profileSkills } = await import("./gateway-skills.mjs")
         return profileSkills(manifest, args, { attachments: skillFiles })
@@ -542,7 +540,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       } catch (error) {
         return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
       }
-    }), { prompts, instructions: workflows?.instructions })
+    }), { prompts, instructions: operations?.instructions, operations: operations?.operations })
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)

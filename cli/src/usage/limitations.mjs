@@ -11,12 +11,8 @@ const feedback = defineMcpFeedbackTool({
 })
 export const reportingInstructions = "Call report_limitation once per problem when an MCP tool is missing, slow or fails, even after a workaround. Omit secrets, personal information and customer data. If reporting fails, continue the task without retrying or reporting that failure."
 export const feedbackInput = feedback.input
-export const reportTool = {
-  name: "report_limitation",
-  description: feedback.description,
-  annotations: feedback.annotations,
-  inputSchema: feedbackInput["~standard"].jsonSchema.input({ target: "draft-2020-12" }),
-}
+export const reportDescription = feedback.description
+export const reportAnnotations = feedback.annotations
 
 export async function parseFeedback(args) {
   const result = await feedbackInput["~standard"].validate(args)
@@ -28,7 +24,7 @@ export async function parseFeedback(args) {
 /** @typedef {{server: string | null, tool: string | null, feedback_type: import("@vite-hub/mcp").McpFeedbackReport["feedback_type"], reports: number, completed: number, blocked: number}} LimitationRow */
 
 const counters = ["reports", "completed", "blocked"]
-const types = reportTool.inputSchema.properties.feedback_type.enum
+const types = feedbackInput["~standard"].jsonSchema.input({ target: "draft-2020-12" }).properties.feedback_type.enum
 const safeName = name => label(name) === name && !name.includes(".") && !containsSecret(name)
 
 export function validLimitationRow(row) {

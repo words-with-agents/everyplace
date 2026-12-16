@@ -1,26 +1,9 @@
 import { label } from "./label.mjs"
-import { workflowTools } from "./workflow-report.mjs"
 
 const machine = /^mc_[a-z0-9]{1,40}$/
 const name = /^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$/
 const impacts = ["blocked", "completed", "unknown"]
-const toolName = { type: "string", pattern: name.source }
-
-export const fleetTool = {
-  name: "get_my_limitations",
-  description: "Read private limitation counts from computers in this pairing’s workspace. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
-  annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: {
-    type: "object", additionalProperties: false,
-    properties: {
-      ...workflowTools[0].inputSchema.properties,
-      machineId: { type: "string", pattern: machine.source },
-      server: toolName, tool: toolName,
-      minReports: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-      impact: { type: "string", enum: impacts },
-    },
-  },
-}
+const filters = new Set(["days", "machineId", "server", "tool", "minReports", "impact", "page"])
 
 function validFilter(key, value) {
   switch (key) {
@@ -49,7 +32,7 @@ export async function fleetLimitations(config, checkPairing, query) {
   const url = new URL("/api/device/limitations", config.server)
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue
-    if (!validFilter(key, value)) throw new Error(`Filter ${Object.hasOwn(fleetTool.inputSchema.properties, key) ? key : "(unknown name)"} is not valid. Check it against the tool schema.`)
+    if (!validFilter(key, value)) throw new Error(`Filter ${filters.has(key) ? key : "(unknown name)"} is not valid. Check it against the tool schema.`)
     url.searchParams.set(key, value)
   }
   let response

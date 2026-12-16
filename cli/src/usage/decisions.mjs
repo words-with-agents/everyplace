@@ -8,13 +8,6 @@ const stageSet = new Set(stages)
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
 const cache = new Map()
 
-export const decisionTool = {
-  name: "get_decisions",
-  description: "Count deferred decision rounds by observed stage, including outstanding answers and resumptions, in this workspace's local log.",
-  annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
-}
-
 function summarize(rounds) {
   const counts = Object.fromEntries(stages.map(stage => [stage, 0]))
   let awaitingAnswer = 0

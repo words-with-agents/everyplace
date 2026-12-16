@@ -418,26 +418,26 @@ The example counts as completed. A false `task_completed` counts as blocked and 
 
 ### Review limitations across computers
 
-Open **Usage → Limitations** in the workspace dashboard or run `everyplace limitations --fleet` on any computer with full access to the workspace. A custom profile launcher may prefix the command with a profile, as in `everyplace Personal limitations --fleet`. The standard CLI uses the saved pairing.
+Open **Usage → Limitations** in the workspace dashboard or run `everyplace limitations fleet` on any computer with full access to the workspace. A custom profile launcher may prefix the command with a profile, as in `everyplace Personal limitations fleet`. The standard CLI uses the saved pairing.
 
 Sharing starts off for each pairing. Run `everyplace status` on each computer to verify its workspace before enabling sync. The workspace owner, other fully paired computers and connectors with usage access can read the shared counts. Skills-only computers cannot upload or read them.
 
 ```sh
-everyplace limitations --sync
-everyplace limitations --status
-everyplace limitations --fleet --days 30 --min-reports 2 --impact blocked
+everyplace limitations sharing sync
+everyplace limitations sharing status
+everyplace limitations fleet --days 30 --min-reports 2 --impact blocked
 ```
 
 The first command uploads retained daily counts for this pairing, up to 90 UTC days, including reports saved while sharing was paused. New local reports trigger a background upload. Regular `everyplace sync` runs, including `--watch`, send changed days and retry failed uploads. Usage and workflow sharing are separate choices.
 
-- **Names.** By default, both server and tool are `null`. Run `everyplace limitations --sync --limitation-tool drop.publish` to name that tool. Repeat `--limitation-tool` for each exact name you approve. Each `--sync` replaces the list and updates earlier days too. The computer keeps the summary and details locally.
-- **Pause or withdraw.** Run `everyplace limitations --pause` to stop automatic uploads and keep existing counts online. Run `everyplace limitations --withdraw` to stop uploads and replace previously shared days with empty snapshots, keeping local history. If `--status` shows `withdrawalPending: true`, run `everyplace sync` when online. To resume, run `--sync` with the full list of approved names again.
+- **Names.** By default, both server and tool are `null`. Run `everyplace limitations sharing sync --limitation-tool drop.publish` to name that tool. Repeat `--limitation-tool` for each exact name you approve. Each `--sync` replaces the list and updates earlier days too. The computer keeps the summary and details locally.
+- **Pause or withdraw.** Run `everyplace limitations sharing pause` to stop automatic uploads and keep existing counts online. Run `everyplace limitations sharing withdraw` to stop uploads and replace previously shared days with empty snapshots, keeping local history. If `--status` shows `withdrawalPending: true`, run `everyplace sync` when online. To resume, run `--sync` with the full list of approved names again.
 - **One upload.** Run `everyplace workflows --share-limitations --limitation-tool drop.publish` to share counts once. Repeat the exact names on each one-time upload. This command leaves automatic sync settings unchanged.
 
 Choose a computer and period, then enter the MCP server under **Connection** and the tool name under **Tool**. For example, to find recurring issues with at least one blocked task, run the following command after approving the tool name.
 
 ```sh
-everyplace limitations --fleet --limitation-server drop --tool publish --min-reports 2 --impact blocked
+everyplace limitations fleet --server drop --tool publish --min-reports 2 --impact blocked
 ```
 
 Use `--machine <id>` with an ID from `machines`. Use `--days` for 1, 7 (default) or 30 UTC days including today. The results group reports by connection, tool and feedback type. The impact filter selects groups with at least one matching outcome (`blocked`, `completed` or `unknown`) and shows all outcomes for those groups. Follow `nextPage` with `--page N` and the same filters.

@@ -7,24 +7,11 @@ export const workflowCounters = [
   "confirmed", "pending", "unattributed", "emptySearches", "toolErrors", "transportErrors", "durationMs",
 ]
 
-const workflowTool = (name, description) => ({
-  name,
-  description: description + " Use the last 1, 7 (default) or 30 UTC days. Filter by exact server name. Follow nextPage. Sources may overlap. Runs count once per group. Coverage cutoff is the oldest reporting computer’s latest revision in epoch ms.",
-  annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: {
-    type: "object", additionalProperties: false,
-    properties: {
-      days: { type: "integer", enum: windows },
-      server: { type: "string", maxLength: 64 },
-      page: { type: "integer", minimum: 1, maximum: 1_000_000 },
-    },
-  },
-})
-
-export const workflowTools = [
-  workflowTool("get_workflows", "Read runs, repeated attempts and confirmed deliveries by intent, actor, source and tool."),
-  workflowTool("get_tool_friction", "Rank tools by runs with failures and see daily counts. Recovery means a later success of the same tool in that run. It does not prove task completion or measure human time."),
-]
+const suffix = " Use the last 1, 7 (default) or 30 UTC days. Filter by exact server name. Follow nextPage. Sources may overlap. Runs count once per group. Coverage cutoff is the oldest reporting computer’s latest revision in epoch ms."
+export const workflowDescriptions = {
+  report: "Read runs, repeated attempts and confirmed deliveries by intent, actor, source and tool." + suffix,
+  friction: "Rank tools by runs with failures and see daily counts. Recovery means a later success of the same tool in that run. It does not prove task completion or measure human time." + suffix,
+}
 
 export function workflowKey({ source, server, tool, intent, actor }) {
   return [source, server, tool, intent, actor].join("\0")
