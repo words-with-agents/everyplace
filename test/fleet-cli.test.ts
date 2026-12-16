@@ -139,7 +139,7 @@ test("fleet MCP failures say whether Everyplace refused, timed out or could not 
   const replies = await rpc(["mcp", "--fleet-limitations"], ...Array.from({ length: 4 }, () => (
     { method: "tools/call", params: { name: "get_my_limitations" } })))
   const [rejected, bad, slow, offline] = replies.map(reply => reply.result.content[0].text)
-  assert.match(rejected, /^get_my_limitations was rejected by Everyplace \(HTTP 403\): this computer is not paired or the pairing changed\. Run everyplace status/)
+  assert.match(rejected, /^get_my_limitations was refused by Everyplace \(HTTP 403\): this computer's pairing does not allow it, for example a skills-only pairing\./)
   assert.match(bad, /^get_my_limitations failed: Everyplace answered HTTP 502\. Retry later\./)
   assert.match(slow, /^get_my_limitations failed: Everyplace did not answer within 10 s\. Retry once\./)
   assert.match(offline, /^get_my_limitations failed: Could not reach Everyplace\. Check the network/)
