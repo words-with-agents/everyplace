@@ -40,7 +40,9 @@ function writeReply(output, message) {
 }
 
 // `prompts` is optional: { list(), get(name, args) }. Without it the server advertises tools only.
-export async function serveTools(input, output, name, tools, call, { prompts, instructions }) {
+// `operations` is a whocalls MCP server: it answers tools/list and tools/call for the registry's tools, beside `tools`.
+export async function serveTools(input, output, name, tools, call, { prompts, instructions, operations }) {
+  const ask = (method, params) => operations.handle({ jsonrpc: "2.0", id: 0, method, params }).then(reply => { delete reply.id; delete reply.jsonrpc; return reply })
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
@@ -49,7 +51,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
       instructions,
     } }
     if (method === "ping") return { result: {} }
-    if (method === "tools/list") return { result: { tools } }
+    if (method === "tools/list") return { result: { tools: operations ? [...(await ask(method)).result.tools, ...tools] : tools } }
     if (prompts && method === "prompts/list") return prompts.list()
     if (prompts && method === "prompts/get") {
       const args = params?.arguments === undefined ? {} : params.arguments
@@ -58,6 +60,7 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
       return prompts.get(params.name, args)
     }
     if (method !== "tools/call") return error(-32601, "Method not found")
+    if (operations && (await ask("tools/list")).result.tools.some(t => t.name === params?.name)) return ask(method, params)
     const tool = tools.find(t => t.name === params?.name)
     const args = params?.arguments === undefined ? {} : params.arguments
     if (!tool || !args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).some(k => !Object.hasOwn(tool.inputSchema.properties, k)))
