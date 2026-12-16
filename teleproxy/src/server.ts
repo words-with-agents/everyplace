@@ -97,11 +97,11 @@ export function createTeleproxy(
     const id = randomUUID()
     const started = performance.now()
     const path = req.url?.split("?", 1)[0] === "/v1/responses" ? "/v1/responses" : "-"
-    const finish = (status: number, until?: number) => {
+    const finish = (status: number, until?: number, limit = until ? usageError(until) : undefined) => {
       const ms = Math.round(performance.now() - started)
       log(JSON.stringify({ event: "upgrade", id, method: req.method, path, route: "native", status, ms, complete: status === 101 }))
       if (status !== 101 && !socket.destroyed) {
-        const body = until ? JSON.stringify(usageError(until)) : ""
+        const body = limit ? JSON.stringify(limit) : ""
         const type = until ? `Content-Type: application/json\r\nRetry-After: ${retryAfter(until)}\r\n` : ""
         socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\n${type}Content-Length: ${body.length}\r\nx-teleproxy-request-id: ${id}\r\n\r\n${body}`)
       }
@@ -119,8 +119,10 @@ export function createTeleproxy(
         const pool = config.pool
         const account = await pool.select({}, headers)
         if (!account) {
-          const until = pool.pinnedLimit({}, headers) ?? pool.depletedUntil({}, headers)
-          return finish(until ? 429 : 503, until)
+          const pinned = pool.pinnedLimit({}, headers)
+          if (pinned) return finish(429, pinned, pool.pinnedUsageError(pinned))
+          const depleted = pool.depletedUntil({}, headers)
+          return finish(depleted ? 429 : 503, depleted)
         }
         let limitedUntil: number | undefined
         const target = pool.upstream(account, path, headers, new URLSearchParams())
@@ -135,7 +137,8 @@ export function createTeleproxy(
           finish(status) {
             if (status === 401) account.needsLogin = true
             if (status === 429) account.blockedUntil = Math.max(account.blockedUntil, Date.now() + 60_000)
-            finish(status, status === 429 ? limitedUntil : undefined)
+            const until = status === 429 ? limitedUntil : undefined
+            finish(status, until, until ? pool.pinnedUsageError(until) : undefined)
           },
         })
       }

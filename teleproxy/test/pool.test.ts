@@ -10,7 +10,7 @@ import { createServer, request } from "node:http"
 import type { AddressInfo } from "node:net"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
-import { keepAliveFetch, parseRequestBody, Pool } from "../src/pool.ts"
+import { keepAliveFetch, parseRequestBody, Pool, usageError } from "../src/pool.ts"
 import { chatReply } from "../src/chat.ts"
 import { fresh, login } from "../src/accounts.ts"
 import { observeWebSocketTurnState } from "../src/continuations.ts"
@@ -791,6 +791,7 @@ test("a WebSocket upgrade gets 429 with Retry-After when every subscription is o
   const limited = await upgrade()
   assert.equal(limited.status, 429)
   assert.equal(JSON.parse(limited.body).error.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.match(JSON.parse(limited.body).error.message, /^Every Codex subscription is out of quota\. The first one is back in (3 d 0 h|2 d 23 h) \(.+\)\.$/)
   assert.ok(Math.abs(Number(limited.retry) - 3 * 86400) < 5)
   second.needsLogin = true
   assert.deepEqual(await upgrade(), { status: 503, retry: undefined, body: "" })
@@ -830,6 +831,64 @@ test("a fresh zero quota reading protects pinned sessions before a request fails
   owner.checked = Date.now()
   owner.week = { left: 0, renews: Date.now() + 3600_000 }
   assert.equal(pool.pinnedLimit({}, headers), owner.week.renews)
+})
+
+test("a pinned subscription with both windows spent is back when the later one renews", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner] = pool.accounts
+  const headers = new Headers({ "thread-id": "pinned" })
+  pool.acceptWebSocket(headers, undefined, owner)
+  owner.checked = Date.now()
+  owner.session = { left: 0, renews: Date.now() + 3600_000 }
+  owner.week = { left: 0, renews: Date.now() + 7200_000 }
+  assert.equal(pool.pinnedLimit({}, headers), owner.week.renews)
+})
+
+test("a usage limit only offers another subscription when one has quota", async t => {
+  const until = Date.now() + 3600_000
+  const back = /back in (59 min|1 h 0 min)/
+  const all = usageError(until).error
+  assert.match(all.message, /^Every Codex subscription is out of quota\. The first one is back in (59 min|1 h 0 min) \(.+\)\.$/)
+  assert.doesNotMatch(all.message, /pinned|another/)
+  assert.equal(all.resets_at, Math.floor(until / 1000))
+  const pool = new Pool(fixture(t), {})
+  const [owner, other] = pool.accounts
+  pool.usageLimit(undefined, owner, until)
+  const open = pool.pinnedUsageError(until).error.message
+  assert.match(open, back)
+  assert.match(open, /^This conversation is pinned to a Codex subscription that is out of quota\..+A new conversation can use another subscription\.$/)
+  other.needsLogin = true
+  assert.match(pool.pinnedUsageError(until).error.message, /pinned.+No other Codex subscription has quota right now either\.$/)
+  other.needsLogin = false
+  other.week = { left: 0, renews: until }
+  assert.match(pool.pinnedUsageError(until).error.message, /No other Codex subscription has quota right now either\.$/)
+})
+
+test("a WebSocket upgrade refused for a pinned depleted subscription carries the pinned wording", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async () => assert.fail("must not reach the provider"))
+  const [owner, other] = pool.accounts
+  pool.acceptWebSocket(new Headers({ session_id: "pinned" }), undefined, owner)
+  pool.usageLimit(undefined, owner, Date.now() + 3600_000)
+  other.needsLogin = true
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+    request(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`, { headers: {
+      "x-api-key": config.clientToken, session_id: "pinned", connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", resolve).once("error", reject).end()
+  })
+  assert.equal(response.statusCode, 429)
+  let body = ""
+  for await (const chunk of response) body += chunk
+  const error = JSON.parse(body).error
+  assert.equal(error.type, "usage_limit_reached")
+  assert.match(error.message, /^This conversation is pinned .+No other Codex subscription has quota right now either\.$/)
 })
 
 test("Pool.tick polls Codex accounts concurrently up to 4 and isolates per-account errors", async t => {
@@ -1321,7 +1380,9 @@ test("an unpinned request gets 429 with the first renewal when every subscriptio
   second.week = { left: 0, renews: now + 3 * 86400_000 }
   const reply = await post()
   assert.equal(reply.status, 429)
-  assert.equal((await reply.json()).error.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  const limit = (await reply.json()).error
+  assert.equal(limit.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.match(limit.message, /^Every Codex subscription is out of quota\. The first one is back in (3 d 0 h|2 d 23 h) \(.+\)\.$/)
   assert.ok(Math.abs(Number(reply.headers.get("retry-after")) - 3 * 86400) < 5)
   // Nothing recorded: no account carries a usage limit and no session is bound for recovery.
   assert.equal(pool.accounts.some(a => a.usageBlockedUntil || a.blockedUntil > now), false)
