@@ -416,3 +416,23 @@ test("a limited session is recoverable only while another profile can take its t
   selectClaude(dir, router, { event: "limited", registration: beta, reset })
   assert.equal(await ready(), false)
 })
+
+test("a session that already moved is recoverable only once its current profile is limited", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta", "gamma"])
+  const router = new Router()
+  const sessionId = randomUUID()
+  const key = hash("session", sessionId)
+  const profiles = claudeProfiles(dir).map(p => p.registration)
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  const ready = () => recoverClaude({ sessionId, model: "claude-fable-5-2" }, input => selectClaudeAsync(dir, router, input))
+  selectClaude(dir, router, { event: "started", registration: profiles[0], key, directory: hash("cwd:all", "/tmp/project") })
+  const project = join(root, "alpha", "projects", "project")
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, sessionId + ".jsonl"), "{}\n")
+  selectClaude(dir, router, { event: "limited", registration: profiles[0], reset })
+  const moved = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
+  assert.notEqual(moved.registration, profiles[0])
+  assert.equal(await ready(), false)
+  selectClaude(dir, router, { event: "limited", registration: moved.registration, reset })
+  assert.equal(await ready(), true)
+})

@@ -108,7 +108,7 @@ Codex sends a `compaction_trigger` item in a streaming HTTP POST to `/v1/respons
 
 ### Recover T3 Code threads after a Codex quota limit
 
-[Enable T3 recovery](./t3-recovery.md) on each T3 host to continue stopped Astra and Claude threads with another eligible subscription. The pool must confirm the same native session hit its limit. Recovery is off by default.
+[Enable T3 recovery](./t3-recovery.md) on each T3 host to continue stopped Astra and Claude threads with another eligible subscription. For Codex, the pool must confirm the same native session hit its limit. For Claude, it must confirm the session's profile is out of quota. Recovery is off by default.
 
 ### Anthropic HTTP access
 
