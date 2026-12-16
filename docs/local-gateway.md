@@ -50,7 +50,9 @@ The result is `{"name","revision","file","content"}`. The revision changes when 
 | `search` | `{"query":"docs get page"}` or `{}` | Available paths, descriptions and input schemas |
 | `execute` | `{"code":"return await call(\"docs.get-page\", {path: \"/docs/queue\"})"}` | The JSON value the script returns |
 
-The gateway also offers `write` when you start it with `--writes-from`, and `skills` when you start it with `--skills-from`.
+To keep grants in a private file you change with `everyplace connections grant` and `revoke`, without editing the launcher, see [Set up a connection on a computer with no browser](connection-setup.md).
+
+The gateway also offers `write` when you start it with `--writes-from` or `--grants-from`, and `skills` when you start it with `--skills-from`.
 
 `search` matches each word in the path or description, in any order. For example, `docs get page` finds `docs.get-page`. Tools with all the words in their path come first. Use `{}` to list all available tools in grant order.
 
