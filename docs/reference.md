@@ -176,6 +176,32 @@ Everyplace passes no permission settings to the agent. A T3 thread starts in T3'
 
 If Teleproxy reports no quota for the provider, the delivery waits and runs once quota is back, unless it is older than the webhook's maximum age (one hour by default). A computer that claims a delivery and doesn't report within 10 minutes loses it to the next computer. Each run is recorded in the local action log.
 
+## Reach agent sessions from another device
+
+`everyplace link` lets a device you pair, such as a phone or a browser tab, list this computer's Claude Code, Codex and T3 sessions from the last seven days, watch one as it runs and, if you allow it, send it a message.
+
+Run `everyplace link serve` and keep it running. It listens on loopback at port 18477 (`--port` changes it) and, when Tailscale is up, publishes the same address to your tailnet with `tailscale serve` on port 443 (`--tailscale-port` picks another, `--no-tailscale` skips it). Serve stops if another `tailscale serve` mapping already holds that port. Only pages on the Everyplace site may call it. Add `--origin` once for each other page that may, either `http://localhost:<port>` or an exact `https://` origin with no path, such as a development server on your tailnet. A page from an allowed origin still needs a pairing link before it can read anything.
+
+While serve runs, these commands manage devices:
+
+- `everyplace link pair` prints a one-time link. Open it on the device within five minutes (`--ttl <seconds>` changes that). It works once, and `--label <name>` names the device. The device can list sessions and read their transcripts.
+- `everyplace link pair --send` also lets the device send a message to a session. Everyplace hands the text to T3 for a T3 thread. For any other Claude Code or Codex session it runs `claude -p --resume` or `codex exec resume` in the session's folder, with the permissions configured on this computer, and nobody approves the turn. Give `--send` only to devices you would let type into your terminal.
+- `everyplace link list` shows paired devices with their permissions and when each was last seen, and links that are not used yet.
+- `everyplace link revoke <id>` takes a device or a pending link back. A connected device is cut off at once.
+
+A paired device stays paired for 30 days. Its key never leaves the device, so a copied token is useless on its own.
+
+A Claude Code session that is open in a terminal still takes a message from a device, but that terminal doesn't show it. The page warns about this before you send.
+
+### Reach this computer through a tunnel
+
+Loopback and Tailscale keep the traffic between the device and this computer. To reach it from anywhere, add `--tunnel quick` or `--tunnel managed` to `serve`. Serve then opens a second listener and publishes it through Cloudflare. If the tunnel fails, serve keeps running without it.
+
+- `quick` needs no account. Its address on `trycloudflare.com` changes each time the tunnel restarts. A connected device learns the new address; one that was away needs loopback, Tailscale or a new pairing.
+- `managed` keeps one address on your own Cloudflare zone. Set `EVERYPLACE_LINK_CF_ACCOUNT_ID`, `EVERYPLACE_LINK_CF_ZONE_ID`, `EVERYPLACE_LINK_CF_API_TOKEN` and `EVERYPLACE_LINK_CF_BASE_DOMAIN` in the environment. The API token is never written to disk. Stop serve and run `everyplace link tunnel release` to delete the tunnel and its DNS record.
+
+Cloudflare ends TLS for a tunnel, so it sees request paths, sizes, timing and the device's session id. Transcripts, messages, pairing secrets and tokens are encrypted between the device and this computer before they reach Cloudflare.
+
 ## Share agent activity
 
 Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
