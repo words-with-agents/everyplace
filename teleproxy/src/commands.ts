@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline/promises"
 import { login, privateDirectory } from "./accounts.ts"
 import { claudeCommand } from "./claude.ts"
+import { recoverClaude } from "./claude-rotation.ts"
 import { client } from "./control.ts"
 
 export async function poolCommand(args: string[], env: NodeJS.ProcessEnv) {
@@ -19,13 +20,15 @@ export async function poolCommand(args: string[], env: NodeJS.ProcessEnv) {
   }
   if (action === "claude" || provider === "claude") return claudeCommand(args, dir, env)
   privateDirectory(dir)
-  if (action === "recover-codex" && args.length === 1) {
+  if ((action === "recover-codex" || action === "recover-claude") && args.length === 1) {
     const lines = createInterface({ input: process.stdin })
     for await (const line of lines) {
-      console.log(await client(dir, "/recover-codex", JSON.parse(line)))
+      const input = JSON.parse(line)
+      console.log(action === "recover-codex" ? await client(dir, "/recover-codex", input)
+        : JSON.stringify({ ready: await recoverClaude(input, async selection => JSON.parse(await client(dir, "/claude", selection))) }))
       return 0
     }
-    throw new Error("Provide a Codex recovery request on stdin")
+    throw new Error("Provide a recovery request on stdin")
   }
   if (action === "login" && provider === "codex" && args.length === 3) {
     login(dir, provider, args[2])

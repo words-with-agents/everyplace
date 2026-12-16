@@ -1,5 +1,5 @@
 [Unit]
-Description=Check T3 for recent Codex quota failures
+Description=Check T3 for recent quota failures
 
 [Timer]
 OnActiveSec=20s

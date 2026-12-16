@@ -15,6 +15,7 @@ const failures = `
   SELECT t.thread_id AS threadId, r.run_id AS runId, r.completed_at AS failedAt,
     json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS sessionId,
     json_extract(t.payload_json, '$.modelSelection.model') AS model,
+    json_extract(t.payload_json, '$.modelSelection.instanceId') AS instance,
     json_extract(t.payload_json, '$.snoozedUntil') AS snoozedUntil,
     json_extract(t.payload_json, '$.limitRecovery') AS recovery
   FROM orchestration_v2_projection_threads t
@@ -24,13 +25,14 @@ const failures = `
     AND r.status = 'failed' AND r.completed_at BETWEEN ?1 AND ?2
     AND r.provider_thread_id = t.active_provider_thread_id
     AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-    AND json_extract(t.payload_json, '$.modelSelection.instanceId') = 'codex'
+    AND json_extract(t.payload_json, '$.modelSelection.instanceId') IN ('codex', 'claudeAgent')
     AND json_extract(t.payload_json, '$.modelSelection') = json_extract(r.payload_json, '$.modelSelection')
     AND EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items e
       WHERE e.thread_id = t.thread_id AND e.run_id = r.run_id AND e.provider_thread_id = p.provider_thread_id
         AND e.type = 'error' AND e.status = 'failed'
         AND json_extract(e.payload_json, '$.failure.class') = 'usage_limit'
-        AND json_extract(e.payload_json, '$.failure.code') = 'usageLimitExceeded')
+        AND json_extract(e.payload_json, '$.failure.code') =
+          CASE json_extract(t.payload_json, '$.modelSelection.instanceId') WHEN 'codex' THEN 'usageLimitExceeded' ELSE 'api_error_429' END)
     AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items s
       WHERE s.thread_id = t.thread_id AND s.run_id = r.run_id AND s.type = 'run_interrupt_request')
     AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs n
@@ -64,16 +66,19 @@ function recover(t3: DatabaseSync, claims: DatabaseSync) {
   const claim = claims.prepare("INSERT OR IGNORE INTO attempts VALUES (?, ?, ?)")
   let attempts = 0
   let sent = 0
-  for (const { threadId, runId, sessionId, failedAt, model, snoozedUntil, recovery } of rows) {
+  for (const { threadId, runId, sessionId, failedAt, model, instance, snoozedUntil, recovery } of rows) {
     if (typeof threadId !== "string" || typeof sessionId !== "string" || !sessionId
-      || typeof model !== "string" || !/^gpt-[\d.]+-astra$/.test(model) || attempted.get(threadId)) continue
+      || typeof model !== "string" || attempted.get(threadId)) continue
+    const claude = instance === "claudeAgent"
+    // Claude sessions live with the profiles on this computer, so another host cannot vouch for them.
+    if (claude ? primary : !/^gpt-[\d.]+-astra$/.test(model)) continue
     const wake = recovery && JSON.parse(String(recovery))
     if (wake && (wake.runId !== runId || wake.autoResume !== true)) continue
     if (snoozedUntil && (!wake?.snooze || wake.resetAt !== snoozedUntil)) continue
     const current = () => {
       const thread = command("t3", ["thread", "show", "--json", "--messages", "1", "--base-dir", home, threadId])?.thread
       return thread?.threadId === threadId && thread.latestRunId === runId && thread.status === "failed"
-        && thread.activeRunId === null && thread.providerInstanceId === "codex" && thread.model === model
+        && thread.activeRunId === null && thread.providerInstanceId === instance && thread.model === model
         && thread.pendingRequestCount === 0 && thread.parentThreadId === null && thread.archived === false && thread.settled === false
         && thread.snoozedUntil === snoozedUntil && thread.snoozed === !!snoozedUntil
     }
@@ -81,7 +86,7 @@ function recover(t3: DatabaseSync, claims: DatabaseSync) {
     const input = JSON.stringify({ sessionId, failedAt, model }) + "\n"
     const result = primary
       ? command("ssh", ["-o", "BatchMode=yes", "--", primary, ".local/bin/everyplace-recover-codex"], input)
-      : command("teleproxy-pilot", ["recover-codex"], input)
+      : command("teleproxy-pilot", [claude ? "recover-claude" : "recover-codex"], input)
     if (result?.ready !== true) continue
     const eligible = () => {
       const checked = latest.get({ ...window, 3: threadId, 4: runId })

@@ -1,6 +1,6 @@
-# Resume Astra threads on another Codex subscription
+# Resume T3 threads on another subscription
 
-Enable this only for accounts allowed to receive the same conversation history and tool results. The T3 user must own the threads and have access to the matching Teleproxy pool. Use the same Teleproxy release on both machines. Route Codex straight to the native pool or its private tunnel so the pool receives the native session ID.
+Enable this only for accounts allowed to receive the same conversation history and tool results. The T3 user must own the threads and have access to the matching Teleproxy pool. Use the same Teleproxy release on both machines. Claude Code threads need the [automatic Claude launcher](README.md) as T3's Claude binary. Route Codex straight to the native pool or its private tunnel so the pool receives the native session ID.
 
 ## Set up the T3 host
 
@@ -18,7 +18,7 @@ On another T3 host, use a noninteractive SSH alias for the primary instead.
 TELEPROXY_T3_SSH=primary
 ```
 
-For SSH, install this executable as `~/.local/bin/everyplace-recover-codex` on the primary under the pool owner. Adjust the paths there too. Use a dedicated key restricted to this command with forwarding disabled. The helper receives only the native session ID, failure time and model over stdin.
+For SSH, install this executable as `~/.local/bin/everyplace-recover-codex` on the primary under the pool owner. Adjust the paths there too. Use a dedicated key restricted to this command with forwarding disabled. The helper receives only the native session ID, failure time and model over stdin. This covers Codex only. Claude sessions belong to the profiles on their own computer, so threads there are skipped while `TELEPROXY_T3_SSH` is set.
 
 ```sh
 #!/bin/sh
@@ -40,8 +40,12 @@ For a different T3 data directory set `T3CODE_HOME` in the same environment file
 
 ## What gets resumed
 
-The command reads T3's v2 SQLite projections in read-only mode. It checks recent top-level Astra failures for a structured Codex usage limit. It skips manual snoozes, stops, approvals, newer activity and settled or archived threads. A message queued before the failure stays in the queue. An automatic snooze must match the failed run and its quota reset time.
+The command reads T3's v2 SQLite projections in read-only mode. It checks recent top-level failures for a structured usage limit, on Astra for Codex and on any model for Claude. It skips manual snoozes, stops, approvals, newer activity and settled or archived threads. A message queued before the failure stays in the queue. An automatic snooze must match the failed run and its quota reset time.
 
 Before and after preparing the alternative account, the command checks the live thread with `t3 thread show`. It sends one continuation message in the same thread, asking the agent to check ongoing and completed work first. T3 keeps the model, reasoning level and context. There is no replay of the failed request. The CLI has no atomic check-and-send operation, so a user message in the final gap can race the send.
 
 Each pass tries up to three sends for failures between ten seconds and fifteen minutes old. The private file `$T3CODE_HOME/everyplace-recovery.sqlite` records each attempt before sending. Even a timeout counts, because T3 might have accepted the send. A second process or a restart cannot repeat it. Another failure on that thread waits until the fifteen-minute hold expires. If the pool cannot confirm a matching failure and another available account, T3 keeps its original recovery schedule.
+
+For Claude, the pool confirms that the session's profile is out of quota and that another profile can take its saved transcript. The check moves nothing. The launcher hands the session over when the new message starts.
+
+T3 hides a limited thread until its reset while `snoozeLimitedThreads` is on. Turn it off to keep stopped threads in view. Leave `autoResumeLimitedThreads` on, because a thread with auto-resume off is never resumed here either.

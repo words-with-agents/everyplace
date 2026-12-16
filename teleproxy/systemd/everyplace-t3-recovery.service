@@ -1,5 +1,5 @@
 [Unit]
-Description=Continue T3 threads after a confirmed Codex usage limit
+Description=Continue T3 threads after a confirmed usage limit
 After=network-online.target t3code.service
 
 [Service]

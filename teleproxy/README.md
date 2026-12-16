@@ -90,6 +90,10 @@ Only `{"ready":true}` authorizes one new turn from the saved transcript. It rese
 
 The pool matches the failure within 90 seconds of its own observation. It uses hashed session keys in memory and accepts evidence for 15 minutes, once per limit. After a restart or without a match, leave the original reset schedule in place.
 
+### Recover a Claude session after a usage limit
+
+`teleproxy-pilot recover-claude` takes the same JSON line for a Claude session ID. It answers `{"ready":true}` when the session's profile is out of quota and another profile can take the saved transcript. It reserves nothing. Resuming the session through the automatic launcher moves it. [T3 recovery](t3-recovery.md) uses both commands.
+
 ### Codex background compaction in T3 Code
 
 In Codex 0.177.4, add this line to the active `[model_providers.<id>]` table in `~/.codex/config.toml` when using the native pool or a Responses upstream that supports remote compaction v2.
@@ -104,7 +108,7 @@ Codex sends a `compaction_trigger` item in a streaming HTTP POST to `/v1/respons
 
 ### Recover T3 Code threads after a Codex quota limit
 
-[Enable T3 recovery](./t3-recovery.md) on each T3 host to continue stopped Astra threads with another eligible subscription. The pool must confirm the same native session hit its limit. Recovery is off by default.
+[Enable T3 recovery](./t3-recovery.md) on each T3 host to continue stopped Astra and Claude threads with another eligible subscription. The pool must confirm the same native session hit its limit. Recovery is off by default.
 
 ### Anthropic HTTP access
 

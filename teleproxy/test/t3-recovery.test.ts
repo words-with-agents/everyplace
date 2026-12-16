@@ -27,9 +27,9 @@ function fixture(t: TestContext) {
   `)
   const failedAt = new Date(Date.now() - 30000).toISOString()
   const resetAt = new Date(Date.now() + 3600000).toISOString()
-  function add(id: string, snooze = true, state = {}, live = {}) {
+  function add(id: string, snooze = true, state = {}, live = {}, instanceId = "codex", model = "gpt-6.3-astra", code = "usageLimitExceeded") {
     const runId = id + "-failed"
-    const modelSelection = { instanceId: "codex", model, options: [{ id: "reasoningEffort", value: "xhigh" }] }
+    const modelSelection = { instanceId, model, options: [{ id: "reasoningEffort", value: "xhigh" }] }
     const limitRecovery = snooze ? { runId, autoResume: true, snooze, resetAt } : null
     const snoozedUntil = snooze ? resetAt : null
     db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, NULL, '2099', ?)").run(id, id,
@@ -39,9 +39,9 @@ function fixture(t: TestContext) {
     db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, 1, 'failed', ?, ?, ?)")
       .run(id, runId, id, failedAt, failedAt, JSON.stringify({ modelSelection }))
     db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, 'error', 'failed', ?)").run(id, runId, id,
-      JSON.stringify({ failure: { class: "usage_limit", code: "usageLimitExceeded" } }))
+      JSON.stringify({ failure: { class: "usage_limit", code } }))
     writeFileSync(join(home, id), JSON.stringify({ thread: {
-      threadId: id, latestRunId: runId, providerInstanceId: "codex", model, status: "failed", archived: false,
+      threadId: id, latestRunId: runId, providerInstanceId: instanceId, model, status: "failed", archived: false,
       activeRunId: null, settled: false, parentThreadId: null, pendingRequestCount: 0, snoozed: snooze, snoozedUntil, ...live,
     } }))
   }
@@ -55,7 +55,7 @@ function fixture(t: TestContext) {
       *) exit 2 ;;
     esac`)
   const helper = 'cat >> requests; if [ -e moved ]; then echo "{}" > race; fi; echo "$REPLY"'
-  stub("teleproxy-pilot", '[ "$1" = recover-codex ]\n' + helper)
+  stub("teleproxy-pilot", 'echo "$1" >> commands\n' + helper)
   stub("ssh", 'echo "$@" >> ssh.log\n' + helper)
   const run = (extra = {}) => promisify(execFile)(process.execPath, [command], { env: {
     PATH: home + ":/usr/bin:/bin", T3CODE_HOME: home, TELEPROXY_POOL_DIR: home, SEND_STATUS: "0", REPLY: '{"ready":true}', ...extra,
@@ -83,6 +83,18 @@ test("recover each stopped Astra thread once across simultaneous processes, rest
   assert.deepEqual(remote.lines(), ["remote"])
   assert.match(remote.lines("ssh.log")[0], /primary/)
   assert.deepEqual(JSON.parse(remote.lines("requests")[0]), { sessionId: "session-remote", failedAt: remote.failedAt, model })
+})
+
+test("ask for Claude threads by their own command, and only on the computer with the profiles", async t => {
+  const { add, run, lines } = fixture(t)
+  add("claude", false, {}, {}, "claudeAgent", "claude-fable-5-2", "api_error_429")
+  add("other-code", false, {}, {}, "claudeAgent", "claude-fable-5-2")
+  await run({ TELEPROXY_T3_SSH: "primary" })
+  assert.deepEqual(lines(), [])
+  await run()
+  assert.deepEqual(lines("commands"), ["recover-claude"])
+  assert.equal(JSON.parse(lines("requests")[0]).model, "claude-fable-5-2")
+  assert.deepEqual(lines(), ["claude"])
 })
 
 test("leave manual snoozes, stops, approvals, children, stale runs and other errors alone", async t => {

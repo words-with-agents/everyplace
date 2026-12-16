@@ -494,3 +494,15 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
     if (ephemeral) closeStoreInstance(ephemeral)
   }
 }
+
+// The next launch moves the session itself. This only asks whether its profile
+// is out of quota and another one can take the saved transcript.
+export async function recoverClaude(
+  { sessionId, model }: { sessionId?: unknown, model?: unknown },
+  select: (input: ClaudeSelection) => Promise<ClaudeSelectionResult>,
+) {
+  if (typeof sessionId !== "string" || !sessionId || typeof model !== "string" || !model) return false
+  const selection = { key: hash("session", sessionId), model, resume: true, probe: true }
+  if ((await select(selection)).error !== "session_limited") return false
+  return Boolean((await select({ ...selection, handoff: true })).transcript)
+}
