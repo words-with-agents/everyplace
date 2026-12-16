@@ -8,7 +8,7 @@ import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
 import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError, type StreamEventOf } from "ai-protocols/translate"
 import type { Route, TeleproxyConfig } from "./config.ts"
-import { keepAliveFetch, usageError, type RequestBody } from "./pool.ts"
+import { keepAliveFetch, retryAfter, usageError, type RequestBody } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { turnStateHeader } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
@@ -102,7 +102,7 @@ export function createTeleproxy(
       log(JSON.stringify({ event: "upgrade", id, method: req.method, path, route: "native", status, ms, complete: status === 101 }))
       if (status !== 101 && !socket.destroyed) {
         const body = until ? JSON.stringify(usageError(until)) : ""
-        const type = body ? "Content-Type: application/json\r\n" : ""
+        const type = until ? `Content-Type: application/json\r\nRetry-After: ${retryAfter(until)}\r\n` : ""
         socket.end(`HTTP/1.1 ${status} Upgrade rejected\r\nConnection: close\r\n${type}Content-Length: ${body.length}\r\nx-teleproxy-request-id: ${id}\r\n\r\n${body}`)
       }
     }
@@ -119,7 +119,7 @@ export function createTeleproxy(
         const pool = config.pool
         const account = await pool.select({}, headers)
         if (!account) {
-          const until = pool.pinnedLimit({}, headers)
+          const until = pool.pinnedLimit({}, headers) ?? pool.depletedUntil({}, headers)
           return finish(until ? 429 : 503, until)
         }
         let limitedUntil: number | undefined

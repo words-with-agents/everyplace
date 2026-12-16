@@ -1247,3 +1247,32 @@ test("the 503 says why no subscription can take the request and when one is back
   pool.accounts.length = 0
   assert.match(await message(), /^No Codex subscription is connected\./)
 })
+
+test("an unpinned request gets 429 with the first renewal when every subscription is out of quota", async t => {
+  const pool = new Pool(fixture(t), {}, async () => assert.fail("must not send without quota"))
+  const [first, second] = pool.accounts
+  const now = Date.now()
+  const post = (headers = new Headers()) => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  first.week = { left: 0, renews: now + 5 * 86400_000 }
+  second.week = { left: 0, renews: now + 3 * 86400_000 }
+  const reply = await post()
+  assert.equal(reply.status, 429)
+  assert.equal((await reply.json()).error.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.ok(Math.abs(Number(reply.headers.get("retry-after")) - 3 * 86400) < 5)
+  // Nothing recorded: no account carries a usage limit and no session is bound for recovery.
+  assert.equal(pool.accounts.some(a => a.usageBlockedUntil || a.blockedUntil > now), false)
+  assert.equal(pool.recoverCodex({ sessionId: "s", failedAt: new Date().toISOString(), model: "test" }), false)
+
+  for (const [setup, status] of [
+    [() => { second.week = { left: 100, renews: now + 86400_000 }; second.blockedUntil = now + 60_000 }, 503],
+    [() => { second.week = { left: 0, renews: now + 3 * 86400_000 }; second.needsLogin = true }, 503],
+    [() => { second.needsLogin = false; second.week = { left: 0, renews: null } ; first.week = { left: 0, renews: null } }, 503],
+    [() => { first.needsLogin = second.needsLogin = true }, 503],
+    [() => { pool.accounts.length = 0 }, 503],
+  ] as const) {
+    setup()
+    assert.equal((await post()).status, status)
+  }
+  assert.equal((await post(new Headers({ "x-codex-turn-state": "unknown" }))).status, 503)
+})
