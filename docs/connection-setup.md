@@ -36,7 +36,7 @@ Choose the scopes:
 
 - `--access metadata` asks for the narrowest scopes: Gmail labels, or the Calendar list and free/busy times.
 - `--access read` is the default. It adds reading messages, or events.
-- `--write <tool>` adds the scope that tool needs, with the read scopes. Repeat it for each tool, such as `--write create_event`. An unknown tool lists the known ones.
+- `--write <tool>` adds the scope that tool needs to the scopes `--access` chose, and nothing else. Repeat it for each tool, such as `--write create_event`. An unknown tool lists the known ones.
 - `--scopes <a,b>` names scopes yourself, for a service with no preset. Use it alone, without `--access` or `--write`.
 
 ## Grant tools
