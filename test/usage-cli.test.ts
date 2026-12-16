@@ -13,6 +13,31 @@ import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
 import { testDb } from "./helpers.ts"
 import { usageShareCommand } from "../app/utils/action-prompt.ts"
+// @ts-expect-error plain JavaScript package
+import { toolFailure } from "../cli/src/usage/failure.mjs"
+
+test("tool failures name the tool, the cause class and one next step without echoing error text", () => {
+  const coded = (code: string, message = "open /home/someone/usage.db") => Object.assign(new Error(message), { code })
+  const text = {
+    timeout: toolFailure("get_workflows", Object.assign(new Error("x"), { name: "TimeoutError" })),
+    pairing: toolFailure("get_workflows", Object.assign(new Error("Pairing changed. Restart Everyplace."), { status: 401 })),
+    status: toolFailure("get_my_limitations", Object.assign(new Error("token=abc"), { status: 503 })),
+    missing: toolFailure("get_workflows", coded("ENOENT")),
+    sqlite: toolFailure("get_local_usage", coded("ERR_SQLITE_ERROR", "unable to open /home/someone/usage.db")),
+    syntax: toolFailure("get_workflows", new SyntaxError("Unexpected token in /home/someone/x.json")),
+    invalid: toolFailure("get_local_usage", new Error("Choose a page between 1 and 1000000.")),
+    unknown: toolFailure("get_workflows", new TypeError("cannot read /home/someone/x")),
+  }
+  assert.match(text.timeout, /^get_workflows timed out\. Retry once\./)
+  assert.match(text.pairing, /^get_workflows was rejected by Everyplace \(HTTP 401\): this computer is not paired.*everyplace status/)
+  assert.match(text.status, /^get_my_limitations failed: Everyplace answered HTTP 503\. Retry later\./)
+  assert.match(text.missing, /a local file it needs is missing\. Run everyplace sync/)
+  assert.match(text.sqlite, /the local database could not be read\. Run everyplace status/)
+  assert.match(text.syntax, /a local file could not be parsed/)
+  assert.equal(text.invalid, "get_local_usage failed: Choose a page between 1 and 1000000.")
+  assert.match(text.unknown, /for a reason that stays on this computer/)
+  assert.doesNotMatch(Object.values(text).join("\n"), /someone|token=abc|Pairing changed/)
+})
 
 test("an unpaired Loadout installation retains its local usage after upgrading", t => {
   const home = mkdtempSync(join(tmpdir(), "loadout-usage-upgrade-"))
@@ -191,6 +216,8 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   }
   assert.equal(replies[4].result.isError, true)
   assert.equal(replies[5].result.isError, true)
+  assert.equal(replies[4].result.content[0].text, "get_local_usage failed: Use a UTC date in YYYY-MM-DD format.")
+  assert.equal(replies[5].result.content[0].text, "get_local_usage failed: Choose a page between 1 and 1000000.")
   assert.equal(replies[6].error.code, -32602)
   assert.equal(replies[7].error.code, -32602)
   const logs: string[] = []

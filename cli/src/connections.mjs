@@ -10,7 +10,7 @@ import { parse as parseToml } from "smol-toml"
 import { containsSecret } from "./redaction.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 
-const REQUEST_TIMEOUT_MS = 45_000
+export const REQUEST_TIMEOUT_MS = 45_000
 const STARTUP_WAIT_MS = 5_000
 const DEFAULT_IDLE_MS = 60_000
 const BACKOFF_MS = [25, 50, 100, 200]
