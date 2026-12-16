@@ -1203,6 +1203,68 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   assert.deepEqual(calls().slice(7), ["doc", "pinned"])
 })
 
+test("a gateway reads grants from a private file, applies changes before the next request and fails closed", async t => {
+  const { home, env, run, calls } = fixture(t)
+  const file = join(home, "grants.json")
+  const save = (text: string, mode = 0o600) => {
+    writeFileSync(file + ".next", text, { mode })
+    chmodSync(file + ".next", mode)
+    fs.renameSync(file + ".next", file)
+  }
+  const grants = (reads: string[]) => JSON.stringify({ version: 1, reads, prompts: [], writes: {} })
+  const flags = ["--codex-home", home, "--grants-from", file]
+  const refused = async (pattern: RegExp) => assert.rejects(run([], flags), (error: Error) =>
+    pattern.test(error.message) && !/position|Unexpected|\{/.test(error.message))
+  save(grants([read.path]), 0o644)
+  await refused(/regular file you own with mode 0600/)
+  save("{ not json")
+  await refused(/not JSON/)
+  save(JSON.stringify({ version: 2, reads: [read.path] }))
+  await refused(/version this release does not know/)
+  writeFileSync(join(home, "elsewhere.json"), grants([read.path]), { mode: 0o600 })
+  rmSync(file)
+  symlinkSync(join(home, "elsewhere.json"), file)
+  await refused(/regular file you own with mode 0600/)
+  rmSync(file)
+
+  save(grants([read.path]))
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const waiting = new Map<number, (reply: any) => void>()
+  let pending = ""
+  output.on("data", chunk => {
+    pending += chunk
+    const lines = pending.split("\n")
+    pending = lines.pop()!
+    for (const line of lines) {
+      const reply = JSON.parse(line)
+      waiting.get(reply.id)?.(reply)
+    }
+  })
+  const served = main(["gateway", ...flags], { env, input, output })
+  let id = 0
+  const ask = (name: string, args: object = {}) => new Promise<any>(resolve => {
+    waiting.set(++id, resolve)
+    input.write(JSON.stringify({ jsonrpc: "2.0", id, ...request(name, args) }) + "\n")
+  })
+  const unusable = "The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made."
+  assert.equal(JSON.parse((await ask("execute", one(read.path, { page: "first" }))).result.content[0].text).structuredContent.page, "first")
+  save(grants([read.path]), 0o640)
+  for (const reply of [await ask("search"), await ask("execute", one(read.path, { page: "loose" }))])
+    assert.deepEqual(reply.result, { isError: true, content: [{ type: "text", text: unusable }] })
+  save("{ not json")
+  assert.equal((await ask("search")).result.content[0].text, unusable)
+  rmSync(file)
+  symlinkSync("grants.json", file)
+  assert.equal((await ask("search")).result.content[0].text, unusable, "a symlink loop is refused without ending the gateway")
+  save(grants([]))
+  assert.equal((await ask("search")).result.content[0].text, "[]")
+  assert.equal((await ask("execute", one(read.path, { page: "revoked" }))).result.isError, true)
+  input.end()
+  assert.equal(await served, 0)
+  assert.deepEqual(calls(), ["first"])
+})
+
 // The repeated grant is one path, not another read beside the prompt.
 test("a script whose only read is the Drop watch prompt gets the prompt, and a script with other reads is refused", async t => {
   const { run, home, calls } = fixture(t)
