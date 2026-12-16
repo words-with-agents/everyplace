@@ -93,4 +93,4 @@ const { files } = await readSkill('design/review@2')
 
 Everyplace checks the organization, skill and token on each download. Publishing version 3 does not change the pin. Revoking the token stops new downloads but does not erase previously downloaded files.
 
-The `everyplace/vitehub` export is pending a compatible release with [`skillSource` support](https://github.com/vite-hub/vitehub/pull/6991). An Agent using that adapter will need an explicit Workspace with read access to the skill mount path.
+The `everyplace/vitehub` export is pending a compatible release with [`skillSource` support](https://github.com/vite-hub/vitehub/pull/6991). An Agent using that adapter will need an explicit ViteHub Workspace with read access to the skill mount path.

@@ -2,6 +2,8 @@
 
 Use these names in the Everyplace interface and landing page. Keep exact protocol names in setup instructions and third-party menu labels.
 
+Allow: ChatGPT workspace, ViteHub Workspace, --workspace, /api/workspaces, :workspace
+
 ## Connection
 What: A saved way for an agent to reach an app such as Notion.
 How: Use a puzzle piece for connections. Each app still has its own sign-in.
