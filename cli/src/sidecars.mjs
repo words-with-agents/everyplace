@@ -196,7 +196,7 @@ export function verifiedSkill(manifest, name, dir, store) {
   return { body, files: files.map(([path, bytes, mode]) => [path.slice(prefix.length), bytes, mode]) }
 }
 
-// A recovery copy is local to this pairing. Its index is never taken from workspace items.
+// A recovery copy is local to this pairing. Its index is never taken from profile items.
 export function localSkills({ store, data, sidecars }, config, mode, out, log) {
   const folder = join("private", "skill-recovery", pairingKey(config))
   const snapshot = join(data, folder)

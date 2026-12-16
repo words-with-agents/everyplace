@@ -15,20 +15,20 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace antigravity add --name <name> [--dry-run] -- /path/to/command [args...]  register one local MCP server
   everyplace antigravity remove --name <name> [--dry-run]       remove an unchanged server registered here
   everyplace pair [--name <computer>] [--server <url>]          connect this computer using a code from Everyplace
-  everyplace pair --skills-only                                pair without workspace connections, instructions, scripts or model settings
+  everyplace pair --skills-only                                pair without profile connections, instructions, scripts or model settings
   everyplace pair --private-from <user@host>                   fetch missing skill files from this trusted SSH account on future syncs
   everyplace pair --tailscale [--peer <id>]                    choose an online computer you trust over SSH
   everyplace sync [--watch] [--interval <seconds>] [--jobs] [--tailscale] sync now, and keep polling with --watch
   everyplace sync --skills-only                                limit this pairing to skills until changed in computer settings
   everyplace sync --adopt-links-from <dir>...                  replace another manager's skill links into <dir> with Everyplace's
   everyplace sidecars protect|check|export <directory>         keep a local recovery copy or transfer required files
-  everyplace settings enable <profile>|check|apply|disable       follow matching preferences from agent-settings.json
+  everyplace settings enable <profile>|check|apply|disable       follow a settings profile from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
-  everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
+  everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a profile answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
-  everyplace decisions [--workspace <id> --server <url>]         count deferred decisions locally in the paired workspace
-  everyplace limitations [--days 1|7|30] [--limitation-server <name>] [--page N] [--include-details] [--workspace <id> --server <url>]  review local reports
+  everyplace decisions [--profile <id> --server <url>]           count deferred decisions locally in the paired profile
+  everyplace limitations [--days 1|7|30] [--limitation-server <name>] [--page N] [--include-details] [--profile <id> --server <url>]  review local reports
   everyplace limitations --fleet [--days 1|7|30] [--machine <id>] [--limitation-server <name>] [--tool <name>] [--min-reports N] [--impact blocked|completed|unknown] [--page N]
   everyplace limitations --sync [--limitation-tool <server.tool>]   enable automatic counts for this pairing and replace the list of approved names
   everyplace limitations --status                              show automatic sharing and approved names
@@ -45,7 +45,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
   everyplace gateway --codex-home <dir> [--allow <server.tool> | --prompt <server.tool>]... [--writes-from <file>] [--skills-from <manifest> [--skill-files]] [--code] serve selected tools over stdio
   everyplace unpair                                             disconnect and keep a local backup
-  everyplace status                                            show the workspace, this computer's id and where files go
+  everyplace status                                            show the profile, this computer's id and where files go
   everyplace bundles --help                                    manage private skill folders on this computer
   everyplace org --help                                        create organizations and manage membership
   everyplace skills --help                                     publish, share and install skills with Everyplace
@@ -66,24 +66,24 @@ Use --fleet-limitations on mcp or gateway to grant get_my_limitations access to 
 Use workflows --share-limitations once or limitations --sync to send counts when reporting and on each sync.
 Repeat --limitation-tool for each name to include. Report text stays on this computer.
 Repeat --workflow-project, --workflow-source and --workflow-tool on workflows or sync to select history.
-Only --share-workflows uploads daily workflow counts and names to the paired workspace.
+Only --share-workflows uploads daily workflow counts and names to the paired profile.
 
-Use migrate with --profiles <file.json> --profile <name> to select skills for one profile.
+Use migrate with --profiles <file.json> --profile <name> to select skills for one Executor profile.
 Add --project <trusted directory> to sync to link Claude Code and Codex instructions and MCP settings there.
 Add --share-usage to sync to share 30 days of tool, MCP and skill names, counts, errors and timings
-from all projects on this computer with the paired workspace. Add --usage-days 90 for 90 days.
+from all projects on this computer with the paired profile. Add --usage-days 90 for 90 days.
 Run sync --share-activity to enable session status,
 project names and 30 days of history for this pairing, including future syncs and explicit ask questions.
 Use sync --no-share-activity to stop and delete shared activity. Run either command without library sync options
 to leave the library setup unchanged. Questions expire after 300 seconds by default.
-Use --workspace <id> and --server <url> together to require a specific pairing for sync.
-Add --jobs to share running fleetjobs project names with your workspace.
+Use --profile <id> and --server <url> together to require a specific pairing for sync.
+Add --jobs to share running fleetjobs project names with your profile.
 Run sync --share-jobs to share the fleetjobs queue, recent outcomes and seven days of project and timing
 summaries on future syncs. Run sync --no-share-jobs to stop and delete the shared report.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
-Sync writes your workspace instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
+Sync writes your profile instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
 inside a marked block, and shares which instruction and memory files each agent has, with sizes only.
-Models in the workspace configure a local Codex catalog. Sync reports the selected model IDs and limits.
+Models in the profile configure a local Codex catalog. Sync reports the selected model IDs and limits.
 Add --share-agent-files to also share their text and each memory index; files that look like they hold
 a secret are withheld. Omit the flag to stop sharing the text.
 Add --private-from <user@host> to sync to fetch missing private files over SSH for this run.
@@ -117,9 +117,9 @@ function writeConfig(file, config) {
 
 function checkDestination(config, { workspace, server }) {
   if (workspace === undefined && server === undefined) return
-  if (!workspace || !server) throw new Error("Use both --workspace and --server to check the pairing.")
+  if (!workspace || !server) throw new Error("Use both --profile and --server to check the pairing.")
   if (config?.workspaceId !== workspace || pairingOrigin(config.server) !== pairingOrigin(server))
-    throw new Error("The saved pairing does not match this workspace and server. Check everyplace status and copy the command from the paired workspace.")
+    throw new Error("The saved pairing does not match this profile and server. Check everyplace status and copy the command from the paired profile.")
 }
 
 export class ApiError extends Error {
@@ -166,7 +166,7 @@ async function diskCheck(home, env) {
     const { stdout } = await promisify(execFile)(process.execPath, [script], { cwd: home, env: { ...env, HOME: home }, timeout: 10_000 })
     return JSON.parse(stdout)
   } catch {
-    // A missing disk report must not prevent the rest of Doctor from reaching the workspace.
+    // A missing disk report must not prevent the rest of Doctor from reaching the profile.
     return undefined
   }
 }
@@ -186,7 +186,7 @@ function watchFileStamp(file) {
   return entry ? `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}` : "missing"
 }
 
-/** One poll. Returns the workspace revision now on disk. */
+/** One poll. Returns the profile revision now on disk. */
 export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env, watchCache }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
@@ -501,7 +501,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       if (poolDir) {
         log("  everyplace teleproxy login <claude|codex> [name] | status [claude]")
         log("  everyplace teleproxy logout <id> | logout claude <name>")
-        log("  everyplace teleproxy claude [--auto | name] [args...]      rotate on quota limits or pin a profile")
+        log("  everyplace teleproxy claude [--auto | name] [args...]      rotate on quota limits or pin an account")
         log("  everyplace teleproxy claude --launcher                     install and print the T3 executable path")
       } else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
@@ -515,10 +515,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "ask" && (values.choice || values.timeout !== undefined))
     throw new Error("--choice and --timeout apply only to everyplace ask.")
 
-  if (values.profile || values.profiles) {
-    if (command !== "migrate") throw new Error("--profile and --profiles apply only to everyplace migrate.")
-    if (values.profile?.length !== 1 || values.profiles?.length !== 1 || !values.profile[0].trim() || !values.profiles[0]) {
+  if (command === "migrate") {
+    if ((values.profile || values.profiles) && (values.profile?.length !== 1 || values.profiles?.length !== 1 || !values.profile[0].trim() || !values.profiles[0])) {
       throw new Error("Specify --profile <name> and --profiles <file.json> together, once each.")
+    }
+  } else {
+    if (values.profiles) throw new Error("--profiles applies only to everyplace migrate.")
+    if (values.profile) {
+      if (values.profile.length !== 1 || values.workspace !== undefined) throw new Error("Use --profile <id> once, without --workspace.")
+      values.workspace = values.profile[0]
+      delete values.profile
     }
   }
 
@@ -605,7 +611,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     throw new Error("Use --days, --limitation-server and --include-details with limitations.")
   if (command === "decisions") {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["workspace", "server", "json"].includes(key)))
-      throw new Error("Run everyplace decisions [--workspace <id> --server <url>].")
+      throw new Error("Run everyplace decisions [--profile <id> --server <url>].")
     const { decisionReport } = await import("./usage/decisions.mjs")
     const config = readConfig(where.config)
     checkDestination(config, values)
@@ -691,7 +697,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       return pairPeer({ input, output, log, skillsOnly, server: HOSTED_ORIGIN, selected: values.peer, token: values.peer && readConfig(where.config)?.token })
     }
     if (existsSync(where.config)) {
-      throw new Error("Already paired. Run everyplace unpair before switching workspaces.")
+      throw new Error("Already paired. Run everyplace unpair before switching profiles.")
     }
     const server = values.server || env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || HOSTED_ORIGIN
     let code = arg
@@ -830,10 +836,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       return 1
     }
     const [files, { skillCounts }] = await Promise.all([import("./files.mjs"), import("./apply.mjs")])
-    log(`Workspace ${config.workspaceName} on ${config.server}`)
+    log(`Profile ${config.workspaceName} on ${config.server}`)
     if (config.machineId) log(`Computer ${config.machineId}`)
     const manifest = readConfig(files.manifestFile(where.store))
-    if (manifest) log(`Last sync: ${manifest.skillsOnly ? "skills only" : "full workspace"}`)
+    if (manifest) log(`Last sync: ${manifest.skillsOnly ? "skills only" : "full profile"}`)
     log(`Files in ${where.store}`)
     if (config.privateFrom) log(`Private skill files from ${config.privateFrom} over SSH`)
     for (const { agent, dir, mine, elsewhere } of skillCounts(where.store, where.home))
@@ -857,7 +863,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (values.out) {
       const out = resolve(values.out)
       const next = report.profile
-        ? "Choose the destination workspace in Everyplace, then open the file in Import from Executor."
+        ? "Choose the destination profile in Everyplace, then open the file in Import from Executor."
         : "Open it in your private library under Import from Executor."
       log(`Wrote ${writeBundle(report, selected, out)} skill(s) to ${out}. ${next}`)
       return 0

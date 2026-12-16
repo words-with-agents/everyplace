@@ -163,7 +163,7 @@ test("discovery requires both opt-ins and sends only bounded, anonymized peer re
   assert.ok(!existsSync(join(cwd, "args")))
   const confirmed = run("yes\nABCD-EFGH\n", {}, args)
   assert.equal(confirmed.status, 0, confirmed.stderr)
-  assert.match(confirmed.stdout, /Trust MacBook Air with this workspace/)
+  assert.match(confirmed.stdout, /Trust MacBook Air with this profile/)
   assert.doesNotMatch(confirmed.stdout, /100\.64|ABCD-EFGH|local-token/)
   assert.equal(JSON.parse(readFileSync(join(cwd, "args"), "utf8")).at(-2), "100.64.0.1")
 })
