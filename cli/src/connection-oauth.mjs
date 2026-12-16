@@ -1,0 +1,81 @@
+// `everyplace connections login`: Codex's headless sign-in, with the address checked before Codex gets it.
+// Codex 0.177.4 with --no-browser takes the callback address on stdin as well as on its loopback listener;
+// this hands it over stdin, so a pasted address never reaches the network.
+import { spawn } from "node:child_process"
+import { presetScopes } from "./connection-presets.mjs"
+import { readLine } from "./connection-setup.mjs"
+
+// A whole line only: output arrives in chunks, and an address cut at a chunk boundary must not match.
+export const URL_LINE = /^(https?:\/\/\S+)\r?\n/m
+const OFFLINE = [["access_type", "offline"], ["prompt", "consent"]]
+
+/**
+ * Appends the fixed parameters Google needs to issue a refresh token to the printed text, so the rest of the
+ * address stays byte for byte as Codex printed it. A parameter Codex already set is left as it is.
+ */
+export function offline(printed) {
+  const url = new URL(printed)
+  if (url.hostname !== "accounts.google.com") return printed
+  const missing = OFFLINE.filter(([name]) => !url.searchParams.has(name))
+  if (!missing.length) return printed
+  const hash = printed.indexOf("#")
+  const [head, tail] = hash === -1 ? [printed, ""] : [printed.slice(0, hash), printed.slice(hash)]
+  const joiner = !head.includes("?") ? "?" : /[?&]$/.test(head) ? "" : "&"
+  return head + joiner + missing.map(pair => pair.join("=")).join("&") + tail
+}
+
+function matches(pasted, redirect, state) {
+  const url = URL.parse(pasted)
+  return Boolean(url && url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port === redirect.port
+    && url.pathname === redirect.pathname && !url.username && !url.password
+    && url.searchParams.get("state") === state && url.searchParams.get("code"))
+}
+
+export async function signIn(key, serverUrl, { access, writes = [], scopes }, { env, input, output }) {
+  if (scopes !== undefined && (access !== undefined || writes.length)) throw new Error("Use --scopes alone, or --access and --write.")
+  const chosen = scopes !== undefined ? scopes.split(",").filter(Boolean) : presetScopes(serverUrl, access, writes)
+  if (scopes !== undefined && !chosen.length) throw new Error("--scopes needs at least one scope.")
+  if (!chosen && (access !== undefined || writes.length)) throw new Error("This service has no scope preset. Name its scopes with --scopes <a,b>.")
+
+  const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
+  codex.stdin.on("error", () => {})
+  const exited = new Promise((resolve, reject) => {
+    codex.once("error", () => reject(new Error("Cannot run codex. Install Codex and try again.")))
+    codex.once("close", resolve)
+  })
+  const stop = async message => {
+    codex.kill()
+    await exited.catch(() => {})
+    throw new Error(message)
+  }
+  let seen = ""
+  const printed = await new Promise((resolve, reject) => {
+    const collect = chunk => {
+      seen += chunk
+      const match = URL_LINE.exec(seen)
+      if (match) resolve(match[1])
+    }
+    codex.stdout.setEncoding("utf8").on("data", collect)
+    codex.stderr.setEncoding("utf8").on("data", collect)
+    exited.then(() => resolve(undefined), reject)
+  })
+  if (!printed) throw new Error(`Codex did not start the sign-in for ${key}. Check it with codex mcp list.`)
+  const authorize = new URL(printed)
+  const redirect = URL.parse(authorize.searchParams.get("redirect_uri") ?? "")
+  const state = authorize.searchParams.get("state")
+  if (redirect?.protocol !== "http:" || redirect.hostname !== "127.0.0.1" || !state)
+    return stop("Codex printed a sign-in address Everyplace cannot check, so the sign-in stopped.")
+
+  output.write(`Open this address in a browser on any computer and sign in:\n${offline(printed)}\n\n`)
+  const waiting = new AbortController()
+  const pasted = await Promise.race([
+    readLine(input, output, "Then paste the address the browser ended on, even if the page did not load (input hidden): ", true, waiting.signal).catch(() => undefined),
+    exited.then(() => undefined, () => undefined),
+  ])
+  waiting.abort()
+  if (codex.exitCode !== null || codex.signalCode !== null) throw new Error("Codex stopped waiting for the sign-in. Run the command again.")
+  if (!pasted || !matches(pasted, redirect, state))
+    return stop("That address does not match this sign-in, so nothing was sent. Run the command again and paste the address from the same sign-in.")
+  codex.stdin.end(pasted + "\n")
+  if (await exited !== 0) throw new Error(`Codex could not finish the sign-in for ${key}. Run the command again.`)
+}
