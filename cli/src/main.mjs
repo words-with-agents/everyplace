@@ -25,6 +25,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace settings enable <profile>|check|apply|disable       follow matching preferences from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
+  everyplace webhooks enable|disable|status                     let this computer start sessions for webhooks while sync --watch runs
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace decisions [--workspace <id> --server <url>]         count deferred decisions locally in the paired workspace
@@ -187,7 +188,7 @@ function watchFileStamp(file) {
 }
 
 /** One poll. Returns the workspace revision now on disk. */
-export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env, watchCache }) {
+export async function syncOnce({ config, where, since, applied, log, jobs = false, tailscale = false, shareAgentFiles = false, adopt = [], env = process.env, watchCache, hooks }) {
   const { config: file, store, home } = where
   if (readConfig(file)?.token !== config.token) throw new ApiError(401, "Pairing changed. Sync stopped.")
   const [{ hash, writeFile }, { agentFiles, managedBlocks }, { machineSetup, skillRootsStamp }, { applySyncRevision }] = await Promise.all([
@@ -227,6 +228,7 @@ export async function syncOnce({ config, where, since, applied, log, jobs = fals
   const before = changedAgentFiles(since === -1)
   const res = await post(config.server, "/api/device/sync", { applied, since, ...state, agentFiles: before.agentFiles }, config.token)
   before.sent?.()
+  if (res.hooks && hooks) await hooks()
   if (tailscale && res.discoveryId) {
     try {
       const { discoverPeers } = await import("./tailscale.mjs")
@@ -810,6 +812,21 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return report.issues ? 2 : 0
   }
 
+  if (command === "webhooks") {
+    if (Object.keys(values).length || !["enable", "disable", "status"].includes(arg) || positionals.length !== 2)
+      throw new Error("Use webhooks enable, disable or status.")
+    const { installedRunners, setWebhooks, webhooksEnabled } = await import("./webhooks.mjs")
+    if (arg !== "status") setWebhooks(where, arg === "enable")
+    const found = installedRunners(env)
+    const names = Object.keys(found).filter(name => found[name])
+    log(`Webhooks on this computer: ${webhooksEnabled(where) ? "on" : "off"}`)
+    if (webhooksEnabled(where)) {
+      log(names.length ? `Can run: ${names.join(", ")}` : "Nothing to run them with. Install T3, Claude Code or Codex.")
+      log("They start while everyplace sync --watch runs, such as the installed service.")
+    }
+    return 0
+  }
+
   if (command === "settings") {
     if (Object.keys(values).length || !(arg === "enable" && positionals.length === 3 && positionals[2]
       || ["check", "apply", "disable"].includes(arg) && positionals.length === 2))
@@ -913,6 +930,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
     if (clearJobs) await jobs.disable()
     if (enable) await activity.enable()
     if (disable) await activity.disable()
+    const takeHooks = async () => {
+      try {
+        await (await import("./webhooks.mjs")).takeWebhooks({ post, config, where, env, log })
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) throw error
+        log("Couldn't pick up webhook deliveries. Trying again on the next poll.")
+      }
+    }
     let since = -1
     let applied = -1
     let failures = 0
@@ -932,7 +957,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       }
       try {
         if (!consentOnly) {
-          applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache })
+          applied = since = await syncOnce({ config, where, since, applied, log, env, jobs: values.jobs, tailscale: values.tailscale, shareAgentFiles: values["share-agent-files"], adopt, watchCache, hooks: values.watch ? takeHooks : undefined })
           if (!restoringBundles && existsSync(join(where.data, "private/bundle-requests"))) {
             restoringBundles = import("./bundle-transfer.mjs")
               .then(({ retryBundles }) => retryBundles(where, config, log, restoreController.signal, bundleBackoff))

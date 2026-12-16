@@ -1,0 +1,157 @@
+import assert from "node:assert/strict"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test, type TestContext } from "node:test"
+import { eq } from "drizzle-orm"
+import * as v from "valibot"
+// @ts-expect-error plain JavaScript package
+import { listActions } from "../cli/src/actions.mjs"
+// @ts-expect-error plain JavaScript package
+import { main, paths, syncOnce } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { buildPrompt, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
+import { webhookDeliveries } from "../server/databases/default/everyplace.ts"
+import { createPairing } from "../server/utils/everyplace.ts"
+import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
+import { deviceServer, privateWorkspaces, testDb } from "./helpers.ts"
+
+const base = { name: "Pull requests", prompt: "Review the pull request.", provider: "claudeAgent", model: "claude-sonnet-5-5", project: "everyplace" }
+const hostile = '"; touch pwned; echo $(id) --provider evil'
+
+/** Fake agents that record what they were given, so nothing real is ever started. */
+function fakeBinaries(root: string, names: string[], behavior: Record<string, string> = {}) {
+  const bin = join(root, "bin")
+  mkdirSync(bin, { recursive: true })
+  const scripts: Record<string, string> = {
+    t3: 'echo "Thread thr_1" >&2; echo "the reply"',
+    claude: 'echo \'{"is_error":false,"result":"ok"}\'',
+    codex: 'echo \'{"type":"thread.started","thread_id":"cx_1"}\'; echo \'{"type":"turn.completed"}\'',
+  }
+  for (const name of names) {
+    const file = join(bin, name)
+    writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/${name}.args"\npwd > "${root}/${name}.cwd"\ncat > "${root}/${name}.stdin"\n${behavior[name] ?? scripts[name]}\n`)
+    chmodSync(file, 0o755)
+  }
+  return bin
+}
+
+async function setup(t: TestContext, names: string[], behavior: Record<string, string> = {}) {
+  const db = testDb()
+  const [ws] = await privateWorkspaces(db, "owner")
+  const server = await deviceServer(db)
+  const root = mkdtempSync(join(tmpdir(), "everyplace-hooks-"))
+  t.after(async () => {
+    await server.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const env = { EVERYPLACE_TEST_HOME: root, EVERYPLACE_HOME: join(root, "data"), PATH: `${fakeBinaries(root, names, behavior)}:/usr/bin:/bin` }
+  const where = paths(env)
+  const logs: string[] = []
+  const log = (line: string) => logs.push(line)
+  assert.equal(await main(["pair", (await createPairing(db, "owner", ws!.id)).code, "--server", server.url], { env, log }), 0)
+  const config = JSON.parse(readFileSync(where.config, "utf8"))
+  const send = async (extra: Record<string, unknown> = {}, body: unknown = { title: "Add webhooks", note: hostile }) => {
+    const made = await createWebhook(db, "owner", v.parse(WebhookBody, { ...base, id: ws!.id, fields: { title: "body.title", note: "body.note" }, ...extra }))
+    const [, , , id, token] = new URL(made.url).pathname.split("/")
+    await receiveWebhook(db, { id: id!, token: token! }, new Request("https://example.org/api/hooks/x", { method: "POST", body: JSON.stringify(body) }))
+    return made.id
+  }
+  const poll = async () => {
+    await syncOnce({ config, where, since: -1, applied: -1, log, env, hooks: () => takeWebhooks({ post: realPost(server.url), config, where, env, log }) })
+    await settled()
+  }
+  const delivery = async () => (await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.outcome, "accepted")))[0]!
+  const read = (file: string) => readFileSync(join(root, file), "utf8")
+  return { db, root, env, where, config, logs, send, poll, delivery, read, ws: ws! }
+}
+
+const realPost = (server: string) => async (_server: string, path: string, body: unknown, token: string) => {
+  const res = await fetch(new URL(path, server), { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) })
+  return res.json()
+}
+
+test("a computer that turned webhooks on starts a T3 thread, with the request as data on stdin and never in arguments", async (t) => {
+  const s = await setup(t, ["t3"])
+  await s.send({ options: { effort: "high" }, worktreeBase: "main" })
+  assert.equal(await main(["webhooks", "enable"], { env: s.env, log: s.logs.push.bind(s.logs) }), 0)
+  await s.poll()
+
+  assert.deepEqual(s.read("t3.args").trim().split("\n"), [
+    "thread", "start", "everyplace", "-", "--provider", "claudeAgent", "--model", "claude-sonnet-5-5",
+    "--option", "effort=high", "--worktree", "main", "--title", "Webhook: Pull requests", "--wait",
+  ])
+  const stdin = s.read("t3.stdin")
+  assert.ok(stdin.startsWith("Review the pull request.\n"))
+  assert.match(stdin, /<<<webhook-data-[0-9a-f]{24}\n.*Add webhooks.*\nwebhook-data-[0-9a-f]{24}>>>/s)
+  assert.match(stdin, /untrusted data/)
+  assert.ok(stdin.includes(hostile.replaceAll('"', '\\"')), "values arrive inside the data block")
+  assert.ok(!existsSync(join(s.root, "pwned")))
+
+  const row = await s.delivery()
+  assert.deepEqual([row.state, row.runner, row.sessionId, row.payload], ["finished", "t3", "thr_1", null])
+  const [action] = listActions(s.where.data, { kind: "webhook_run" })
+  assert.deepEqual([action.actor, action.subjectKind, action.outcome, action.detail.session], ["webhook", "webhook", "ok", "thr_1"])
+})
+
+test("nothing runs until the computer opts in, and the delivery waits", async (t) => {
+  const s = await setup(t, ["t3"])
+  await s.send()
+  await s.poll()
+  assert.equal(existsSync(join(s.root, "t3.args")), false)
+  assert.equal((await s.delivery()).state, "queued")
+  assert.equal(await main(["webhooks", "status"], { env: s.env, log: s.logs.push.bind(s.logs) }), 0)
+  assert.ok(s.logs.includes("Webhooks on this computer: off"))
+})
+
+test("without T3, Claude runs in the project folder with a session id that is recorded", async (t) => {
+  const s = await setup(t, ["claude"])
+  const project = join(s.root, "project")
+  mkdirSync(project)
+  await s.send({ project })
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+  const args = s.read("claude.args").trim().split("\n")
+  assert.deepEqual([args[0], args[1], ...args.slice(3, 7)], ["-p", "--session-id", "--output-format", "json", "--model", "claude-sonnet-5-5"])
+  assert.match(args[2]!, /^[0-9a-f-]{36}$/)
+  assert.ok(s.read("claude.cwd").trim().endsWith("project"))
+  assert.ok(s.read("claude.stdin").includes("Add webhooks"))
+  const row = await s.delivery()
+  assert.deepEqual([row.state, row.runner, row.sessionId], ["finished", "claude", args[2]])
+})
+
+test("without T3, Codex reports the thread id it prints", async (t) => {
+  const s = await setup(t, ["codex"])
+  const project = join(s.root, "project")
+  mkdirSync(project)
+  await s.send({ provider: "codex", model: "gpt-6.3-astra", project })
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+  assert.deepEqual(s.read("codex.args").trim().split("\n"), ["exec", "--json", "--model", "gpt-6.3-astra", "-"])
+  const row = await s.delivery()
+  assert.deepEqual([row.state, row.runner, row.sessionId], ["finished", "codex", "cx_1"])
+})
+
+test("a run that fails says why, and a request this computer cannot honor is refused instead of changed", async (t) => {
+  const s = await setup(t, ["claude"], { claude: 'echo "Out of credits." >&2; exit 1' })
+  const project = join(s.root, "project")
+  mkdirSync(project)
+  await s.send({ project })
+  await s.send({ project, name: "Needs T3", options: { effort: "high" } }, { title: "second" })
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+  const rows = await s.db.select().from(webhookDeliveries).orderBy(webhookDeliveries.at)
+  assert.deepEqual(rows.map(r => [r.state, r.detail]), [
+    ["failed", "Out of credits."],
+    ["failed", "Model options and worktrees need T3 on this computer."],
+  ])
+  assert.deepEqual(listActions(s.where.data, { kind: "webhook_run" }).map((a: { outcome: string }) => a.outcome).sort(), ["failed", "skipped"])
+})
+
+test("the data block fence changes every time and nothing in the request can close it", () => {
+  const first = buildPrompt({ prompt: "Do it.", payload: "{}" })
+  const second = buildPrompt({ prompt: "Do it.", payload: "{}" })
+  assert.notEqual(first, second)
+  const fence = /<<<(webhook-data-[0-9a-f]+)/.exec(first)![1]!
+  assert.equal(first.split(fence).length, 4)
+})

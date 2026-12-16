@@ -323,6 +323,8 @@ export function providerHasQuota(accounts: ProxyAccount[], provider: string, now
 export const DeliveryClaim = v.strictObject({
   action: v.literal("claim"),
   runners: v.strictObject({ t3: v.boolean(), claude: v.boolean(), codex: v.boolean() }),
+  /** How many the computer has room for right now. */
+  limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(CLAIMS_PER_POLL)), CLAIMS_PER_POLL),
 })
 export const DeliveryReport = v.strictObject({
   action: v.literal("report"),
@@ -335,7 +337,7 @@ export const DeliveryReport = v.strictObject({
 export const DeviceHooksBody = v.variant("action", [DeliveryClaim, DeliveryReport])
 
 /** Gives this computer the waiting deliveries it can run now. Each claim is one conditional update, so two computers never share one. */
-export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId">, runners: v.InferOutput<typeof DeliveryClaim>["runners"], now = Date.now()) {
+export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId">, runners: v.InferOutput<typeof DeliveryClaim>["runners"], now = Date.now(), limit = CLAIMS_PER_POLL) {
   const inWorkspace = inArray(deliveries.webhookId, db.select({ id: webhooks.id }).from(webhooks).where(eq(webhooks.workspaceId, machine.workspaceId)))
   await db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
     .where(and(inWorkspace, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS)))
@@ -351,7 +353,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
   ])
   const claimed = []
   for (const { delivery, hook } of rows) {
-    if (claimed.length >= CLAIMS_PER_POLL) break
+    if (claimed.length >= limit) break
     const family = providerFamily(hook.provider)
     if (!runners.t3 && !(family && runners[family])) continue
     if (!providerHasQuota(report?.accounts ?? [], hook.provider, now)) continue
