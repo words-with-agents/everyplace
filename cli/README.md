@@ -104,7 +104,7 @@ everyplace limitations sharing sync --limitation-tool drop.publish
 everyplace limitations sharing status
 ```
 
-This uploads up to 90 UTC days of saved counts for this pairing and sends changes after new reports and during `everyplace sync`. Sync retries failed uploads. Each `--sync` replaces the approved names, including for previous days. Repeat `--limitation-tool` for each exact name or omit it to hide all names. Summaries and details stay local. For one upload, use `everyplace workflows --share-limitations` with the names you approve for that upload.
+This uploads up to 90 UTC days of saved counts for this pairing and sends changes after new reports and during `everyplace sync`. Sync retries failed uploads. Each `limitations sharing sync` replaces the approved names, including for previous days. Repeat `--limitation-tool` for each exact name or omit it to hide all names. Summaries and details stay local. For one upload, use `everyplace workflows --share-limitations` with the names you approve for that upload.
 
 Open **Usage → Limitations** or run the following command on any fully paired computer in the workspace. A custom profile launcher may use `everyplace Personal limitations fleet` for the Personal pairing.
 
@@ -115,5 +115,5 @@ everyplace limitations fleet --days 30 --server drop --tool publish --min-report
 This finds groups with two or more reports and at least one blocked task. Other outcomes are `completed` and `unknown`. Use `--machine-id <id>` with an ID from `machines` to check one computer. Missing days have unknown coverage. An empty daily snapshot counts as synced.
 
 - Add `--fleet-limitations` to `everyplace mcp` or the local gateway to expose `get_my_limitations` for this pairing. On the hosted connector, this tool requires workspace read or publish access and connector access to usage. Only product admins can use `get_limitations`. Fleet counts never enter product feedback.
-- Use `everyplace limitations sharing pause` to stop automatic uploads. Use `everyplace limitations sharing withdraw` to also replace shared days with empty snapshots and keep local reports. If withdrawal is pending, run `everyplace sync` when online. Resume with `--sync` and all approved names.
+- Use `everyplace limitations sharing pause` to stop automatic uploads. Use `everyplace limitations sharing withdraw` to also replace shared days with empty snapshots and keep local reports. If withdrawal is pending, run `everyplace sync` when online. Resume with `limitations sharing sync` and all approved names.
 - Local writes remove reports older than 90 UTC days. `everyplace unpair` erases private reports for that pairing, even after revocation. To erase local reports while paired, run `everyplace workflows --clear-limitations`. Pause first to keep existing counts online or add `--share-limitations` to retract them immediately. If retraction fails, retry with `everyplace workflows --share-limitations` before recording more reports.

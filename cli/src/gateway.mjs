@@ -20,7 +20,7 @@ const limit = 10
 function tool(name, title, description, inputSchema) {
   return { name, description, inputSchema, annotations: { title, readOnlyHint: true, destructiveHint: false } }
 }
-const tools = writable => [
+export const gatewayTools = writable => [
   tool("search", "Find tools", writable
     ? "Find tools by words in the path and description. Use write only for paths marked with method write."
     : "Find available read-only tools by words in the path and description. Omit query to list all.", {
@@ -424,7 +424,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     return json(matches)
   }
-  const offered = tools(writes.size)
+  const offered = gatewayTools(writes.size)
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writes.size) {
     offered.push({

@@ -71,7 +71,7 @@ test("decisions count stages once per round and match delayed responses by recei
 })
 
 test("only explicit local reads in the paired workspace see counts and never receive IDs or input", async t => {
-  const { pair, report, append, file, mcp } = fixture(t)
+  const { pair, report, append, file, mcp, server } = fixture(t)
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected request"))
   await assert.rejects(report(), /pair/i)
   pair("studio")
@@ -79,8 +79,12 @@ test("only explicit local reads in the paired workspace see counts and never rec
     { ...row(3, 3, "delivered"), decision: "private-thread" }, row(4, 4, "private-stage"), row(5, 5, "delivered"))
   appendFileSync(file, 'invalid private-json\n' + JSON.stringify(row(6, 6, "delivered")))
   const expected = { ...empty, delivered: 1, awaitingAnswer: 1 }
-  assert.deepEqual(await report(), expected)
+  assert.deepEqual(await report("--workspace", "studio", "--server", server), expected)
   await assert.rejects(report("--share-usage"))
+  await assert.rejects(report("--workspace", "other", "--server", server), /does not match/)
+  await assert.rejects(report("--workspace", "studio"), /both/)
+  assert.deepEqual(await mcp(["mcp", "--decisions"], { workspace: "studio", server }), expected)
+  assert.match((await mcp(["mcp", "--decisions"], { workspace: "other", server })).why, /does not match/)
   assert.equal((await mcp(["mcp", "--workflows"])).code, -32602)
   assert.equal((await mcp(["mcp", "--decisions"], { path: file })).code, "WHOCALLS_INVALID_INPUT")
   assert.deepEqual(await mcp(["mcp", "--decisions"]), expected)

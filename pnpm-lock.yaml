@@ -217,6 +217,9 @@ importers:
       whoacted:
         specifier: 0.1.0
         version: 0.1.0
+      whocalls:
+        specifier: ^0.0.1
+        version: 0.0.1
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -5966,6 +5969,11 @@ packages:
   whoacted@0.1.0:
     resolution: {integrity: sha512-I85lCkGKw8UWkvagBrEKMa/7EvGFtuvFqzpsf84I1d7INTW3O8J0nKfvSi4iKzz0H11qSo9cSVX4++UG5zh+Ww==}
 
+  whocalls@0.0.1:
+    resolution: {integrity: sha512-G7DbYrK/ysHcqTcJ/HlNh63jwzYJms51HZQegjeFTP2VlAo+ak+xqzau13nwoonVWZEZYLL58ablmS790ZQ/6A==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
+
   workerd@1.20261123.1:
     resolution: {integrity: sha512-2FifnvyeJeCgL9G9QbFqldSrkwMkiWt7VqXjA025H8I4vjMsSHUKTmZ6+72VbB8CJZct/gzm2u8o7ltuRaPOmw==}
     engines: {node: '>=16'}
@@ -11556,6 +11564,10 @@ snapshots:
       isexe: 2.0.0
 
   whoacted@0.1.0: {}
+
+  whocalls@0.0.1:
+    dependencies:
+      readerly: 0.2.1
 
   workerd@1.20261123.1:
     optionalDependencies:

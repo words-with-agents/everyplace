@@ -57,6 +57,26 @@ test("an unpaired Loadout installation retains its local usage after upgrading",
   assert.equal(paths(env).data, join(home, "everyplace"))
 })
 
+test("a person at a terminal reads the usage summary as text, and a pipe gets the result", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-cli-text-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const folder = join(home, ".claude", "projects", "project")
+  mkdirSync(folder, { recursive: true })
+  const ts = Date.now()
+  writeFileSync(join(folder, "session.jsonl"), [
+    { type: "assistant", sessionId: "s", timestamp: ts - 1000, message: { content: [{ type: "tool_use", id: "x", name: "mcp__github__search", input: {} }] } },
+    { type: "user", sessionId: "s", timestamp: ts, message: { content: [{ type: "tool_result", tool_use_id: "x", content: "ok" }] } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const lines: string[] = []
+  assert.equal(await main(["usage"], { env, log: (line: string) => lines.push(line), output: { isTTY: true } }), 0)
+  assert.match(lines.join("\n"), /^[^\n]*\n\nLocal activity · UTC · all projects\n(\d{4}-\d{2}-\d{2}  \S+  \S+  ×1  0 failed  [^\n]+\n?){2}$/)
+  assert.match(lines.join("\n"), /\d{4}-\d{2}-\d{2}  mcp  github\/search  ×1  0 failed  1000 ms across 1 timed/)
+  lines.length = 0
+  assert.equal(await main(["usage"], { env, log: (line: string) => lines.push(line) }), 0)
+  assert.equal(JSON.parse(lines[0]!).output.days[0].name, "search")
+})
+
 test("usage stays local until a paired sync explicitly shares it", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "everyplace-cli-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))

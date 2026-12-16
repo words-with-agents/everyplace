@@ -27,10 +27,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
                                                                keep sync --watch running in the background (systemd or launchd)
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
-  everyplace decisions                                          count deferred decisions locally in the paired workspace
+  everyplace decisions [--workspace <id> --server <url>]         count deferred decisions locally in the paired workspace
   everyplace limitations [--days 1|7|30] [--limitation-server <name>] [--page N] [--include-details] [--workspace <id> --server <url>]  review local reports
-  everyplace limitations fleet [--days 1|7|30] [--machine-id <id>] [--server <name>] [--tool <name>] [--min-reports N] [--impact blocked|completed|unknown] [--page N]
-  everyplace limitations sharing sync [--limitation-tool <server.tool>]...  enable automatic counts for this pairing and replace the list of approved names
+  everyplace limitations fleet [--days 1|7|30] [--machine-id <id>] [--server <name>] [--tool <name>] [--min-reports N] [--impact blocked|completed|unknown] [--page N] [--workspace <id> --pairing-server <url>]
+  everyplace limitations sharing sync [--limitation-tool <server.tool>]... [--workspace <id> --server <url>]  enable automatic counts for this pairing and replace the list of approved names
   everyplace limitations sharing status                        show automatic sharing and approved names
   everyplace limitations sharing pause                         stop automatic sharing and keep shared counts
   everyplace limitations sharing withdraw                      stop sharing and retract counts, keeping local history
@@ -158,8 +158,18 @@ async function operationApp(where, { grants = new Set(), upload, skillsOnly = fa
   return {
     where, config, grants, upload, usage: { collectedAt: 0 }, isSkillsOnly: checks.isSkillsOnly,
     checkPairing: full => checks.checkPairing(config, full),
+    checkDestination: values => checkDestination(config, values),
     client: values => workflowClient(where, config, values, full => checks.checkPairing(config, full), send),
   }
+}
+
+// The limitations controls became one command per operation.
+const movedLimitations = {
+  "--fleet": "limitations fleet, with --machine-id and --server in place of --machine and --limitation-server",
+  "--sync": "limitations sharing sync",
+  "--status": "limitations sharing status",
+  "--pause": "limitations sharing pause",
+  "--withdraw": "limitations sharing withdraw",
 }
 
 export class ApiError extends Error {
@@ -439,6 +449,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
       },
     })
     return service(positionals[0], values, { where: paths(env), env, log, ...serviceDeps })
+  }
+  if (argv[0] === "limitations") {
+    const old = argv.find(arg => Object.hasOwn(movedLimitations, arg))
+    if (old) throw new Error(`everyplace limitations ${old} is now everyplace ${movedLimitations[old]}.`)
   }
   if (argv[0] === "usage" || argv[0] === "decisions" || (argv[0] === "limitations" && ["fleet", "sharing"].includes(argv[1]))) {
     const [{ createCli }, { registry }] = await Promise.all([import("whocalls/cli"), import("./operations.mjs")])

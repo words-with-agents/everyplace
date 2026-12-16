@@ -74,13 +74,25 @@ test("fleet reads use only the saved full pairing and reject invalid filters bef
   await assert.rejects(run("--fleet"), /full pairing/)
   pair()
   for (const flags of [["--include-details"], ["--days", "3"], ["--machine", "ws_a"], ["--page", "0"],
-    ["--tool", "a.b"], ["--min-reports", "0"], ["--impact", "other"], ["--workspace", "ws_other", "--server", pairing.server]])
+    ["--tool", "a.b"], ["--min-reports", "0"], ["--impact", "other"], ["--workspace", "ws_other", "--pairing-server", pairing.server]])
     await assert.rejects(run("--fleet", ...flags))
+  await assert.rejects(run("--fleet", "--workspace", "ws_other", "--pairing-server", pairing.server), /does not match/)
   assert.deepEqual(await run("--fleet", "--days", "1", "--machine", "mc_a", "--limitation-server", "drop",
     "--tool", "send", "--page", "2", "--min-reports", "2", "--impact", "blocked"), fleet)
   skillsOnly()
   await assert.rejects(run("--fleet"), /full pairing/)
   assert.equal(fetch.mock.callCount(), 1)
+})
+
+test("the old limitations control flags fail with the command that replaced them", async t => {
+  const { home } = fixture(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const moved = [
+    ["--fleet", /everyplace limitations fleet, with --machine-id and --server/], ["--sync", /everyplace limitations sharing sync\./],
+    ["--status", /limitations sharing status/], ["--pause", /limitations sharing pause/], ["--withdraw", /limitations sharing withdraw/],
+  ] as const
+  for (const [flag, message] of moved)
+    await assert.rejects(main(["limitations", flag, "--days", "1"], { env }), message)
 })
 
 test("both local transports require an independent read grant and deny admin and workspace overrides", async t => {

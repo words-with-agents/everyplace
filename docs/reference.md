@@ -358,7 +358,7 @@ In the examples below, substitute `node cli/bin/everyplace.mjs` for `everyplace`
 
 With the npm package, use `npx --yes everyplace usage` to review locally or `npx --yes everyplace sync --watch --share-usage` to keep sharing from a paired computer.
 
-Use `everyplace usage --from 2025-01-01 --to 2025-12-31 --json` for daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
+Use `everyplace usage --from 2025-01-01 --to 2025-12-31` for a text summary, or add `--json` (or pipe it) for the full result, whose `output` holds the daily totals and the 50 latest events in that inclusive UTC range. Omit dates for all history. Add `--page 1` for up to 50 totals and 50 events per page, then follow `nextPage`. Each page reads live history, so new activity can move rows between pages. Events include timestamps and hashed session IDs.
 
 Use `everyplace usage --sample-skills` or pass `sampleSkills: true` to the local `get_local_usage` tool to review calls 1, 4, 7 and so on for each skill in the selected range. You get up to 50 samples per page, newest first. Each sample includes the preceding and following call names when they share a session in that range. They show what happened nearby. They cannot tell you whether the skill caused a particular action. A missing error flag does not confirm success.
 
@@ -430,8 +430,8 @@ everyplace limitations fleet --days 30 --min-reports 2 --impact blocked
 
 The first command uploads retained daily counts for this pairing, up to 90 UTC days, including reports saved while sharing was paused. New local reports trigger a background upload. Regular `everyplace sync` runs, including `--watch`, send changed days and retry failed uploads. Usage and workflow sharing are separate choices.
 
-- **Names.** By default, both server and tool are `null`. Run `everyplace limitations sharing sync --limitation-tool drop.publish` to name that tool. Repeat `--limitation-tool` for each exact name you approve. Each `--sync` replaces the list and updates earlier days too. The computer keeps the summary and details locally.
-- **Pause or withdraw.** Run `everyplace limitations sharing pause` to stop automatic uploads and keep existing counts online. Run `everyplace limitations sharing withdraw` to stop uploads and replace previously shared days with empty snapshots, keeping local history. If `--status` shows `withdrawalPending: true`, run `everyplace sync` when online. To resume, run `--sync` with the full list of approved names again.
+- **Names.** By default, both server and tool are `null`. Run `everyplace limitations sharing sync --limitation-tool drop.publish` to name that tool. Repeat `--limitation-tool` for each exact name you approve. Each `limitations sharing sync` replaces the list and updates earlier days too. The computer keeps the summary and details locally.
+- **Pause or withdraw.** Run `everyplace limitations sharing pause` to stop automatic uploads and keep existing counts online. Run `everyplace limitations sharing withdraw` to stop uploads and replace previously shared days with empty snapshots, keeping local history. If `limitations sharing status` shows `withdrawalPending: true`, run `everyplace sync` when online. To resume, run `limitations sharing sync` with the full list of approved names again.
 - **One upload.** Run `everyplace workflows --share-limitations --limitation-tool drop.publish` to share counts once. Repeat the exact names on each one-time upload. This command leaves automatic sync settings unchanged.
 
 Choose a computer and period, then enter the MCP server under **Connection** and the tool name under **Tool**. For example, to find recurring issues with at least one blocked task, run the following command after approving the tool name.
@@ -440,7 +440,7 @@ Choose a computer and period, then enter the MCP server under **Connection** and
 everyplace limitations fleet --server drop --tool publish --min-reports 2 --impact blocked
 ```
 
-Use `--machine <id>` with an ID from `machines`. Use `--days` for 1, 7 (default) or 30 UTC days including today. The results group reports by connection, tool and feedback type. The impact filter selects groups with at least one matching outcome (`blocked`, `completed` or `unknown`) and shows all outcomes for those groups. Follow `nextPage` with `--page N` and the same filters.
+Use `--machine-id <id>` with an ID from `machines`. Use `--days` for 1, 7 (default) or 30 UTC days including today. The results group reports by connection, tool and feedback type. The impact filter selects groups with at least one matching outcome (`blocked`, `completed` or `unknown`) and shows all outcomes for those groups. Follow `nextPage` with `--page N` and the same filters.
 
 A computer counts as synced if it sent at least one day in the period. A day has full coverage when every selected computer sent a snapshot. Empty snapshots count toward coverage, including after withdrawal. Missing days are unknown.
 
@@ -471,7 +471,7 @@ Run `everyplace workflows --clear-limitations` to erase local reports for the cu
 
 ### Review deferred decisions
 
-Run `everyplace status` to confirm the paired workspace, then `everyplace decisions` for JSON counts on this computer. To check the destination programmatically, pass both `--workspace <id>` and `--server <url>`. The command reads the entire local decision log for that workspace. A missing log yields zero counts.
+Run `everyplace status` to confirm the paired workspace, then `everyplace decisions` for counts on this computer. A pipe or `--json` prints a result whose `output` holds the counts. To check the destination programmatically, pass both `--workspace <id>` and `--server <url>`. The command reads the entire local decision log for that workspace. A missing log yields zero counts.
 
 Each decision round counts once per observed stage. Among open rounds, `awaitingAnswer` counts delivered rounds without an answer. `awaitingResumption` counts rounds with at least one answer that still needs a matching resumption. An edited answer can replace an earlier revision. Replacing a whole question removes the old round from both pending counts and records it as `superseded`. Only verified results count as `resolved`.
 

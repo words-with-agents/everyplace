@@ -2,14 +2,15 @@ import { existsSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import * as v from "valibot"
-import { createMcpServer } from "whocalls/mcp"
+import { createMcpServer, toolOf } from "whocalls/mcp"
 import { createRegistry, defineOperation, OperationError, unchanged } from "whocalls"
 import pkg from "../package.json" with { type: "json" }
 import { decisionReport } from "./usage/decisions.mjs"
 import { toolFailure } from "./usage/failure.mjs"
 import { fleetLimitations } from "./usage/fleet-limitations.mjs"
 import { localUsage } from "./usage/index.mjs"
-import { feedbackInput, parseFeedback, reportAnnotations, reportDescription, reportingInstructions } from "./usage/limitations.mjs"
+import { feedbackInput, parseFeedback, reportDescription, reportingInstructions } from "./usage/limitations.mjs"
+import { usageText } from "./usage/text.mjs"
 import { workflowDescriptions } from "./usage/workflow-report.mjs"
 
 const operation = defineOperation()
@@ -36,6 +37,11 @@ const page = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1_000_000
 const day = v.pipe(v.string(), v.description("Inclusive UTC day, YYYY-MM-DD"))
 const name = v.pipe(v.string(), v.regex(/^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$/))
 const windowDays = v.picklist([1, 7, 30])
+// The saved pairing may be checked against the workspace and server a person copied from the dashboard.
+const destination = {
+  workspace: v.optional(v.pipe(v.string(), v.description("Workspace id to check against this computer's pairing. Use with server."))),
+  server: v.optional(v.pipe(v.string(), v.description("Server URL to check against this computer's pairing. Use with workspace."))),
+}
 const workflowQuery = {
   days: v.optional(v.pipe(windowDays, v.description("UTC days to read: 1, 7 or 30."))),
   server: v.optional(v.pipe(v.string(), v.maxLength(64), v.description("Exact server name to keep."))),
@@ -45,6 +51,7 @@ const workflowQuery = {
 const usage = operation({
   name: "usage.local",
   kind: "read",
+  openWorld: false,
   description: "Read this account's local history across all projects. Returns up to 50 daily totals and 50 events per page. Follow nextPage.",
   ...grant("local-usage"),
   input: json(v.strictObject({
@@ -61,7 +68,7 @@ const usage = operation({
     return value
   }),
   mcp: { tool: "get_local_usage", title: "Read local usage" },
-  cli: { command: ["usage"] },
+  cli: { command: ["usage"], format: usageText },
 })
 
 function requestTotals(file, promptSignals) {
@@ -83,6 +90,7 @@ function requestTotals(file, promptSignals) {
 const teleproxy = operation({
   name: "usage.teleproxy",
   kind: "read",
+  openWorld: false,
   description: "Local HTTP inference totals for the last 30 UTC days by endpoint and route. Bytes measure whole request bodies. These are not tool calls.",
   input: json(v.strictObject({
     promptSignals: v.optional(v.pipe(v.boolean(), v.description("Return daily prompt cue counts instead of HTTP totals. Requires local prompt plugins."))),
@@ -96,6 +104,7 @@ const teleproxy = operation({
 const share = operation({
   name: "usage.share",
   kind: "destructive",
+  openWorld: true,
   description: "With approval, send changed daily totals and names from all projects for the last 30 UTC days to the paired workspace.",
   input: json(v.strictObject({})),
   allow: ctx => ctx.app.upload ? true : { needs: "a pairing and the --share-usage flag on everyplace mcp" },
@@ -111,6 +120,7 @@ const share = operation({
 const workflows = operation({
   name: "workflows.report",
   kind: "read",
+  openWorld: false,
   description: workflowDescriptions.report,
   input: json(v.strictObject(workflowQuery)),
   ...grant("workflows"),
@@ -122,6 +132,7 @@ const workflows = operation({
 const friction = operation({
   name: "workflows.friction",
   kind: "read",
+  openWorld: false,
   description: workflowDescriptions.friction,
   input: json(v.strictObject(workflowQuery)),
   ...grant("workflows"),
@@ -133,10 +144,12 @@ const friction = operation({
 const decisions = operation({
   name: "decisions.read",
   kind: "read",
+  openWorld: false,
   description: "Count deferred decision rounds by observed stage, including outstanding answers and resumptions, in this workspace's local log.",
-  input: json(v.strictObject({})),
+  input: json(v.strictObject(destination)),
   ...grant("decisions"),
-  run: reading("get_decisions", (_input, { app }) => {
+  run: reading("get_decisions", (input, { app }) => {
+    app.checkDestination(input)
     app.checkPairing(false)
     return decisionReport(app.where.data, app.config?.workspaceId)
   }),
@@ -147,9 +160,12 @@ const decisions = operation({
 const fleet = operation({
   name: "limitations.fleet",
   kind: "read",
+  openWorld: false,
   description: "Read private limitation counts from computers in this pairing’s workspace. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
   input: json(v.strictObject({
     ...workflowQuery,
+    workspace: destination.workspace,
+    pairingServer: v.optional(v.pipe(v.string(), v.description("Server URL to check against this computer's pairing. Use with workspace."))),
     machineId: v.optional(v.pipe(v.string(), v.regex(/^mc_[a-z0-9]{1,40}$/), v.description("Computer id, mc_ followed by its code."))),
     server: v.optional(v.pipe(name, v.description("Exact server name to keep."))),
     tool: v.optional(v.pipe(name, v.description("Exact bare tool name to keep."))),
@@ -157,9 +173,10 @@ const fleet = operation({
     impact: v.optional(v.pipe(v.picklist(["blocked", "completed", "unknown"]), v.description("Keep groups with at least one report with this outcome."))),
   })),
   ...grant("fleet-limitations"),
-  run: reading("get_my_limitations", (input, { app }) => {
+  run: reading("get_my_limitations", ({ workspace, pairingServer, ...query }, { app }) => {
+    app.checkDestination({ workspace, server: pairingServer })
     app.checkPairing(false)
-    return fleetLimitations(app.config, full => app.checkPairing(full), input)
+    return fleetLimitations(app.config, full => app.checkPairing(full), query)
   }),
   mcp: { tool: "get_my_limitations", title: "Read fleet limitations" },
   cli: { command: ["limitations", "fleet"] },
@@ -169,6 +186,7 @@ const report = operation({
   name: "limitations.report",
   kind: "write",
   additive: true,
+  openWorld: false,
   description: reportDescription,
   input: feedbackInput,
   ...grant("report-limitations"),
@@ -189,8 +207,10 @@ const sharing = operation({
   input: json(v.strictObject({
     action: v.pipe(v.picklist(["status", "sync", "pause", "withdraw"]), v.description("status shows it, sync enables it, pause keeps shared counts, withdraw retracts them.")),
     limitationTool: v.optional(v.pipe(v.array(v.string()), v.description("Approved name as server.tool. Only with sync."))),
+    ...destination,
   })),
-  run: guarded("limitations.sharing", async ({ action, limitationTool }, { app }) => {
+  run: guarded("limitations.sharing", async ({ action, limitationTool, workspace, server }, { app }) => {
+    app.checkDestination({ workspace, server })
     if (limitationTool && action !== "sync") throw new Error("Use --limitation-tool with sync.")
     const state = await app.client({ [action]: true, "limitation-tool": limitationTool }).configureLimitations()
     return action === "status" ? unchanged(state) : state
@@ -208,11 +228,11 @@ export const registry = createRegistry(operations, {
   callers: ["cli", "mcp"],
 })
 
-const jsonSchema = op => op.input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
-
-// Name, description and schema come from the operations, for the hosted server's copy of these tools.
-export const workflowTools = [workflows, friction].map(op => ({ name: op.mcp.tool, description: op.description }))
-export const reportTool = { name: report.mcp.tool, description: report.description, annotations: reportAnnotations, inputSchema: jsonSchema(report) }
+// Name, description, annotations and schema come from the operations, for the hosted server's copy of these tools.
+// toolOf returns undefined for an operation with no tool of its own; these have one.
+const served = op => /** @type {import("whocalls/mcp").McpTool} */ (toolOf(op))
+export const workflowTools = [workflows, friction].map(served)
+export const reportTool = served(report)
 
 // The MCP side of the registry for one process: the tools its grants allow, and the guidance that goes with them.
 export function operationsServer(app) {
