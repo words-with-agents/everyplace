@@ -6,7 +6,7 @@ import { browserEvent } from "../../shared/telemetry.ts"
 
 const paths = [
   ...workspaceViews.map(viewPath), "/api/session", "/api/workspaces", "/api/import", "/api/feedback", "/api/telemetry",
-  "/api/device/pair", "/api/device/unpair", "/api/device/skills-only", "/api/device/sync", "/api/device/tailscale", "/api/device/usage", "/api/device/workflows", "/api/device/activity", "/api/device/jobs", "/api/device/actions", "/api/device/answer", "/api/device/teleproxy", "/api/device/limitations",
+  "/api/device/pair", "/api/device/unpair", "/api/device/skills-only", "/api/device/sync", "/api/device/tailscale", "/api/device/usage", "/api/device/workflows", "/api/device/activity", "/api/device/jobs", "/api/device/actions", "/api/device/answer", "/api/device/hooks", "/api/device/teleproxy", "/api/device/limitations",
   "/api/teleproxy/v1/summary",
   "/api/auth/sign-in/social", "/api/auth/sign-out", "/api/auth/callback/github", "/api/auth/callback/google",
 ]
@@ -24,9 +24,10 @@ const silentPolls = new Set([
 
 export function routeName(path: string) {
   if (paths.includes(path)) return path
+  if (path.startsWith("/api/hooks/")) return "/api/hooks"
   if (path.startsWith("/api/auth/passkey/")) return "/api/auth/passkey"
   if (path.startsWith("/api/auth/")) return "/api/auth"
-  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair|primary|doctor|access|sync|usage|activity|jobs|teleproxy)(\/[^/]+)?)?$/)
+  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair|primary|doctor|access|sync|usage|activity|jobs|teleproxy|webhooks)(\/[^/]+)?)?$/)
   if (!ws) return "/other"
   return "/api/workspaces/:workspace" + (ws[1] ? "/" + ws[1] : "") + (ws[2] ? "/:id" : "")
 }

@@ -1,0 +1,408 @@
+import { and, asc, count, desc, eq, exists, gt, inArray, lt, not, or, sql, type SQL } from "drizzle-orm"
+import { HTTPError } from "h3"
+import * as v from "valibot"
+import { HOSTED_ORIGIN } from "../../shared/origin.ts"
+import { limitingQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
+import {
+  everyplaceMachines, everyplaceWorkspaces, teleproxyReports, webhookDeliveries as deliveries, webhooks,
+  type WebhookFilter, type WebhookSignature,
+} from "../databases/default/everyplace.ts"
+import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace, sha256 } from "./everyplace.ts"
+import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
+
+/** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
+export const MAX_BODY_BYTES = 64 * 1024
+const MAX_FILTERS = 16
+const KEEP_DELIVERIES_MS = 14 * 86_400_000
+/** A computer that claimed a delivery and never reported it started loses it after this long. */
+export const CLAIM_LEASE_MS = 10 * 60_000
+const CLAIMS_PER_POLL = 2
+/** Refused requests recorded per webhook and hour. Past it the caller still gets the answer, without a new row. */
+const REFUSALS_PER_HOUR = 100
+
+const WebhookParams = v.strictObject({ ...WorkspaceParams.entries, webhookId: v.pipe(v.string(), v.regex(/^wh_[a-z0-9]{1,40}$/)) })
+export { WebhookParams }
+
+// Saved settings reach `t3` and the agent CLIs as arguments, so none may start with a dash.
+const word = (max: number) => v.pipe(v.string(), v.regex(new RegExp(`^[A-Za-z0-9_][\\w.:/@+-]{0,${max - 1}}$`), "Use letters, digits and . : / @ + - _ only."))
+const path = v.pipe(v.string(), v.regex(/^(body|header)(\.[\w-]{1,64}){1,12}$/, "Start with body. or header., like body.pull_request.title."))
+const scalar = v.union([v.pipe(v.string(), v.maxLength(200)), v.number(), v.boolean()])
+const Filter = v.strictObject({ path, equals: v.optional(v.union([scalar, v.pipe(v.array(scalar), v.maxLength(50))])), not: v.optional(v.boolean()) })
+const Signature = v.strictObject({
+  header: v.pipe(v.string(), v.toLowerCase(), v.regex(/^[a-z][a-z0-9-]{0,63}$/)),
+  encoding: v.picklist(["hex", "base64"]),
+  prefix: v.optional(v.pipe(v.string(), v.maxLength(20)), ""),
+  secret: v.optional(v.pipe(v.string(), v.minLength(16), v.maxLength(200))),
+})
+
+export const WebhookBody = v.strictObject({
+  ...WorkspaceParams.entries,
+  name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
+  prompt: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxBytes(MAX_BODY_BYTES)),
+  fields: v.optional(v.pipe(v.record(v.pipe(v.string(), v.regex(/^[A-Za-z_]\w{0,39}$/)), path), v.check(map => Object.keys(map).length <= 16, "Use at most 16 fields."))),
+  provider: word(64),
+  model: word(128),
+  options: v.optional(v.pipe(v.record(word(64), v.pipe(v.string(), v.regex(/^[\w.:/@+-]{1,64}$/))), v.check(map => Object.keys(map).length <= 16, "Use at most 16 options.")), {}),
+  project: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(500), v.regex(/^[^-\s]/, "A project is an id or a path, not an option.")),
+  worktreeBase: v.optional(word(200)),
+  machineId: v.optional(MachineParams.entries.machineId),
+  signature: v.optional(Signature),
+  filters: v.optional(v.pipe(v.array(Filter), v.maxLength(MAX_FILTERS)), []),
+  replayKey: v.optional(v.pipe(v.string(), v.maxLength(200))),
+  maxPerHour: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(600)), 20),
+  maxAgeSeconds: v.optional(v.pipe(v.number(), v.integer(), v.minValue(60), v.maxValue(86_400)), 3600),
+})
+export const WebhookEnabled = v.strictObject({ ...WebhookParams.entries, enabled: v.boolean() })
+
+const HookParams = v.object({ id: v.pipe(v.string(), v.regex(/^wh_[a-z0-9]{1,40}$/)), token: v.pipe(v.string(), v.regex(/^whk_[A-Za-z0-9_-]{43}$/)) })
+
+function newToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  return "whk_" + btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+}
+
+export function hookUrl(id: string, token: string) {
+  const origin = new URL(process.env.VITEHUB_PUBLIC_URL || HOSTED_ORIGIN).origin
+  return `${origin}/api/hooks/${id}/${token}`
+}
+
+/** The family decides which agent CLI runs a provider when T3 is not installed, and which Teleproxy accounts count. */
+export function providerFamily(provider: string): "claude" | "codex" | null {
+  const name = provider.toLowerCase()
+  return name.includes("claude") ? "claude" : name.includes("codex") ? "codex" : null
+}
+
+const webhookColumns = {
+  id: webhooks.id, name: webhooks.name, enabled: webhooks.enabled, prompt: webhooks.prompt, fields: webhooks.fields,
+  provider: webhooks.provider, model: webhooks.model, options: webhooks.options, project: webhooks.project,
+  worktreeBase: webhooks.worktreeBase, machineId: webhooks.machineId, anyComputer: webhooks.anyComputer,
+  filters: webhooks.filters, replayKey: webhooks.replayKey, maxPerHour: webhooks.maxPerHour,
+  maxAgeSeconds: webhooks.maxAgeSeconds, createdAt: webhooks.createdAt, signature: webhooks.signature,
+}
+
+/** Never returns the signing secret or the token. */
+function publicWebhook({ signature, ...row }: { signature: WebhookSignature | null } & Record<string, unknown>) {
+  return { ...row, signature: signature && { header: signature.header, encoding: signature.encoding, prefix: signature.prefix } }
+}
+
+export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>) {
+  const { id: workspaceId, machineId, signature, ...settings } = body
+  await ownWorkspace(db, userId, workspaceId)
+  if (machineId) {
+    const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
+      .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
+    if (machine.skillsOnly) throw skillsOnlyComputer()
+  }
+  const id = newId("wh_")
+  const token = newToken()
+  const secret = signature && (signature.secret ?? newToken().slice(4))
+  await db.insert(webhooks).values({
+    ...settings, id, workspaceId, tokenHash: await sha256(token), createdAt: Date.now(),
+    machineId: machineId ?? null, anyComputer: !machineId,
+    fields: settings.fields ?? null, worktreeBase: settings.worktreeBase ?? null, replayKey: settings.replayKey || null,
+    signature: signature && { header: signature.header, encoding: signature.encoding, prefix: signature.prefix ?? "", secret: secret! },
+  })
+  // The URL and a generated secret are shown here and never again.
+  return { id, url: hookUrl(id, token), ...(signature && !signature.secret && { signingSecret: secret }) }
+}
+
+export async function listWebhooks(db: Db, userId: string, workspaceId: string) {
+  await ownWorkspace(db, userId, workspaceId)
+  const rows = await db.select(webhookColumns).from(webhooks).where(eq(webhooks.workspaceId, workspaceId)).orderBy(asc(webhooks.createdAt))
+  const recent = rows.length
+    ? await db.select({
+        id: deliveries.id, webhookId: deliveries.webhookId, at: deliveries.at, outcome: deliveries.outcome, state: deliveries.state,
+        machineId: deliveries.machineId, runner: deliveries.runner, sessionId: deliveries.sessionId, detail: deliveries.detail,
+        finishedAt: deliveries.finishedAt,
+      }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+        .where(eq(webhooks.workspaceId, workspaceId)).orderBy(desc(deliveries.at)).limit(50)
+    : []
+  return { webhooks: rows.map(publicWebhook), deliveries: recent }
+}
+
+async function ownWebhook(db: Db, userId: string, workspaceId: string, webhookId: string) {
+  await ownWorkspace(db, userId, workspaceId)
+  return and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId))
+}
+
+const skillsOnlyComputer = () => new HTTPError({ status: 409, message: "This computer syncs skills only." })
+const missing = () => new HTTPError({ status: 404, message: "No webhook with that id." })
+
+export async function setWebhookEnabled(db: Db, userId: string, input: v.InferOutput<typeof WebhookEnabled>) {
+  const [saved] = await db.update(webhooks).set({ enabled: input.enabled })
+    .where(await ownWebhook(db, userId, input.id, input.webhookId)).returning({ id: webhooks.id })
+  if (!saved) throw missing()
+  return { id: saved.id, enabled: input.enabled }
+}
+
+export async function rotateWebhookToken(db: Db, userId: string, workspaceId: string, webhookId: string) {
+  const token = newToken()
+  const [saved] = await db.update(webhooks).set({ tokenHash: await sha256(token) })
+    .where(await ownWebhook(db, userId, workspaceId, webhookId)).returning({ id: webhooks.id })
+  if (!saved) throw missing()
+  return { id: saved.id, url: hookUrl(saved.id, token) }
+}
+
+export async function deleteWebhook(db: Db, userId: string, workspaceId: string, webhookId: string) {
+  const [removed] = await db.delete(webhooks).where(await ownWebhook(db, userId, workspaceId, webhookId)).returning({ id: webhooks.id })
+  if (!removed) throw missing()
+  return { id: removed.id, removed: true }
+}
+
+// --- Reading the request -------------------------------------------------------------------
+
+/** Reads a request body, stopping at `limit` bytes. Returns null when the body is larger. */
+export async function readLimited(request: Request, limit = MAX_BODY_BYTES) {
+  const declared = Number(request.headers.get("content-length"))
+  if (declared > limit) return null
+  const reader = request.body?.getReader()
+  if (!reader) return new Uint8Array()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    size += part.value.byteLength
+    if (size > limit) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(part.value)
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
+}
+
+function decode(value: string, encoding: "hex" | "base64") {
+  try {
+    if (encoding === "hex") {
+      if (!/^(?:[0-9a-f]{2})+$/i.test(value)) return null
+      return Uint8Array.from(value.match(/../g)!, byte => Number.parseInt(byte, 16))
+    }
+    return Uint8Array.from(atob(value), char => char.charCodeAt(0))
+  } catch {
+    return null
+  }
+}
+
+/** Constant-time HMAC-SHA256 check of the raw body against the configured header. */
+export async function signatureValid(signature: WebhookSignature, headers: Headers, body: Uint8Array<ArrayBuffer>) {
+  const sent = headers.get(signature.header)
+  if (!sent?.startsWith(signature.prefix)) return false
+  const expected = decode(sent.slice(signature.prefix.length), signature.encoding)
+  if (!expected) return false
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(signature.secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"])
+  return crypto.subtle.verify("HMAC", key, expected, body)
+}
+
+interface Source { body: unknown; header: Record<string, string> }
+
+/** `body.a.0.b` and `header.X-GitHub-Event`: walks objects and arrays, and nothing else. Header names ignore case. */
+export function readPath(source: Source, path: string): unknown {
+  let value: unknown = source
+  for (const key of (path.startsWith("header.") ? path.toLowerCase() : path).split(".")) {
+    if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined
+    value = (value as Record<string, unknown>)[key]
+  }
+  return value
+}
+
+const text = (value: unknown) => value === undefined || value === null ? ""
+  : typeof value === "object" ? JSON.stringify(value) : String(value)
+
+export function passesFilters(filters: WebhookFilter[], source: Source) {
+  return filters.every(({ path, equals, not }) => {
+    const found = readPath(source, path)
+    const matched = equals === undefined ? found !== undefined && found !== null
+      : (Array.isArray(equals) ? equals : [equals]).some(option => text(option) === text(found))
+    return not ? !matched : matched
+  })
+}
+
+/** Null when the request has none of the template's values, so requests without an id are never duplicates of each other. */
+export async function renderKey(template: string | null, source: Source) {
+  if (!template) return null
+  let found = false
+  const key = template.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, path: string) => {
+    const value = text(readPath(source, path))
+    if (value) found = true
+    return value
+  })
+  if (!found) return null
+  return key.length > 200 ? sha256(key) : key
+}
+
+function payload(fields: Record<string, string> | null, source: Source, raw: string) {
+  if (!fields) return raw
+  // Not indented: deeply nested input would grow far past the body limit.
+  return JSON.stringify(Object.fromEntries(Object.entries(fields).map(([name, path]) => [name, readPath(source, path) ?? null])))
+}
+
+// --- The receiver --------------------------------------------------------------------------
+
+type Outcome = (typeof deliveries.$inferSelect)["outcome"]
+const answers: Record<Outcome, number> = { accepted: 202, duplicate: 200, filtered: 200, rejected_signature: 401, rate_limited: 429, disabled: 410, expired: 200 }
+
+export async function receiveWebhook(db: Db, params: unknown, request: Request, now = Date.now()) {
+  const parsed = v.safeParse(HookParams, params)
+  if (!parsed.success) throw missing()
+  const { id, token } = parsed.output
+  const [hook] = await db.select().from(webhooks).where(eq(webhooks.id, id))
+  const hash = await sha256(token)
+  // A wrong token looks like a missing webhook. Both digests have the same length.
+  if (!hook || hook.tokenHash.length !== hash.length || !timingEqual(hook.tokenHash, hash)) throw missing()
+
+  const body = await readLimited(request)
+  if (!body) throw new HTTPError({ status: 413, message: "A webhook body is at most 64 KiB." })
+  const raw = new TextDecoder().decode(body)
+  let json: unknown
+  try { json = JSON.parse(raw) } catch { json = undefined }
+  const source: Source = { body: json, header: Object.fromEntries(request.headers) }
+
+  const thisHook = eq(deliveries.webhookId, id)
+  const lastHour = and(thisHook, gt(deliveries.at, now - 3_600_000))
+  // An expired delivery still used its slot of the hour.
+  const wasAccepted = inArray(deliveries.outcome, ["accepted", "expired"])
+  // Old rows and deliveries nobody picked up in time go on each request, so no schedule is needed.
+  const [, , [accepted], [refused]] = await batchQueries(db, [
+    () => db.delete(deliveries).where(and(thisHook, lt(deliveries.at, now - KEEP_DELIVERIES_MS))),
+    () => expireQueued(db, thisHook, now),
+    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, wasAccepted)),
+    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, not(wasAccepted))),
+  ] as const)
+
+  const base = { id: newId("wd_"), webhookId: id, at: now }
+  const reject = async (outcome: Outcome, replayKey: string | null = null) => {
+    if (refused!.count < REFUSALS_PER_HOUR) await db.insert(deliveries).values({ ...base, outcome, replayKey })
+    return { id: base.id, outcome, status: answers[outcome] }
+  }
+  if (!hook.enabled) return reject("disabled")
+  if (hook.signature && !(await signatureValid(hook.signature, request.headers, body))) return reject("rejected_signature")
+  if (!passesFilters(hook.filters, source)) return reject("filtered")
+
+  if (accepted!.count >= hook.maxPerHour) return reject("rate_limited")
+
+  const replayKey = await renderKey(hook.replayKey, source)
+  // One statement decides rate limiting, so concurrent requests cannot both take the last slot.
+  const limited = sql`(SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ${id} AND outcome IN ('accepted', 'expired') AND at > ${now - 3_600_000}) >= ${hook.maxPerHour}`
+  let stored: { outcome: Outcome }[]
+  try {
+    stored = await db.insert(deliveries).values({
+      ...base, replayKey,
+      outcome: sql`CASE WHEN ${limited} THEN 'rate_limited' ELSE 'accepted' END`,
+      state: sql`CASE WHEN ${limited} THEN NULL ELSE 'queued' END`,
+      payload: sql`CASE WHEN ${limited} THEN NULL ELSE ${payload(hook.fields, source, raw)} END`,
+    }).returning({ outcome: deliveries.outcome })
+  } catch (error) {
+    if (!replayKey || !isUniqueViolation(error)) throw error
+    return reject("duplicate", replayKey)
+  }
+  const outcome = stored[0]!.outcome
+  return { id: base.id, outcome, status: answers[outcome] }
+}
+
+function timingEqual(a: string, b: string) {
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+const pastMaxAge = (now: number) => sql`${deliveries.at} + (SELECT ${webhooks.maxAgeSeconds} FROM ${webhooks} WHERE ${webhooks.id} = ${deliveries.webhookId}) * 1000 < ${now}`
+
+/** A queued delivery older than its webhook's maximum age will not run any more. */
+function expireQueued(db: Db, scope: SQL | undefined, now: number) {
+  return db.update(deliveries).set({ outcome: "expired", state: null, payload: null, detail: "Not picked up in time." })
+    .where(and(scope, eq(deliveries.state, "queued"), pastMaxAge(now)))
+}
+
+// --- Computers pick work up ----------------------------------------------------------------
+
+const targeted = (machineId: string) => or(eq(webhooks.machineId, machineId), eq(webhooks.anyComputer, true))
+
+/** Part of the sync poll's own UPDATE: is something waiting that this computer could take? */
+export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, now: number) {
+  if (machine.skillsOnly) return sql<number>`0`
+  return sql<number>`${exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id),
+      or(eq(deliveries.state, "queued"), and(eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))))}`
+}
+
+/** Whether Teleproxy says this provider can take a request. No report, or no accounts for it, means no objection. */
+export function providerHasQuota(accounts: ProxyAccount[], provider: string, now: number) {
+  const family = providerFamily(provider)
+  const pool = accounts.filter(account => account.provider === family)
+  if (!family || !pool.length) return true
+  return pool.some((account) => {
+    if (account.state === "metered" || account.state === "untracked") return true
+    if (account.state !== "ready") return false
+    const quota = limitingQuota(account)
+    return !quota || quota.left > 0 || (quota.renews !== null && quota.renews <= now)
+  })
+}
+
+export const DeliveryClaim = v.strictObject({
+  action: v.literal("claim"),
+  runners: v.strictObject({ t3: v.boolean(), claude: v.boolean(), codex: v.boolean() }),
+})
+export const DeliveryReport = v.strictObject({
+  action: v.literal("report"),
+  id: v.pipe(v.string(), v.regex(/^wd_[a-z0-9]{1,40}$/)),
+  status: v.picklist(["started", "finished", "failed"]),
+  runner: v.optional(v.picklist(["t3", "claude", "codex"])),
+  sessionId: v.optional(v.pipe(v.string(), v.maxLength(200))),
+  detail: v.optional(v.pipe(v.string(), v.maxLength(500))),
+})
+export const DeviceHooksBody = v.variant("action", [DeliveryClaim, DeliveryReport])
+
+/** Gives this computer the waiting deliveries it can run now. Each claim is one conditional update, so two computers never share one. */
+export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, runners: v.InferOutput<typeof DeliveryClaim>["runners"], now = Date.now()) {
+  if (machine.skillsOnly) throw skillsOnlyComputer()
+  const inWorkspace = inArray(deliveries.webhookId, db.select({ id: webhooks.id }).from(webhooks).where(eq(webhooks.workspaceId, machine.workspaceId)))
+  await db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
+    .where(and(inWorkspace, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS)))
+  await expireQueued(db, inWorkspace, now)
+
+  const [hooks, [report]] = await Promise.all([
+    db.select({ id: webhooks.id, provider: webhooks.provider }).from(webhooks)
+      .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
+    db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
+      .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
+      .where(eq(everyplaceWorkspaces.id, machine.workspaceId)),
+  ])
+  // Decided before the LIMIT, so deliveries this computer cannot run never hide the ones it can.
+  const runnable = hooks.filter(({ provider }) => {
+    const family = providerFamily(provider)
+    return (runners.t3 || (family && runners[family])) && providerHasQuota(report?.accounts ?? [], provider, now)
+  }).map(hook => hook.id)
+  const rows = await db.select({ delivery: deliveries, hook: webhooks }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable)}))`, eq(deliveries.state, "queued")))
+    .orderBy(asc(deliveries.at)).limit(20)
+  const claimed = []
+  for (const { delivery, hook } of rows) {
+    if (claimed.length >= CLAIMS_PER_POLL) break
+    const [won] = await db.update(deliveries).set({ state: "claimed", machineId: machine.id, claimedAt: now })
+      .where(and(eq(deliveries.id, delivery.id), eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
+    if (!won) continue
+    claimed.push({
+      id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name },
+      prompt: hook.prompt, payload: delivery.payload ?? "", provider: hook.provider, model: hook.model, options: hook.options,
+      project: hook.project, worktreeBase: hook.worktreeBase,
+    })
+  }
+  return { deliveries: claimed }
+}
+
+/** Only the computer that claimed a delivery can report on it. */
+export async function reportDelivery(db: Db, machine: Pick<DeviceMachine, "id">, report: v.InferOutput<typeof DeliveryReport>, now = Date.now()) {
+  const done = report.status !== "started"
+  const [saved] = await db.update(deliveries).set({
+    state: report.status, runner: report.runner, sessionId: report.sessionId, detail: report.detail,
+    payload: null, ...(done && { finishedAt: now }),
+  }).where(and(eq(deliveries.id, report.id), eq(deliveries.machineId, machine.id), inArray(deliveries.state, ["claimed", "started"])))
+    .returning({ id: deliveries.id })
+  return { recorded: Boolean(saved) }
+}

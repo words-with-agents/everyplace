@@ -15,6 +15,7 @@ import { acceptConsoleLink } from "../utils/console-link.ts"
 import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
+import { createWebhook, deleteWebhook, listWebhooks, rotateWebhookToken, setWebhookEnabled, WebhookBody, WebhookEnabled, WebhookParams } from "../utils/webhooks.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
 async function session(context: OperationContext) {
@@ -262,6 +263,51 @@ export default [
     async run({ id }, context) {
       const { db, user } = await session(context)
       return doctorReport(await getDoctorWorkspace(db, user.id, id))
+    },
+  }),
+  defineOperation({
+    name: "everyplace.webhooks", section, kind: "read",
+    description: "List webhooks, which start an agent session on a paired computer from an incoming HTTP request, with their last 50 deliveries and the outcome of each. Tokens and signing secrets are never returned.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, context) {
+      const { db, user } = await session(context)
+      return listWebhooks(db, user.id, id)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.create-webhook", section, kind: "write", mcp: false,
+    description: "Create a webhook. Pass name, prompt, provider, model, project and optionally machineId (omit for any computer with quota), worktreeBase, options, fields, filters, replayKey, signature, maxPerHour and maxAgeSeconds. The returned URL holds the only credential and is shown once.",
+    input: WebhookBody, cli: workspace,
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return createWebhook(db, user.id, input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.set-webhook", section, kind: "destructive",
+    description: "Enable or disable a webhook. A disabled webhook answers 410 and starts nothing.",
+    input: WebhookEnabled, cli: { positional: ["id", "webhookId"] },
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return setWebhookEnabled(db, user.id, input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.rotate-webhook-token", section, kind: "destructive", mcp: false,
+    description: "Replace a webhook's URL token. The old URL stops working at once; the new one is shown once.",
+    input: WebhookParams, cli: { positional: ["id", "webhookId"] },
+    async run({ id, webhookId }, context) {
+      const { db, user } = await session(context)
+      return rotateWebhookToken(db, user.id, id, webhookId)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.delete-webhook", section, kind: "destructive",
+    description: "Delete a webhook and its deliveries.",
+    input: WebhookParams, cli: { positional: ["id", "webhookId"] },
+    async run({ id, webhookId }, context) {
+      const { db, user } = await session(context)
+      return deleteWebhook(db, user.id, id, webhookId)
     },
   }),
   defineOperation({
