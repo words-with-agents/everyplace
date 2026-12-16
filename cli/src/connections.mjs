@@ -416,13 +416,29 @@ export async function configuredMcpServers(env, cwd) {
   return JSON.parse(stdout)
 }
 
+const liveOf = new WeakMap()
+const SETUP_KEY = /^[a-z0-9_-]+$/
+
+// One read per product that needs the level it proves. Google answers tools/list without sign-in,
+// so a discovered server says nothing about whether this token may read.
+const READ_PROBES = {
+  "calendarmcp.googleapis.com": { tool: "list_events", args: { calendarId: "primary", pageSize: 1 } },
+  "gmailmcp.googleapis.com": { tool: "search_threads", args: { query: "newer_than:1d", pageSize: 1 } },
+}
+
+function nextStep(row) {
+  if (row.status === "missing") return SETUP_KEY.test(row.name) ? `everyplace connections add ${row.name}` : null
+  if (row.status === "login-required") return SETUP_KEY.test(row.server ?? "") ? `everyplace connections login ${row.server}` : null
+  return null
+}
+
 function describe(name, server, live, url) {
   const auth = live ? live.authStatus : configuredAuth.get(server?.auth_status)
   const tools = Object.keys(live?.tools ?? {}).length
   const executor = url
     ? isExecutorUrl(url)
     : basename(server.transport?.command ?? "") === "executor"
-  return {
+  const row = {
     origin: name ? "workspace" : "local",
     name: label(name ?? server.name),
     server: server ? label(server.name) : null,
@@ -430,6 +446,32 @@ function describe(name, server, live, url) {
     auth: authStates.has(auth) ? auth : "unknown",
     tools, executor,
   }
+  const next = nextStep(row)
+  if (next) row.next = next
+  liveOf.set(row, { live, host: url?.hostname })
+  return row
+}
+
+/** Adds `access` to each row with a read to try, "unknown" when nothing was proven. Returns whether a tool was called. */
+async function probe(rows, call) {
+  let called = false
+  for (const row of rows) {
+    const { live, host } = liveOf.get(row)
+    const read = READ_PROBES[host]
+    if (row.status !== "discovered" || !read) continue
+    row.access = "unknown"
+    const { readOnlyHint, destructiveHint } = live.tools?.[read.tool]?.annotations ?? {}
+    if (readOnlyHint !== true || destructiveHint) continue
+    called = true
+    try {
+      const result = await call(live, read.tool, read.args)
+      if (result?.isError) row.access = "none"
+      else if (Array.isArray(result?.content)) row.access = "read"
+    } catch {
+      // A timeout, a lost app-server or an error from Codex itself says nothing about the token.
+    }
+  }
+  return called
 }
 
 function compare(workspace, configured, runtime) {
@@ -468,7 +510,7 @@ function compare(workspace, configured, runtime) {
   return { toolsCalled: false, executor: connections.some(row => row.executor), connections }
 }
 
-export async function checkConnections(store, env, log, json) {
+export async function checkConnections(store, env, log, json, probing = false) {
   let workspace
   try {
     workspace = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
@@ -479,11 +521,13 @@ export async function checkConnections(store, env, log, json) {
   let report
   try {
     const cwd = process.cwd()
-    const [configured, runtime] = await Promise.all([
-      configuredMcpServers(env, cwd),
-      withCodexMcp(env, cwd, servers => servers),
-    ])
-    report = compare(workspace, configured, runtime)
+    const configuredServers = configuredMcpServers(env, cwd)
+    configuredServers.catch(() => {})
+    report = await withCodexMcp(env, cwd, async (runtime, call) => {
+      const found = compare(workspace, await configuredServers, runtime)
+      if (probing) found.toolsCalled = await probe(found.connections, call)
+      return found
+    })
   } catch {
     throw new Error("Cannot check MCP servers. Check Codex and the selected CODEX_HOME.")
   }
@@ -491,9 +535,10 @@ export async function checkConnections(store, env, log, json) {
   else {
     for (const row of report.connections) {
       const alias = row.server && row.server !== row.name ? ` (${row.server})` : ""
-      log(`${row.origin} · ${row.name}${alias} · ${row.status} · auth ${row.auth} · ${row.tools} tools${row.executor ? " · Executor" : ""}`)
+      log(`${row.origin} · ${row.name}${alias} · ${row.status} · auth ${row.auth} · ${row.tools} tools${row.executor ? " · Executor" : ""}${row.access ? ` · access ${row.access}` : ""}`)
+      if (row.next) log(`  next: ${row.next}`)
     }
-    log("No tools were called. Verify access with a read in Codex.")
+    if (!report.toolsCalled) log("No tools were called. Verify access with check --probe or a read in Codex.")
   }
-  return report.executor || report.connections.some(row => row.status !== "discovered") ? 2 : 0
+  return report.executor || report.connections.some(row => row.status !== "discovered" || (row.access && row.access !== "read")) ? 2 : 0
 }

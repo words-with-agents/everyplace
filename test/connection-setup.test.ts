@@ -9,8 +9,9 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
-const { authServer, CALENDAR_READ_PATHS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, snapshot } = harness as any
+const { authServer, CALENDAR_READ_PATHS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, snapshot, text } = harness as any
 
+const DRIVE_URL = "https://drivemcp.googleapis.com/mcp/v1"
 const NOTION_URL = "https://mcp.notion.com/mcp"
 const GOOGLE_AUTH = /https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?\S+/
 const LOCAL_AUTH = /http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+/
@@ -23,6 +24,8 @@ function refused(result: Result, what: string) {
   assert.equal(typeof result.code, "number", `${what} must exit by itself`)
   assert.notEqual(result.code, 0, `${what} must be refused`)
 }
+const isError = (reply: any) => reply.error !== undefined || reply.result?.isError === true
+
 /** A client secret file the user owns, mode 0600 unless told otherwise. */
 function secretFile(box: any, fileMode = 0o600) {
   const file = join(box.root, "client-secret.txt")
@@ -424,6 +427,37 @@ test("setup C2+C3+C4: real codex writes the same table and signs in against the 
 
 // ---------------------------------------------------------------------------------------------
 // C6 (+ C4 for the wiring): the probe and the next step.
+
+test("setup C6+C4: check --probe makes one read, discards it and reports the level proven", { timeout: 30_000 }, async t => {
+  const box = calendarBox(t)
+  const result = await box.cli(["connections", "check", "--probe", "--json"])
+  succeeded(result, "check --probe")
+  const calls = box.toolCalls()
+  assert.equal(calls.length, 1, "one read")
+  assert.ok(CALENDAR_READ_PATHS.includes(calls[0].path))
+  assert.doesNotMatch(result.stdout, /UPSTREAM-RESULT/, "the read is discarded")
+  const row = JSON.parse(result.stdout).connections.find((entry: any) => entry.name === "google_calendar")
+  assert.ok(Object.values(row).includes("read"), "the proven level is read")
+
+  const failing = calendarBox(t)
+  failing.results(Object.fromEntries(CALENDAR_READ_PATHS.map((path: string) => [path, { isError: true, content: [{ type: "text", text: "denied" }] }])))
+  const denied = await failing.cli(["connections", "check", "--probe", "--json"])
+  assert.equal(typeof denied.code, "number")
+  const deniedRow = JSON.parse(denied.stdout).connections.find((entry: any) => entry.name === "google_calendar")
+  assert.equal(Object.values(deniedRow).includes("read"), false, "a failed probe proves nothing")
+  assert.equal(failing.toolCalls().length, 1)
+})
+
+test("setup C6+C4: check names the next setup command", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([{ name: "google_gmail", url: GMAIL_URL }, { name: "google_drive", url: DRIVE_URL }])
+  box.register("google_gmail", GMAIL_URL)
+  const result = await box.cli(["connections", "check", "--json"])
+  const rows = JSON.parse(result.stdout).connections
+  assert.equal(rows.find((row: any) => row.name === "google_gmail")?.next, "everyplace connections login google_gmail")
+  assert.equal(rows.find((row: any) => row.name === "google_drive")?.next, "everyplace connections add google_drive")
+  assert.equal(box.toolCalls().length, 0)
+})
 
 // ---------------------------------------------------------------------------------------------
 // C7: one launcher for every profile, and a gateway that refuses grants it cannot read.
