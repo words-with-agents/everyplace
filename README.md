@@ -41,6 +41,7 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 - Choose **Personal → New organization** and [invite teammates](docs/organization-skills.md). Preview a team library with `everyplace skills import ./skills --org quiver`. Review the preview before adding `--yes` to publish.
 - [Share a skill with your team](docs/skill-releases.md)
 - [Set up project instructions and MCP connections](https://everyplace.dev/docs#computers)
+- [Set up a connection on a computer with no browser](docs/connection-setup.md)
 - [Manage a profile](docs/reference.md) and [review agent usage](docs/reference.md#review-agent-usage)
 - [Run locally](docs/reference.md#develop) or [self-host with Docker](docs/reference.md#self-host)
 
