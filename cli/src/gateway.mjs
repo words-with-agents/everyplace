@@ -218,8 +218,8 @@ function writeGrants(file) {
 }
 
 const isExecutor = server => {
-  const url = server.httpUrl || server.httpOrigin
-  return Boolean(url) && isExecutorUrl(new URL(url))
+  const url = URL.parse(server.httpUrl || server.httpOrigin || "")
+  return url !== null && isExecutorUrl(url)
 }
 
 // A name used by two servers resolves to neither.
@@ -235,12 +235,13 @@ function connectorFault(server) {
     return { why: "is not enabled in the selected Codex profile", next: "Enable it there, then retry." }
   if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired")
     return { why: "is not signed in", next: "Sign in to that server in the selected Codex profile, then retry." }
-  if (server.toolsError)
-    return { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex profile." }
   if (server.runtimeStatus === "starting")
     return { why: "was still starting when the startup wait ended", next: "Retry once." }
   if (server.runtimeStatus !== "connected")
     return { why: "did not start", next: "Check that the server starts in the selected Codex profile, then retry." }
+  // Codex also fills toolsError when startup fails, so this only means a tools error once connected.
+  if (server.toolsError)
+    return { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex profile." }
 }
 
 // Only a granted alias can be named. A duplicated name or an executor connection stays anonymous.

@@ -76,7 +76,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   result=params.cursor ? {data:[docs,drop,{...drop,name:"signed-out",authStatus:"notLoggedIn"},
    {...drop,name:"unknown",authStatus:"unknown"},{...drop,name:"insecure",httpOrigin:"http://drop.example"}]} : {data:[
    {...docs,name:"local",httpOrigin:null,httpUrl:null},
-   {...docs,name:"offline",runtimeStatus:"failed"},
+   {...docs,name:"offline",runtimeStatus:"failed",toolsError:"private"},
+   {...docs,name:"malformed",runtimeStatus:"failed",toolsError:"private",httpOrigin:null,httpUrl:"not a url"},
    {...docs,name:"broken",toolsError:"private"},
    {...docs,name:"logged-out",authStatus:"notLoggedIn"},
    {...docs,name:"masked",httpUrl:"https://mcp.executor.sh/mcp?connection=private"},
@@ -180,7 +181,7 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
 
 test("a connector that did not load is named with its cause while the others still answer", async t => {
   const { run, home, calls } = fixture(t)
-  const down = ["offline", "broken", "logged-out", "gone", "masked", "repeated"]
+  const down = ["offline", "malformed", "broken", "logged-out", "gone", "masked", "repeated"]
   const flags = ["--codex-home", home, ...[read.path, ...down.map(alias => `${alias}.get-page`)].flatMap(path => ["--allow", path])]
   const unavailable = (alias: string, why: string) => new RegExp(`^Connector ${alias} ${why}\\. .* No calls were made\\.$`)
   const [search, describe, call, batch, ungranted, executor, duplicate] = await run([
@@ -191,7 +192,7 @@ test("a connector that did not load is named with its cause while the others sti
   assert.equal(search.result.isError, undefined)
   assert.deepEqual(JSON.parse(search.result.content[0].text).map((entry: { path: string }) => entry.path), [read.path])
   assert.equal(search.result.content[1].text,
-    "Not loaded, so their tools are missing from this list although they may exist: offline (did not start), broken (answered an error when asked for its tools), logged-out (is not signed in), gone (is not enabled in the selected Codex profile). Retry once. If it repeats, sign in to or check that server in the selected Codex profile.")
+    "Not loaded, so their tools are missing from this list although they may exist: offline (did not start), malformed (did not start), broken (answered an error when asked for its tools), logged-out (is not signed in), gone (is not enabled in the selected Codex profile). Retry once. If it repeats, sign in to or check that server in the selected Codex profile.")
   assert.match(describe.result.content[0].text, unavailable("offline", "did not start"))
   assert.match(call.result.content[0].text, unavailable("logged-out", "is not signed in"))
   assert.match(batch.result.content[0].text, unavailable("broken", "answered an error when asked for its tools"))
