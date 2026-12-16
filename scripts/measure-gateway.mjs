@@ -178,6 +178,8 @@ function compare(files) {
   console.log(`| Median per run | ${arms.map(arm => `${arm.label} (${arm.cli.commit.slice(0, 7)})`).join(" | ")} |`)
   console.log(`| --- |${arms.map(() => " ---: |").join("")}`)
   for (const [name, pick] of Object.entries(metrics)) console.log(`| ${name} | ${arms.map(arm => median(arm.runs.map(pick))).join(" | ")} |`)
+  // Most runs have no error, so the median hides them.
+  console.log(`| runs with a tool error | ${arms.map(arm => `${arm.runs.filter(run => run.totalErrors).length}/${arm.runs.length}`).join(" | ")} |`)
   console.log(`| right answers | ${arms.map(arm => `${arm.runs.filter(run => run.right).length}/${arm.runs.length}`).join(" | ")} |`)
   const ids = [...new Set(arms.flatMap(arm => arm.runs.map(run => run.task)))]
   console.log(`\n| Task: median requests, characters, right | ${arms.map(arm => arm.label).join(" | ")} |`)
