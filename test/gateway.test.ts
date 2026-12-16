@@ -11,6 +11,8 @@ import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { preparedSearch } from "../cli/src/gateway-search.mjs"
 // @ts-expect-error plain JavaScript package
+import { codexFailure } from "../cli/src/gateway.mjs"
+// @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
 import { serveTools } from "../cli/src/mcp-stdio.mjs"
@@ -105,6 +107,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
+  if(page==="exit")process.exit(1)
   const fail=page==="fail"
   result={content:[{type:"text",text:fail?"private":page}],structuredContent:{page},isError:fail,_meta:"private"}
   if(page==="json-text"){
@@ -758,11 +761,28 @@ test("bad profile selection, hidden tools, code and invalid batches never dispat
 test("an upstream error stops the batch and neither errors nor metadata leak", async t => {
   const { run, calls } = fixture(t)
   const replies = await run([
-    request("execute", { calls: [{ ...read, input: { page: "fail" } }, read] }),
+    request("execute", { calls: [read, { ...read, input: { page: "fail" } }, read] }),
     request("call", { ...read, input: { page: "down" } }),
+    request("call", { ...read, input: { page: "exit" } }),
+    request("call", { ...read, input: { page: "fail" } }),
   ])
+  const text = replies.map(r => r.result.content[0].text)
   assert.ok(replies.every(r => r.result.isError))
-  assert.deepEqual(calls(), ["fail", "down"])
+  assert.deepEqual(calls(), ["hello", "fail", "down", "exit", "fail"])
+  assert.match(text[0]!, /^Read 2 \(my-docs\.get-page\) returned an error\. Nothing after it ran\. The tool's own message is withheld\./)
+  assert.match(text[1]!, /^Read of my-docs\.get-page was refused by Codex.* sign-in/)
+  assert.match(text[2]!, /^Read of my-docs\.get-page lost the Codex app-server\. Retry once\./)
+  assert.match(text[3]!, /^Read of my-docs\.get-page returned an error\. The tool's own message is withheld\./)
+  assert.doesNotMatch(text[3]!, /Nothing after/)
+})
+
+test("codex failures name the cause class and next step and never echo the error text", () => {
+  const failed = (code: string | undefined) => codexFailure(Object.assign(new Error("account a@b.example"), { code }), "Read 2 (docs.get)", true)
+  assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex profile.")
+  assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
+  assert.match(failed("ENOENT"), /not on PATH or the profile directory is missing/)
+  assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
+  for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
 })
 
 test("the first search replies before saving counts and the next request can read them", async t => {

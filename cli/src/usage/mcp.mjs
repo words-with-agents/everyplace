@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { serveTools } from "../mcp-stdio.mjs"
+import { toolFailure } from "./failure.mjs"
 import { localUsage } from "./index.mjs"
 
 const date = { type: "string", description: "Inclusive UTC day, YYYY-MM-DD" }
@@ -72,8 +73,8 @@ export async function serveUsage(input, output, where, upload, includeTeleproxy,
         if (!skipCollect) collectedAt = Date.now()
       }
       return { result: { content: [{ type: "text", text: JSON.stringify(value) }] } }
-    } catch {
-      return { result: { isError: true, content: [{ type: "text", text: tool === share ? "Could not share usage. Check pairing." : "Check the date range, page and local usage files." }] } }
+    } catch (error) {
+      return { result: { isError: true, content: [{ type: "text", text: tool === share ? "Could not share usage. Check pairing." : toolFailure(tool.name, error) }] } }
     }
   }, { instructions: workflows?.instructions })
 }

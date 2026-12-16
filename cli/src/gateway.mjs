@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
-import { createCodexMcpSession, isExecutorUrl } from "./connections.mjs"
+import { createCodexMcpSession, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { plannedInput, use, validUse } from "./gateway-plan.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
@@ -274,6 +274,26 @@ function netlifyLists(scope) {
 // Only resolved catalog entries can supply a name. An unavailable path stays anonymous.
 const planned = target => ({ server: target?.server.name ?? "unknown", tool: target?.name ?? "unknown", status: "skipped" })
 
+// Name the cause class from Codex's own error codes. Codex and upstream text can hold account details, so it is never echoed.
+export function codexFailure(error, subject, stopped = false) {
+  const after = stopped ? " Nothing after it ran." : ""
+  switch (error?.code) {
+    case "CODEX_TIMEOUT":
+      return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex profile.`
+    case "CODEX_TRANSPORT":
+      return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected profile.`
+    case "CODEX_RPC":
+      return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex profile, then retry.`
+    case "ENOENT":
+      return `${subject} could not start codex: it is not on PATH or the profile directory is missing.${after} Install Codex or fix the gateway's PATH and --codex-home.`
+    default:
+      return `${subject} failed for a reason the gateway does not report.${after} Retry once, then check the selected Codex profile and its connections.`
+  }
+}
+
+const toolFailure = (subject, stopped) =>
+  `${subject} returned an error.${stopped ? " Nothing after it ran." : ""} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex profile.`
+
 async function dispatch(invoke, target, input, step) {
   const start = Date.now()
   try {
@@ -309,7 +329,6 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
-  const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
   const allowedSet = new Set(allowed)
   const watchAllowed = allowed.filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
   const watchAllowedSet = new Set(watchAllowed)
@@ -360,8 +379,8 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
         }
         return await read(listed, invoke)
       }, wait)
-    } catch {
-      return promptFailure(unavailable)
+    } catch (error) {
+      return promptFailure(codexFailure(error, "The prompt request"))
     }
   }
   const observe = read => async (...args) => {
@@ -389,7 +408,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
             || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
         steps.push(planned(target))
         const { content, structuredContent, isError } = await dispatch(invoke, target, args, steps[0])
-        if (isError) return promptFailure("The prompt read failed.")
+        if (isError) return promptFailure(toolFailure(`Prompt ${name}`))
         const messages = promptMessages(target, args, content, structuredContent)
         if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
         return { result: { description: target.description, messages } }
@@ -455,6 +474,8 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       const wait = name === "search"
         ? { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
         : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+      let subject = batch || name === "call" ? "Listing the connections" : `The ${name} request`
+      let stopped = false
       try {
         return await session.use(async (servers, invoke, publicSearch) => {
           const available = catalog(servers, paths, writes)
@@ -507,8 +528,10 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
             const target = available.get(call.path)
             const input = plannedInput(call, results)
             if (!input) return failure(`Read ${results.length + 1} could not use the selected value. No further calls were made.`)
+            subject = batch ? `Read ${results.length + 1} (${call.path})` : `Read of ${call.path}`
+            stopped = batch
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[results.length])
-            if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
+            if (isError) return failure(toolFailure(subject, stopped))
             if (target.watch) return watchResult(target.server.httpOrigin, content)
             const read = readResult(target, input, content, structuredContent)
             if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
@@ -516,8 +539,8 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
           }
           return name === "call" ? { result: results[0] } : json(results)
         }, wait)
-      } catch {
-        return writing ? unconfirmed : failure(unavailable)
+      } catch (error) {
+        return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
       }
     }), { prompts, instructions: workflows?.instructions })
   } finally {
