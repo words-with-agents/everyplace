@@ -24,11 +24,12 @@ export function offline(printed) {
   return head + joiner + missing.map(pair => pair.join("=")).join("&") + tail
 }
 
-function matches(pasted, redirect, state) {
+/** This sign-in's own redirect, with its state: a code means consent, an error means it was refused. */
+function answer(pasted, redirect, state) {
   const url = URL.parse(pasted)
-  return Boolean(url && url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port === redirect.port
-    && url.pathname === redirect.pathname && !url.username && !url.password
-    && url.searchParams.get("state") === state && url.searchParams.get("code"))
+  if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.port !== redirect.port
+    || url.pathname !== redirect.pathname || url.username || url.password || url.searchParams.get("state") !== state) return
+  return url.searchParams.get("code") ? "code" : url.searchParams.has("error") ? "refused" : undefined
 }
 
 export async function signIn(key, serverUrl, { access, writes = [], scopes }, { env, input, output }) {
@@ -74,7 +75,10 @@ export async function signIn(key, serverUrl, { access, writes = [], scopes }, { 
   ])
   waiting.abort()
   if (codex.exitCode !== null || codex.signalCode !== null) throw new Error("Codex stopped waiting for the sign-in. Run the command again.")
-  if (!pasted || !matches(pasted, redirect, state))
+  if (!pasted) return stop("Sign-in cancelled. Nothing was sent.")
+  const reply = answer(pasted, redirect, state)
+  if (reply === "refused") return stop("The sign-in was refused, so nothing was saved. Run the command again to retry.")
+  if (reply !== "code")
     return stop("That address does not match this sign-in, so nothing was sent. Run the command again and paste the address from the same sign-in.")
   codex.stdin.end(pasted + "\n")
   if (await exited !== 0) throw new Error(`Codex could not finish the sign-in for ${key}. Run the command again.`)
