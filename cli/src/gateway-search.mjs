@@ -70,7 +70,8 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
     const mtimeMs = Math.floor(stat.mtimeMs)
     const age = Date.now() - mtimeMs
     if (age < 0) return
-    const fresh = age < maxAge
+    // An index saved before entries carried schemas counts as expired, so the next live search replaces it.
+    const fresh = age < maxAge && saved.entries.every(entry => Object.hasOwn(entry, "inputSchema"))
     if (fresh) {
       lastText = raw
       savedAt = mtimeMs

@@ -1,0 +1,91 @@
+{
+  "server": "https://vitehub.dev/mcp",
+  "allow": ["docs.list-pages", "docs.get-page"],
+  "prompt": "Answer this question about the ViteHub documentation at vitehub.dev, using the tools you have.\n\n{question}\n\nEnd your reply with one line of the form `ANSWER: <value>`.",
+  "tasks": [
+    {
+      "id": "single-longest",
+      "kind": "single page",
+      "question": "On the page https://vitehub.dev/docs/agents/diagnostics, which error code has the message \"Agent Invocation Stream timed out after <timeout>ms.\"?",
+      "answer": { "type": "string", "value": "AGENT_R0877" },
+      "sources": ["/docs/agents/diagnostics"]
+    },
+    {
+      "id": "single-kv-key",
+      "kind": "single page",
+      "question": "According to https://vitehub.dev/docs/kv/limits-and-errors, what is the maximum size of a normalized KV key, in UTF-8 bytes?",
+      "answer": { "type": "number", "value": 512 },
+      "sources": ["/docs/kv/limits-and-errors"]
+    },
+    {
+      "id": "single-rate-limit-counters",
+      "kind": "single page",
+      "question": "According to https://vitehub.dev/docs/rate-limit/limits-and-errors, how many counters at most does the memory driver keep in one process?",
+      "answer": { "type": "number", "value": 100000 },
+      "sources": ["/docs/rate-limit/limits-and-errors"]
+    },
+    {
+      "id": "single-r2-key",
+      "kind": "single page",
+      "question": "According to https://vitehub.dev/docs/blob/limits-and-errors, what is the maximum length of a Cloudflare R2 object key, in UTF-8 bytes?",
+      "answer": { "type": "number", "value": 1024 },
+      "sources": ["/docs/blob/limits-and-errors"]
+    },
+    {
+      "id": "find-queue-retries",
+      "kind": "list then read",
+      "question": "By default, how many times does a ViteHub Queue retry a failed job after its first attempt?",
+      "answer": { "type": "number", "value": 3 },
+      "sources": ["/docs/queue/limits-and-errors", "/docs/queue/server-api"]
+    },
+    {
+      "id": "find-webhook-page-size",
+      "kind": "list then read",
+      "question": "In ViteHub Webhooks, what is the largest page size that listWebhookDeliveries() accepts?",
+      "answer": { "type": "number", "value": 500 },
+      "sources": ["/docs/webhooks/limits-and-errors"]
+    },
+    {
+      "id": "find-sandbox-sleep",
+      "kind": "list then read",
+      "question": "In ViteHub Sandbox on Cloudflare, what is the largest value allowed for sleepAfter (the idle time before Cloudflare stops the Container)?",
+      "answer": { "type": "regex", "value": "^6 ?(hours?|h)$" },
+      "sources": ["/docs/sandbox/limits-and-errors"]
+    },
+    {
+      "id": "find-schedule-interval",
+      "kind": "list then read",
+      "question": "In ViteHub Schedule, what is the largest allowed value of runtime.interval for the Node Process Runtime?",
+      "answer": { "type": "regex", "value": "^(1 ?m|1 ?min(ute)?|60 ?s(ec(ond)?s?)?)$" },
+      "sources": ["/docs/schedule/limits-and-errors"]
+    },
+    {
+      "id": "join-diagnostic-pages",
+      "kind": "page, filter or join",
+      "question": "How many pages does the ViteHub docs site list whose path has the form /docs/<section>/diagnostics/<code>, that is one page for a single diagnostic code, across all sections? Do not count the /docs/<section>/diagnostics index pages.",
+      "answer": { "type": "number", "value": 96 },
+      "sources": ["docs.list-pages without query, all offsets"]
+    },
+    {
+      "id": "join-vercel-titles",
+      "kind": "page, filter or join",
+      "question": "How many pages does the ViteHub docs site list whose title contains the word \"Vercel\"?",
+      "answer": { "type": "number", "value": 7 },
+      "sources": ["docs.list-pages without query, all offsets"]
+    },
+    {
+      "id": "join-code-sum",
+      "kind": "page, filter or join",
+      "question": "Each ViteHub primitive has a diagnostics index page that says how many codes it lists, such as https://vitehub.dev/docs/kv/diagnostics. What is the total number of codes listed by the diagnostics index pages of KV, Queue, Schedule, Workflow and Sync together?",
+      "answer": { "type": "number", "value": 254 },
+      "sources": ["/docs/kv/diagnostics", "/docs/queue/diagnostics", "/docs/schedule/diagnostics", "/docs/workflow/diagnostics", "/docs/sync/diagnostics"]
+    },
+    {
+      "id": "join-code-max",
+      "kind": "page, filter or join",
+      "question": "Among the diagnostics index pages of these ViteHub primitives, which one lists the most codes: KV, Blob, Database, Email, Auth, Sync? Answer with the primitive's name.",
+      "answer": { "type": "string", "value": "Auth" },
+      "sources": ["/docs/kv/diagnostics", "/docs/blob/diagnostics", "/docs/database/diagnostics", "/docs/email/diagnostics", "/docs/auth/diagnostics", "/docs/sync/diagnostics"]
+    }
+  ]
+}

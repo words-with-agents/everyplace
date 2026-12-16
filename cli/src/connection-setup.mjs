@@ -6,20 +6,20 @@ import { dirname, join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { Writable } from "node:stream"
 import { standardPlaces } from "fleethosts/places"
-import { setTomlTable } from "skillrc/io"
+import { replaceIfUnchanged, setTomlTable } from "skillrc/io"
 import { serversIn } from "./connection-commands.mjs"
-import { needsClient } from "./connection-presets.mjs"
+import { hostedByGoogle, needsClient } from "./connection-presets.mjs"
 import { KEY } from "./connection-state.mjs"
-import { writeFile } from "./files.mjs"
 
 const places = standardPlaces("everyplace")
 
 /** One line from `input`. On a terminal, `hidden` keeps it off the screen. Aborting `signal` stops waiting. */
 export function readLine(input, output, prompt, hidden = false, signal) {
-  output.write(prompt)
   const terminal = Boolean(input.isTTY)
   const echo = terminal && hidden ? new Writable({ write: (_chunk, _encoding, done) => done() }) : output
   const reader = createInterface({ input, output: terminal ? echo : undefined, terminal, signal })
+  // After the reader, which turns the terminal's own echo off, so an answer typed at once stays hidden.
+  output.write(prompt)
   return new Promise((done, fail) => {
     reader.once("line", line => {
       if (echo !== output) output.write("\n")
@@ -59,10 +59,10 @@ function readSecretFile(file) {
   return readFileSync(file, "utf8").trim()
 }
 
-// A client is reused only on the same host, or between Google's hosted servers, which share one client.
+// A client is reused only on the same origin, or between Google's hosted servers, which share one client.
 function sameService(from, to) {
-  const host = typeof from === "string" && URL.parse(from)?.hostname
-  return Boolean(host) && (host === URL.parse(to)?.hostname || (needsClient(from) && needsClient(to)))
+  const origin = typeof from === "string" && URL.parse(from)?.origin
+  return Boolean(origin) && (origin === URL.parse(to)?.origin || (hostedByGoogle(from) && hostedByGoogle(to)))
 }
 
 async function clientSettings({ clientId, clientSecretFile, clientFrom }, servers, url, io) {
@@ -83,19 +83,26 @@ async function clientSettings({ clientId, clientSecretFile, clientFrom }, server
   return { client_id: clientId, client_secret: secret }
 }
 
+/** config.toml as it is now, and the key `saved` has or would get in it. */
+function registration(config, saved, as) {
+  const stat = lstatSync(config, { throwIfNoEntry: false })
+  if (stat && !stat.isFile()) throw new Error("config.toml in the Codex home is a symlink or not a file. Everyplace edits only a plain file.")
+  const text = stat ? readFileSync(config, "utf8") : undefined
+  const servers = serversIn(text ?? "")
+  const adopted = Object.keys(servers).find(key => servers[key]?.url === saved.url)
+  const key = adopted ?? as ?? saved.name
+  if (!adopted && !KEY.test(key)) throw new Error("Choose a key of lowercase letters, digits, - and _ with --as <key>.")
+  if (!adopted && servers[key]) throw new Error(`${key} is already registered with another address. Choose another key with --as <key>.`)
+  return { text, servers, adopted, key }
+}
+
 export async function addConnection(options, { store, home, input, output, log }) {
   const saved = savedConnection(store, options.name)
   if (insideCheckout(home)) throw new Error("The Codex home is inside a git checkout, where the client secret could be committed. Use a Codex home outside it.")
   const config = join(home, "config.toml")
-  const stat = lstatSync(config, { throwIfNoEntry: false })
-  if (stat && !stat.isFile()) throw new Error("config.toml in the Codex home is a symlink or not a file. Everyplace edits only a plain file.")
-  const text = stat ? readFileSync(config, "utf8") : ""
-  const servers = serversIn(text)
-  const adopted = Object.keys(servers).find(key => servers[key]?.url === saved.url)
-  const key = adopted ?? options.as ?? options.name
-  if (!adopted && !KEY.test(key)) throw new Error("Choose a key of lowercase letters, digits, - and _ with --as <key>.")
-  if (!adopted && servers[key]) throw new Error(`${key} is already registered with another address. Choose another key with --as <key>.`)
-  const client = await clientSettings(options, servers, saved.url, { input, output })
+  const client = await clientSettings(options, registration(config, saved, options.as).servers, saved.url, { input, output })
+  // Read again: Codex may have written config.toml while the secret prompt was open.
+  const { text, servers, adopted, key } = registration(config, saved, options.as)
   const next = `Next: everyplace connections login ${key}`
   if (adopted && !client) {
     log(`${key} is already registered with this address. ${next}`)
@@ -105,11 +112,11 @@ export async function addConnection(options, { store, home, input, output, log }
   const value = client
     ? { ...existing, oauth: { ...existing.oauth, ...client, callback_url: existing.oauth?.callback_url ?? `http://127.0.0.1/callback/${randomBytes(9).toString("base64url")}` } }
     : existing
-  const edit = setTomlTable(places, text, "mcp_servers", key, value)
+  const edit = setTomlTable(places, text ?? "", "mcp_servers", key, value)
   if ("refused" in edit) throw new Error(`Cannot edit config.toml: ${edit.refused}`)
   mkdirSync(home, { recursive: true, mode: 0o700 })
   chmodSync(home, 0o700)
-  writeFile(config, edit.text)
+  if (!replaceIfUnchanged(places, config, text, edit.text)) throw new Error("config.toml changed while Everyplace was editing it. Nothing was written. Run the command again.")
   log(`${adopted ? "Updated" : "Registered"} ${key} in this Codex home${client ? " with its OAuth client" : ""}. ${next}`)
   return 0
 }

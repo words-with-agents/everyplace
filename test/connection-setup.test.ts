@@ -538,6 +538,27 @@ test("setup C4: search names each missing setup step with its command after the 
   await gw.close()
 })
 
+test("setup C4: search survives a broken config.toml and names no step for Executor or a starting server", { timeout: 40_000 }, async t => {
+  const box = calendarBox(t)
+  const executor = "https://mcp.executor.sh/fixture"
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }, { name: "tools", url: executor }])
+  box.register("tools", executor)
+  box.signIn("tools")
+  const gw = box.gateway(["--allow", "google_calendar.list_events"])
+  assert.deepEqual(searchPaths(await gw.search({})), ["google_calendar.list_events"])
+  box.writeConfig("[broken")
+  assert.deepEqual(searchPaths(await gw.search({})), ["google_calendar.list_events"])
+  await gw.close()
+
+  const slow = calendarBox(t)
+  slow.status({ google_calendar: { runtimeStatus: "starting" } })
+  const waiting = slow.gateway(["--allow", "google_calendar.list_events"])
+  const reply = await waiting.call("search", {})
+  assert.equal(text(reply), "[]")
+  assert.match(reply.result.content[1].text, /google_calendar \(was still starting/)
+  await waiting.close()
+})
+
 test("setup C4: search adds no setup entries without connections.json", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)
