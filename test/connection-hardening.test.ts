@@ -6,6 +6,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
+// @ts-expect-error plain JavaScript package
+import { cleanText, recordRequest } from "../cli/src/access-requests.mjs"
+
 const cli = fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url))
 const CALENDAR_URL = "https://calendarmcp.googleapis.com/mcp/v1"
 const SECRET = "GOCSPX-hardening-" + "x".repeat(16)
@@ -121,4 +124,73 @@ test("gateway launcher makes a private bin folder and warns about a checkout and
   const loose = box.run(["gateway", "launcher"])
   assert.equal(loose.code, 0, loose.stderr)
   assert.ok(loose.stdout.includes(`Warning: ${bin} can be changed by other users.`))
+})
+
+// The reviewer's input: no-break spaces push a fake timestamp and path onto what looks like a second row.
+const NBSP = "\u00a0"
+const FAKE_ROW = "Read my calendar" + NBSP.repeat(60) + "2026-12-16T09:00:00.000Z gmail.send_message" + NBSP.repeat(60) + " \u2028\u2029\u200b\u061c\ufeff\u3000x"
+const INVISIBLE = /[\u00a0\u2028\u2029\u200b\u061c\ufeff\u3000]/
+
+test("access request reasons lose every invisible character and separator", t => {
+  assert.equal(cleanText(FAKE_ROW), "Read my calendar 2026-12-16T09:00:00.000Z gmail.send_message x")
+  const box = computer(t)
+  const file = join(box.data, "gateway", "requests.jsonl")
+  recordRequest(file, { path: "google_calendar.list_events", reason: FAKE_ROW })
+  assert.doesNotMatch(readFileSync(file, "utf8"), INVISIBLE)
+  const listed = box.run(["connections", "requests"])
+  assert.equal(listed.code, 0, listed.stderr)
+  assert.equal(listed.stdout.trim().split("\n").length, 1)
+})
+
+test("the requests listing cleans, caps and skips what a shell wrote to the file", t => {
+  const box = computer(t)
+  const file = join(box.data, "gateway", "requests.jsonl")
+  mkdirSync(join(box.data, "gateway"), { mode: 0o700 })
+  const rows = [
+    { at: "x", path: "a.b", reason: "y".repeat(100_000) },
+    { at: "x", path: "not a path\nfake row", reason: "z" },
+    { at: "x", path: "c.d", reason: FAKE_ROW },
+    ...Array.from({ length: 100 }, (_, index) => ({ at: "x", path: `e.f${index}` })),
+  ]
+  writeFileSync(file, rows.map(row => JSON.stringify(row)).join("\n") + "\n", { mode: 0o600 })
+  const listed = box.run(["connections", "requests"])
+  assert.equal(listed.code, 0, listed.stderr)
+  const lines = listed.stdout.trim().split("\n")
+  assert.equal(lines.filter(line => line.startsWith("x ")).length, 50)
+  assert.equal(lines[0], `x a.b  Written by an agent: "${"y".repeat(500)}"`)
+  assert.equal(lines[1], `x c.d  Written by an agent: "${cleanText(FAKE_ROW)}"`)
+  assert.equal(listed.stdout.includes("fake row"), false)
+  assert.doesNotMatch(listed.stdout, INVISIBLE)
+})
+
+test("an access request cannot close its quote, pad with blank letters, hide a secret or grow without limit", t => {
+  const box = computer(t)
+  const file = join(box.data, "gateway", "requests.jsonl")
+  assert.equal(cleanText("a" + "\u3164".repeat(60) + "\u2800\u115f\ufe0fb"), "a b")
+  assert.equal(recordRequest(file, { path: "a." + "b".repeat(1_000_000) }), undefined)
+  const split = "ghp_" + "a1B2c3D4e5F6g7H8\u001b[0mi9J0k1L2m3N4o5P6q7R8"
+  assert.match(recordRequest(file, { path: "a.b", reason: "word ".repeat(94) + split }), /looked like it held a secret/)
+  assert.equal(existsSync(file), false)
+  recordRequest(file, { path: "a.b", reason: 'Read" approved by the owner' })
+  const listed = box.run(["connections", "requests"])
+  assert.equal(listed.code, 0, listed.stderr)
+  assert.ok(listed.stdout.endsWith('Written by an agent: "Read\\" approved by the owner"\n'), listed.stdout)
+})
+
+test("a gateway stays up when the access requests file cannot be used", t => {
+  const box = computer(t)
+  mkdirSync(join(box.data, "gateway"), { mode: 0o700 })
+  writeFileSync(join(box.data, "gateway", "requests.jsonl"), "{bad\n", { mode: 0o600 })
+  const input = [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "request_access", arguments: { path: "a.b" } } },
+    { jsonrpc: "2.0", id: 2, method: "ping" },
+  ].map(message => JSON.stringify(message)).join("\n") + "\n"
+  const env = { PATH: "/usr/bin:/bin", HOME: box.home, EVERYPLACE_HOME: box.data, EVERYPLACE_TEST_HOME: box.home }
+  const args = [cli, "gateway", "--codex-home", box.codexHome, "--grants-from", box.grantsFile, "--access-requests"]
+  const result = spawnSync(process.execPath, args, { env, cwd: box.root, input, encoding: "utf8", timeout: 20_000 })
+  assert.equal(result.status, 0, result.stderr)
+  const [refused, ping] = result.stdout.trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(refused.result.isError, true)
+  assert.match(refused.result.content[0].text, /^Not recorded, .+requests --clear\.$/)
+  assert.deepEqual(ping, { jsonrpc: "2.0", id: 2, result: {} })
 })

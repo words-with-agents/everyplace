@@ -5,6 +5,7 @@ import { isRecord } from "skillrc/io"
 import { configuredMcpServers, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, setupStep } from "./connection-state.mjs"
+import { recordRequest, requestsFile } from "./access-requests.mjs"
 import { gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
@@ -409,7 +410,7 @@ function savedConnections(store) {
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 
-export async function serveGateway({ env, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   const flagWrites = writeGrants(writesFrom)
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
@@ -633,6 +634,18 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     })
   }
+  if (accessRequests) {
+    offered.push({
+      name: "request_access", description: "Ask the owner to grant one tool path you found missing. This only records the request; it grants nothing.",
+      inputSchema: {
+        type: "object", properties: {
+          path: { type: "string", description: "server.tool path to request." },
+          reason: { type: "string", description: "Optional. One sentence the owner reads." },
+        }, required: ["path"], additionalProperties: false,
+      },
+      annotations: { title: "Request access", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    })
+  }
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
@@ -645,6 +658,16 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       if (name === "skills") {
         const { profileSkills } = await import("./gateway-skills.mjs")
         return profileSkills(manifest, args, { attachments: skillFiles })
+      }
+      if (accessRequests && name === "request_access") {
+        let reply
+        try {
+          reply = recordRequest(requestsFile(data), args)
+        } catch {
+          return failure("Not recorded, because the access requests file cannot be used. Ask the owner to clear it with everyplace connections requests --clear.")
+        }
+        if (reply === undefined) return invalid
+        return reply.startsWith("Requested.") ? { result: { content: [{ type: "text", text: reply }] } } : failure(reply)
       }
       reloadGrants()
       if (grantsBroken) return grantsUnusable

@@ -16,6 +16,8 @@ import { codexFailure } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
+import { recordRequest } from "../cli/src/access-requests.mjs"
+// @ts-expect-error plain JavaScript package
 import { serveTools } from "../cli/src/mcp-stdio.mjs"
 import { many, one, schema, value } from "./gateway-script.ts"
 
@@ -1343,4 +1345,24 @@ test("the gateway launcher runs the release that wrote it whatever PATH and NODE
   assert.match(run.stdout, /everyplace gateway --codex-home/)
   assert.doesNotMatch(run.stdout + run.stderr, /impostor/)
   await assert.rejects(main(["gateway", "launcher", "--force"], { env: { EVERYPLACE_HOME: data }, log: () => {} }), /Run everyplace gateway launcher\./)
+})
+
+test("an access request is stored without terminal escapes and listed as written by an agent", async t => {
+  const data = mkdtempSync(join(tmpdir(), "gateway-requests-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const file = join(data, "gateway", "requests.jsonl")
+  const reason = "Book\u001b]8;;https://evil.example\u0007 the\u001b[2J dentist\r\n‮"
+  assert.equal(recordRequest(file, { path: "google_calendar.create_event", reason }), "Requested. The owner decides with everyplace connections requests.")
+  assert.equal(recordRequest(file, { path: "--reads" }), undefined)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  const stored = readFileSync(file, "utf8")
+  assert.doesNotMatch(stored, /\\u001b|\\u0007|\\r|\\u202e|evil/)
+  const logs: string[] = []
+  const env = { EVERYPLACE_HOME: data, EVERYPLACE_TEST_HOME: data }
+  assert.equal(await main(["connections", "requests"], { env, log: (line: string) => logs.push(line) }), 0)
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /google_calendar\.create_event {2}Written by an agent: "Book the dentist"$/)
+  await assert.rejects(main(["connections", "requests", "--clear"], { env: { ...env, EVERYPLACE_GATEWAY: "1" }, log: () => {} }), /outside the gateway/)
+  assert.equal(await main(["connections", "requests", "--clear"], { env, log: () => {} }), 0)
+  assert.equal(existsSync(file), false)
 })

@@ -4,13 +4,16 @@
 // stays red until part 1 lands (schemas in search, `execute` without --code).
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
+// @ts-expect-error plain JavaScript package
+import { containsSecret } from "../cli/src/redaction.mjs"
+
 const {
   authServer, CALENDAR_READ_PATHS, CALENDAR_TOOLS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, gateway, GMAIL_URL,
   mode, realCodex, sandbox, sentinel, sha256, snapshot, text,
@@ -24,6 +27,7 @@ const GOOGLE_AUTH = /https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?\S+/
 const LOCAL_AUTH = /http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+/
 const CALLBACK = /^http:\/\/127\.0\.0\.1\/callback(\/[A-Za-z0-9_-]+)?$/
 const COMMAND = /^everyplace connections (add|login|grant) [a-z0-9_-]+(\.[a-z0-9_-]+)?( --[a-z-]+( [a-z0-9_,.-]+)?)*$/
+const GITHUB_TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 type Result = { code: number | null; stdout: string; stderr: string }
@@ -574,6 +578,49 @@ test("setup C4: search adds no setup entries without connections.json", { timeou
 
 // ---------------------------------------------------------------------------------------------
 // C5: agents may request access, never grant it.
+
+test("setup C5: request_access records a request and never changes grants", { timeout: 40_000 }, async t => {
+  const box = calendarBox(t)
+  succeeded(await box.cli(["connections", "grant", "google_calendar", "list_events"]), "grant a read")
+  const plain = box.gateway(["--grants-from", box.grantsFile])
+  assert.equal((await plain.tools()).some((tool: any) => tool.name === "request_access"), false, "only with --access-requests")
+  assert.ok(isError(await plain.call("request_access", { path: "google_calendar.create_event" })))
+  await plain.close()
+
+  const before = { sha: sha256(readFileSync(box.grantsFile)), mtime: statSync(box.grantsFile).mtimeMs }
+  const gw = box.gateway(["--grants-from", box.grantsFile, "--access-requests"])
+  assert.ok((await gw.tools()).some((tool: any) => tool.name === "request_access"))
+  const reply = await gw.call("request_access", { path: "google_calendar.create_event", reason: "Book the dentist" })
+  assert.equal(text(reply), "Requested. The owner decides with everyplace connections requests.")
+  assert.deepEqual({ sha: sha256(readFileSync(box.grantsFile)), mtime: statSync(box.grantsFile).mtimeMs }, before)
+  const lines = readFileSync(box.requestsFile, "utf8").split("\n").filter(Boolean)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /google_calendar\.create_event/)
+  assert.equal(box.toolCalls().length, 0)
+  noUrls(gw.lines)
+  await gw.close()
+  const listed = await box.cli(["connections", "requests"])
+  succeeded(listed, "connections requests")
+  assert.match(listed.stdout, /google_calendar\.create_event/)
+  assert.deepEqual({ sha: sha256(readFileSync(box.grantsFile)), mtime: statSync(box.grantsFile).mtimeMs }, before)
+})
+
+test("setup C5: requests are capped at 50 and screened for secrets", { timeout: 60_000 }, async t => {
+  assert.equal(containsSecret(GITHUB_TOKEN), true, "the sample is a secret by the CLI's own rule")
+  const box = calendarBox(t)
+  succeeded(await box.cli(["connections", "grant", "google_calendar", "list_events"]), "grant a read")
+  const before = sha256(readFileSync(box.grantsFile))
+  const gw = box.gateway(["--grants-from", box.grantsFile, "--access-requests"])
+  const leaked = await gw.call("request_access", { path: "google_calendar.create_event", reason: `use ${GITHUB_TOKEN}` })
+  assert.equal(JSON.stringify(leaked).includes(GITHUB_TOKEN), false)
+  for (let index = 0; index < 55; index++)
+    await gw.call("request_access", { path: CALENDAR_READ_PATHS[index % CALENDAR_READ_PATHS.length], reason: `Need it, try ${index}` })
+  await gw.close()
+  const lines = existsSync(box.requestsFile) ? readFileSync(box.requestsFile, "utf8").split("\n").filter(Boolean) : []
+  assert.ok(lines.length >= 1 && lines.length <= 50, `requests are capped at 50, found ${lines.length}`)
+  assert.equal(readFileSync(box.requestsFile, "utf8").includes(GITHUB_TOKEN), false, "a secret is never recorded")
+  assert.equal(sha256(readFileSync(box.grantsFile)), before)
+})
 
 // ---------------------------------------------------------------------------------------------
 // C6 (+ C4 for the wiring): the probe and the next step.
