@@ -1268,6 +1268,11 @@ test("a gateway reads grants from a private file, applies changes before the nex
   assert.deepEqual(calls(), ["first"])
 })
 
+test("a gateway refuses access requests without a grants file", async t => {
+  const { home, run } = fixture(t)
+  await assert.rejects(run([], ["--codex-home", home, "--allow", read.path, "--access-requests"]), /--access-requests needs --grants-from <file>, so a grant can reach this gateway\./)
+})
+
 // The repeated grant is one path, not another read beside the prompt.
 test("a script whose only read is the Drop watch prompt gets the prompt, and a script with other reads is refused", async t => {
   const { run, home, calls } = fixture(t)

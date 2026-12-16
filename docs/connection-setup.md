@@ -142,7 +142,7 @@ Each warning names the path and what to do.
 
 ## Requests
 
-Start a gateway with `--access-requests` and an agent that finds a tool missing can call `request_access` with `{"path":"google_calendar.create_event","reason":"Book the dentist"}`. The gateway records the request and answers `Requested. The owner decides with everyplace connections requests.`
+Start a gateway with `--grants-from` and `--access-requests`, so a grant reaches it, and an agent that finds a tool missing can call `request_access` with `{"path":"google_calendar.create_event","reason":"Book the dentist"}`. The gateway records the request and answers `Requested. The owner decides with everyplace connections requests.`
 
 A request grants nothing. It only leaves a note, and the owner decides. Read the notes and decide yourself:
 
