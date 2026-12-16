@@ -73,7 +73,8 @@ test("reports are private to the pairing and require explicit grants for writes 
   for (const flags of [[], read]) assert.equal((await mcp(flags, "report_limitation", sample)).error.code, -32602)
   for (const extra of [{ summary: " " }, { details: "token=private-credential" }, { id: "another" }]) {
     const response = await mcp(write, "report_limitation", { ...sample, ...extra })
-    assert.ok(response.error || response.result.isError)
+    assert.equal(response.result.structuredContent.changed, "no")
+    assert.ok(response.result.isError)
     assert.doesNotMatch(JSON.stringify(response), /private-/)
   }
   assert.deepEqual(await get(), [])

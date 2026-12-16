@@ -32,11 +32,11 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace decisions [--profile <id> --server <url>]           count deferred decisions locally in the paired profile
   everyplace limitations [--days 1|7|30] [--limitation-server <name>] [--page N] [--include-details] [--profile <id> --server <url>]  review local reports
-  everyplace limitations --fleet [--days 1|7|30] [--machine <id>] [--limitation-server <name>] [--tool <name>] [--min-reports N] [--impact blocked|completed|unknown] [--page N]
-  everyplace limitations --sync [--limitation-tool <server.tool>]   enable automatic counts for this pairing and replace the list of approved names
-  everyplace limitations --status                              show automatic sharing and approved names
-  everyplace limitations --pause                               stop automatic sharing and keep shared counts
-  everyplace limitations --withdraw                            stop sharing and retract counts, keeping local history
+  everyplace limitations fleet [--days 1|7|30] [--machine-id <id>] [--server <name>] [--tool <name>] [--min-reports N] [--impact blocked|completed|unknown] [--page N] [--profile <id> --pairing-server <url>]
+  everyplace limitations sharing sync [--limitation-tool <server.tool>]... [--profile <id> --server <url>]  enable automatic counts for this pairing and replace the list of approved names
+  everyplace limitations sharing status                        show automatic sharing and approved names
+  everyplace limitations sharing pause                         stop automatic sharing and keep shared counts
+  everyplace limitations sharing withdraw                      stop sharing and retract counts, keeping local history
   everyplace workflows [--page N]                             show local workflows for the last seven UTC days
   everyplace workflows --workflow-project <dir> --workflow-source <t3|claude|codex> --workflow-tool <server.tool> [--share-workflows]
   everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
@@ -75,7 +75,7 @@ Gateway --collect-workflows records selected reads locally. Use --workflows with
 get_workflows and get_tool_friction access to the current pairing's totals. Add --report-limitations
 to let agents report problems locally. Use everyplace limitations to review reports on this computer.
 Use --fleet-limitations on mcp or gateway to grant get_my_limitations access to paired fleet counts.
-Use workflows --share-limitations once or limitations --sync to send counts when reporting and on each sync.
+Use workflows --share-limitations once or limitations sharing sync to send counts when reporting and on each sync.
 Repeat --limitation-tool for each name to include. Report text stays on this computer.
 Repeat --workflow-project, --workflow-source and --workflow-tool on workflows or sync to select history.
 Only --share-workflows uploads daily workflow counts and names to the paired profile.
@@ -135,6 +135,56 @@ function checkDestination(config, { workspace, server }) {
   if (!workspace || !server) throw new Error("Use both --profile and --server to check the pairing.")
   if (config?.workspaceId !== workspace || pairingOrigin(config.server) !== pairingOrigin(server))
     throw new Error("The saved pairing does not match this profile and server. Check everyplace status and copy the command from the paired profile.")
+}
+
+function makePairingChecks(where, skillsOnly, { manifestFile, pairingKey }) {
+  let manifestStamp
+  let manifestSkillsOnlyValue = false
+  const isSkillsOnly = () => {
+    if (skillsOnly) return true
+    const file = manifestFile(where.store)
+    const stamp = watchFileStamp(file)
+    if (stamp === "missing") return false
+    if (stamp !== manifestStamp) {
+      manifestStamp = stamp
+      manifestSkillsOnlyValue = Boolean(readConfig(file)?.skillsOnly)
+    }
+    return manifestSkillsOnlyValue
+  }
+  const checkPairing = (config, full = false) => {
+    const current = readConfig(where.config)
+    if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
+    if (full && (!config || isSkillsOnly())) throw new Error("This operation requires a full pairing.")
+  }
+  return { isSkillsOnly, checkPairing }
+}
+
+// What the operations in operations.mjs run against: this computer's data, the pairing and the grants the person gave this process.
+async function operationApp(where, { grants = new Set(), upload, skillsOnly = false } = {}) {
+  const files = await import("./files.mjs")
+  const checks = makePairingChecks(where, skillsOnly, files)
+  const config = readConfig(where.config)
+  const { workflowClient } = await import("./usage/workflows.mjs")
+  const send = (pairing, body) => {
+    checks.checkPairing(config, true)
+    return post(pairing.server, body.limitations ? "/api/device/limitations" : "/api/device/workflows", body, pairing.token, "error",
+      body.limitations ? AbortSignal.timeout(10_000) : undefined)
+  }
+  return {
+    where, config, grants, upload, usage: { collectedAt: 0 }, isSkillsOnly: checks.isSkillsOnly,
+    checkPairing: full => checks.checkPairing(config, full),
+    checkDestination: values => checkDestination(config, values),
+    client: values => workflowClient(where, config, values, full => checks.checkPairing(config, full), send),
+  }
+}
+
+// The limitations controls became one command per operation.
+const movedLimitations = {
+  "--fleet": "limitations fleet, with --machine-id and --server in place of --machine and --limitation-server",
+  "--sync": "limitations sharing sync",
+  "--status": "limitations sharing status",
+  "--pause": "limitations sharing pause",
+  "--withdraw": "limitations sharing withdraw",
 }
 
 export class ApiError extends Error {
@@ -424,6 +474,20 @@ export async function main(argv, { env = process.env, log = console.log, input =
     })
     return service(positionals[0], values, { where: paths(env), env, log, ...serviceDeps })
   }
+  if (argv[0] === "limitations") {
+    const old = argv.find(arg => Object.hasOwn(movedLimitations, arg))
+    if (old) throw new Error(`everyplace limitations ${old} is now everyplace ${movedLimitations[old]}.`)
+  }
+  const runOperation = async args => {
+    const [{ createCli }, { registry }] = await Promise.all([import("whocalls/cli"), import("./operations.mjs")])
+    const app = await operationApp(paths(env))
+    // The dashboard and the docs write --profile; the operations take the id as workspace.
+    const flagged = name => args.filter(arg => arg === name || arg.startsWith(`${name}=`)).length
+    if (flagged("--profile") > 1 || (flagged("--profile") && flagged("--workspace"))) throw new Error("Use --profile <id> once, without --workspace.")
+    const named = args.map(arg => arg === "--profile" ? "--workspace" : arg.startsWith("--profile=") ? `--workspace=${arg.slice(10)}` : arg)
+    return createCli(registry, { context: () => ({ app }), io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } } }).run(named)
+  }
+  if (argv[0] === "usage" || argv[0] === "decisions" || (argv[0] === "limitations" && ["fleet", "sharing"].includes(argv[1]))) return runOperation(argv)
   const poolDir = env.TELEPROXY_POOL_DIR
   const native = argv[0] === "teleproxy" && poolDir
   const runPool = async args => (await import("./teleproxy-commands.mjs")).poolCommand(args, env)
@@ -475,14 +539,6 @@ export async function main(argv, { env = process.env, log = console.log, input =
       workflows: { type: "boolean" },
       "report-limitations": { type: "boolean" },
       "fleet-limitations": { type: "boolean" },
-      fleet: { type: "boolean" },
-      sync: { type: "boolean" },
-      pause: { type: "boolean" },
-      withdraw: { type: "boolean" },
-      status: { type: "boolean" },
-      tool: { type: "string" },
-      "min-reports": { type: "string" },
-      impact: { type: "string" },
       days: { type: "string" },
       "limitation-server": { type: "string" },
       "include-details": { type: "boolean" },
@@ -526,7 +582,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (!command || values.help) {
     log(HELP)
     if (poolKey) log("  everyplace pool login <claude|codex>                         add an account on this computer")
-    if (existsSync(where.teleproxyUsage)) log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
+    if (existsSync(where.teleproxyUsage)) {
+      log("  everyplace usage teleproxy [--prompt-signals]                 read local Teleproxy request totals")
+      log("  everyplace mcp --teleproxy-usage                           read local Teleproxy request totals")
+    }
     if (keyFile || poolDir) {
       log("  everyplace teleproxy share [--watch] [--allow-resets]      share account quotas and recent request counts")
       if (poolDir) {
@@ -587,46 +646,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command !== "gateway" && (values.allow || values.prompt || values["writes-from"] !== undefined || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
     throw new Error("--allow, --prompt, --writes-from, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
-  const makePairingChecks = ({ manifestFile, pairingKey }) => {
-    let manifestStamp
-    let manifestSkillsOnlyValue = false
-    const isSkillsOnly = () => {
-      if (skillsOnly) return true
-      const file = manifestFile(where.store)
-      const stamp = watchFileStamp(file)
-      if (stamp === "missing") return false
-      if (stamp !== manifestStamp) {
-        manifestStamp = stamp
-        manifestSkillsOnlyValue = Boolean(readConfig(file)?.skillsOnly)
-      }
-      return manifestSkillsOnlyValue
-    }
-    const checkPairing = (config, full = false) => {
-      const current = readConfig(where.config)
-      if ((current && pairingKey(current)) !== (config && pairingKey(config))) throw new ApiError(401, "Pairing changed. Restart Everyplace.")
-      if (full && (!config || isSkillsOnly())) throw new Error("This operation requires a full pairing.")
-    }
-    return { isSkillsOnly, checkPairing }
-  }
-  const controls = ["sync", "pause", "withdraw", "status"].filter(key => values[key])
-  if (controls.length && (command !== "limitations" || controls.length !== 1 || positionals.length !== 1
-      || Object.keys(values).some(key => ![...controls, "workspace", "server", "json"].includes(key) && !(values.sync && key === "limitation-tool"))))
-    throw new Error("Use limitations with one of --sync, --pause, --withdraw or --status. Only --sync accepts --limitation-tool.")
-  if (command === "limitations" && values.fleet) {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["fleet", "days", "machine", "limitation-server", "tool", "min-reports", "impact", "page", "workspace", "server", "json"].includes(key)))
-      throw new Error("Check the fleet filters. Details are only available locally.")
-    const [{ fleetLimitations }, files] = await Promise.all([import("./usage/fleet-limitations.mjs"), import("./files.mjs")])
-    const { checkPairing } = makePairingChecks(files)
-    const config = readConfig(where.config)
-    checkDestination(config, values)
-    log(JSON.stringify(await fleetLimitations(config, full => checkPairing(config, full), {
-      days: Number(values.days ?? 7), page: Number(values.page ?? 1), machineId: values.machine,
-      server: values["limitation-server"], tool: values.tool, impact: values.impact,
-      minReports: values["min-reports"] === undefined ? undefined : Number(values["min-reports"]),
-    })))
-    return 0
-  }
-  if (command === "limitations" && !controls.length) {
+  if (command === "limitations") {
     if (positionals.length !== 1 || Object.keys(values).some(key => !["days", "limitation-server", "include-details", "page", "workspace", "server", "json"].includes(key)))
       throw new Error("Check the limitation filters and destination.")
     const { localLimitations } = await import("./usage/workflows.mjs")
@@ -638,18 +658,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     })))
     return 0
   }
-  if (values.fleet || values.tool !== undefined || values.impact !== undefined || values["min-reports"] !== undefined)
-    throw new Error("Use fleet filters with limitations --fleet.")
   if (values.days !== undefined || values["limitation-server"] !== undefined || values["include-details"])
     throw new Error("Use --days, --limitation-server and --include-details with limitations.")
-  if (command === "decisions") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["workspace", "server", "json"].includes(key)))
-      throw new Error("Run everyplace decisions [--profile <id> --server <url>].")
-    const { decisionReport } = await import("./usage/decisions.mjs")
-    const config = readConfig(where.config)
-    checkDestination(config, values)
-    log(JSON.stringify(decisionReport(where.data, config?.workspaceId)))
-    return 0
+  if (command === "usage" || command === "decisions") {
+    // whocalls reads the command first, so flags typed before it move behind it.
+    const at = argv.indexOf(command)
+    return runOperation([...argv.slice(at), ...argv.slice(0, at)])
   }
   if (command === "actions") {
     const allowed = ["kind", "subject", "after", "before", "limit", "json"]
@@ -672,7 +686,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     throw new Error("Use --workflows, --report-limitations or --fleet-limitations with mcp or gateway.")
   if ((values["share-limitations"] || values["clear-limitations"]) && command !== "workflows")
     throw new Error("Use --share-limitations or --clear-limitations with workflows.")
-  if (values["limitation-tool"] && !values["share-limitations"] && !values.sync) throw new Error("Use --limitation-tool with --share-limitations.")
+  if (values["limitation-tool"] && !values["share-limitations"]) throw new Error("Use --limitation-tool with --share-limitations.")
   if (values["collect-workflows"] && command !== "gateway") throw new Error("Use --collect-workflows with gateway.")
   const history = values["workflow-source"] || values["workflow-project"] || values["workflow-tool"]
   if (values["clear-workflows"] && (command !== "workflows" || history)) throw new Error("Use --clear-workflows with workflows and no history selectors.")
@@ -683,33 +697,31 @@ export async function main(argv, { env = process.env, log = console.log, input =
     throw new Error("Check the workflow selectors and destination.")
   let workflows
   let isSkillsOnly
-  const loadWorkflows = async (config, files) => {
+  const loadWorkflows = async () => {
     if (workflows) return workflows
-    const [{ workflowClient }, resolvedFiles] = await Promise.all([
-      import("./usage/workflows.mjs"),
-      files ? Promise.resolve(files) : import("./files.mjs"),
-    ])
-    const checks = makePairingChecks(resolvedFiles)
-    isSkillsOnly ??= checks.isSkillsOnly
-    workflows = workflowClient(where, config, values, full => checks.checkPairing(config, full), (pairing, body) => {
-      checks.checkPairing(config, true)
-      return post(pairing.server, body.limitations ? "/api/device/limitations" : "/api/device/workflows", body, pairing.token, "error",
-        body.limitations ? AbortSignal.timeout(10_000) : undefined)
-    })
+    const app = await operationApp(where, { skillsOnly })
+    isSkillsOnly = app.isSkillsOnly
+    workflows = app.client(values)
     return workflows
   }
-  if (command === "workflows" || controls.length || values.decisions || values.workflows || values["collect-workflows"] || values["report-limitations"] || values["fleet-limitations"] || (command === "sync" && scan)) {
-    const files = await import("./files.mjs")
-    const checks = makePairingChecks(files)
-    isSkillsOnly = checks.isSkillsOnly
-    const config = readConfig(where.config)
-    if (command !== "sync") checkDestination(config, values)
-    if (values["fleet-limitations"]) checks.checkPairing(config, true)
-    await loadWorkflows(config, files)
-    if (command === "workflows" || controls.length) {
-      log(JSON.stringify(controls.length ? await workflows.configureLimitations() : await workflows.refresh()))
+  if (command === "workflows" || values["collect-workflows"] || (command === "sync" && scan)) {
+    if (command !== "sync") checkDestination(readConfig(where.config), values)
+    await loadWorkflows()
+    if (command === "workflows") {
+      log(JSON.stringify(await workflows.refresh()))
       return 0
     }
+  }
+  let operations
+  if (command === "mcp" || command === "gateway") {
+    const grants = new Set(["workflows", "decisions", "report-limitations", "fleet-limitations", "teleproxy-usage"].filter(grant => values[grant]))
+    if (command === "mcp") grants.add("local-usage")
+    const config = readConfig(where.config)
+    checkDestination(config, values)
+    if (command === "mcp" && values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
+    const app = await operationApp(where, { grants, skillsOnly, upload: command === "mcp" && values["share-usage"] ? () => uploadReports(where, config, 30) : undefined })
+    if (grants.has("fleet-limitations")) app.checkPairing(true)
+    operations = (await import("./operations.mjs")).operationsServer(app)
   }
   if (command === "gateway") {
     const prepare = positionals.length === 2 && positionals[1] === "prepare"
@@ -717,7 +729,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, workflows, prepare, data: where.data, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    return serveGateway({ env, workflows, operations, prepare, data: where.data, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {
@@ -768,37 +780,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "mcp") {
-    const { serveUsage } = await import("./usage/mcp.mjs")
-    const config = values["share-usage"] ? readConfig(where.config) : null
-    if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    await serveUsage(input, output, where, config ? () => uploadReports(where, config, 30) : undefined, values["teleproxy-usage"], workflows, values.actions)
-    return 0
-  }
-
-  if (command === "usage") {
-    const { localUsage } = await import("./usage/index.mjs")
-    const report = await localUsage(where, { from: values.from, to: values.to, sampleSkills: values["sample-skills"], page: values.page === undefined ? undefined : Number(values.page) })
-    if (values.json) log(JSON.stringify(report))
-    else if (report.samples) {
-      log("Skill samples · UTC · first of every three calls per skill")
-      if (!report.samples.length) log("No skill calls on this page.")
-      for (const row of report.samples) {
-        log(`${row.at}  ${row.source}  ${row.previous ?? "–"} → ${row.name} (${row.assessment}) → ${row.next ?? "–"}`)
-      }
-      for (const skill of report.currentSkills ?? []) {
-        log(`Current ${skill.name} · ${skill.clauses} clauses · ${skill.conflicts} conflicts · ${skill.review} to review`)
-      }
-      if (report.nextPage) log(`Continue with --page ${report.nextPage}`)
-    } else {
-      const { days } = report
-      log("Local activity · UTC · all projects")
-      if (!days.length) log("No Claude Code, Codex or proxy activity found.")
-      for (const row of days.reverse()) {
-        const name = row.server ? row.server + "/" + row.name : row.name
-        const time = row.timed ? `${row.durationMs} ms across ${row.timed} timed` : "time unknown"
-        log(`${row.day}  ${row.kind}  ${name}  ×${row.calls}  ${row.errors} failed  ${time}`)
-      }
-    }
+    await (await import("./usage/mcp.mjs")).serveUsage(input, output, operations, values.actions ? where.data : undefined)
     return 0
   }
 
@@ -981,7 +963,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const interval = Math.max(5, Number(values.interval ?? 30)) * 1000
     if (!Number.isFinite(interval)) throw new Error("Specify an interval in seconds.")
     const files = await import("./files.mjs")
-    isSkillsOnly ??= makePairingChecks(files).isSkillsOnly
+    isSkillsOnly ??= makePairingChecks(where, skillsOnly, files).isSkillsOnly
     const activity = sharingClient(where, config, "activity", files)
     const jobs = sharingClient(where, config, "jobs", files)
     const actions = sharingClient(where, config, "actions", files)
@@ -1071,7 +1053,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
           const limKey = `${watchFileStamp(workflowsDbPath)}|${watchFileStamp(workflowsDbPath + "-wal")}|${watchFileStamp(sharedLimitationsDbPath)}|${utcDay}`
           if (!values.watch || limKey !== lastLimitationsKey) {
             try {
-              const client = await loadWorkflows(config, files)
+              const client = await loadWorkflows()
               await client.syncLimitations()
               // Changes during the upload must trigger another poll.
               lastLimitationsKey = limKey
@@ -1084,7 +1066,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         }
         if (scan) {
           try {
-            const client = await loadWorkflows(config, files)
+            const client = await loadWorkflows()
             await client.refresh()
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error

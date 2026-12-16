@@ -2,15 +2,16 @@
 // the CLI and the gateway both read it through gatewayGrants.
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { isRecord } from "skillrc/io"
+import { isRecord, lockFile } from "skillrc/io"
 import { writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 export const GRANTS_VERSION = 1
-const PATH = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/
+const PATH = /^(?!executor\.)[a-z0-9_-]+\.[a-z0-9_-]+$/i
 
 export const grantsFile = data => join(data, "gateway", "grants.json")
-export const isToolPath = path => typeof path === "string" && PATH.test(path)
+/** A path the gateway accepts as a grant. One path it refuses would stop it from serving the whole file. */
+export const isToolPath = path => typeof path === "string" && PATH.test(path) && !containsSecret(path)
 export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
 
 /** Throws unless `grant` is an HTTPS endpoint with a non-empty match, as the gateway enforces for --writes-from. */
@@ -64,8 +65,27 @@ function parseGrants(text) {
   return { ...grants, reads, prompts, writes }
 }
 
-export function saveGrants(file, grants) {
+/** Reads the grants, applies `change` and saves them under one lock, so two commands never drop each other's change. */
+export function editGrants(file, change) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const unlock = lockFile(file)
+  if (!unlock) throw new Error("Another command is changing the grants. Nothing was changed. Try again.")
+  try {
+    const grants = gatewayGrants(file)
+    change(grants)
+    saveGrants(file, grants)
+  } finally {
+    unlock()
+  }
+}
+
+/** Throws when a path is a write and also a read or a prompt, which the gateway refuses to serve. */
+export function checkSeparate(grants) {
+  if ([...grants.reads, ...grants.prompts].some(path => path in grants.writes))
+    throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
+}
+
+function saveGrants(file, grants) {
   const sorted = list => [...new Set(list)].sort()
   writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts) }, null, 2) + "\n")
 }
