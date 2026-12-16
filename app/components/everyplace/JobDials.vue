@@ -36,7 +36,7 @@ const dials = computed(() => props.computers.map(({ machine, jobs, stale }) => {
         <span v-if="!dial.orbits.length" class="dial-orbit" :style="{ '--radius': `${OUTER}px` }" />
         <span
           v-for="orbit in dial.orbits" :key="orbit.key" class="dial-orbit" :style="orbit.style"
-          :data-late="orbit.late || undefined" :data-open="orbit.open || undefined" :data-dim="!!active && active !== orbit.key || undefined"
+          :data-late="orbit.late || undefined" :data-dim="!!active && active !== orbit.key || undefined"
         ><b /><i v-if="!orbit.open" /></span>
         <ComputerDevice :icon="dial.machine.icon" class="w-11" :class="dial.stale && 'opacity-40'" />
       </span>

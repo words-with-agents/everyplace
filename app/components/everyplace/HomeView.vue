@@ -26,6 +26,12 @@ function openDoctor(id: string) {
   scope.value = id
   emit("go", "doctor")
 }
+// The cards count every computer, so the page behind one opens unfiltered.
+function openCard(view?: View) {
+  scope.value = ""
+  if (view) emit("go", view)
+  else emit("jobs")
+}
 const machines = computed(() => props.workspace.machines)
 const items = computed(() => props.workspace.items)
 const itemFindings = computed(() => diagnoseItems(items.value))
@@ -67,7 +73,7 @@ const computers = computed(() => machines.value.map(machine => {
   <div class="flex flex-col gap-8">
     <PageHeader :title="workspace.name" />
 
-    <HomeCards v-if="machines.length" :workspace="workspace" :machines="machines" :views="views" @go="emit('go', $event)" @jobs="emit('jobs')" />
+    <HomeCards v-if="machines.length" :workspace="workspace" :machines="machines" :views="views" @go="openCard" @jobs="openCard()" />
 
     <section v-show="pending.length" class="flex flex-col gap-2">
       <h2 class="text-lg font-semibold">Getting started</h2>

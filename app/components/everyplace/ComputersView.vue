@@ -78,8 +78,6 @@ function pair(peer?: TailscalePeer, source = "") {
 }
 
 function show(page: "sessions" | "jobs") {
-  // Home counts the jobs of every computer.
-  if (page === "jobs") select(null)
   needsInput.value = false
   tab.value = page
 }

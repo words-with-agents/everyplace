@@ -75,7 +75,7 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
       </select>
       <LiveRing v-else :status="status" :seconds="15" @refresh="poll()" />
     </header>
-    <LoadError v-if="error" title="Job reports unavailable" label="Retry jobs" :loading="status === 'pending'" @retry="refresh()" />
+    <LoadError v-if="error" title="Job reports unavailable" label="Retry jobs" :loading="status === 'pending'" @retry="poll()" />
     <p v-else-if="!data" role="status">Loading jobs…</p>
     <p v-else-if="!reports.length" class="text-muted">No job reports available.</p>
     <template v-else>

@@ -31,8 +31,8 @@ const scaled = (values: number[]): Bar[] => {
   return values.map((value, index) => ({ height: value / peak * 100, tone: index === values.length - 1 ? "now" : undefined }))
 }
 
-// An Antigravity account still works while one of its model groups has quota.
-const bestQuota = (a: ProxyAccount) => a.provider === "antigravity" ? a.models.toSorted((x, y) => y.left - x.left)[0] ?? null : limitingQuota(a)
+// An Antigravity account still works while one of its model groups has quota. Among empty groups, the first to renew counts.
+const bestQuota = (a: ProxyAccount) => a.provider === "antigravity" ? a.models.toSorted((x, y) => y.left - x.left || (x.renews ?? Infinity) - (y.renews ?? Infinity))[0] ?? null : limitingQuota(a)
 function teleproxyCard() {
   const report = teleproxy.data.value?.report
   const accounts = report?.machineId === props.workspace.primaryMachineId ? report?.accounts ?? [] : []
