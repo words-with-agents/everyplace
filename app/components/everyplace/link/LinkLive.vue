@@ -8,6 +8,9 @@ import LinkFailureNote from "./LinkFailureNote.vue"
 const props = defineProps<{ target: SessionTarget | null, session: SessionItem | null }>()
 const emit = defineEmits<{ trace: [traceId: string] }>()
 const { machines } = useLinkMachines()
+const { items: traceItems } = useLinkTraces()
+// The machine shares a trace only with the device that started it, so a send from another device gets no link.
+const ownTrace = (traceId: string) => traceItems.value.some(item => item.id === traceId)
 const { transcript, waiting, send } = useLinkSession(toRef(props, "target"))
 
 const machine = computed(() => machines.value.find(item => item.id === props.target?.machineId) ?? null)
@@ -92,7 +95,7 @@ function onKeydown(event: KeyboardEvent) {
             <header class="flex items-center gap-2 text-xs text-muted">
               <span class="font-medium" :class="row.role === 'user' ? 'text-highlighted' : ''">{{ who(row.role) }}</span>
               <time :datetime="new Date(row.at).toISOString()" class="tabular-nums">{{ time(row.at) }}</time>
-              <button v-if="row.traceId" type="button" class="font-mono underline decoration-dotted underline-offset-2 hover:text-default" @click="emit('trace', row.traceId)">trace</button>
+              <button v-if="row.traceId && ownTrace(row.traceId)" type="button" class="font-mono underline decoration-dotted underline-offset-2 hover:text-default" @click="emit('trace', row.traceId)">trace</button>
             </header>
             <template v-if="row.text">
               <p class="whitespace-pre-wrap wrap-anywhere">{{ expanded.has(row.key) ? row.text : clip(row.text, 1200, 16).short }}</p>
@@ -126,7 +129,7 @@ function onKeydown(event: KeyboardEvent) {
               <button type="button" class="font-mono underline decoration-dotted underline-offset-2 hover:text-default" @click="emit('trace', item.traceId)">trace</button>
             </header>
             <p class="whitespace-pre-wrap wrap-anywhere" :class="item.state === 'pending' ? 'text-muted' : ''">{{ item.text }}</p>
-            <LinkFailureNote v-if="item.state === 'failed'" :code="item.code ?? 'internal_error'" message="Not sent" :trace-id="item.traceId" @trace="emit('trace', $event)" />
+            <LinkFailureNote v-if="item.state === 'failed'" :code="item.code ?? 'internal_error'" :message="item.reason ? `Not sent. ${item.reason}` : 'Not sent'" :trace-id="item.traceId" @trace="emit('trace', $event)" />
           </article>
         </div>
         <UiButton

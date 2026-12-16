@@ -47,7 +47,7 @@ const percent = (ms: number) => axis.value.total ? (ms / axis.value.total) * 100
                 :style="{ left: `${percent(row.offset)}%`, width: `${percent(row.duration)}%` }"
               />
             </span>
-            <span class="text-right font-mono tabular-nums" :class="row.span.code !== 'ok' && 'text-error'">
+            <span class="truncate text-right font-mono tabular-nums" :class="row.span.code !== 'ok' && 'text-error'" :title="row.span.code">
               {{ row.span.code === "ok" ? formatMs(row.duration) : row.span.code }}
             </span>
           </div>

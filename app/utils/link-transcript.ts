@@ -117,6 +117,8 @@ export interface PendingSend {
   /** The way the machine delivered it, once it accepted. */
   via?: string
   code?: string
+  /** The machine's reason for refusing it, in a plain sentence. */
+  reason?: string
 }
 
 /** Pending sends that no transcript entry has answered yet, matched by the send's trace id. */

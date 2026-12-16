@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Span } from "fleetlink/trace"
 import type { StreamMessage } from "fleetlink/stream"
-import { describeStatus, mixedContentNote, routeName } from "../app/utils/link-status.ts"
-import { mergeSpans, rootSpan, slowestHop, slowestLine, timeline, traceKind } from "../app/utils/link-trace.ts"
+import { describeStatus, mixedContentNote, routeName, sendRefusal } from "../app/utils/link-status.ts"
+import { formatMs, mergeSpans, rootSpan, slowestHop, slowestLine, timeline, traceKind } from "../app/utils/link-trace.ts"
 import { applyStream, clip, emptyTranscript, toolSummary, transcriptRows, unsettled, type LinkMessage } from "../app/utils/link-transcript.ts"
 
 const span = (spanId: string, parentId: string | null, name: string, startMs: number, endMs: number, extra: Partial<Span> = {}): Span =>
@@ -99,4 +99,15 @@ test("connection states read in plain words", () => {
   assert.match(mixedContentNote("https:", loopback, null) ?? "", /Safari blocks it/)
   assert.match(mixedContentNote("https:", loopback, "no_route") ?? "", /blocked/)
   assert.equal(mixedContentNote("https:", { ...loopback, route: "tailscale", httpUrl: "https://box.example.ts.net" }, null), null)
+})
+
+test("span times keep a decimal under ten milliseconds", () => {
+  assert.deepEqual([0.04, 0.3, 4.25, 84.4, 1234].map(formatMs), ["<0.1 ms", "0.3 ms", "4.3 ms", "84 ms", "1.2 s"])
+})
+
+test("each refusal from the machine reads as a sentence, other codes do not", () => {
+  assert.equal(sendRefusal("host:session_busy"), "This session is still working on the last message. Send again when it finishes.")
+  for (const code of ["host:text_empty", "host:text_nul", "host:text_too_long", "host:send_unsupported", "host:session_unknown", "host:adapter_failed"])
+    assert.match(sendRefusal(code) ?? "", /\.$/)
+  assert.equal(sendRefusal("insufficient_scope"), null)
 })

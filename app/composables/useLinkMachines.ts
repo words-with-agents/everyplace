@@ -1,17 +1,18 @@
+import { isHostError } from "fleetlink"
 import { createKeyPair } from "fleetlink/identity"
 import { readPairingLink, redeemPairing } from "fleetlink/pairing"
-import { loopbackRoute, tailscaleRoute, type Route } from "fleetlink/routes"
+import { loopbackRoute, tailscaleRoute, tunnelRoute, type Route } from "fleetlink/routes"
 import { connect, type Connection, type ConnectionStatus } from "fleetlink/stream"
 import { startSpan, type SpanRecorder } from "fleetlink/trace"
 import { machineStore, type PairedMachine } from "../utils/link-store"
 import { onPairing } from "../utils/link-pairing"
 import { routeName } from "../utils/link-status"
+import { formatMs } from "../utils/link-trace"
 import { useLinkTraces } from "./useLinkTraces"
 
-// `fleetlink/tunnels` imports Node modules at the top, so the browser cannot load its routes. A tunnel
-// endpoint is probed like any other, by reading its descriptor; only the envelope flag differs.
-const tunnelProbe = (id: string): Route => ({ ...loopbackRoute(), id, needsEnvelope: true })
-const ROUTES: Route[] = [loopbackRoute(), tailscaleRoute(), tunnelProbe("quick-tunnel"), tunnelProbe("managed-tunnel")]
+const ROUTES: Route[] = [loopbackRoute(), tailscaleRoute(), tunnelRoute("quick-tunnel"), tunnelRoute("managed-tunnel")]
+// The spans redeemPairing records for each pairing step, in order.
+const PAIRING_SPANS = ["route.probe", "client.identity", "client.redeem"]
 
 export interface MachineView {
   id: string
@@ -23,7 +24,7 @@ export interface MachineView {
 }
 
 /** A failed call as the page shows it: a stable code and the trace to look it up by. */
-export interface LinkFailure { code: string, message: string, traceId: string | null }
+export interface LinkFailure { code: string, message: string, traceId: string | null, host: boolean }
 
 export interface PairingStep { name: string, state: "waiting" | "done" | "failed", detail?: string }
 export interface Pairing { label: string | null, steps: PairingStep[], failure: LinkFailure | null }
@@ -40,7 +41,7 @@ let loaded: Promise<void> | undefined
 
 const failure = (error: unknown, traceId: string | null): LinkFailure => {
   const e = error as { code?: string, message?: string, traceId?: string }
-  return { code: e.code ?? "internal_error", message: e.message ?? String(error), traceId: e.traceId || traceId }
+  return { code: e.code ?? "internal_error", message: e.message ?? String(error), traceId: e.traceId || traceId, host: isHostError(error) }
 }
 
 function update(id: string, patch: Partial<MachineView>) {
@@ -89,29 +90,28 @@ export function useLinkMachines() {
     }
     if (!payload) {
       step(0, "failed")
-      pairing.value = { ...pairing.value, failure: { code: "invalid_link", message: "This pairing link does not parse.", traceId: null } }
+      pairing.value = { ...pairing.value, failure: { code: "invalid_link", message: "This pairing link does not parse.", traceId: null, host: false } }
       return
     }
     let traceId: string | null = null
+    let redeemTook = ""
     const recorder = traces.recorder(null)
     const watch: SpanRecorder = {
       record(span) {
         recorder.record(span)
         traceId = span.traceId
-        if (span.name === "route.probe" && span.code === "ok")
-          step(0, "done", `${routeName(String(span.attributes?.route))}, ${span.endMs - span.startMs} ms`)
+        const index = PAIRING_SPANS.indexOf(span.name)
+        if (index < 0 || span.code !== "ok") return
+        const took = formatMs(span.endMs - span.startMs)
+        if (index === 2) redeemTook = took
+        else step(index, "done", index === 0 ? `${routeName(String(span.attributes?.route))}, ${took}` : `Thumbprint matches the link, ${took}`)
       },
       byTrace: id => recorder.byTrace(id),
     }
-    // The redeem POST goes out only after the descriptor's key matched the link's thumbprint.
-    const observed: typeof fetch = (input, init) => {
-      if (init?.method === "POST") step(1, "done", "Thumbprint matches the link")
-      return fetch(input, init)
-    }
     try {
       const key = await createKeyPair()
-      const credential = await redeemPairing({ target: payload, key, routes: ROUTES, label: "Everyplace link page", trace: watch, fetch: observed })
-      step(2, "done", credential.scopes.join(" and "))
+      const credential = await redeemPairing({ target: payload, key, routes: ROUTES, label: "Everyplace link page", trace: watch })
+      step(2, "done", `${credential.scopes.join(" and ")}, ${redeemTook}`)
       const record: PairedMachine = { id: credential.sessionId, credential, key, pairedAt: Date.now() }
       await machineStore.put(record)
       if (traceId) traces.assign(traceId, record.id)

@@ -66,7 +66,12 @@ export function slowestHop(spans: readonly SidedSpan[]) {
   return slowest
 }
 
-export const formatMs = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s` : `${Math.round(ms)} ms`
+/** Spans can be shorter than a millisecond, so short ones keep a decimal: "0.3 ms", "4.2 ms", "84 ms", "1.2 s". */
+export function formatMs(ms: number) {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s`
+  if (ms < 0.1) return "<0.1 ms"
+  return ms < 10 ? `${Number(ms.toFixed(1))} ms` : `${Math.round(ms)} ms`
+}
 
 /** One sentence naming where the time went, e.g. "Most of the 84 ms went to handler.sessions.list on the machine (61 ms)." */
 export function slowestLine(spans: readonly SidedSpan[]) {

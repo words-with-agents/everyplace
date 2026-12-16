@@ -1,3 +1,5 @@
+import type { StreamCursor } from "fleetlink/stream"
+import { sendRefusal } from "../utils/link-status"
 import { applyStream, emptyTranscript, unsettled, type PendingSend } from "../utils/link-transcript"
 import { useLinkMachines, type LinkFailure } from "./useLinkMachines"
 
@@ -9,18 +11,29 @@ export function useLinkSession(target: Ref<SessionTarget | null>) {
   const transcript = shallowRef(emptyTranscript())
   const waiting = ref<PendingSend[]>([])
 
+  // A reconnect replaces the connection; the new one resumes the same session after the last event shown.
+  let resume: { key: string, cursor: StreamCursor | null } | null = null
   watch([target, () => link.connection(target.value?.machineId)], ([next, connection], _, onCleanup) => {
-    transcript.value = emptyTranscript()
-    waiting.value = []
+    const key = next && `${next.machineId}/${next.sessionId}`
+    const cursor = resume?.key === key ? resume.cursor : null
+    if (!cursor) {
+      transcript.value = emptyTranscript()
+      waiting.value = []
+    }
     if (!next || !connection) return
-    onCleanup(connection.subscribe(`session:${next.sessionId}`, (message) => {
+    const topic = `session:${next.sessionId}`
+    const stop = connection.subscribe(topic, (message) => {
       transcript.value = applyStream(transcript.value, message, Date.now())
       // Drop answered sends for good: a snapshot after a gap brings their lines back without the trace id.
       if (message.kind === "event") waiting.value = unsettled(waiting.value, transcript.value.entries)
       link.answered(next.machineId)
       const shown = message.kind === "event" ? transcript.value.entries.at(-1)?.writtenToShownMs : undefined
       if (shown !== undefined) link.checks.writtenToShownMs = [...link.checks.writtenToShownMs.slice(-19), shown]
-    }))
+    }, { cursor })
+    onCleanup(() => {
+      resume = { key: key!, cursor: connection.cursor(topic) }
+      stop()
+    })
   }, { immediate: true })
 
   /** Resolves with the failure when the machine refused, so the caller can keep the text. */
@@ -40,7 +53,7 @@ export function useLinkSession(target: Ref<SessionTarget | null>) {
       return null
     } catch (error) {
       const failure = error as LinkFailure
-      settle({ state: "failed", code: failure.code })
+      settle({ state: "failed", code: failure.code, ...(failure.host && { reason: sendRefusal(failure.code) ?? failure.message }) })
       return failure
     }
   }

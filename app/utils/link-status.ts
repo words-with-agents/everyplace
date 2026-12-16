@@ -17,6 +17,19 @@ const BLOCKED: Record<string, string> = {
   key_mismatch: "this browser's key does not match the pairing",
 }
 
+const REFUSALS: Record<string, string> = {
+  "host:text_empty": "Write something before sending.",
+  "host:text_nul": "The message holds a character an agent cannot take.",
+  "host:text_too_long": "The message is longer than 32 KB.",
+  "host:session_busy": "This session is still working on the last message. Send again when it finishes.",
+  "host:send_unsupported": "This session cannot take messages from here.",
+  "host:session_unknown": "The machine no longer has this session.",
+  "host:adapter_failed": "The agent on the machine did not take the message.",
+}
+
+/** Why the machine refused a send, in a plain sentence, or null when it was not the machine's own refusal. */
+export const sendRefusal = (code: string) => REFUSALS[code] ?? null
+
 const seconds = (ms: number) => `${Math.max(1, Math.ceil(ms / 1000))} s`
 
 /** The connection state in plain words, e.g. "Reconnecting, attempt 3, in 4 s". */
