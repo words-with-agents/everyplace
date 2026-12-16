@@ -483,6 +483,14 @@ export function usageError(until: number) {
   return { error: { type: "usage_limit_reached", message: "Usage limit reached", resets_at: Math.floor(until / 1000) } }
 }
 
+export function usageResponse(until: number) {
+  return Response.json(usageError(until), { status: 429, headers: { "retry-after": String(retryAfter(until)) } })
+}
+
+export function retryAfter(until: number) {
+  return Math.max(1, Math.ceil((until - Date.now()) / 1000))
+}
+
 function auth(account: Account, input?: Headers) {
   const headers = new Headers(input)
   headers.set("authorization", "Bearer " + account.credentials.access_token)
@@ -724,6 +732,20 @@ export class Pool {
     }
   }
 
+  // Unpinned requests only. When every account is signed in and out of quota, the first one is back at this time.
+  // A cooldown alone (a failed refresh, a rate limit) is not a usage limit, and an account that needs a sign-in can return at any time.
+  depletedUntil(payload: ModelBody, headers: Headers) {
+    const now = Date.now()
+    if (this.#continuation(payload, headers) !== undefined || !this.accounts.length) return
+    if (!this.accounts.every(a => !a.needsLogin && ((a.usageBlockedUntil ?? 0) > now || remaining(a, now, payload.model).refill > now))) return
+    const back = this.#back(this.accounts, now, payload.model)
+    return Number.isFinite(back) ? back : undefined
+  }
+
+  #back(accounts: Account[], now: number, model?: string) {
+    return Math.min(...accounts.map(a => Math.max(a.blockedUntil, remaining(a, now, model).refill)))
+  }
+
   // The client shows this message as is, so it says why select() found no account and what ends the wait.
   unavailable(payload: ModelBody, headers: Headers) {
     const owner = this.#continuation(payload, headers)
@@ -733,7 +755,7 @@ export class Pool {
     const now = Date.now()
     const signedIn = accounts.filter(a => !a.needsLogin)
     const signin = accounts.length - signedIn.length
-    const back = Math.min(...signedIn.map(a => Math.max(a.blockedUntil, remaining(a, now, payload.model).refill)))
+    const back = this.#back(signedIn, now, payload.model)
     const subject = owner ? "The Codex subscription this conversation is pinned to"
       : accounts.length === 1 ? "The only Codex subscription" : `All ${accounts.length} Codex subscriptions`
     const login = "Run `everyplace teleproxy login codex <name>` to sign in again."
@@ -789,8 +811,8 @@ export class Pool {
         const account = await this.select(payload, input, excluded)
         if (!account) {
           if (drains.length) await Promise.allSettled(drains)
-          const until = this.pinnedLimit(payload, input)
-          if (until) return Response.json(usageError(until), { status: 429 })
+          const until = this.pinnedLimit(payload, input) ?? this.depletedUntil(payload, input)
+          if (until) return usageResponse(until)
           return Response.json({ error: { message: this.unavailable(payload, input) } }, { status: 503 })
         }
         const { target, headers } = this.upstream(account, endpoint, input, query)

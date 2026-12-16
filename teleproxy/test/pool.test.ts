@@ -736,6 +736,38 @@ test("the native listener observes quota in WebSocket handshakes and first frame
   }
 })
 
+test("a WebSocket upgrade gets 429 with Retry-After when every subscription is out of quota", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async () => assert.fail("must not reach the provider"))
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const proxy = createTeleproxy(config, () => {})
+  proxy.listen(0, "127.0.0.1")
+  await once(proxy, "listening")
+  t.after(() => { proxy.close() })
+  const url = new URL(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1/responses`)
+  const upgrade = () => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
+    request(url, { headers: { "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", response => {
+        const chunks: Buffer[] = []
+        response.on("data", chunk => chunks.push(chunk))
+        response.once("end", () => resolve({ status: response.statusCode!, retry: response.headers["retry-after"], body: Buffer.concat(chunks).toString() }))
+      })
+      .once("upgrade", () => reject(new Error("must not upgrade"))).once("error", reject).end()
+  })
+  const now = Date.now()
+  const [first, second] = pool.accounts
+  first.week = { left: 0, renews: now + 5 * 86400_000 }
+  second.week = { left: 0, renews: now + 3 * 86400_000 }
+  const limited = await upgrade()
+  assert.equal(limited.status, 429)
+  assert.equal(JSON.parse(limited.body).error.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.ok(Math.abs(Number(limited.retry) - 3 * 86400) < 5)
+  second.needsLogin = true
+  assert.deepEqual(await upgrade(), { status: 503, retry: undefined, body: "" })
+})
+
 test("other sessions pinned to a depleted subscription also get an actionable quota failure", async t => {
   const pool = new Pool(fixture(t), {}, async () => assert.fail("must not send a blocked continuation"))
   const model = "gpt-6.3-astra"
@@ -1246,4 +1278,33 @@ test("the 503 says why no subscription can take the request and when one is back
   assert.match(await message(), /^All 2 Codex subscriptions need a new sign-in\./)
   pool.accounts.length = 0
   assert.match(await message(), /^No Codex subscription is connected\./)
+})
+
+test("an unpinned request gets 429 with the first renewal when every subscription is out of quota", async t => {
+  const pool = new Pool(fixture(t), {}, async () => assert.fail("must not send without quota"))
+  const [first, second] = pool.accounts
+  const now = Date.now()
+  const post = (headers = new Headers()) => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  first.week = { left: 0, renews: now + 5 * 86400_000 }
+  second.week = { left: 0, renews: now + 3 * 86400_000 }
+  const reply = await post()
+  assert.equal(reply.status, 429)
+  assert.equal((await reply.json()).error.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.ok(Math.abs(Number(reply.headers.get("retry-after")) - 3 * 86400) < 5)
+  // Nothing recorded: no account carries a usage limit and no session is bound for recovery.
+  assert.equal(pool.accounts.some(a => a.usageBlockedUntil || a.blockedUntil > now), false)
+  assert.equal(pool.recoverCodex({ sessionId: "s", failedAt: new Date().toISOString(), model: "test" }), false)
+
+  for (const [setup, status] of [
+    [() => { second.week = { left: 100, renews: now + 86400_000 }; second.blockedUntil = now + 60_000 }, 503],
+    [() => { second.week = { left: 0, renews: now + 3 * 86400_000 }; second.needsLogin = true }, 503],
+    [() => { second.needsLogin = false; second.week = { left: 0, renews: null } ; first.week = { left: 0, renews: null } }, 503],
+    [() => { first.needsLogin = second.needsLogin = true }, 503],
+    [() => { pool.accounts.length = 0 }, 503],
+  ] as const) {
+    setup()
+    assert.equal((await post()).status, status)
+  }
+  assert.equal((await post(new Headers({ "x-codex-turn-state": "unknown" }))).status, 503)
 })
