@@ -24,7 +24,7 @@ Every other dead thread goes through a small hospital:
 - **Observation.** First death: one attempt after 90 seconds. A later run that completes discharges it. A second death waits 5 minutes. A third sends it to intensive care.
 - **Intensive care.** The thread waits for a condition, and receives nothing until it holds. Then it leaves for observation with one attempt:
   - *Quota with a reset time*: T3 resumes it itself. The supervisor only records it.
-  - *Quota without one*: Teleproxy reports an account with capacity, or the reset it knows has passed.
+  - *Quota without one*: Teleproxy reports an account with capacity, or the reset it knows has passed. The process running `sync --watch` needs `TELEPROXY_POOL_DIR` for this. Without it these threads stay here until you resume them.
   - *Provider outage*: a circuit breaker per provider. Two provider-error deaths within five minutes open it, and every thread of that provider waits without spending attempts. One probe thread is tried with growing waits (3, 6, 12, 24, then every 30 minutes). Once the probe is running or completes, the others leave two at a time.
   - *Memory*: the pressure of `app-t3code.slice` has been low for 10 minutes (free memory where that cgroup does not exist). Threads leave one every two minutes.
   - *Three deaths in a row*: a 30 minute rest.
@@ -50,6 +50,8 @@ everyplace recovery send on       # off to go back, status to read it
 The setting is saved in `<data>/recovery/settings.json` and the next tick picks it up. Compare a few days of `ward` and log-only decisions with what the watchtower did before you turn it on.
 
 To keep a thread out, put its id on a line in `<data>/recovery/exclude`. Copy the watchtower's `~/.config/t3-watchtower/exclude` there.
+
+If this computer runs more than one `sync --watch`, such as one per workspace, turn sending on in only one of them. Each data directory has its own setting and its own record of what it sent.
 
 ## Retire the watchtower
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { listActions, recordAction, updateAction } from "./actions.mjs"
@@ -36,6 +36,7 @@ const PROBE_ALIVE = 3 * MIN // a probe still running after this long got through
 const RELEASE = 2 // threads that leave a closed breaker per tick
 const MEMORY_LOW = 10 * MIN
 const MEMORY_GAP = 2 * MIN
+const SAMPLE_GAP = 6 * MIN // the watch loop backs off to 5 minutes while the server is unreachable
 const PER_TICK = 2 // ordinary revivals per tick, so a mass kill does not come back as a mass restart
 const FAILED_SEND_RETRY = 5 * MIN
 const FAILED_SENDS = 3
@@ -75,7 +76,10 @@ const SCHEMA = `
 
 function openState(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(join(dir, "actions.db"))
+  const file = join(dir, "actions.db")
+  const fresh = !existsSync(file)
+  const db = new DatabaseSync(file)
+  if (fresh) chmodSync(file, 0o600)
   db.exec(SCHEMA)
   return db
 }
@@ -102,6 +106,8 @@ function writeSettings(dir, settings) {
 
 const thread = (c, id) => c.db.prepare("SELECT * FROM recovery_threads WHERE thread = ?").get(id)
 const inWard = c => c.db.prepare(`SELECT * FROM recovery_threads WHERE state IN (${WARD.map(() => "?").join(",")}) ORDER BY died_at`).all(...WARD)
+/** Whether the thread's latest run is still the death it is in the ward for. A resumed thread keeps its place but takes no turn. */
+const stillDead = (c, row) => c.latest.get(row.thread)?.run === row.run
 const breaker = (c, provider) => c.db.prepare("SELECT * FROM recovery_breakers WHERE provider = ?").get(provider)
 
 function put(c, id, patch) {
@@ -163,25 +169,28 @@ function sawDeath(c, d) {
 
 /** Reads T3 and returns the deaths that are new. Everything that is not a death is settled here. */
 function ingest(c) {
-  const tracked = inWard(c).map(row => row.thread)
-  const latest = latestRuns(c.t3dir, iso(c.now - LOOKBACK), tracked)
+  const tracked = inWard(c)
+  const latest = latestRuns(c.t3dir, iso(c.now - LOOKBACK), tracked.map(row => row.thread))
   c.latest = new Map(latest.map(r => [r.thread, r]))
+  for (const row of tracked) if (!c.latest.has(row.thread)) ignore(c, row, "deleted")
   const fresh = []
   for (const r of latest) {
     const row = thread(c, r.thread)
     const tracking = WARD.includes(row?.state)
-    if (r.archivedAt && tracking) {
-      ignore(c, r, "archived")
+    if (tracking && (r.archivedAt || c.exclude.has(r.thread))) {
+      ignore(c, r, r.archivedAt ? "archived" : "excluded")
       continue
     }
     if (!r.dead) {
       if (tracking && r.run !== row.run) progress(c, row, r)
       continue
     }
-    if (c.db.prepare("SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run)) continue
+    // A death is settled once the thread's own row names its run: a pass cut short between the two starts over.
+    if (row?.run === r.run && (tracking || c.db.prepare("SELECT 1 FROM recovery_deaths WHERE run = ?").get(r.run))) continue
+    if (!tracking && Date.parse(r.completedAt) < c.now - LOOKBACK) continue // an old death in a thread that was only touched
     const reason = r.archivedAt ? "archived" : r.parent ? "a delegate: its parent decides" : c.exclude.has(r.thread) ? "excluded"
       : r.cause === "stopped" ? "stopped by hand" : r.cause === "other" ? `other: ${r.detail?.code ?? r.detail?.class ?? "no error recorded"}`
-        : r.snoozedUntil && !r.armed ? "snoozed by hand" : null
+        : r.snoozedUntil > iso(c.now) && !r.armed ? "snoozed by hand" : null
     if (reason) {
       sawDeath(c, r)
       ignore(c, r, reason)
@@ -253,7 +262,7 @@ function route(c, d) {
 /** A breaker that opened after some threads were already waiting sends them to intensive care too, without spending attempts. */
 function parkOnBreakers(c) {
   for (const row of inWard(c)) {
-    if (row.cause !== "provider_outage" || row.state === "review" || json(row)?.kind === "breaker") continue
+    if (!stillDead(c, row) || row.cause !== "provider_outage" || row.state === "review" || json(row)?.kind === "breaker") continue
     if (breaker(c, row.provider)?.state !== "open") continue
     park(c, { ...row, completedAt: iso(row.died_at) }, row, "icu", { kind: "breaker", provider: row.provider }, {})
   }
@@ -266,7 +275,7 @@ function parkOnBreakers(c) {
  * Writes the claim and the log row before sending, and counts a timeout as sent.
  */
 async function attempt(c, row, { probe = false } = {}) {
-  if (c.latest.get(row.thread)?.run !== row.run) return // it moved on; progress will settle it
+  if (!stillDead(c, row)) return // it moved on; progress will settle it
   const view = c.show(row.thread)
   if (view === undefined) return
   const left = leaveAlone(view, row.thread, row.run)
@@ -291,7 +300,11 @@ async function attempt(c, row, { probe = false } = {}) {
     return done()
   }
   const id = actionId(row, step)
-  if (!c.db.prepare("INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) return
+  if (!c.db.prepare("INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) {
+    // An earlier pass stopped after its claim. The message may have gone out, so it counts as sent.
+    updateAction(c.dir, id, { outcome: "failed", detail: { cutShort: true } })
+    return done()
+  }
   act(c, "revive", row, step, "pending", detail)
   const sent = c.sendMessage(row.thread, text)
   if (sent.ok || sent.timedOut) {
@@ -309,7 +322,7 @@ async function attempt(c, row, { probe = false } = {}) {
 const release = (c, row) => attempt(c, row)
 
 async function wake(c) {
-  const rows = inWard(c).filter(row => row.state === "icu")
+  const rows = inWard(c).filter(row => row.state === "icu" && stillDead(c, row))
   const lowFor = c.memorySince
   const waking = { memory: 0, capacity: new Set() }
   for (const row of rows) {
@@ -331,17 +344,18 @@ async function wake(c) {
   }
   for (const b of c.db.prepare("SELECT * FROM recovery_breakers ORDER BY opened_at").all()) {
     const waiting = inWard(c).filter(row => row.state === "icu" && row.provider === b.provider && json(row)?.kind === "breaker")
+    const ready = waiting.filter(row => stillDead(c, row))
     const probing = waiting.find(row => row.thread === b.probe_thread)
     // A probe that was never answered (log-only, or a send that went nowhere) is tried again after its wait.
-    if (b.probe_thread && (!probing || (c.latest.get(probing.thread)?.run === probing.run && c.now >= b.next_probe_at)))
+    if (b.probe_thread && (!probing || (stillDead(c, probing) && c.now >= b.next_probe_at)))
       c.db.prepare("UPDATE recovery_breakers SET probe_thread = NULL WHERE provider = ?").run(b.provider)
     b.probe_thread = c.db.prepare("SELECT probe_thread FROM recovery_breakers WHERE provider = ?").get(b.provider).probe_thread
     if (!waiting.length && !b.probe_thread) {
       c.db.prepare("DELETE FROM recovery_breakers WHERE provider = ?").run(b.provider)
-    } else if (b.state === "open" && !b.probe_thread && waiting.length && c.now >= b.next_probe_at) {
-      await attempt(c, waiting[0], { probe: true })
+    } else if (b.state === "open" && !b.probe_thread && ready.length && c.now >= b.next_probe_at) {
+      await attempt(c, ready[0], { probe: true })
     } else if (b.state === "closing") {
-      for (const row of waiting.filter(row => row.thread !== b.probe_thread).slice(0, RELEASE)) await release(c, row)
+      for (const row of ready.filter(row => row.thread !== b.probe_thread).slice(0, RELEASE)) await release(c, row)
     }
   }
 }
@@ -354,7 +368,7 @@ function sampleMemory(c) {
   let since = kv(c, "memory_low_since")
   // After a gap in sampling the pressure in between is unknown.
   if (!low) since = undefined
-  else if (since === undefined || c.now - seen > 5 * MIN) since = String(c.now)
+  else if (since === undefined || c.now - seen > SAMPLE_GAP) since = String(c.now)
   const set = c.db.prepare("INSERT OR REPLACE INTO recovery_kv (key, value) VALUES (?, ?)")
   set.run("memory_seen", String(c.now))
   if (since === undefined) c.db.prepare("DELETE FROM recovery_kv WHERE key = 'memory_low_since'").run()
@@ -385,7 +399,7 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
     c.memorySince = sampleMemory(c)
     await wake(c)
     let sent = 0
-    for (const row of inWard(c).filter(row => ["observation", "review"].includes(row.state) && !row.tried && row.next_at != null && row.next_at <= now).sort((a, b) => a.next_at - b.next_at)) {
+    for (const row of inWard(c).filter(row => ["observation", "review"].includes(row.state) && stillDead(c, row) && !row.tried && row.next_at != null && row.next_at <= now).sort((a, b) => a.next_at - b.next_at)) {
       if (sent >= PER_TICK) break
       sent++
       await attempt(c, row)

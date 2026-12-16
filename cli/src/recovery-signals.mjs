@@ -6,8 +6,8 @@ import { join } from "node:path"
 // The two outside facts the supervisor waits on: memory on this computer and quota in the Teleproxy pool.
 
 const MAX_PRESSURE = 5.0 // full avg10 % on the agents' slice, as the watchtower reads it
-const HEADROOM = 3 << 30 // bytes under the slice's MemoryHigh
-const MIN_FREE = 2 << 30
+const HEADROOM = 3 * 2 ** 30 // bytes under the slice's MemoryHigh
+const MIN_FREE = 2 * 2 ** 30
 
 export const agentSlice = uid => `/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/app-t3code.slice`
 
@@ -22,7 +22,7 @@ export function memoryState({ slice, free = freemem(), total = totalmem() } = {}
     const current = Number(read(join(slice, "memory.current"), "0").trim()) || 0
     const high = read(join(slice, "memory.high")).trim()
     if (full > MAX_PRESSURE) return { low: false, why: `memory stall ${full.toFixed(0)}%` }
-    if (/^\d+$/.test(high) && current > Number(high) - HEADROOM) return { low: false, why: `agents use ${current >> 30} of ${Number(high) >> 30} GB` }
+    if (/^\d+$/.test(high) && current > Number(high) - HEADROOM) return { low: false, why: `agents use ${Math.round(current / 2 ** 30)} of ${Math.round(Number(high) / 2 ** 30)} GB` }
     return { low: true, why: `stall ${full.toFixed(0)}%` }
   }
   const ok = free >= MIN_FREE && free >= total * 0.15

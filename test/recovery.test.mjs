@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { DatabaseSync } from "node:sqlite"
 import { listActions } from "../cli/src/actions.mjs"
 import { superviseOnce, ward } from "../cli/src/recovery.mjs"
+import { memoryState } from "../cli/src/recovery-signals.mjs"
 import { classify } from "../cli/src/recovery-t3.mjs"
 import { FAILURES, createT3 } from "./fixtures/recovery-t3.mjs"
 
@@ -315,6 +316,96 @@ test("replays the 15 December outage: a handful of probes, nothing abandoned, ev
   assert.equal(new Set(w.sends().map(call => call.thread)).size, 30, "every thread got its message")
   assert.ok(w.sends().length <= 36, `${w.sends().length} messages in all`)
   assert.deepEqual(ward(w.data, now).threads, [])
+})
+
+test("memory is low only with 3 GB of headroom on the slice, or 2 GB free without one", (t) => {
+  const slice = mkdtempSync(join(tmpdir(), "everyplace-slice-"))
+  t.after(() => rmSync(slice, { recursive: true, force: true }))
+  const GB = 2 ** 30
+  const use = (current, full = 0) => {
+    writeFileSync(join(slice, "memory.pressure"), `some avg10=9.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=${full} avg60=0.00 avg300=0.00 total=1\n`)
+    writeFileSync(join(slice, "memory.current"), `${current * GB}\n`)
+    writeFileSync(join(slice, "memory.high"), `${20 * GB}\n`)
+    return memoryState({ slice })
+  }
+  assert.equal(use(16).low, true)
+  assert.deepEqual(use(18), { low: false, why: "agents use 18 of 20 GB" })
+  assert.equal(use(16, 12).low, false)
+  assert.equal(memoryState({ free: 1.5 * GB, total: 8 * GB }).low, false)
+  assert.equal(memoryState({ free: 3 * GB, total: 8 * GB }).low, true)
+})
+
+test("memory samples five minutes apart, as while the server is unreachable, still add up", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.memory)
+  w.t3.behave({ default: "hold" })
+  for (let i = 1; i <= 4; i++) await w.tick(T0 + i * (5 * MIN + 5_000), { send: true })
+  assert.equal(w.sends().length, 1)
+})
+
+test("threads resumed by someone else or deleted hold no turn and no probe", async (t) => {
+  const w = ward_(t)
+  for (const [i, id] of ["deleted", "resumed", "waiting"].entries()) w.t3.dead(id, T0 + i * 1000, FAILURES.outage)
+  for (const id of ["resumed-1", "resumed-2", "dead"]) w.t3.dead(id, T0, null)
+  w.t3.behave({ default: "hold" })
+  await w.tick(T0 + 30_000, { send: true })
+  for (const id of ["resumed", "resumed-1", "resumed-2"]) w.t3.run(id, 2, "running", T0 + MIN)
+  w.t3.db.prepare("UPDATE orchestration_v2_projection_threads SET deleted_at = 'now' WHERE thread_id = 'deleted'").run()
+  for (let minute = 1; minute <= 6; minute++) await w.tick(T0 + minute * MIN, { send: true })
+  assert.deepEqual(w.sends().map(call => call.thread), ["dead", "waiting"])
+  assert.deepEqual([w.row("deleted").state, w.row("deleted").reason], ["ignored", "deleted"])
+})
+
+test("excluding a thread takes it out of the ward", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, null)
+  await w.tick(T0 + MIN, { send: true })
+  assert.equal(w.row("a").state, "observation")
+  await w.tick(T0 + 5 * MIN, { send: true, exclude: ["a"] })
+  assert.deepEqual([w.row("a").state, w.row("a").reason], ["ignored", "excluded"])
+  assert.deepEqual(w.sends(), [])
+})
+
+test("an old death in a thread that was only touched is not revived, and an expired snooze holds nothing back", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("old", T0 - 5 * 24 * 60 * MIN, null)
+  w.t3.db.prepare("UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = 'old'").run(new Date(T0).toISOString())
+  w.t3.dead("woken", T0, null, { snoozedUntil: new Date(T0 - 60 * MIN).toISOString() })
+  await w.tick(T0 + 2 * MIN, { send: true })
+  assert.deepEqual(w.sends().map(call => call.thread), ["woken"])
+  assert.equal(w.row("old"), undefined)
+})
+
+test("a pass cut short loses no death and repeats no message", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, null)
+  w.t3.dead("b", T0 + 1000, null)
+  // Stops after the first death was read and before either was routed.
+  const show = (id) => {
+    if (id === "b") throw new Error("stopped")
+    return { threadId: id, latestRunId: `run:${id}:1`, status: "interrupted" }
+  }
+  await assert.rejects(w.tick(T0 + MIN, { send: true, show }), /stopped/)
+  await w.tick(T0 + MIN, { send: true })
+  assert.deepEqual([w.row("a").state, w.row("b").state], ["observation", "observation"])
+  // Stops between the claim and the result of the send.
+  let calls = 0
+  const sendTo = () => { calls++; throw new Error("stopped") }
+  await assert.rejects(w.tick(T0 + 2 * MIN, { send: true, sendTo }), /stopped/)
+  await w.tick(T0 + 3 * MIN, { send: true, sendTo: () => (calls++, { ok: true }) })
+  await w.tick(T0 + 4 * MIN, { send: true, sendTo: () => (calls++, { ok: true }) })
+  assert.equal(calls, 2, "one message each")
+  assert.deepEqual([w.row("a").attempts, w.row("b").attempts], [1, 1])
+})
+
+test("a thread that waits in the ward for more than a week is not counted as dying again", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.quotaReset(T0 + 9 * 24 * 60 * MIN))
+  for (let day = 0; day <= 8; day++) {
+    await w.tick(T0 + day * 24 * 60 * MIN + MIN)
+    await w.tick(T0 + day * 24 * 60 * MIN + 2 * MIN)
+  }
+  assert.deepEqual([w.row("a").state, w.row("a").deaths], ["icu", 1])
 })
 
 test("the ward prints its threads, and sending is a setting that starts off", async (t) => {
