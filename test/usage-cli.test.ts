@@ -101,7 +101,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.doesNotMatch(lines.join(" "), /private-/)
   assert.equal(uploads, 0)
   assert.equal(usageShareCommand("https://example.test", pairing.workspaceId, "versioned.tgz"),
-    `npx --yes --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --workspace '${pairing.workspaceId}' --server 'https://example.test'`)
+    `npx --yes --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --profile '${pairing.workspaceId}' --server 'https://example.test'`)
   const shareTo = (workspaceId: string, origin: string) => ["sync", "--share-usage", "--workspace", workspaceId, "--server", origin]
   await assert.rejects(run(...shareTo("ws_other", "https://example.test")), /does not match/)
   await assert.rejects(run(...shareTo(pairing.workspaceId, "https://other.example.test")), /does not match/)

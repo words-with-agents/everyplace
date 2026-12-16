@@ -46,7 +46,7 @@ async function changeAccess() {
     </template>
     <form v-else class="space-y-3" @submit.prevent="changeAccess">
       <p class="text-sm text-muted">
-        Using another email in Console? Enter its verified address. Once you accept in ViteHub MCP, that account can read and change all your workspaces through MCP and supported ViteHub CLI versions.
+        Using another email in Console? Enter its verified address. Once you accept in ViteHub MCP, that account can read and change all your profiles through MCP and supported ViteHub CLI versions.
       </p>
       <UiInput v-model="email" type="email" required placeholder="Console email" aria-label="Console email" class="w-full" />
       <UiButton type="submit" size="sm" variant="outline" label="Request link" :loading="busy" :disabled="!email.trim() || email.trim().toLowerCase() === user.email" />

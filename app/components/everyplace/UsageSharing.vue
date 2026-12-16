@@ -44,7 +44,7 @@ async function changeAccess() {
             <CopyButton :value="step.command" :copy-label="`Copy command to ${step.title.toLowerCase()}`" />
           </div>
         </div>
-        <p class="text-xs text-muted">Add <code>--usage-days 90</code> to include older totals. This workspace shows up to 90 days of names, counts, errors and timings across all projects, including activity before pairing.</p>
+        <p class="text-xs text-muted">Add <code>--usage-days 90</code> to include older totals. This profile shows up to 90 days of names, counts, errors and timings across all projects, including activity before pairing.</p>
       </section>
     </details>
 
