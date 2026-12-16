@@ -764,6 +764,58 @@ test("the native listener observes quota in WebSocket handshakes and first frame
   }
 })
 
+test("Codex requests and WebSockets reach the provider with the headers Codex sent", { timeout: 5000 }, async t => {
+  // Recorded from Codex 0.177.4.
+  const sent = {
+    originator: "codex_exec", "user-agent": "codex_exec/0.177.4", "session-id": "thread-a", "thread-id": "thread-a",
+    "x-client-request-id": "thread-a", "x-codex-window-id": "thread-a:0", "x-codex-beta-features": "remote_compaction_v2",
+    "x-codex-exclude": "tools,usage.attribution", "x-openai-internal-codex-responses-lite": "true",
+  }
+  const received: Headers[] = []
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async (_, init) => {
+    received.push(new Headers(init?.headers))
+    return Response.json({ id: "resp_1" })
+  })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const provider = createServer()
+  const proxy = createTeleproxy(config, () => {})
+  for (const server of [provider, proxy]) {
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    t.after(() => { server.close() })
+  }
+  const url = (server: typeof provider) => `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  const upstream = pool.upstream.bind(pool)
+  provider.on("upgrade", (req, socket) => {
+    received.push(new Headers(req.headers as Record<string, string>))
+    socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+  })
+  const token = { "x-api-key": config.clientToken, cookie: "local=1" }
+  const post = (headers: Record<string, string>) => fetch(url(proxy), {
+    method: "POST", headers: { ...token, ...headers, "content-type": "application/json" }, body: JSON.stringify({ model: "test", input: [] }),
+  }).then(response => response.text())
+
+  await post(sent)
+  pool.upstream = (...args) => ({ ...upstream(...args), target: new URL(url(provider)) })
+  await new Promise<void>((resolve, reject) => {
+    request(url(proxy), { headers: { ...token, ...sent, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", response => { response.resume(); resolve() }).once("error", reject).end()
+  })
+  assert.equal(received.length, 2)
+  for (const headers of received) {
+    for (const [name, value] of Object.entries(sent)) assert.equal(headers.get(name), value, name)
+    assert.equal(headers.get("cookie"), null)
+    assert.equal(headers.get("x-api-key"), null)
+  }
+
+  pool.upstream = upstream
+  await post({ "user-agent": "other-client" })
+  assert.notEqual(received[2].get("user-agent"), "other-client")
+})
+
 test("a WebSocket upgrade gets 429 with Retry-After when every subscription is out of quota", { timeout: 5000 }, async t => {
   const dir = fixture(t)
   const pool = new Pool(dir, {}, async () => assert.fail("must not reach the provider"))
