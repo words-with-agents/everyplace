@@ -49,7 +49,7 @@ test("Claude subscriptions stay outside the pool and ambient credentials cannot 
   for (const path of ["/v1/messages", "/v1/messages/count_tokens"]) {
     const reply = await pool.request(path, new URLSearchParams(), new Headers(), Buffer.from("{}"), AbortSignal.timeout(1000))
     assert.equal(reply.status, 403)
-    assert.match((await reply.json()).error.message, /disabled/)
+    assert.match((await reply.json()).error.message, /^Anthropic API access is disabled\. This endpoint serves Codex only\. For Claude, run `everyplace teleproxy claude`/)
   }
   assert.deepEqual(calls, [])
   assert.throws(() => new Pool(dir, { TELEPROXY_ANTHROPIC_API_KEY: "subscription" }), /Console/)
@@ -104,13 +104,41 @@ test("native Codex requests use only the selected account and retry on rate limi
   assert.equal((await send("/auth-files")).status, 404)
   const allowed = (key: string) => fetch(base + "/v1/messages", { method: "POST",
     headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: "{}" })
-  assert.equal((await allowed(second)).status, 403)
-  assert.equal((await allowed(second + "x")).status, 401)
+  const disabled = await allowed(second)
+  assert.equal(disabled.status, 403)
+  assert.match((await disabled.json()).error.message, /^Anthropic API access is disabled\. This endpoint serves Codex only\./)
+  const refused = await allowed(second + "x")
+  assert.equal(refused.status, 401)
+  const refusal = (await refused.json()).error.message
+  assert.match(refusal, /^invalid client token: the request carried no token or a wrong one\. Send the TELEPROXY_CLIENT_TOKEN/)
+  assert.ok(!refusal.includes(second))
   assert.equal(await (await send("/v1/responses")).text(), "ok")
   assert.equal((await send("/v1/messages")).status, 403)
   assert.equal(calls.length, 2)
   assert.notEqual(calls[0], calls[1])
   assert.doesNotMatch(lines.join(""), /private|refresh|client|secret/)
+})
+
+test("a Codex service that does not answer says so and that a retry is safe", async t => {
+  let hang = false
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    if (!hang) throw new TypeError("fetch failed")
+    return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("aborted"))))
+  })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: fixture(t), TELEPROXY_TIMEOUT_MS: "200" })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const send = async () => {
+    const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`, { method: "POST",
+      headers: { "x-api-key": config.clientToken, "content-type": "application/json" }, body: JSON.stringify({ model: "test" }) })
+    return [reply.status, (await reply.json()).error.message]
+  }
+  assert.deepEqual(await send(), [502, "upstream unreachable: Teleproxy could not connect to the Codex service (ChatGPT). No reply had started, so retrying is safe."])
+  hang = true
+  assert.deepEqual(await send(), [504, "upstream timed out: the Codex service (ChatGPT) did not answer within 0.2 s. No reply had started, so retrying is safe."])
 })
 
 test("no retry after a broken connection", async t => {
@@ -782,7 +810,10 @@ test("other sessions pinned to a depleted subscription also get an actionable qu
   headers.set("x-codex-turn-state", "sibling-turn")
   const reply = await post()
   assert.equal(reply.status, 429)
-  assert.equal((await reply.json()).error.type, "usage_limit_reached")
+  const limit = (await reply.json()).error
+  assert.equal(limit.type, "usage_limit_reached")
+  assert.equal(limit.resets_at, Math.floor(reset / 1000))
+  assert.match(limit.message, /^This conversation is pinned to a Codex subscription that is out of quota\. It is back in 1 h 0 min \(.+\)\. A new conversation can use another subscription\.$/)
   other.checked = Date.now()
   other.week = { left: 100, renews: reset }
   assert.equal(pool.recoverCodex({ sessionId: "sibling", failedAt: new Date().toISOString(), model }), true)
@@ -940,7 +971,7 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
       const result = parseRequestBody(Buffer.from(raw), false)
       assert.ok(result instanceof Response)
       assert.equal(result.status, 400)
-      assert.equal((await result.json()).error.message, "Invalid JSON")
+      assert.equal((await result.json()).error.message, "Invalid JSON: the request body is not valid JSON. Send one JSON object.")
     }
   }
 
@@ -952,7 +983,7 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
     const res = parseRequestBody(Buffer.from(raw), false)
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
-    assert.equal((await res.json()).error.message, "Invalid JSON")
+    assert.equal((await res.json()).error.message, "Invalid JSON: the request body is not valid JSON. Send one JSON object.")
   }
 
   // Missing or non-string model / non-object JSON
@@ -960,15 +991,15 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
     const res = parseRequestBody(Buffer.from(raw), false)
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
-    assert.equal((await res.json()).error.message, "A model is required")
+    assert.equal((await res.json()).error.message, 'A model is required: the request body must be a JSON object with a "model" field that is a string.')
   }
 
   // Invalid previous_response_id
-  for (const raw of ['{"model":"x","previous_response_id":123}', '{"model":"x","previous_response_id":{}}']) {
+  for (const [raw, type] of [['{"model":"x","previous_response_id":123}', "number"], ['{"model":"x","previous_response_id":{}}', "object"]]) {
     const res = parseRequestBody(Buffer.from(raw), false)
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
-    assert.equal((await res.json()).error.message, "Invalid previous response ID")
+    assert.equal((await res.json()).error.message, `Invalid previous response ID: "previous_response_id" must be a string or null, not ${type}.`)
   }
 })
 

@@ -66,6 +66,21 @@ test("only a missing or refused control socket suggests starting Teleproxy", asy
   await assert.rejects(launch(), { code: 1, stderr: /^Teleproxy control socket unavailable \(ECONNREFUSED\).+Start the native Teleproxy service/ })
 })
 
+test("a refusal from the service names the status and what to check", async t => {
+  const { listen, launch } = fixture(t)
+  await listen(res => res.writeHead(400).end("{}"))
+  await assert.rejects(launch(), { code: 1, stderr: /^Teleproxy refused Claude rotation \(HTTP 400\)\. Check that the launcher and the native Teleproxy service run the same version/ })
+})
+
+test("the launcher prints why no profile is available, and keeps the old text for a service that sends none", async t => {
+  const { listen, launch } = fixture(t)
+  let message: string | undefined = "All 2 Claude profiles are out of quota or cooling down. The first one is back in 5 min (Mon 22:17)."
+  await listen(res => res.end(JSON.stringify({ error: "no_capacity", message })))
+  await assert.rejects(launch(), { code: 1, stderr: message + "\n" })
+  message = undefined
+  await assert.rejects(launch(), { code: 1, stderr: "No available Claude profile\n" })
+})
+
 test("a dropped connection reports the socket code without retrying", async t => {
   const { listen, launch, requests } = fixture(t)
   await listen(res => res.destroy())

@@ -528,10 +528,10 @@ test("automatic Claude launches prefer the earliest reset and skip exhausted or 
   await assert.rejects(launch(["--resume", session]), /no available quota/)
   assert.equal(await launch(["-p"]), "one")
   record("one", 0, 7200000)
-  await assert.rejects(launch(["-p"]), /No available Claude profile/)
+  await assert.rejects(launch(["-p"]), /Claude profiles are out of quota or cooling down\. The first one is back in /)
   record("two", 0, -1000)
   assert.equal(await launch(["-p"], { event: { hook_event_name: "StopFailure", error: "rate_limit" } }), "two")
-  await assert.rejects(launch(["-p"]), /No available Claude profile/)
+  await assert.rejects(launch(["-p"]), /Claude profiles are out of quota or cooling down\. The first one is back in /)
   record("one", 80, 7200000)
   assert.equal(await launch(["-p"]), "one")
 })
@@ -551,7 +551,7 @@ test("Claude print mode passes through error results and only cools down on a re
   assert.equal(await launch(["-p"]), "one")
   assert.equal(await launch(["-p"]), "one")
   await launch(["-p", "--output-format=text"], { outputText: "API Error: Request rejected (429)\n" })
-  await assert.rejects(launch(["-p"]), /No available Claude profile/)
+  await assert.rejects(launch(["-p"]), /Claude profiles are out of quota or cooling down\. The first one is back in /)
 })
 
 test("Claude profiles keep separate homes and forward SDK arguments, input and exit status", { skip: process.platform !== "linux" }, t => {

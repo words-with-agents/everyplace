@@ -8,7 +8,7 @@ import { readMessagesStream, writeMessagesStream } from "ai-protocols/messages"
 import { readResponsesStream, writeResponsesStream } from "ai-protocols/responses"
 import { translateRequest, translateResponse, translateStream, UnsupportedFeatureError, type StreamEventOf } from "ai-protocols/translate"
 import type { Route, TeleproxyConfig } from "./config.ts"
-import { keepAliveFetch, retryAfter, usageError, type RequestBody } from "./pool.ts"
+import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type RequestBody } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
 import { turnStateHeader } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
@@ -158,7 +158,7 @@ function validateOrigin(req: IncomingMessage): void {
 
 function validateClient(req: IncomingMessage, tokenDigests: Buffer[]): void {
   validateOrigin(req)
-  if (!authorized(req, tokenDigests)) throw new HttpError(401, "authentication_error", "invalid client token")
+  if (!authorized(req, tokenDigests)) throw new HttpError(401, "authentication_error", "invalid client token: the request carried no token or a wrong one. Send the TELEPROXY_CLIENT_TOKEN of this Teleproxy service as `Authorization: Bearer <token>` or `x-api-key`.")
 }
 
 function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: Endpoint) {
@@ -226,7 +226,7 @@ async function handle(
       throw new HttpError(415, "invalid_request_error", "send application/json")
     }
     if (config.pool && (endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens") && !config.pool.anthropicEnabled) {
-      throw new HttpError(403, "permission_error", "Anthropic API access is disabled. Use Claude Code directly for subscription access.")
+      throw new HttpError(403, "permission_error", anthropicDisabled)
     }
     const rawLength = req.headers["content-length"]
     if (typeof rawLength === "string") {
@@ -315,15 +315,16 @@ function prepareTranslation(
   maxTokens: number,
   preParsed?: { value: unknown, valid: boolean },
 ): PreparedTranslation {
+  const notJson = `the ${from} request body is not valid JSON`
   let payload: unknown
   if (preParsed) {
-    if (!preParsed.valid) throw new HttpError(400, "invalid_request_error", "body is not valid JSON")
+    if (!preParsed.valid) throw new HttpError(400, "invalid_request_error", notJson)
     payload = preParsed.value
   } else {
     try {
       payload = JSON.parse(raw.toString("utf8"))
     } catch {
-      throw new HttpError(400, "invalid_request_error", "body is not valid JSON")
+      throw new HttpError(400, "invalid_request_error", notJson)
     }
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new HttpError(400, "invalid_request_error", "body must be a JSON object")
@@ -334,7 +335,7 @@ function prepareTranslation(
     const converted = translateRequest(from, to, request, { maxTokens })
     body = to === "responses" ? { ...converted, store: false } : converted
   } catch (error) {
-    const detail = error instanceof UnsupportedFeatureError ? `unsupported field ${error.path}` : "request could not be translated"
+    const detail = error instanceof UnsupportedFeatureError ? `unsupported field ${error.path}` : `the ${from} request could not be translated to ${to}. Check that its messages, tools and content blocks follow the ${from} format`
     throw new HttpError(400, "invalid_request_error", detail)
   }
 
@@ -443,9 +444,11 @@ async function send(
     }
   } catch (error) {
     if (error instanceof HttpError) throw error
+    const service = !config.pool ? "the configured upstream"
+      : endpoint.startsWith("/v1/messages") ? "the Anthropic API" : "the Codex service (ChatGPT)"
     throw timedOut
-      ? new HttpError(504, "api_error", "upstream timed out")
-      : new HttpError(502, "api_error", "upstream unreachable")
+      ? new HttpError(504, "api_error", `upstream timed out: ${service} did not answer within ${config.timeoutMs / 1000} s. No reply had started, so retrying is safe.`)
+      : new HttpError(502, "api_error", `upstream unreachable: Teleproxy could not connect to ${service}. No reply had started, so retrying is safe.`)
   } finally {
     clearTimeout(timer)
   }

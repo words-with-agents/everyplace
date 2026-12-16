@@ -201,7 +201,7 @@ async function route(dir, selection, timeoutMs = 5000) {
       throw new Error(`Teleproxy control socket unavailable (${error.code}). Start the native Teleproxy service for automatic Claude rotation`)
     throw new Error(`Teleproxy control socket failed (${error.code})`)
   }
-  if (response.statusCode !== 200) throw new Error("Teleproxy refused Claude rotation")
+  if (response.statusCode !== 200) throw new Error(`Teleproxy refused Claude rotation (HTTP ${response.statusCode}). Check that the launcher and the native Teleproxy service run the same version, and that this profile is still registered`)
   const result = parseFrame(body)
   if (!result) throw new Error("Invalid Teleproxy response for Claude rotation")
   return result
@@ -573,7 +573,7 @@ export async function runPoolClaude(dir, args, env) {
       const { name, error, registration, transcript } = result
       if (error === "unknown_session") throw new Error("No signed-in profile owns this session")
       if (error === "session_limited") throw new Error("This session's profile has no available quota. Resume after the reset.")
-      if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")
+      if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error(result.message ?? "No available Claude profile")
       const home = join(dir, "claude", name)
       let launch = registration ? installHooks(home, args, flags) : args
       if (transcript) {
@@ -588,7 +588,8 @@ export async function runPoolClaude(dir, args, env) {
         : await printClaude(dir, launch, clean, format, sdk, selection.model)
       if (typeof outcome === "number") return outcome
       result = await route(dir, handoffSelection(outcome, selection.model))
-      if (!result.transcript || result.registration === registration) throw new Error("Claude handoff unavailable")
+      if (!result.error && (!result.transcript || result.registration === registration))
+        throw new Error(`Claude handoff unavailable: ${result.transcript ? "no other profile can take this session" : "Teleproxy found no transcript to move to another profile"}`)
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
         MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }
     }
