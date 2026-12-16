@@ -137,8 +137,8 @@ watch([machineId, days, filters, page, refresh, restricted], async (_, __, onCle
       </nav>
       <details :open="!data.coverage.reportingMachines && !!data.coverage.expectedMachines" class="max-w-[65ch] space-y-2">
         <summary class="cursor-pointer font-medium pointer-coarse:min-h-11">Sync settings</summary>
-        <p>Check the workspace on each computer with <code>everyplace status</code>. Run <code>everyplace limitations --sync</code> to upload saved daily counts and sync new ones automatically.</p>
-        <p>Other computers with full access to the workspace can read these counts. Report text stays on the computer that recorded it.</p>
+        <p>Check the profile on each computer with <code>everyplace status</code>. Run <code>everyplace limitations --sync</code> to upload saved daily counts and sync new ones automatically.</p>
+        <p>Other computers with full access to the profile can read these counts. Report text stays on the computer that recorded it.</p>
         <p>To share a tool name, add <code>--limitation-tool server.tool</code> for each approved name. Use <code>--pause</code> to stop syncing or <code>--withdraw</code> to also remove shared counts.</p>
       </details>
     </template>

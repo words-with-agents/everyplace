@@ -137,7 +137,7 @@ export async function createReader({ file, storage, parse, changed, revalidated 
       })
       if (request !== controller) return state
       if (response.status === 401 || response.status === 403) {
-        const rejected = { ...empty, server, status: "unauthorized", field: "key", error: "Read key rejected. Check your workspace and connect again." }
+        const rejected = { ...empty, server, status: "unauthorized", field: "key", error: "Read key rejected. Check your profile and connect again." }
         return save ? update(rejected) : clear(rejected)
       }
       if (response.status === 304 && !save && state.status !== "loading") {

@@ -41,7 +41,7 @@ The `everyplace/vitehub` export is pending a compatible ViteHub release with [`s
 
 ## Grant a gateway write
 
-The gateway serves reads by default. To let a profile save drafts, pass `--writes-from /absolute/path/writes.json` to `everyplace gateway`. Keep the file under your control, outside the project. Restart the gateway after changing it.
+The gateway serves reads by default. To let a gateway save drafts, pass `--writes-from /absolute/path/writes.json` to `everyplace gateway`. Keep the file under your control, outside the project. Restart the gateway after changing it.
 
 ```json
 {
@@ -70,9 +70,9 @@ Repeat the source, project and tool flags to include more history. Each source u
 
 The CLI stores local evidence for the last 90 UTC days. It uses hashed keys, tool and server names, inferred intent, actor, timing and outcome categories. A user request without an observed action can appear with zero attempts. The collector skips prompt text, arguments, URLs, outputs and raw ids. A later successful call in a run can involve a different document. A pending upload has no confirmed delivery.
 
-- Add `--collect-workflows` to an existing gateway command to record reads made by that profile. A gateway request identifies an operation, so retries across requests remain unattributed.
+- Add `--collect-workflows` to an existing gateway command to record reads made by that gateway. A gateway request identifies an operation, so retries across requests remain unattributed.
 - Add `--workflows` to the gateway or `everyplace mcp` to let that client read saved totals with `get_workflows` and `get_tool_friction`. The client cannot choose projects or start a scan. The separate `get_local_usage` tool in `everyplace mcp` still covers all projects.
-- To keep the history current, pass the same selectors to `everyplace sync --watch`. Add `--share-workflows` to `sync` or `workflows` only to send daily names and counts to the current full pairing. Bind the destination with `--workspace <id> --server <url>`. Unpaired data and other pairings have separate stores. Ordinary usage sharing does not include these counts.
+- To keep the history current, pass the same selectors to `everyplace sync --watch`. Add `--share-workflows` to `sync` or `workflows` only to send daily names and counts to the current full pairing. Bind the destination with `--profile <id> --server <url>`. Unpaired data and other pairings have separate stores. Ordinary usage sharing does not include these counts.
 - Repeat all prior selectors for a complete upload. Missing sources stop the upload. A completed scan can retract a deleted thread's last row. Stop collecting before changing scope. Run `everyplace workflows --clear-workflows` to clear the current local evidence and selectors. Add `--share-workflows` to retract shared days too. If the upload fails, retry with `everyplace workflows --share-workflows` before collecting again.
 
 ## Report a tool limitation
@@ -97,7 +97,7 @@ The example counts as completed. Omit `task_completed` if the outcome is unknown
 
 ## Review limitations across computers
 
-On each fully paired computer, check the workspace with `everyplace status`. Sharing is off by default. To share daily counts and reveal only the name `drop.publish`, run these commands.
+On each fully paired computer, check the profile with `everyplace status`. Sharing is off by default. To share daily counts and reveal only the name `drop.publish`, run these commands.
 
 ```sh
 everyplace limitations --sync --limitation-tool drop.publish
@@ -106,7 +106,7 @@ everyplace limitations --status
 
 This uploads up to 90 UTC days of saved counts for this pairing and sends changes after new reports and during `everyplace sync`. Sync retries failed uploads. Each `--sync` replaces the approved names, including for previous days. Repeat `--limitation-tool` for each exact name or omit it to hide all names. Summaries and details stay local. For one upload, use `everyplace workflows --share-limitations` with the names you approve for that upload.
 
-Open **Usage → Limitations** or run the following command on any fully paired computer in the workspace. A custom profile launcher may use `everyplace Personal limitations --fleet` for the Personal pairing.
+Open **Usage → Limitations** or run the following command on any fully paired computer in the profile. A custom launcher may use `everyplace Personal limitations --fleet` for the Personal pairing.
 
 ```sh
 everyplace limitations --fleet --days 30 --limitation-server drop --tool publish --min-reports 2 --impact blocked
@@ -115,6 +115,6 @@ everyplace limitations --fleet --days 30 --limitation-server drop --tool publish
 This finds groups with two or more reports and at least one blocked task. Other outcomes are `completed` and `unknown`. Use `--machine <id>` with an ID from `machines` to check one computer. Missing days have unknown coverage. An empty daily snapshot counts as synced.
 
 - Add `--actions` to `everyplace mcp` to expose `get_my_actions`, which reads the local `actions.db` of automatic actions with their detail. Run `everyplace actions` for the same list. `everyplace sync --share-actions` uploads hashed subjects without detail to the current pairing.
-- Add `--fleet-limitations` to `everyplace mcp` or the local gateway to expose `get_my_limitations` for this pairing. On the hosted connector, this tool requires workspace read or publish access and connector access to usage. Only product admins can use `get_limitations`. Fleet counts never enter product feedback.
+- Add `--fleet-limitations` to `everyplace mcp` or the local gateway to expose `get_my_limitations` for this pairing. On the hosted connector, this tool requires profile read or publish access and connector access to usage. Only product admins can use `get_limitations`. Fleet counts never enter product feedback.
 - Use `everyplace limitations --pause` to stop automatic uploads. Use `everyplace limitations --withdraw` to also replace shared days with empty snapshots and keep local reports. If withdrawal is pending, run `everyplace sync` when online. Resume with `--sync` and all approved names.
 - Local writes remove reports older than 90 UTC days. `everyplace unpair` erases private reports for that pairing, even after revocation. To erase local reports while paired, run `everyplace workflows --clear-limitations`. Pause first to keep existing counts online or add `--share-limitations` to retract them immediately. If retraction fails, retry with `everyplace workflows --share-limitations` before recording more reports.

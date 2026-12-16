@@ -185,7 +185,7 @@ async function save() {
             <UiInput id="skill-title" v-model="title" placeholder="Turn meeting notes into decisions" />
             <p class="font-mono text-xs text-muted">
               {{ writeName || "skill-name" }}
-              <span v-if="existing(writeName)" class="font-sans text-error">· already in this workspace</span>
+              <span v-if="existing(writeName)" class="font-sans text-error">· already in this profile</span>
             </p>
           </div>
           <div class="flex flex-col gap-1.5">
@@ -260,7 +260,7 @@ async function save() {
         </ul>
       </fieldset>
       <div class="flex flex-wrap items-center justify-end gap-2">
-        <p class="mr-auto text-sm text-dimmed max-sm:w-full">Syncs to every computer in this workspace.</p>
+        <p class="mr-auto text-sm text-dimmed max-sm:w-full">Syncs to every computer in this profile.</p>
         <CopyPrompt :action="way === 'write' ? 'skill' : 'import'" :workspace="workspace" />
         <UiButton class="rounded-full" variant="ghost" label="Cancel" @click="emit('cancel')" :disabled="saving" />
         <UiButton

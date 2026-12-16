@@ -3,7 +3,7 @@ export const releases = [
     version: "0.1.7",
     date: "2026-12-13",
     title: "Explore Everyplace before signing in",
-    changes: ["Switch between day and night on the homepage. Open Dashboard to sign in to your own workspace."],
+    changes: ["Switch between day and night on the homepage. Open Dashboard to sign in to your own profile."],
   },
   {
     version: "0.1.6",
@@ -11,7 +11,7 @@ export const releases = [
     title: "Run the Everyplace CLI",
     changes: [
       "Use everyplace skills --help to share a skill or everyplace sync to update this computer.",
-      "Existing pairings and CLI scripts keep working. Use pnpm vitehub everyplace for workspace operations.",
+      "Existing pairings and CLI scripts keep working. Use pnpm vitehub everyplace for profile operations.",
     ],
   },
   {
@@ -19,7 +19,7 @@ export const releases = [
     date: "2026-12-13",
     title: "Welcome to Everyplace",
     changes: [
-      "Your workspaces and paired computers are now at everyplace.dev. Existing sync commands keep working.",
+      "Your profiles and paired computers are now at everyplace.dev. Existing sync commands keep working.",
       "Open Computers to copy the new everyplace command. You can keep using your existing pairing.",
     ],
   },
@@ -30,7 +30,7 @@ export const releases = [
     example: "usage",
     changes: [
       "Open Usage to compare computers, review failed calls and see how long calls to each server reported by your agents take. Your history stays local unless you opt in.",
-      "Review full local history with everyplace usage or everyplace mcp. Add --share-usage to sync to share 30 days of totals with this workspace.",
+      "Review full local history with everyplace usage or everyplace mcp. Add --share-usage to sync to share 30 days of totals with this profile.",
     ],
   },
   {
@@ -47,7 +47,7 @@ export const releases = [
     date: "2026-12-12",
     title: "Use your library in web chats",
     changes: [
-      "Choose Claude or ChatGPT on Home to share selected text or connect your workspace. Manage authorized agents in Settings.",
+      "Choose Claude or ChatGPT on Home to share selected text or connect your profile. Manage authorized agents in Settings.",
       "Request a fresh sync on paired computers. The optional --project flag links instructions and MCP settings inside a trusted project.",
       "Open Documentation for a walkthrough of chat access, approvals and sync.",
     ],
@@ -69,7 +69,7 @@ export const releases = [
     changes: [
       "Create a skill or import one from GitHub, npm or a skill index. Every paired computer gets the latest version when it syncs.",
       "Browse apps in Connections and review each MCP address before saving it.",
-      "Use Copy prompt to ask your agent for help with the current workspace.",
+      "Use Copy prompt to ask your agent for help with the current profile.",
       "Pair a computer with a one-time code. If you already use Tailscale and SSH, you can pair it remotely.",
     ],
   },

@@ -457,7 +457,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.match(roBody.result.content[0]!.text, /Read and publish/)
   const missingBody = await (await mcpCall("set_computer_icon", { id: "ws_missing", machineId, icon: "server" })).json() as { result: { isError: boolean; content: { text: string }[] } }
   assert.equal(missingBody.result.isError, true)
-  assert.match(missingBody.result.content[0]!.text, /No workspace/)
+  assert.match(missingBody.result.content[0]!.text, /No profile/)
 })
 
 test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog, skill releases, and Teleproxy summary", async () => {

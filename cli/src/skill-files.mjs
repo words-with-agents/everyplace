@@ -27,7 +27,7 @@ export function validateSkillBody(body, options) {
   return bytes
 }
 
-/** Check the whole tree before any of it reaches the network or the workspace. */
+/** Check the whole tree before any of it reaches the network or the profile. */
 export function releaseFiles({ name, body, files }) {
   if (name) checkPublishedName(name)
   const entries = Object.entries(files)

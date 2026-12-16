@@ -19,7 +19,7 @@ export async function setAgentAccess(db: Db, userId: string, id: string, access:
   const [updated] = await db.update(spaces).set({ agentAccess: access })
     .where(and(eq(spaces.id, id), eq(spaces.userId, userId)))
     .returning({ access: spaces.agentAccess })
-  if (!updated) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!updated) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return updated
 }
 
@@ -39,10 +39,10 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       const space = preloaded.workspaces.find(w => w.id === id)
       if (space?.access === "publish") return
       if (!space) await ownWorkspace(db, userId, id)
-      throw new HTTPError({ status: 403, message: "Nothing changed. Ask the workspace owner to choose Read and publish under Agent access in Everyplace." })
+      throw new HTTPError({ status: 403, message: "Nothing changed. Ask the profile owner to choose Read and publish under Agent access in Everyplace." })
     }
     const workspace = await ownWorkspace(db, userId, id)
-    if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Nothing changed. Ask the workspace owner to choose Read and publish under Agent access in Everyplace." })
+    if (workspace.agentAccess !== "publish") throw new HTTPError({ status: 403, message: "Nothing changed. Ask the profile owner to choose Read and publish under Agent access in Everyplace." })
   }
   async function proposalLibrary(id: string, agent?: Agent) {
     await requirePublishing(id)

@@ -26,7 +26,7 @@ export async function sendPrivateFiles(where, config, workspace, input, output) 
     if (text.length > 1024 * 1024) throw new Error("Too many skill requests.")
   }
   const request = JSON.parse(text)
-  if (request.workspace !== identity(config)) throw new Error("Different workspace.")
+  if (request.workspace !== identity(config)) throw new Error("Different profile.")
   const manifest = JSON.parse(readFileSync(manifestFile(where.store), "utf8"))
   const folders = []
   let remaining = 64 * 1024 * 1024 - 1024 // Leave room for the SSH response envelope.
@@ -73,7 +73,7 @@ export async function fetchPrivateFiles(where, config, items, log, adopt) {
   if (!missing.size) return
   const workspace = identity(config)
   const skills = [...missing.values()].map(({ name, source, body }) => ({ name, body: hash(body), digest: sidecarRequirement(source) }))
-  if (!/^ws_[a-z0-9]{1,40}$/.test(config.workspaceId)) throw new Error("Invalid workspace.")
+  if (!/^ws_[a-z0-9]{1,40}$/.test(config.workspaceId)) throw new Error("Invalid profile.")
   const command = 'PATH="$HOME/.local/bin:$PATH" everyplace private-files --workspace ' + config.workspaceId
   const { run } = await sshRun(standardPlaces("everyplace"), config.privateFrom, command, 120_000, {
     once: { input: JSON.stringify({ workspace, skills }), connectTimeoutMs: 10_000 },
@@ -86,7 +86,7 @@ export async function fetchPrivateFiles(where, config, items, log, adopt) {
   const unverified = () => log("Could not verify the private skill transfer. Check the source and retry sync.")
   try {
     const reply = JSON.parse(run.stdout)
-    if (reply.workspace !== workspace) throw new Error("Different workspace.")
+    if (reply.workspace !== workspace) throw new Error("Different profile.")
     let rejected = false
     for (const folder of reply.folders) {
       const item = missing.get(folder.name)

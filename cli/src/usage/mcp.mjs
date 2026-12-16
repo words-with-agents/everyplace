@@ -47,7 +47,7 @@ function requestTotals(file, promptSignals = false) {
 
 const share = {
   name: "share_usage",
-  description: "With approval, send changed daily totals and names from all projects for the last 30 UTC days to the paired workspace.",
+  description: "With approval, send changed daily totals and names from all projects for the last 30 UTC days to the paired profile.",
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 }

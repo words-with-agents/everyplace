@@ -71,12 +71,12 @@ export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
     else if (m.revision < 0)
       list.push({ level: "act", icon: "i-lucide-refresh-cw-off", title: `${m.name} hasn't synced yet`, detail: "Run everyplace sync --watch on it so it receives the library.", view: "computers", action: "Open computers" })
     else if (online && m.revision < workspace.revision)
-      list.push({ level: "act", icon: "i-lucide-refresh-cw", title: `${m.name} is online but behind`, detail: `It runs r${m.revision}; the workspace is at r${workspace.revision}. Restart everyplace sync --watch on it.`, view: "computers", action: "Open computers" })
+      list.push({ level: "act", icon: "i-lucide-refresh-cw", title: `${m.name} is online but behind`, detail: `It runs r${m.revision}; the profile is at r${workspace.revision}. Restart everyplace sync --watch on it.`, view: "computers", action: "Open computers" })
     else if (!online && away > 7 * 86_400_000)
       list.push({ level: "watch", icon: "i-lucide-moon", title: `${m.name} has been away for ${hours(away)}`, detail: "It catches up when it reconnects. Remove it if you no longer use it.", view: "computers", action: "Open computers" })
     const result = m.doctor?.result
     if (result?.changed === null)
-      list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Everyplace can read its workspace folder, then run Doctor again.", view: "computers", action: "Open computers" })
+      list.push({ level: "act", icon: "i-lucide-files", title: `Couldn’t check files on ${m.name}`, detail: "Check that Everyplace can read its profile folder, then run Doctor again.", view: "computers", action: "Open computers" })
     else if (result?.changed && !m.conflict)
       list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} has changes on disk`, detail: `${result.changed} ${result.changed === 1 ? "file or link differs" : "files or links differ"} from the last sync. Back up your edits before syncing again.`, view: "computers", action: "Open computers" })
     if (m.agentFiles?.length) {

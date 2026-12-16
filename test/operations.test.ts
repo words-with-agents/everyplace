@@ -58,7 +58,7 @@ test("every action fits on one line and points to its workspace", () => {
     assert.doesNotMatch(prompt, /\n|list_operations|--help/)
     if (action !== "pair" && action !== "tailscale") assert.ok(prompt.length < 260, action)
   }
-  assert.equal(migrationPrompt("https://example.org", "Work"), 'Help me migrate from Executor to Everyplace with import profile "Work" using https://example.org/guides/migrate-from-executor/SKILL.md')
+  assert.equal(migrationPrompt("https://example.org", "Work"), 'Help me migrate from Executor to Everyplace with Executor profile "Work" using https://example.org/guides/migrate-from-executor/SKILL.md')
   const primary = actionPrompt({ action: "primary", machineId: "mc_42", workspace: { id: "ws_test" } }, "https://example.org")
   assert.match(primary, /computers\?workspace=ws_test&machineId=mc_42.*approval/)
 })
@@ -90,14 +90,14 @@ test("dashboard sync commands check the selected workspace and server", () => {
   const workspace = { id: "ws_demo" }
   for (const [action, kind] of [["pair", "library"], ["tailscale", "tailscale"]] as const) {
     const command = syncCommand(kind, origin, workspace.id)
-    assert.ok(command.endsWith("--workspace 'ws_demo' --server 'https://everyplace.dev'"))
+    assert.ok(command.endsWith("--profile 'ws_demo' --server 'https://everyplace.dev'"))
     assert.ok(actionPrompt({ action, workspace }, origin).includes(command))
     const archive = "everyplace-cli/abc.tgz"
     const prompt = actionPrompt({ action, workspace }, origin, archive)
     assert.ok(prompt.includes(syncCommand(kind, origin, workspace.id, archive)))
     assert.doesNotMatch(prompt, /everyplace\.tgz/)
   }
-  assert.match(syncCommand("files", origin, workspace.id), /--watch --share-agent-files --workspace 'ws_demo'/)
+  assert.match(syncCommand("files", origin, workspace.id), /--watch --share-agent-files --profile 'ws_demo'/)
 })
 
 test("the Tailscale prompt hands off the existing watcher before starting another", () => {

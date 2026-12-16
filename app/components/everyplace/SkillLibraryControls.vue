@@ -114,7 +114,7 @@ async function revoke() {
             <UiInput id="issued-token" :model-value="issued.token" readonly class="w-full font-mono" @focus="($event.target as HTMLInputElement).select()" />
             <p v-if="skill">Use this Bearer token to read a release. Append <code>/mcp</code> for MCP access.</p>
             <p v-else>Set <code>EVERYPLACE_SKILLS_TOKEN</code> in your shell. Then run</p>
-            <code v-if="skill || archive" class="block rounded-md bg-muted p-3 text-xs select-all">{{ skill ? `${origin}/api/skills/${skill.itemId}/releases/${skill.version}` : `${cliPrefix(origin, archive)} skills list --workspace ${workspace.id} --server ${origin}` }}</code>
+            <code v-if="skill || archive" class="block rounded-md bg-muted p-3 text-xs select-all">{{ skill ? `${origin}/api/skills/${skill.itemId}/releases/${skill.version}` : `${cliPrefix(origin, archive)} skills list --profile ${workspace.id} --server ${origin}` }}</code>
             <p v-else class="text-sm text-muted">The CLI archive is not available on this deployment.</p>
             <UiButton label="Done" @click="issued = undefined" />
           </div>

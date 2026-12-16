@@ -1,6 +1,6 @@
 # Everyplace
 
-Everyplace keeps your skills, instructions and app connections in one workspace so you can use the same setup across agents, AI providers and computers.
+Everyplace keeps your skills, instructions and app connections in one profile so you can use the same setup across agents, AI providers and computers.
 
 - **Live URL:** https://everyplace.dev
 - **Stage:** pre-launch

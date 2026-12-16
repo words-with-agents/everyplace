@@ -39,16 +39,16 @@ export function readPreference(apps: readonly { status: string; name: string }[]
   return `# Prefer verified reads through Everyplace
 
 Computer: \`${machineId}\`
-Import profile: ${JSON.stringify(profile)}
+Executor profile: ${JSON.stringify(profile)}
 
-This applies only on the computer above. Run \`everyplace status\` first. If it shows another computer, another workspace, or nothing you can match, skip this preference and follow your other instructions.
+This applies only on the computer above. Run \`everyplace status\` first. If it shows another computer, another profile, or nothing you can match, skip this preference and follow your other instructions.
 
 For read-only requests to these apps, use their Everyplace connection before Executor: ${names.join(", ")}. Everyplace verified a direct read for each of them. Any other app, every write, and every tool Everyplace lists without a verified read stay on the provider your other instructions name. A catalog entry or a listed tool is not verification.
 
 Stop and report, without retrying through Executor or another provider, when:
 - Everyplace denies permission for the read.
-- The connection is signed in to another account, or belongs to another import profile than ${JSON.stringify(profile)}.
-- You cannot tell which account or profile the connection uses.
+- The connection is signed in to another account, or belongs to another Executor profile than ${JSON.stringify(profile)}.
+- You cannot tell which account or Executor profile the connection uses.
 
 Never request, grant or widen access to get past one of these stops.
 

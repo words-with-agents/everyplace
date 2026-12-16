@@ -6,7 +6,7 @@ Everyplace stores the skills, instructions, scripts and connection settings you 
 
 ## Google sign-in
 
-When you choose Google, we use your Google account identifier, name, email address, verification status and profile picture to create or match your account, show your profile and sign you in. We store the account link and authentication tokens. We use session cookies to keep you signed in and may record your IP address and browser for session security.
+When you choose Google, we use your Google account identifier, name, email address, verification status and profile picture to create or match your account, show your account details and sign you in. We store the account link and authentication tokens. We use session cookies to keep you signed in and may record your IP address and browser for session security.
 
 Signing in does not grant access to Gmail or Calendar.
 
@@ -22,15 +22,15 @@ If you turn on action sharing, a paired computer sends a record of each automati
 
 ## Sharing and security
 
-Organization members can see content you share with their organization. Agents you authorize can read published content in workspaces where you enable access. If you grant publishing access, their changes can reach paired computers. Keep secrets out of shared content.
+Organization members can see content you share with their organization. Agents you authorize can read published content in profiles where you enable access. If you grant publishing access, their changes can reach paired computers. Keep secrets out of shared content.
 
-We use HTTPS for the hosted service and check account and workspace permissions. Cloudflare hosts the service and its database. We use operational logs and may send page views, visit identifiers and diagnostic events to PostHog to understand usage and investigate errors.
+We use HTTPS for the hosted service and check account and profile permissions. Cloudflare hosts the service and its database. We use operational logs and may send page views, visit identifiers and diagnostic events to PostHog to understand usage and investigate errors.
 
 ## Retention and deletion
 
-We keep account and workspace data while you use the service. Changes to a workspace can leave earlier revisions. Removing access stops future requests but does not erase copies already synced to computers or shared with agents.
+We keep account and profile data while you use the service. Changes to a profile can leave earlier revisions. Removing access stops future requests but does not erase copies already synced to computers or shared with agents.
 
-To revoke Google access, remove the connection in [your Google Account](https://myaccount.google.com/connections). Set up another way to sign in first if Google is your only one. To disconnect an authorized Everyplace agent, open Account and choose Disconnect. Remove local credentials and copies separately on your computer.
+To revoke Google access, remove the connection in [your Google Account](https://myaccount.google.com/connections). Set up another way to sign in first if Google is your only one. To disconnect an authorized Everyplace agent, open Settings → Sign-in and choose Disconnect. Remove local credentials and copies separately on your computer.
 
 For access, corrections, account deletion or privacy questions, email [hello@everyplace.dev](mailto:hello@everyplace.dev). We verify requests before deleting associated personal data and retain records where required by law. Never send passwords or tokens.
 

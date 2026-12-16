@@ -3,9 +3,9 @@
 export function toolFailure(tool, error) {
   const status = typeof error?.status === "number" ? error.status : undefined
   if (status === 401)
-    return `${tool} was rejected by Everyplace (HTTP 401): this computer is not paired or the pairing changed. Run everyplace status, then pair again from the workspace.`
+    return `${tool} was rejected by Everyplace (HTTP 401): this computer is not paired or the pairing changed. Run everyplace status, then pair again from the profile.`
   if (status === 403)
-    return `${tool} was refused by Everyplace (HTTP 403): this computer's pairing does not allow it, for example a skills-only pairing. Pair it again from the workspace with full access.`
+    return `${tool} was refused by Everyplace (HTTP 403): this computer's pairing does not allow it, for example a skills-only pairing. Pair it again from the profile with full access.`
   if (status !== undefined) return `${tool} failed: Everyplace answered HTTP ${status}. Retry later. If it repeats, update Everyplace on this computer and the server.`
   if (error?.code === "ENOENT") return `${tool} failed: a local file it needs is missing. Run everyplace sync, then retry.`
   if (typeof error?.code === "string" && error.code.startsWith("ERR_SQLITE"))

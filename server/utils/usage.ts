@@ -63,7 +63,7 @@ export async function workspaceUsage(db: Db, userId: string, workspaceId: string
     () => ownWorkspaceQuery(db, userId, workspaceId),
     () => snapshots(db, { id: workspaceId }, now, USAGE_DAYS),
   ] as const)
-  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
 }
 
@@ -71,14 +71,14 @@ export async function setAgentUsageAccess(db: Db, userId: string, id: string, en
   const [updated] = await db.update(everyplaceWorkspaces).set({ agentUsageAccess: enabled })
     .where(and(eq(everyplaceWorkspaces.id, id), eq(everyplaceWorkspaces.userId, userId)))
     .returning({ enabled: everyplaceWorkspaces.agentUsageAccess })
-  if (!updated) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!updated) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return updated
 }
 
 export async function checkUsageAccess(db: Db, userId: string, id: string, surface: "console" | "oauth") {
   const workspace = await ownWorkspace(db, userId, id)
   if (surface === "oauth" && (workspace.agentAccess === "off" || !workspace.agentUsageAccess))
-    throw new HTTPError({ status: 404, message: "No workspace with that id." })
+    throw new HTTPError({ status: 404, message: "No profile with that id." })
   return workspace
 }
 

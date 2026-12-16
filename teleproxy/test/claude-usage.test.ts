@@ -98,7 +98,7 @@ test("an exhausted model bucket only blocks Claude launches requesting that mode
   await pool.tick()
   const blocked = selectClaude(dir, pool.router, { model: "claude-opus-4-6" })
   assert.equal(blocked.error, "no_capacity")
-  assert.match(blocked.message!, /^The only Claude profile is out of quota for claude-opus-4-6 or cooling down\. It is back in 1 d 0 h \(.+\)\.$/)
+  assert.match(blocked.message!, /^The only Claude account is out of quota for claude-opus-4-6 or cooling down\. It is back in 1 d 0 h \(.+\)\.$/)
   assert.equal(selectClaude(dir, pool.router, { model: "sonnet" }).name, "studio")
 })
 
@@ -114,10 +114,10 @@ test("a launch with no usable profile says why and when the first one is back", 
   const { router } = new Pool(dir, {})
   const result = selectClaude(dir, router, {})
   assert.equal(result.error, "no_capacity")
-  assert.match(result.message!, /^All 2 Claude profiles are out of quota or cooling down\. The first one is back in 1 h 30 min \(.+\)\.$/)
+  assert.match(result.message!, /^All 2 Claude accounts are out of quota or cooling down\. The first one is back in 1 h 30 min \(.+\)\.$/)
   const empty = mkdtempSync(join(tmpdir(), "claude-none-"))
   t.after(() => rmSync(empty, { recursive: true, force: true }))
-  assert.equal(selectClaude(empty, router, {}).message, "No Claude profile is registered. Run `everyplace teleproxy login claude <name>` to add one.")
+  assert.equal(selectClaude(empty, router, {}).message, "No Claude account is registered. Run `everyplace teleproxy login claude <name>` to add one.")
 })
 
 test("Claude keeps active short and model limits without an active weekly reading", async t => {
