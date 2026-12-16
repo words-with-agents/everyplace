@@ -92,7 +92,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.actions", section, kind: "read",
-    description: "List what Everyplace did automatically on this workspace's computers, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has a kind, actor, cause, outcome, time and a hashed subject. Titles and error text stay on the computer. Pass nextCursor as before for older actions.",
+    description: "List what Everyplace did automatically on this profile's computers, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has a kind, actor, cause, outcome, time and a hashed subject. Titles and error text stay on the computer. Pass nextCursor as before for older actions.",
     input: ActionLogQuery, cli: workspace,
     async run({ id, ...query }, context) {
       const { db, user } = await session(context)

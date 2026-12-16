@@ -152,11 +152,11 @@ Each sync replaces the previous report. Reports disappear from the profile after
 
 Everyplace records each thing it does on a computer without being asked, such as reviving or parking a thread, switching a Claude or Codex account, warming a weekly quota or running a webhook. Each action goes into `actions.db` in the CLI data directory with its kind, actor, cause, outcome and time. The local store always works and needs no pairing. Read it with `everyplace actions` (`--kind`, `--subject`, `--after`, `--before`, `--limit`, `--json`) or add `--actions` to `everyplace mcp` to expose `get_my_actions`. Both can show local detail.
 
-Sharing is off by default. Run `everyplace sync --share-actions` with the saved pairing to upload the last 29 days and keep uploading on later syncs. It checks the workspace and server first and does not start a library sync. Run `everyplace sync --no-share-actions` to stop and delete this computer's shared actions. Local rows stay intact.
+Sharing is off by default. Run `everyplace sync --share-actions` with the saved pairing to upload the last 29 days and keep uploading on later syncs. It checks the profile and server first and does not start a library sync. Run `everyplace sync --no-share-actions` to stop and delete this computer's shared actions. Local rows stay intact.
 
 The server receives the kind, actor, cause, outcome, times, parent action and a hashed subject. The hash uses the pairing key, so a thread's actions line up with its shared activity session without revealing its ID. It also receives the project name when the action records one. Thread titles, prompts, paths, error text and detail stay local. Shared actions older than 30 days are hidden, and later uploads from the same computer delete them.
 
-**Computers → Actions** lists them newest first for one computer or all of them. The same reader serves `GET /api/workspaces/<id>/actions`, the `everyplace.actions` operation for the signed-in CLI and Console MCP, and `get_actions` on the hosted connector, which needs the workspace's usage grant. Pass the returned `nextCursor` as `before` for older pages.
+**Computers → Actions** lists them newest first for one computer or all of them. The same reader serves `GET /api/workspaces/<id>/actions`, the `everyplace.actions` operation for the signed-in CLI and Console MCP, and `get_actions` on the hosted connector, which needs the profile's usage grant. Pass the returned `nextCursor` as `before` for older pages.
 
 ## Share agent activity
 

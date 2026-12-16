@@ -63,7 +63,7 @@ export async function workspaceActions(db: Db, userId: string, workspaceId: stri
       ))
       .orderBy(desc(actions.at), desc(actions.id)).limit(limit + 1),
   ] as const)
-  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   const page = rows.slice(0, limit).map(({ action }) => ({
     machineId: action.machineId, id: action.id, at: action.at, kind: action.kind, actor: action.actor,
     subjectKind: action.subjectKind, subject: action.subject, cause: action.cause, outcome: action.outcome,

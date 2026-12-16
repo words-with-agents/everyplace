@@ -214,7 +214,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
           handler: query => readUsage(query, id => usagePageForWorkspace(db, { ...query, id })),
         }),
         tool("get_actions", "Review automatic actions", {
-          description: "Read what Everyplace did automatically on the computers of a workspace that allows connector usage access, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has kind, actor, cause, outcome, time, a hashed subject and the project name. Titles and error text stay on the computer. Filter by machineId, kind or after (epoch ms). Pass nextCursor as before, with the same workspace id, for older actions.",
+          description: "Read what Everyplace did automatically on the computers of a profile that allows connector usage access, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has kind, actor, cause, outcome, time, a hashed subject and the project name. Titles and error text stay on the computer. Filter by machineId, kind or after (epoch ms). Pass nextCursor as before, with the same profile id, for older actions.",
           annotations: read, input: actionsInput,
           async handler({ id, ...query }) {
             const workspaceId = readWorkspace(id)
