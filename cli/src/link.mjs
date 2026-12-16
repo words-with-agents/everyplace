@@ -6,10 +6,11 @@ import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachine
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
+import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
 import { t3Home } from "./recovery-t3.mjs"
 
-// `everyplace link`: paired devices list this computer's agent sessions and watch one live.
+// `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
 
 const DEFAULT_PORT = 18477
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
@@ -44,7 +45,7 @@ const answers = socketPath => callControl(socketPath, "GET", "/list").then(() =>
 /**
  * Starts the machine endpoint, publishes it on loopback and, when Tailscale is up, through
  * `tailscale serve`, and opens the control socket the other `link` commands use.
- * `methods` builds the handler table from the sessions; each entry is `{ scope, run }`.
+ * `methods` builds the handler table from the sessions and the sender; each entry is `{ scope, run }`.
  */
 export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, methods = sessionMethods }) {
   const dir = linkDir(where)
@@ -59,8 +60,10 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const recorder = createSpanRecorder({ sink: spanEvent(logger) })
   const pairing = await createPairingAuthority({ machineKey: await loadMachineKey(join(dir, "machine-key.json")), store: await filePairingStore(join(dir, "pairing.json")), trace: recorder })
   const events = createEventLog()
-  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir: t3Home(env, where.home) })
-  const table = methods(sessions)
+  const t3Dir = t3Home(env, where.home)
+  const sender = createSender({ env, home: where.home, t3Dir, recorder, logger })
+  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir, sendable: sender.describe })
+  const table = methods(sessions, sender)
   const published = []
   const endpoints = () => published.map(route => route.endpoint)
   const endpoint = createMachineEndpoint({
@@ -108,6 +111,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     await new Promise(resolve => server.close(resolve))
     for (const route of published.reverse()) await route.close()
     await endpoint.close()
+    await sender.close()
     sessions.close()
   })()
 

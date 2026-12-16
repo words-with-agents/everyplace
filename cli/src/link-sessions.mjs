@@ -99,10 +99,11 @@ async function heads(tool, files) {
 
 /**
  * Recent sessions from a cache refreshed in the background, transcript tails, and one file watcher
- * per watched session. `retain` and `release` count the subscribers of a topic.
+ * per watched session. `retain` and `release` count the subscribers of a topic. `sendable` names how
+ * a listed session takes a message, or null.
  */
-export function createSessions({ sources, events, recorder, logger, t3Dir, windowMs = 7 * DAY, perTool = 200, pollMs = 15_000 }) {
-  const cache = { sessions: [], checkedAt: 0 }
+export function createSessions({ sources, events, recorder, logger, t3Dir, sendable, windowMs = 7 * DAY, perTool = 200, pollMs = 15_000 }) {
+  const cache = { sessions: [], paths: new Map(), checkedAt: 0 }
   const summaries = new Map()
   let recent = new Map()
   let stamp
@@ -137,6 +138,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
       id, tool: file.tool, title: null, folder: null, ...summaries.get(id), lastActivity: file.mtime,
       ...(threads.has(file.sessionId) && { t3: threads.get(file.sessionId) }),
     })).sort((a, b) => b.lastActivity - a.lastActivity)
+    cache.paths = new Map([...recent].map(([id, file]) => [id, file.path]))
   }
 
   /** Relists only when a session file appeared or changed size or time since the last check. */
@@ -173,8 +175,15 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
     const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "sessions.cache.read" })
     await ready
     const sessions = cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit))
+      .map(session => ({ ...session, send: sendable({ ...session, path: cache.paths.get(session.id) }) }))
     span.end()
     return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
+  }
+
+  /** A listed session with its transcript path. */
+  function entry(id) {
+    const session = cache.sessions.find(item => item.id === id)
+    return session && { ...session, path: cache.paths.get(id) }
   }
 
   async function locate(id) {
@@ -193,7 +202,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
   }
 
   function startWatcher(topic) {
-    const w = { count: 0, stopped: false, recent: [], position: undefined }
+    const w = { count: 0, stopped: false, recent: [], position: undefined, turns: new Set() }
     const pull = (source, path) => {
       w.chain = w.chain.then(async () => {
         if (w.stopped) return
@@ -204,10 +213,14 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
           w.recent = shaped.slice(-RECENT)
           events.append(topic, { type: "reset", messages: w.recent })
         } else {
-          for (const message of shaped) events.append(topic, { type: "message", message })
+          for (const message of shaped) {
+            const [trace] = [...w.turns].map(turn => turn.see(message)).filter(Boolean)
+            events.append(topic, { type: "message", message }, trace && { trace })
+          }
           w.recent = [...w.recent, ...shaped].slice(-RECENT)
         }
       }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
+      return w.chain
     }
     w.ready = (async () => {
       const found = await locate(topic.slice("session:".length))
@@ -218,9 +231,10 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
       w.chain = Promise.resolve()
       if (w.stopped) return false
       let debounce
+      w.pull = () => pull(found.source, found.path)
       const watcher = watch(found.path, () => {
         clearTimeout(debounce)
-        debounce = setTimeout(() => pull(found.source, found.path), 50)
+        debounce = setTimeout(w.pull, 50)
       })
       w.stop = () => { clearTimeout(debounce); watcher.close() }
       return true
@@ -246,6 +260,28 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
     w.stop?.()
   }
 
+  /**
+   * Keeps the session's watcher running while a sent message's turn is followed. Each new message
+   * goes through `turn.see`, which returns the trace to append it under, if the turn claims it.
+   * `settle` reads what the file holds now before resolving.
+   */
+  async function follow(id, turn) {
+    const topic = `session:${id}`
+    retain(topic)
+    const w = watchers.get(topic)
+    if (!(await w.ready)) {
+      release(topic)
+      throw new FleetlinkError("not_found", "There is no session with that id.")
+    }
+    w.turns.add(turn)
+    return {
+      settle: () => w.pull(),
+      stop() {
+        if (w.turns.delete(turn)) release(topic)
+      },
+    }
+  }
+
   async function snapshot(topic, ctx) {
     if (topic === "sessions") return { data: await list({}, ctx) }
     const w = watchers.get(topic)
@@ -258,7 +294,7 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
   }
 
   return {
-    list, tail, snapshot, retain, release, watching: () => watchers.size,
+    list, tail, snapshot, retain, release, entry, follow, watching: () => watchers.size,
     close() {
       clearInterval(timer)
       for (const w of watchers.values()) {
@@ -270,11 +306,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, windo
   }
 }
 
-/** The handler table. Each method names the scope it needs; `session.send` under `send` goes here next. */
-export function sessionMethods(sessions) {
+/** The handler table. Each method names the scope it needs. */
+export function sessionMethods(sessions, sender) {
   return {
     "sessions.list": { scope: "read", run: (params, ctx) => sessions.list(params ?? {}, ctx) },
     "sessions.tail": { scope: "read", run: (params, ctx) => sessions.tail(params ?? {}, ctx) },
+    "session.send": { scope: "send", run: (params, ctx) => sender.send(sessions, params ?? {}, ctx) },
   }
 }
 
