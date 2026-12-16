@@ -64,7 +64,7 @@ If your ChatGPT workspace allows [custom MCP plugins](https://developers.openai.
 
 In a new chat, select Everyplace if needed. Ask “Which Everyplace profiles can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
 
-To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Settings → Account → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
+To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Settings → Sign-in → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
 
 ## Computers
 
@@ -143,7 +143,7 @@ Everyplace leaves an existing `model_catalog_json`, links and local edits alone.
 
 ## Accounts and apps
 
-**Settings → Account** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the profile independently of chat permissions.
+**Settings → Sign-in** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the profile independently of chat permissions.
 
 For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
 
