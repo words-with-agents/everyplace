@@ -42,7 +42,7 @@ const scriptOrCalls = {
     type: "array", description: "Between 1 and 10 reads.", items: step, minItems: 1, maxItems: limit,
   } }, additionalProperties: false },
 }
-const tools = (writable, code) => [
+export const gatewayTools = (writable, code) => [
   tool("search", "Find tools", writable
     ? "Find tools by words in the path and description. Use write only for paths marked with method write."
     : "Find available read-only tools by words in the path and description. Omit query to list all.", {
@@ -411,7 +411,7 @@ async function readOne(invoke, target, input, step, subject, stopped) {
   return { result: read.result }
 }
 
-export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, code = false, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, operations, prepare, data, home, netlifyTeam, code = false, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
   const writes = writeGrants(writesFrom)
   if (writes.size) {
     if (prepare || [...allowed, ...promptGrants].some(path => writes.has(path)))
@@ -546,7 +546,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
     return reply
   }
-  const offered = tools(writes.size, code)
+  const offered = gatewayTools(writes.size, code)
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writes.size) {
     offered.push({
@@ -554,7 +554,6 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     })
   }
-  if (workflows?.tools) offered.push(...workflows.tools)
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
@@ -564,7 +563,6 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   process.on("SIGTERM", onSignal)
   try {
     await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
-      if (workflows?.tools?.some(tool => tool.name === name)) return workflows.call(name, args)
       if (name === "skills") {
         const { profileSkills } = await import("./gateway-skills.mjs")
         return profileSkills(manifest, args, { attachments: skillFiles })
@@ -684,7 +682,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       } catch (error) {
         return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
       }
-    }), { prompts, instructions: workflows?.instructions })
+    }), { prompts, instructions: operations?.instructions, operations: operations?.operations })
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)

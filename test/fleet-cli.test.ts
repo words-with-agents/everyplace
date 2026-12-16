@@ -27,10 +27,19 @@ function fixture(t: TestContext) {
     mkdirSync(join(home, "workspace"), { recursive: true })
     writeFileSync(join(home, "workspace/.everyplace-manifest.json"), '{"skillsOnly":true}')
   }
-  const run = async (...flags: string[]) => {
+  // The limitations controls are subcommands of one operation each; a failure rejects with what the Result says.
+  const commands: Record<string, string[]> = {
+    "--fleet": ["fleet"], "--status": ["sharing", "status"], "--sync": ["sharing", "sync"],
+    "--pause": ["sharing", "pause"], "--withdraw": ["sharing", "withdraw"],
+  }
+  const renamed: Record<string, string> = { "--machine": "--machine-id", "--limitation-server": "--server" }
+  const run = async (control: string, ...flags: string[]) => {
     let output = ""
-    await main(["limitations", ...flags], { env, log: (line: string) => output = line })
-    return JSON.parse(output)
+    await main(["limitations", ...(commands[control] ?? [control]), ...flags.map(flag => renamed[flag] ?? flag)], { env, log: (line: string) => output = line })
+    const result = JSON.parse(output)
+    if (!commands[control]) return result
+    if (!result.ok) throw new Error(result.failure.why)
+    return result.output
   }
   const rpc = async (command: string[], ...requests: object[]) => {
     const input = Readable.from(requests.map((req, id) => JSON.stringify({ jsonrpc: "2.0", id, ...req }) + "\n"))
@@ -65,13 +74,25 @@ test("fleet reads use only the saved full pairing and reject invalid filters bef
   await assert.rejects(run("--fleet"), /full pairing/)
   pair()
   for (const flags of [["--include-details"], ["--days", "3"], ["--machine", "ws_a"], ["--page", "0"],
-    ["--tool", "a.b"], ["--min-reports", "0"], ["--impact", "other"], ["--workspace", "ws_other", "--server", pairing.server]])
+    ["--tool", "a.b"], ["--min-reports", "0"], ["--impact", "other"], ["--workspace", "ws_other", "--pairing-server", pairing.server]])
     await assert.rejects(run("--fleet", ...flags))
+  await assert.rejects(run("--fleet", "--workspace", "ws_other", "--pairing-server", pairing.server), /does not match/)
   assert.deepEqual(await run("--fleet", "--days", "1", "--machine", "mc_a", "--limitation-server", "drop",
     "--tool", "send", "--page", "2", "--min-reports", "2", "--impact", "blocked"), fleet)
   skillsOnly()
   await assert.rejects(run("--fleet"), /full pairing/)
   assert.equal(fetch.mock.callCount(), 1)
+})
+
+test("the old limitations control flags fail with the command that replaced them", async t => {
+  const { home } = fixture(t)
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home }
+  const moved = [
+    ["--fleet", /everyplace limitations fleet, with --machine-id and --server/], ["--sync", /everyplace limitations sharing sync\./],
+    ["--status", /limitations sharing status/], ["--pause", /limitations sharing pause/], ["--withdraw", /limitations sharing withdraw/],
+  ] as const
+  for (const [flag, message] of moved)
+    await assert.rejects(main(["limitations", flag, "--days", "1"], { env }), message)
 })
 
 test("both local transports require an independent read grant and deny admin and workspace overrides", async t => {
@@ -90,7 +111,8 @@ test("both local transports require an independent read grant and deny admin and
     assert.doesNotMatch(JSON.stringify(on), /get_limitations|report_limitation/)
     assert.deepEqual(JSON.parse(read.result.content[0].text), fleet)
     assert.equal(invalid.result.isError, true)
-    for (const response of [wrong, details, admin]) assert.equal(response.error.code, -32602)
+    for (const response of [wrong, details]) assert.equal(response.result.structuredContent.failure.code, "WHOCALLS_INVALID_INPUT")
+    assert.equal(admin.error.code, -32602)
   }
   assert.equal(fetch.mock.callCount(), 2)
 })
@@ -112,7 +134,7 @@ test("reads discard private error bodies, old responses and results after a pair
     assert.doesNotMatch(error.message, /private-message|example.test|fake/)
     return true
   })
-  await assert.rejects(run("--fleet"), /Pairing changed/)
+  await assert.rejects(run("--fleet"), /pairing changed/)
 })
 
 test("HTML from an older server gives sanitized fleet advice in the CLI and MCP", async t => {
@@ -139,13 +161,13 @@ test("fleet MCP failures say whether Everyplace refused, timed out or could not 
   const replies = await rpc(["mcp", "--fleet-limitations"], ...Array.from({ length: 4 }, () => (
     { method: "tools/call", params: { name: "get_my_limitations" } })))
   const [rejected, bad, slow, offline] = replies.map(reply => reply.result.content[0].text)
-  assert.match(rejected, /^get_my_limitations was refused by Everyplace \(HTTP 403\): this computer's pairing does not allow it, for example a skills-only pairing\./)
-  assert.match(bad, /^get_my_limitations failed: Everyplace answered HTTP 502\. Retry later\./)
-  assert.match(slow, /^get_my_limitations failed: Everyplace did not answer within 10 s\. Retry once\./)
-  assert.match(offline, /^get_my_limitations failed: Could not reach Everyplace\. Check the network/)
+  assert.match(rejected, /^EVERYPLACE_FAILED: get_my_limitations was refused by Everyplace \(HTTP 403\): this computer's pairing does not allow it, for example a skills-only pairing\./)
+  assert.match(bad, /^EVERYPLACE_FAILED: get_my_limitations failed: Everyplace answered HTTP 502\. Retry later\./)
+  assert.match(slow, /^EVERYPLACE_FAILED: get_my_limitations failed: Everyplace did not answer within 10 s\. Retry once\./)
+  assert.match(offline, /^EVERYPLACE_FAILED: get_my_limitations failed: Could not reach Everyplace\. Check the network/)
   assert.doesNotMatch(JSON.stringify(replies), /private-message|example.test|fake/)
   const [invalid] = await rpc(["mcp", "--fleet-limitations"], { method: "tools/call", params: { name: "get_my_limitations", arguments: { days: "7" } } })
-  assert.equal(invalid.result.content[0].text, "get_my_limitations failed: Filter days is not valid. Check it against the tool schema.")
+  assert.equal(invalid.result.structuredContent.failure.code, "WHOCALLS_INVALID_INPUT")
 })
 
 type Upload = { day: string, updatedAt: number, limitations: { rows: { server: string | null, tool: string | null, reports: number }[] } }
@@ -224,7 +246,7 @@ test("offline withdrawal retries on ordinary sync and preserves local history an
   const sent = uploads(t, async () => online ? Response.json({ stored: true }) : Response.json({ message: "private-error" }, { status: 500 }))
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T12:00Z") })
   await report()
-  await assert.rejects(run(...grant), /sharing is enabled.*everyplace limitations --pause/)
+  await assert.rejects(run(...grant), /sharing is enabled.*everyplace limitations sharing pause/)
   assert.equal((await run("--status")).sync, true)
   online = true
   assert.equal(await sync(), 0)
