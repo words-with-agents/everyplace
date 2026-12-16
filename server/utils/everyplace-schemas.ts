@@ -8,6 +8,7 @@ import { connectionUrlError } from "../../shared/connection-url.ts"
 import * as v from "valibot"
 import { FILE_NAME, ImportProfile, MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { agentIds } from "../../shared/agents.ts"
+import { ACTION_ACTORS, ACTION_CAUSES, ACTION_KINDS, ACTION_OUTCOMES, ACTION_SUBJECTS } from "../../cli/src/actions.mjs"
 
 const Id = (prefix: string) => v.pipe(v.string(), v.regex(new RegExp(`^${prefix}[a-z0-9]{1,40}$`)))
 
@@ -383,3 +384,37 @@ export const JobsBody = v.union([
   v.strictObject({ epoch: v.literal(true) }),
   v.strictObject({ epoch: Timestamp, report: JobReport }),
 ])
+
+const ActionId = v.pipe(v.string(), v.uuid())
+const ActionCursor = v.pipe(v.string(), v.regex(/^\d{1,16}\.[0-9a-f-]{36}$/))
+/** What leaves the computer: no titles, paths or error text. `subject` is hashed there and `project` is a folder name. */
+export const ActionUpload = v.strictObject({
+  id: ActionId,
+  at: Timestamp,
+  kind: v.picklist(ACTION_KINDS),
+  actor: v.picklist(ACTION_ACTORS),
+  subjectKind: v.picklist(ACTION_SUBJECTS),
+  subject: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
+  cause: v.optional(v.picklist(ACTION_CAUSES)),
+  outcome: v.picklist(ACTION_OUTCOMES),
+  parentId: v.optional(ActionId),
+  project: v.optional(Project),
+})
+export const ActionsBody = v.union([
+  v.strictObject({ clear: v.literal(true) }),
+  v.strictObject({ epoch: v.literal(true) }),
+  v.strictObject({ epoch: Timestamp, actions: v.pipe(v.array(ActionUpload), v.minLength(1), v.maxLength(100)) }),
+])
+export const ActionLogFilters = v.strictObject({
+  machineId: v.optional(MachineParams.entries.machineId),
+  kind: v.optional(v.picklist(ACTION_KINDS)),
+  after: v.optional(Timestamp),
+  before: v.optional(ActionCursor),
+  limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(200))),
+})
+export const ActionLogQuery = v.strictObject({ ...WorkspaceParams.entries, ...ActionLogFilters.entries })
+/** The same filters as query-string text. */
+export const ActionLogSearch = v.pipe(
+  v.strictObject({ ...ActionLogFilters.entries, after: NumericFilter, limit: NumericFilter }),
+  ActionLogFilters,
+)

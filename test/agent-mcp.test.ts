@@ -62,13 +62,13 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   }
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
-    "create_skill", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
+    "create_skill", "get_actions", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
     "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_computer_icon", "set_workspace_logo", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
-  for (const name of ["get_doctor", "get_my_limitations", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
+  for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
   for (const name of ["create_skill", "update_skill", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))

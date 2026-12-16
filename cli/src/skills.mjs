@@ -8,17 +8,17 @@ import { inspectSidecars } from "./sidecars.mjs"
 import { checkPublishedName, MAX_FOLDER, releaseFiles } from "./skill-files.mjs"
 import { validateSkillFolder } from "./skill-folder.mjs"
 
-const HELP = `Manage Everyplace skills with everyplace skills <command> [--workspace <id>] [--server <url>] [--json]
+const HELP = `Manage Everyplace skills with everyplace skills <command> [--profile <id>] [--server <url>] [--json]
 
   list                                      skills, invitations and paired computers
   import <directory> [--org <slug>]         publish new skills and list the exact revisions
   show <item> [--version N] [--out <dir>]   inspect a revision or save it in a new directory
   browse                                    list public skills
-  install <name> --version N                add a public release to this workspace
-  install <org>/<name> [--version N]        pin a team skill in this workspace
+  install <name> --version N                add a public release to this profile
+  install <org>/<name> [--version N]        pin a team skill in this profile
   update [<org>/<name>]                     refresh one or all installed team skills
   preview <invitation>                      read the skill and all attached files
-  accept <invitation> --version N           add the reviewed version to this workspace
+  accept <invitation> --version N           add the reviewed version to this profile
   decline <invitation>                      dismiss this invitation
   target <item> <machine> <codex|claude> <on|off>   change where a skill syncs
   pin <item> --version N                    update to this revision and stay on it (alias: update)
@@ -37,7 +37,7 @@ const HELP = `Manage Everyplace skills with everyplace skills <command> [--works
 
 Use --org <slug> for import, list, show, publish, propose, approve, reject and rollback.
 Team skills use EVERYPLACE_ORG_TOKEN, which selects the installation destination.
-Personal skills need --workspace <id> and EVERYPLACE_SKILLS_TOKEN.
+Personal skills need --profile <id> and EVERYPLACE_SKILLS_TOKEN.
 EVERYPLACE_WORKSPACE and EVERYPLACE_SERVER supply defaults. Preview changes
 locally, then repeat with --yes to apply. Run everyplace sync on a selected
 computer to fetch the new files.`
@@ -199,7 +199,7 @@ export async function skills(argv, { command, env, log, post }) {
     args: argv,
     allowPositionals: true,
     options: {
-      org: { type: "string" }, server: { type: "string" }, workspace: { type: "string" },
+      org: { type: "string" }, server: { type: "string" }, workspace: { type: "string" }, profile: { type: "string" },
       ...(membership ? {} : {
         version: { type: "string" }, out: { type: "string" }, github: { type: "string" }, login: { type: "string" },
         pr: { type: "boolean" }, direct: { type: "boolean" },
@@ -213,8 +213,8 @@ export async function skills(argv, { command, env, log, post }) {
   }
   if (values.github !== undefined || values.login !== undefined || values.pr || values.direct) {
     if (positionals[0] !== "publish" || positionals.length !== 2 || !values.github || !values.login ||
-      ["org", "version", "out", "workspace", "server"].some(key => values[key] !== undefined)) {
-      throw new Error("Use skills publish <folder> --github <owner/repo> --login <user> separately from workspace publishing.")
+      ["org", "version", "out", "workspace", "profile", "server"].some(key => values[key] !== undefined)) {
+      throw new Error("Use skills publish <folder> --github <owner/repo> --login <user> separately from profile publishing.")
     }
     const { publishGithubSkill } = await import("./github.mjs")
     const result = await publishGithubSkill(folderInput(positionals[1]), values)
@@ -234,7 +234,8 @@ export async function skills(argv, { command, env, log, post }) {
     else log(`Review the branch at ${result.url}`)
     return 0
   }
-  const workspace = values.workspace ?? env.EVERYPLACE_WORKSPACE
+  if (values.workspace !== undefined && values.profile !== undefined) throw new Error("Use --profile or --workspace, not both.")
+  const workspace = values.workspace ?? values.profile ?? env.EVERYPLACE_WORKSPACE
   const server = new URL(values.server ?? env.EVERYPLACE_SERVER ?? "https://everyplace.dev")
   const local = server.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(server.hostname)
   if ((!local && server.protocol !== "https:") || server.href !== server.origin + "/") throw new Error("Use the HTTPS origin of your Everyplace server.")
@@ -246,7 +247,7 @@ export async function skills(argv, { command, env, log, post }) {
   const direct = membership ? organizationRequest(positionals, org) : organizationInstall(positionals, { org, version })
   const organization = Boolean(direct || org)
   if ((!organization || workspace !== undefined) && !/^ws_[a-z0-9]{1,40}$/.test(workspace))
-    throw new Error("Set --workspace to the workspace id from Everyplace.")
+    throw new Error("Set --profile to the profile id from Everyplace.")
   const body = direct ?? request(positionals, { version })
   const library = direct ? undefined : org
   if (library && !["list", "show", "publish", "propose", "review", "rollback", "import"].includes(body.action)) {

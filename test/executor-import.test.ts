@@ -151,7 +151,7 @@ test("renaming and reusing a workspace name cannot retarget Executor files", asy
   async function rejectReuse(id: string) {
     const other = await getWorkspace(db, "user", id)
     assert.throws(() => reviewImport([skill], "", other.importProfile), /Work/)
-    assert.throws(() => reviewInventory(report, other.importProfile, []), /workspace/)
+    assert.throws(() => reviewInventory(report, other.importProfile, []), /profile/)
     await assert.rejects(saveItem(db, "user", id, skill), { status: 409 })
     await assert.rejects(saveInventory(db, "user", id, { ...report, version: 0 }), { status: 409 })
   }

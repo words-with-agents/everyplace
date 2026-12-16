@@ -23,8 +23,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 const HELD = {
   symlink: "This file is a symlink, so Everyplace leaves it alone. Add your instructions to the file it points to yourself.",
   "not-a-file": "This isn't a regular file, so Everyplace leaves it alone.",
-  removed: "You removed the workspace instructions from this file, so Everyplace keeps them out. Turn them off and on again to add them back.",
-  edited: "You edited the workspace instructions in this file, so Everyplace keeps your version.",
+  removed: "You removed the profile instructions from this file, so Everyplace keeps them out. Turn them off and on again to add them back.",
+  edited: "You edited the profile instructions in this file, so Everyplace keeps your version.",
 } as const
 </script>
 
@@ -32,7 +32,7 @@ const HELD = {
   <section class="flex flex-col gap-4" :aria-label="`Agent files on ${machine.name}`">
     <header>
       <h2 class="text-lg font-semibold">{{ machine.name }}</h2>
-      <p v-if="machine.skillsOnly" class="text-sm text-muted">This computer syncs skills only. Workspace instructions are off.</p>
+      <p v-if="machine.skillsOnly" class="text-sm text-muted">This computer syncs skills only. Profile instructions are off.</p>
       <p v-else class="text-sm text-muted">Each agent's global instructions and memory on this computer.</p>
     </header>
     <p v-if="!machine.agentFiles" class="text-sm text-muted">
@@ -47,9 +47,9 @@ const HELD = {
       <h3 class="flex items-center gap-2 font-medium">
         <UiIcon :name="named[entry.agent].icon" class="text-muted" />{{ named[entry.agent].name }}
         <label v-if="!machine.skillsOnly && instructions.length && entry.instructions" class="ml-auto flex items-center gap-2 text-xs font-normal text-muted">
-          Workspace instructions
+          Profile instructions
           <UiCheckbox
-            :aria-label="`Add workspace instructions to ${named[entry.agent].name} on ${machine.name}`"
+            :aria-label="`Add profile instructions to ${named[entry.agent].name} on ${machine.name}`"
             :model-value="targets.enabled(machine, instructions, entry.agent)"
             :disabled="targets.saving(machine, instructions, entry.agent)"
             @update:model-value="targets.set(machine, instructions, entry.agent, !!$event)"
@@ -65,7 +65,7 @@ const HELD = {
           <dd v-else-if="entry.instructions.bytes !== undefined" class="flex flex-col gap-2">
             <span class="text-muted">
               {{ plural(entry.instructions.lines ?? 0, "line") }} · {{ bytes(entry.instructions.bytes) }}
-              <span v-if="entry.instructions.everyplace"> · includes your workspace instructions</span>
+              <span v-if="entry.instructions.everyplace"> · includes your profile instructions</span>
             </span>
             <p v-if="entry.instructions.withheld" class="text-warning">Not shared: it looks like it holds a secret.</p>
             <pre v-else-if="entry.instructions.text !== undefined" class="max-h-80 overflow-auto rounded-lg bg-elevated p-3 text-xs whitespace-pre-wrap">{{ entry.instructions.text }}</pre>

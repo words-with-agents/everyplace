@@ -87,7 +87,7 @@ test("saving a profile updates the signed-in user without refetching the session
   assert.deepEqual(requests, [{ name: "After", image: null }])
   assert.deepEqual(data.value, { user: { ...user, name: "After", image: null }, providers })
   assert.equal(view.name, "After")
-  assert.deepEqual(messages, ["Profile updated"])
+  assert.deepEqual(messages, ["Account updated"])
 })
 
 function mountSearch(t, calls, pages, catalogStatus) {

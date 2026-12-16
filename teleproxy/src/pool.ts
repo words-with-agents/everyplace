@@ -479,7 +479,7 @@ function codexSession(headers: Headers) {
   return headers.get("thread-id") || headers.get("session-id") || headers.get("session_id")
 }
 
-export const anthropicDisabled = "Anthropic API access is disabled. This endpoint serves Codex only. For Claude, run `everyplace teleproxy claude` to use your Claude profiles, or set TELEPROXY_ANTHROPIC_API_KEY on the Teleproxy service to allow API-key access."
+export const anthropicDisabled = "Anthropic API access is disabled. This endpoint serves Codex only. For Claude, run `everyplace teleproxy claude` to use your Claude accounts, or set TELEPROXY_ANTHROPIC_API_KEY on the Teleproxy service to allow API-key access."
 
 // Without `pinned`, every subscription is out of quota and `until` is when the first one is back.
 // With it, only the subscription the conversation is pinned to is, and `others` says whether a new conversation would get another now.

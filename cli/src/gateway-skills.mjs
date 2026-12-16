@@ -204,7 +204,7 @@ export function profileSkills(manifest, args, { attachments = false } = {}) {
     if (!attachments || typeof file !== "string" || typeof revision !== "string" || !REVISION.test(revision) || name === undefined) return invalid
   }
   const store = dirname(manifest)
-  const unavailable = failure("Could not read the selected profile skills. Check sync status.")
+  const unavailable = failure("Could not read the skills for this gateway. Check sync status.")
   try {
     const nowMs = Date.now()
     const data = loadManifest(manifest, store, nowMs)

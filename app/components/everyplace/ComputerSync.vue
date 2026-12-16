@@ -54,7 +54,7 @@ function assignment(skill: Item, machine: Machine) {
     <template v-else>
       <h2 class="text-base font-semibold">Skill assignments</h2>
       <p class="mt-1.5 wrap-anywhere text-sm text-muted">
-        {{ skills.length ? `To change assignments on ${machine.name}, open a skill and choose Computers.` : "There are no skills in this workspace." }}
+        {{ skills.length ? `To change assignments on ${machine.name}, open a skill and choose Computers.` : "There are no skills in this profile." }}
       </p>
       <dl>
         <div v-for="skill in skills" :key="skill.id" class="computer-fact">

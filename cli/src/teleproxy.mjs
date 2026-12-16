@@ -12,7 +12,7 @@ const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
 const accountId = (key, provider, id) => createHmac("sha256", key).update(provider + "\0" + id).digest("hex").slice(0, 32)
 
 // The local management service authenticates these fixed operations. No provider
-// credential, URL or request body comes from the workspace.
+// credential, URL or request body comes from the profile.
 async function providerQuota(proxy, file, operation, requestId) {
   const codex = file.provider === "codex"
   const headers = codex

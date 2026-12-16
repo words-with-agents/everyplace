@@ -91,7 +91,7 @@ export async function createWebhook(db: Db, userId: string, body: v.InferOutput<
   if (machineId) {
     const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
       .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
-    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
+    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
     if (machine.skillsOnly) throw skillsOnlyComputer()
   }
   const id = newId("wh_")

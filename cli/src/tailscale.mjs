@@ -38,7 +38,7 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
   const peers = await computers()
   if (!peers.length) throw new Error("No other computers are online. Open Tailscale on the computer you want to add and try again.")
   if (!selected) {
-    log("These computers are online in Tailscale. Only choose one you trust with this workspace.")
+    log("These computers are online in Tailscale. Only choose one you trust with this profile.")
     peers.forEach((peer, index) => log(`  ${index + 1}. ${peer.label}`))
   }
 
@@ -53,7 +53,7 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
     if (selected) {
       peer = peers.find(({ id }) => token && id && peerId(token, id) === selected)
       if (!peer) throw new Error("Peer not found. Run this on the computer sharing the list and check that both are online.")
-      if (await ask(`Trust ${peer.label} with this workspace and pair over SSH? Type yes to continue: `) !== "yes") return 0
+      if (await ask(`Trust ${peer.label} with this profile and pair over SSH? Type yes to continue: `) !== "yes") return 0
     } else {
       const choice = await ask("Computer number (Enter to cancel): ")
       if (!choice) return 0
@@ -85,7 +85,7 @@ export async function pairPeer({ input, output, log, skillsOnly, server, selecte
     return 2
   }
   if (result.code !== 0) {
-    if (result.stderr.includes("Already paired.")) throw new Error(`${peer.label} is already paired. Run ${cli} status there to see its workspace.`)
+    if (result.stderr.includes("Already paired.")) throw new Error(`${peer.label} is already paired. Run ${cli} status there to see its profile.`)
     throw new Error("Couldn't pair. Check that the other computer has Node.js 22.20 or newer and try a fresh code.")
   }
   log(`Paired and synced ${peer.label}. To keep it in sync, run this there:\n${cli} sync --watch`)

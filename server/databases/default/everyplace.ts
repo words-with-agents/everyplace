@@ -82,6 +82,7 @@ export const everyplaceMachines = sqliteTable(
     name: text("name").notNull(),
     icon: text("icon").$type<ComputerIcon>(),
     activityEpoch: integer("activity_epoch").notNull().default(0),
+    actionsEpoch: integer("actions_epoch").notNull().default(0),
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
@@ -125,6 +126,25 @@ export const computerJobs = sqliteTable("computer_jobs", {
   reportedAt: integer("reported_at"),
   report: text("report", { mode: "json" }).$type<Omit<InferOutput<typeof JobReport>, "reportedAt">>(),
 })
+
+/** One row per automatic action. `subject` is a hash made on the computer. Rows follow `loadout_machines.actions_epoch`: clearing sharing deletes them and bumps it. */
+export const computerActions = sqliteTable(
+  "computer_actions",
+  {
+    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    at: integer("at").notNull(),
+    kind: text("kind").notNull(),
+    actor: text("actor").notNull(),
+    subjectKind: text("subject_kind").notNull(),
+    subject: text("subject").notNull(),
+    cause: text("cause"),
+    outcome: text("outcome").notNull(),
+    parentId: text("parent_id"),
+    project: text("project"),
+  },
+  table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_actions_machine_at_idx").on(table.machineId, table.at)],
+)
 
 /** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
 export const everyplacePairings = sqliteTable(

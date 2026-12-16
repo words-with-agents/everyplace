@@ -45,7 +45,7 @@ const features = [
 ]
 const questions = [
   ["What syncs automatically?", "Turn on automatic sync on each paired computer to get published changes. Offline machines catch up when they reconnect. Web chats don’t refresh automatically."],
-  ["What can my agents see?", "Every agent you authorize through the Everyplace connector can read published skills, instructions and connection names in every workspace you enable, including workspaces you enable later. Copilot sees only what you paste."],
+  ["What can my agents see?", "Every agent you authorize through the Everyplace connector can read published skills, instructions and connection names in every profile you enable, including profiles you enable later. Copilot sees only what you paste."],
   ["Can agents edit my skills?", "Access starts off. Choose Read only or allow Read and publish. Published edits can reach all paired computers."],
   ["Do I still sign in to each app?", "Yes. Everyplace syncs connection details. You still decide which apps each agent can access."],
   ["What does Google sign-in share?", "Everyplace uses your Google profile and email address to sign you in. You can separately let an agent list your Gmail labels or calendars without giving it access to messages or events."],
@@ -112,7 +112,7 @@ useHead({
             <path v-if="pulses" class="pulse" :d="route" pathLength="100" :style="pulses.outgoing[index]" />
           </g>
         </svg>
-        <div class="workspace" role="group" aria-label="Workspace preview">
+        <div class="workspace" role="group" aria-label="Profile preview">
           <button type="button" :aria-pressed="!night" @click="choice = false">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="12" r="4" />

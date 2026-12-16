@@ -325,7 +325,7 @@ const editWorkspace = { label: "Library settings", icon: "i-lucide-pencil", onSe
 const newOrganization = { label: "New organization", icon: "i-mingcute-add-line", onSelect: () => showDialog("create") }
 const cli = { label: "Organization CLI", icon: "i-lucide-terminal", onSelect: () => showDialog("cli") }
 const organizationAccess = { label: "Verify email for organizations", icon: "i-lucide-mail", onSelect: showOrganizationAccess }
-const profile = { label: "Profile", icon: "i-mingcute-user-3-line", onSelect: () => emit("account", "Profile") }
+const profile = { label: "Account", icon: "i-mingcute-user-3-line", onSelect: () => emit("account", "Profile") }
 const settings = { label: "Settings", icon: "i-mingcute-settings-2-line", onSelect: () => emit("account") }
 const workspaceItems = computed(() => [
   [
@@ -421,7 +421,7 @@ const accountMenu = computed(() => [
       <template #header>
         <UiDropdownMenu v-if="current" :items="workspaceItems" @update:open="$event && refreshList()" :content="{ align: 'start', side: 'bottom' }">
           <template #default="{ trigger }">
-            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch workspace or organization, ${title}`">
+            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="title" :aria-label="`Switch profile or organization, ${title}`">
               <UiIcon v-if="organization" name="i-lucide-building-2" />
               <UiAvatar v-else-if="current.logo" :src="current.logo" :alt="current.name" size="sm" class="rounded-lg" />
               <span v-else class="grid size-7 shrink-0 place-items-center rounded-lg bg-inverted text-inverted">
@@ -480,7 +480,7 @@ const accountMenu = computed(() => [
         </PrimitiveRailItem>
         <UiDropdownMenu :items="accountMenu" :content="{ align: 'start', side: 'top' }">
           <template #default="{ trigger }">
-            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="`Profile and settings, ${user.name}`">
+            <PrimitiveRailItem v-bind="trigger" @pointerdown.stop :label="`Account and settings, ${user.name}`">
               <UiAvatar :src="user.image ?? undefined" :alt="user.name" size="sm" class="ring-1 ring-default" />
               <template #label>
                 <span class="flex items-center gap-2 ps-2">

@@ -60,11 +60,11 @@ async function copy(text: string, launch = false) {
         </div>
         <details class="border-t border-default pt-4">
           <summary class="cursor-pointer font-medium">Connect for live access</summary>
-          <p class="mt-3 text-muted">Read access lets all agents you authorize see skills, instructions, app names and paired computer details in this workspace. This includes computer names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports. Reports include resource readings, instruction file status, memory file counts and MCP registration counts. You can separately allow them to see shared totals on the Usage page. Publishing also lets them create and update skills on every paired computer, request new checks and change workspace logos and computer images.</p>
+          <p class="mt-3 text-muted">Read access lets all agents you authorize see skills, instructions, app names and paired computer details in this profile. This includes computer names, online and last-seen status, which computer is primary, skill counts, model routing categories and Doctor reports. Reports include resource readings, instruction file status, memory file counts and MCP registration counts. You can separately allow them to see shared totals on the Usage page. Publishing also lets them create and update skills on every paired computer, request new checks and change profile logos and computer images.</p>
           <AgentAccessSelect class="mt-3" :workspace-id="workspace.id" :access="workspace.agentAccess" @saved="emit('refresh')" />
           <p v-if="workspace.agentAccess === 'off'" class="mt-3 text-muted">Enable access here first. A copied prompt still works while access is off.</p>
           <template v-else>
-            <p class="mt-3 text-muted">{{ destination === "Claude" ? "Review the connector and sign in to Everyplace. Choose automatic registration (DCR) if asked." : "If your workspace allows custom plugins, add this MCP address with OAuth, install the plugin and sign in." }}</p>
+            <p class="mt-3 text-muted">{{ destination === "Claude" ? "Review the connector and sign in to Everyplace. Choose automatic registration (DCR) if asked." : "If your ChatGPT workspace allows custom plugins, add this MCP address with OAuth, install the plugin and sign in." }}</p>
             <div class="mt-3 flex flex-wrap items-center gap-2">
               <code class="min-w-0 flex-1 break-all text-xs">{{ address }}</code>
               <UiButton size="sm" variant="outline" :label="copied === address ? 'Copied' : 'Copy URL'" @click="copy(address)" />

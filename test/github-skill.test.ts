@@ -64,7 +64,7 @@ test("the editor publishes the reviewed skill directly or on a separate pull req
   assert.deepEqual(await compare(), { ...review, access: "write" })
   await assert.rejects(compare({ ...direct, branch: "main" }), /branch changed/)
   await assert.rejects(compare({ ...pull, sha: "b".repeat(40) }), /GitHub changed/)
-  await assert.rejects(githubSkill(db, "other", id, item.id, { version: 1 }, "example"), /No workspace/)
+  await assert.rejects(githubSkill(db, "other", id, item.id, { version: 1 }, "example"), /No profile/)
   assert.deepEqual(updates, [])
   const commit = (branchName: string, path = review.path) => ({
     branch: { repositoryNameWithOwner: "team/tools", branchName },

@@ -10,7 +10,7 @@ const cache = new Map()
 
 export const decisionTool = {
   name: "get_decisions",
-  description: "Count deferred decision rounds by observed stage, including outstanding answers and resumptions, in this workspace's local log.",
+  description: "Count deferred decision rounds by observed stage, including outstanding answers and resumptions, in this profile’s local log.",
   annotations: { readOnlyHint: true, openWorldHint: false },
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 }
