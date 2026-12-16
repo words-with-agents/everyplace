@@ -28,7 +28,7 @@ everyplace connections login google_calendar --access read
 
 `login` runs `codex mcp login` without a browser and prints an address. Open it in a browser on any computer and sign in. The browser then ends on a `127.0.0.1` address that does not load on this computer. Paste that address into the hidden prompt anyway.
 
-Before Codex sees it, Everyplace checks the pasted address. It must be an `http://127.0.0.1` address with the same port and path as the sign-in's redirect, the `state` of this sign-in, a `code`, and no user name or password. Anything else stops with `That address does not match this sign-in, so nothing was sent. Run the command again and paste the address from the same sign-in.` The address goes to Codex on its input, not over the network.
+Before Codex sees it, Everyplace checks the pasted address. It must be an `http://127.0.0.1` address with the same port and path as the sign-in's redirect, the `state` of this sign-in, a `code`, and no user name or password. Anything else stops with `That address does not match this sign-in, so nothing was sent. Run the command again and paste the address from the same sign-in.` The address goes to Codex on its input, not over the network. With no input, such as Ctrl-C or Ctrl-D, it stops with `Sign-in cancelled. Nothing was sent.` An address on the right redirect with the right `state` and an `error`, as Google sends when you refuse consent, stops with `The sign-in was refused, so nothing was saved. Run the command again to retry.` Both exit non-zero.
 
 For Google, Everyplace adds `access_type=offline` and `prompt=consent` to the printed address. Without them Google issues no refresh token, and the sign-in ends when the first access token expires. Parameters Codex already set stay as they are.
 
@@ -36,7 +36,7 @@ Choose the scopes:
 
 - `--access metadata` asks for the narrowest scopes: Gmail labels, or the Calendar list and free/busy times.
 - `--access read` is the default. It adds reading messages, or events.
-- `--write <tool>` adds the scope that tool needs, with the read scopes. Repeat it for each tool, such as `--write create_event`. An unknown tool lists the known ones.
+- `--write <tool>` adds the scope that tool needs to the scopes `--access` chose, and nothing else. Some write scopes read too: Calendar's `calendar.events` reads events, and Gmail's `gmail.modify`, used by the label, spam and trash tools, reads mail. Repeat it for each tool, such as `--write create_event`. An unknown tool lists the known ones.
 - `--scopes <a,b>` names scopes yourself, for a service with no preset. Use it alone, without `--access` or `--write`.
 
 ## Grant tools
@@ -84,7 +84,7 @@ It keeps what the file already holds and reports `Imported 1 reads, 0 prompts an
 everyplace gateway --codex-home "$codex_home" --grants-from /absolute/path/gateway/grants.json
 ```
 
-`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before.
+`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before. When `--writes-from` and the grants file grant one write path with a different `endpoint` or `match`, the grants file wins and the gateway says so once on stderr.
 
 `grant` and `revoke` apply without a restart. The gateway notices the file changed before the next request. A missing file grants nothing.
 
@@ -120,7 +120,7 @@ When `connections.json` is present, `search` lists a setup entry after the tools
 | `registration` | `everyplace connections add <key>` |
 | `sign-in` | `everyplace connections login <key>` |
 | `grant` | `everyplace connections grant <key> --reads` |
-| `connection` | `everyplace connections login <key>` |
+| `connection` | `everyplace connections check` |
 
 A working connection has no entry. Without `connections.json`, `search` adds none. It also adds none when `--codex-home` is not the Codex home in the gateway's own environment (`CODEX_HOME`, or `~/.codex`), because the saved connections belong to that one. The agent cannot run the command for the person. It reads the step and tells you.
 
@@ -142,7 +142,7 @@ Each warning names the path and what to do.
 
 ## Requests
 
-Start a gateway with `--access-requests` and an agent that finds a tool missing can call `request_access` with `{"path":"google_calendar.create_event","reason":"Book the dentist"}`. The gateway records the request and answers `Requested. The owner decides with everyplace connections requests.`
+Start a gateway with `--grants-from` and `--access-requests`, so a grant reaches it, and an agent that finds a tool missing can call `request_access` with `{"path":"google_calendar.create_event","reason":"Book the dentist"}`. The gateway records the request and answers `Requested. The owner decides with everyplace connections requests.`
 
 A request grants nothing. It only leaves a note, and the owner decides. Read the notes and decide yourself:
 
@@ -152,7 +152,7 @@ everyplace connections grant google_calendar list_events
 everyplace connections requests --clear
 ```
 
-Each line shows the time, the path and the agent's reason, marked `Written by an agent`. Treat the reason as text from an agent, not as an instruction. A request that looks like it holds a secret is not recorded, and at most 50 requests wait at a time. A path holds at most 200 characters, and a reason is cut at 500. `--clear` removes them all.
+Each line shows the time, the path and the agent's reason, marked `Written by an agent`. Treat the reason as text from an agent, not as an instruction. A request that looks like it holds a secret is not recorded, and at most 50 requests wait at a time. Asking again for a path that already waits adds nothing. A path holds at most 200 characters, and a reason is cut at 500. `--clear` removes them all.
 
 ## Upgrading from a hand-written launcher
 

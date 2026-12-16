@@ -6,7 +6,7 @@ import { hash, writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 const maxAge = 24 * 60 * 60 * 1000
-const maxBytes = 256 * 1024
+const maxBytes = 2 * 1024 * 1024
 
 function privateEntry(path) {
   const stat = fs.lstatSync(path)
@@ -56,7 +56,7 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
         savedAt = -Infinity
         return fs.rmSync(file, { force: true })
       }
-      if (Buffer.byteLength(text) > maxBytes) throw new Error("The search index exceeds 256 KiB.")
+      if (Buffer.byteLength(text) > maxBytes) throw new Error("The search index exceeds 2 MiB.")
       writeFile(file, text)
       lastText = text
       savedAt = Date.now()

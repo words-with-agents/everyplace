@@ -38,7 +38,7 @@ const assert = require("node:assert/strict")
 assert.deepEqual(process.argv.slice(2), ["app-server", "--stdio"])
 assert.equal(process.env.CODEX_HOME, ${JSON.stringify(home)})
 assert.equal(process.cwd(), require("node:fs").realpathSync(process.env.CODEX_HOME))
-const tool = {name:"get-page",inputSchema:{type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
+const tool = {name:"get-page",inputSchema:process.env.SCHEMA_BYTES ? {type:"object",description:"x".repeat(+process.env.SCHEMA_BYTES)} : {type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
 const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch prompt",inputSchema:{
   type:"object",properties:Object.fromEntries(["drops","folder","events","from","harness"].map(field=>[field,{type:"string"}]))
 }}
@@ -302,6 +302,19 @@ test("a prepared first search starts no Codex process and never authorizes a rea
   assert.deepEqual(calls(), [])
 })
 
+test("a gateway prepares, loads and searches an index larger than 256 KiB", async t => {
+  const { prepare, run, flags, index, starts, env } = publicProfile(t)
+  env.SCHEMA_BYTES = String(600 * 1024)
+  assert.equal(await prepare(), 0)
+  assert.ok(statSync(index()).size > 1024 * 1024)
+  const [match, all] = await run([request("search", { query: "local document" }), request("search")], flags)
+  const found = JSON.parse(match.result.content[0].text)
+  assert.deepEqual(found.map((entry: { path: string }) => entry.path), ["local.get-page"])
+  assert.equal(found[0].inputSchema.description.length, 600 * 1024)
+  assert.equal(JSON.parse(all.result.content[0].text).length, 2)
+  assert.equal(starts(), 1)
+})
+
 function preparedIndex(t: TestContext) {
   const { env, home, index } = publicProfile(t)
   const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
@@ -309,6 +322,17 @@ function preparedIndex(t: TestContext) {
   open(true).save(entries)
   return { file: index(), entries, readIndex: () => open(false) }
 }
+
+test("a search index holds sixty tools with 8 KB schemas", t => {
+  const { env, home } = publicProfile(t)
+  const entries = Array.from({ length: 60 }, (_, i) => ({
+    label: `local.tool-${i}`, keywords: "Read a document", inputSchema: { type: "object", description: "x".repeat(8 * 1024) },
+  }))
+  const paths = entries.map(({ label }) => label)
+  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, paths, ["my-docs"], prepare)
+  open(true).save(entries)
+  assert.deepEqual(open(false)?.entries, entries)
+})
 
 test("a search index accepts the current millisecond and rejects future timestamps", t => {
   const { file, entries, readIndex } = preparedIndex(t)
@@ -1266,6 +1290,30 @@ test("a gateway reads grants from a private file, applies changes before the nex
   input.end()
   assert.equal(await served, 0)
   assert.deepEqual(calls(), ["first"])
+})
+
+test("a gateway says once when --writes-from and the grants file pin a different match or endpoint for one write", async t => {
+  const { home, run } = fixture(t)
+  const flagsFile = join(home, "writes.json")
+  const file = join(home, "grants.json")
+  const grant = (match: object) => ({ endpoint: mobbinEndpoint, match })
+  const flags = ["--codex-home", home, "--writes-from", flagsFile, "--grants-from", file]
+  const moved = { endpoint: `${mobbinEndpoint}/other`, match: { project: "demo" } }
+  writeFileSync(flagsFile, JSON.stringify({ "my-docs.save": grant({ project: "demo" }), "my-docs.same": grant({ project: "demo" }), "my-docs.moved": grant({ project: "demo" }) }))
+  writeFileSync(file, JSON.stringify({ version: 1, reads: [], prompts: [], writes: { "my-docs.save": grant({ project: "other" }), "my-docs.same": grant({ project: "demo" }), "my-docs.moved": moved } }), { mode: 0o600 })
+  const lines: string[] = []
+  const write = t.mock.method(process.stderr, "write", (chunk: string) => (lines.push(String(chunk)), true))
+  await run([{ method: "tools/list" }, { method: "tools/list" }], flags)
+  write.mock.restore()
+  assert.deepEqual(lines, [
+    "my-docs.save: --writes-from and the grants file pin different fields. Using the grants file.\n",
+    "my-docs.moved: --writes-from and the grants file pin different fields. Using the grants file.\n",
+  ])
+})
+
+test("a gateway refuses access requests without a grants file", async t => {
+  const { home, run } = fixture(t)
+  await assert.rejects(run([], ["--codex-home", home, "--allow", read.path, "--access-requests"]), /--access-requests needs --grants-from <file>, so a grant can reach this gateway\./)
 })
 
 // The repeated grant is one path, not another read beside the prompt.

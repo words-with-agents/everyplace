@@ -46,12 +46,14 @@ export function listedRequests(file) {
   return { shown, hidden: rows.length - shown.length }
 }
 
-/** Appends one request and returns the reply for the agent. Never touches grants. */
+/** Appends one request unless its path already waits, and returns the reply for the agent. Never touches grants. */
 export function recordRequest(file, { path, reason }) {
   if (!isPath(path) || (reason !== undefined && typeof reason !== "string")) return
   const cleaned = reason === undefined ? undefined : cleanText(reason)
   if ([path, reason ?? "", cleaned ?? ""].some(containsSecret)) return "Not recorded, because the request looked like it held a secret. Ask again without it."
-  if (readRequests(file).length >= MAX_REQUESTS)
+  const waiting = readRequests(file)
+  if (waiting.some(row => row.path === path)) return `Not recorded again, because ${path} is already waiting for the owner.`
+  if (waiting.length >= MAX_REQUESTS)
     return `Not recorded, because ${MAX_REQUESTS} requests are already waiting for the owner.`
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
