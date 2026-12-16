@@ -149,7 +149,7 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   const match = { project: "demo", operation: "draft.save" }
   const input = { ...match, page: "hello" }
   const grant = { endpoint: mobbinEndpoint, match }
-  writeFileSync(file, JSON.stringify({ [path]: grant, "my-docs.remove": grant, "my-docs.write": grant }))
+  writeFileSync(file, JSON.stringify({ [path]: grant, "my-docs.remove": grant, "my-docs.write": grant, "offline.save": grant }))
   const [tools, search, describe, saved, ...denied] = await run([
     { method: "tools/list" }, request("search"), request("describe", { path }), request("write", { path, input }),
     request("call", { path, input }), request("execute", { calls: [read, { path, input }] }), request("write", read),
@@ -160,6 +160,7 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
     request("write", { path: "my-docs.remove", input }), request("write", { path: "my-docs.write", input }),
     request("write", { path, input: { ...input, page: "json-text" } }),
     request("write", { path, input: { ...input, page: "down" } }),
+    request("write", { path: "offline.save", input }),
   ], flags)
   assert.equal(tools.result.tools.find((tool: { name: string }) => tool.name === "write").annotations.readOnlyHint, false)
   const results = JSON.parse(search.result.content[0].text)
@@ -168,6 +169,7 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   assert.deepEqual(JSON.parse(describe.result.content[0].text).match, match)
   assert.equal(saved.result.structuredContent.page, "hello")
   assert.ok(denied.every(reply => reply.result.isError))
+  assert.match(denied.at(-1).result.content[0].text, /^Connector offline did not start\. .* No calls were made\.$/)
   await assert.rejects(run([], [...flags, "--prompt", path]), /separate/)
   await assert.rejects(run([], [...flags, "--allow", path]), /separate/)
   setEndpoint(mobbinEndpoint + "/changed")
