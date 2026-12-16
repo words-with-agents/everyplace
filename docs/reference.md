@@ -158,6 +158,24 @@ The server receives the kind, actor, cause, outcome, times, parent action and a 
 
 **Computers → Actions** lists them newest first for one computer or all of them. The same reader serves `GET /api/workspaces/<id>/actions`, the `everyplace.actions` operation for the signed-in CLI and Console MCP, and `get_actions` on the hosted connector, which needs the profile's usage grant. Pass the returned `nextCursor` as `before` for older pages.
 
+## Start agent sessions from webhooks
+
+A webhook turns an HTTP request into an agent session on one of your paired computers. Create one in **Webhooks**, or with the `everyplace.create-webhook` operation, and choose a prompt, a provider and model, a project and either one computer or any computer with quota. Everyplace shows the URL once, at creation. It ends in a secret token, so treat it like a password. **New URL** replaces the token.
+
+Send a `POST` with a body up to 64 KiB. Everyplace answers `202` with a delivery id, then keeps the delivery until a computer picks it up. Other answers: `200` for a duplicate or a request your filters left out, `401` for a bad signature, `410` for a disabled webhook, `429` when the webhook reached its runs per hour, `404` for a wrong id or token and `413` for a larger body. Every delivery except a wrong token is listed under the webhook with its outcome. Deliveries are kept for 14 days.
+
+To verify a signature, choose a header, `hex` or `base64`, and a prefix. For GitHub, use `x-hub-signature-256`, `hex` and `sha256=`. Everyplace has to read the signing secret to check it, so it stores the secret unencrypted in its database and never shows it again. Use a secret that only signs this webhook.
+
+The prompt is saved as written. Pick which values of the request the agent should see with `fields`, such as `title` from `body.pull_request.title` or `event` from `header.x-github-event`. Without fields the agent sees the whole body. The CLI adds those values after your prompt inside a block that tells the agent they are untrusted data, and passes everything on stdin, never in a command line.
+
+A computer runs webhooks only after you run `everyplace webhooks enable` on it, and only while `everyplace sync --watch` runs, such as the installed service. It starts a session on its next poll, so expect a delay of up to the poll interval (90 seconds for the service). With T3 installed the session is a T3 thread. Without T3 it runs `claude -p` or `codex exec` in the project folder and records the session id, but model options and worktrees need T3. T3 doesn't pick those sessions up on its own. It looks for outside sessions only when you open its import flow, in folders of its projects and in the Claude or Codex config folder it uses.
+
+Turning webhooks on covers the current pairing only. After you unpair and pair again, run `everyplace webhooks enable` again.
+
+Everyplace passes no permission settings to the agent. A T3 thread starts in T3's default mode, and `claude` and `codex` use the permissions configured on the computer. Nobody watches the session start, and marking request values as untrusted lowers the risk of prompt injection without removing it. Before you enable webhooks, check what those defaults allow.
+
+If Teleproxy reports no quota for the provider, the delivery waits and runs once quota is back, unless it is older than the webhook's maximum age (one hour by default). A computer that claims a delivery and doesn't report within 10 minutes loses it to the next computer. Each run is recorded in the local action log.
+
 ## Share agent activity
 
 Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.
