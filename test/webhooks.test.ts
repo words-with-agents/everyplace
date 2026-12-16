@@ -158,6 +158,66 @@ test("a computer that cannot run the provider leaves the delivery for another", 
   assert.equal((await claimDeliveries(db, capable, { t3: false, claude: false, codex: true })).deliveries.length, 1)
 })
 
+test("deliveries a computer cannot run do not hide the ones it can", async () => {
+  const { db, pair, create } = await setup()
+  const laptop = await pair("Laptop")
+  const codex = await create({ provider: "codex", maxPerHour: 30 })
+  const claude = await create()
+  const at = Date.now()
+  for (let i = 0; i < 25; i++) await receiveWebhook(db, codex.params, post({ i }), at + i)
+  const wanted = await receiveWebhook(db, claude.params, post({}), at + 100)
+  assert.deepEqual((await claimDeliveries(db, laptop, { t3: false, claude: true, codex: false }, at + 200)).deliveries.map(d => d.id), [wanted.id])
+})
+
+test("a computer that syncs skills only never gets a delivery", async () => {
+  const { db, ws, create } = await setup()
+  const { token, machineId } = await claimPairing(db, (await createPairing(db, "owner", ws.id, true)).code, "Shared")
+  const shared = await machineFromToken(db, "Bearer " + token)
+  const hook = await create()
+  await receiveWebhook(db, hook.params, post({ private: true }))
+  assert.equal("hooks" in await deviceSync(db, shared, { since: -1, applied: -1 }), false)
+  await assert.rejects(claimDeliveries(db, shared, runners), { status: 409 })
+  await assert.rejects(create({ machineId }), { status: 409 })
+})
+
+test("refused requests stop adding rows, and old ones are pruned without an accepted request", async () => {
+  const { db, create } = await setup()
+  const hook = await create({ signature: { header: "x-signature", encoding: "hex" } })
+  const at = Date.now()
+  for (let i = 0; i < 110; i++) assert.equal((await receiveWebhook(db, hook.params, post({ i }), at)).status, 401)
+  assert.equal((await db.select().from(webhookDeliveries)).length, 100)
+  assert.equal((await receiveWebhook(db, hook.params, post({}), at + 15 * 86_400_000)).status, 401)
+  assert.equal((await db.select().from(webhookDeliveries)).length, 1)
+})
+
+test("an expired delivery keeps its slot of the hour and frees its replay key", async () => {
+  const { db, create } = await setup()
+  const hook = await create({ maxAgeSeconds: 60, maxPerHour: 2, replayKey: "{{header.X-Delivery}}" })
+  const at = Date.now()
+  const send = (after: number) => receiveWebhook(db, hook.params, post({}, { "x-delivery": "d1" }), at + after)
+  assert.equal((await send(0)).outcome, "accepted")
+  assert.equal((await send(1000)).outcome, "duplicate")
+  assert.equal((await send(61_000)).outcome, "accepted")
+  assert.equal((await send(122_000)).outcome, "rate_limited")
+})
+
+test("only requests with the same replay values are duplicates", async () => {
+  const { db, create } = await setup()
+  const hook = await create({ replayKey: "issue-{{body.id}}" })
+  const send = async (body: unknown) => (await receiveWebhook(db, hook.params, post(body))).outcome
+  assert.deepEqual([await send({}), await send({})], ["accepted", "accepted"])
+  const long = "x".repeat(300)
+  assert.deepEqual([await send({ id: long + "1" }), await send({ id: long + "2" }), await send({ id: long + "1" })], ["accepted", "accepted", "duplicate"])
+})
+
+test("nested fields are stored without growing past the body limit", async () => {
+  const { db, create } = await setup()
+  const hook = await create({ fields: { data: "body.data" } })
+  const body = `{"data":${"[".repeat(1000)}${"0,".repeat(10_000)}0${"]".repeat(1000)}}`
+  assert.equal((await receiveWebhook(db, hook.params, post(body))).status, 202)
+  assert.ok((await db.select().from(webhookDeliveries))[0]!.payload!.length <= 64 * 1024)
+})
+
 test("a delivery waits while Teleproxy reports no quota, then runs once quota is back", async () => {
   const { db, ws, pair, create } = await setup()
   const laptop = await pair("Laptop")

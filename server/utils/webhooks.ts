@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, inArray, lt, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, exists, gt, inArray, lt, not, or, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
@@ -7,7 +7,7 @@ import {
   everyplaceMachines, everyplaceWorkspaces, teleproxyReports, webhookDeliveries as deliveries, webhooks,
   type WebhookFilter, type WebhookSignature,
 } from "../databases/default/everyplace.ts"
-import { type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace, sha256 } from "./everyplace.ts"
+import { batchQueries, type DeviceMachine, type Db, isUniqueViolation, newId, ownWorkspace, sha256 } from "./everyplace.ts"
 import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 
 /** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
@@ -17,6 +17,8 @@ const KEEP_DELIVERIES_MS = 14 * 86_400_000
 /** A computer that claimed a delivery and never reported it started loses it after this long. */
 export const CLAIM_LEASE_MS = 10 * 60_000
 const CLAIMS_PER_POLL = 2
+/** Refused requests recorded per webhook and hour. Past it the caller still gets the answer, without a new row. */
+const REFUSALS_PER_HOUR = 100
 
 const WebhookParams = v.strictObject({ ...WorkspaceParams.entries, webhookId: v.pipe(v.string(), v.regex(/^wh_[a-z0-9]{1,40}$/)) })
 export { WebhookParams }
@@ -87,9 +89,10 @@ export async function createWebhook(db: Db, userId: string, body: v.InferOutput<
   const { id: workspaceId, machineId, signature, ...settings } = body
   await ownWorkspace(db, userId, workspaceId)
   if (machineId) {
-    const [machine] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
+    const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
       .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
     if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
+    if (machine.skillsOnly) throw skillsOnlyComputer()
   }
   const id = newId("wh_")
   const token = newToken()
@@ -123,6 +126,7 @@ async function ownWebhook(db: Db, userId: string, workspaceId: string, webhookId
   return and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId))
 }
 
+const skillsOnlyComputer = () => new HTTPError({ status: 409, message: "This computer syncs skills only." })
 const missing = () => new HTTPError({ status: 404, message: "No webhook with that id." })
 
 export async function setWebhookEnabled(db: Db, userId: string, input: v.InferOutput<typeof WebhookEnabled>) {
@@ -197,10 +201,10 @@ export async function signatureValid(signature: WebhookSignature, headers: Heade
 
 interface Source { body: unknown; header: Record<string, string> }
 
-/** `body.a.0.b` and `header.x-github-event`: walks objects and arrays, and nothing else. */
+/** `body.a.0.b` and `header.X-GitHub-Event`: walks objects and arrays, and nothing else. Header names ignore case. */
 export function readPath(source: Source, path: string): unknown {
   let value: unknown = source
-  for (const key of path.split(".")) {
+  for (const key of (path.startsWith("header.") ? path.toLowerCase() : path).split(".")) {
     if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined
     value = (value as Record<string, unknown>)[key]
   }
@@ -219,15 +223,23 @@ export function passesFilters(filters: WebhookFilter[], source: Source) {
   })
 }
 
-export function renderKey(template: string | null, source: Source) {
+/** Null when the request has none of the template's values, so requests without an id are never duplicates of each other. */
+export async function renderKey(template: string | null, source: Source) {
   if (!template) return null
-  const key = template.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, path: string) => text(readPath(source, path)))
-  return key.replaceAll(/[\s:|-]/g, "") ? key.slice(0, 200) : null
+  let found = false
+  const key = template.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, path: string) => {
+    const value = text(readPath(source, path))
+    if (value) found = true
+    return value
+  })
+  if (!found) return null
+  return key.length > 200 ? sha256(key) : key
 }
 
 function payload(fields: Record<string, string> | null, source: Source, raw: string) {
   if (!fields) return raw
-  return JSON.stringify(Object.fromEntries(Object.entries(fields).map(([name, path]) => [name, readPath(source, path) ?? null])), null, 2)
+  // Not indented: deeply nested input would grow far past the body limit.
+  return JSON.stringify(Object.fromEntries(Object.entries(fields).map(([name, path]) => [name, readPath(source, path) ?? null])))
 }
 
 // --- The receiver --------------------------------------------------------------------------
@@ -251,18 +263,32 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   try { json = JSON.parse(raw) } catch { json = undefined }
   const source: Source = { body: json, header: Object.fromEntries(request.headers) }
 
+  const thisHook = eq(deliveries.webhookId, id)
+  const lastHour = and(thisHook, gt(deliveries.at, now - 3_600_000))
+  // An expired delivery still used its slot of the hour.
+  const wasAccepted = inArray(deliveries.outcome, ["accepted", "expired"])
+  // Old rows and deliveries nobody picked up in time go on each request, so no schedule is needed.
+  const [, , [accepted], [refused]] = await batchQueries(db, [
+    () => db.delete(deliveries).where(and(thisHook, lt(deliveries.at, now - KEEP_DELIVERIES_MS))),
+    () => expireQueued(db, thisHook, now),
+    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, wasAccepted)),
+    () => db.select({ count: count() }).from(deliveries).where(and(lastHour, not(wasAccepted))),
+  ] as const)
+
   const base = { id: newId("wd_"), webhookId: id, at: now }
   const reject = async (outcome: Outcome, replayKey: string | null = null) => {
-    await db.insert(deliveries).values({ ...base, outcome, replayKey })
+    if (refused!.count < REFUSALS_PER_HOUR) await db.insert(deliveries).values({ ...base, outcome, replayKey })
     return { id: base.id, outcome, status: answers[outcome] }
   }
   if (!hook.enabled) return reject("disabled")
   if (hook.signature && !(await signatureValid(hook.signature, request.headers, body))) return reject("rejected_signature")
   if (!passesFilters(hook.filters, source)) return reject("filtered")
 
-  const replayKey = renderKey(hook.replayKey, source)
+  if (accepted!.count >= hook.maxPerHour) return reject("rate_limited")
+
+  const replayKey = await renderKey(hook.replayKey, source)
   // One statement decides rate limiting, so concurrent requests cannot both take the last slot.
-  const limited = sql`(SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ${id} AND outcome = 'accepted' AND at > ${now - 3_600_000}) >= ${hook.maxPerHour}`
+  const limited = sql`(SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ${id} AND outcome IN ('accepted', 'expired') AND at > ${now - 3_600_000}) >= ${hook.maxPerHour}`
   let stored: { outcome: Outcome }[]
   try {
     stored = await db.insert(deliveries).values({
@@ -275,9 +301,6 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
     if (!replayKey || !isUniqueViolation(error)) throw error
     return reject("duplicate", replayKey)
   }
-  // Old rows and deliveries nobody picked up in time go on each request, so no schedule is needed.
-  await db.delete(deliveries).where(and(eq(deliveries.webhookId, id), lt(deliveries.at, now - KEEP_DELIVERIES_MS)))
-  await expireQueued(db, eq(deliveries.webhookId, id), now)
   const outcome = stored[0]!.outcome
   return { id: base.id, outcome, status: answers[outcome] }
 }
@@ -291,8 +314,8 @@ function timingEqual(a: string, b: string) {
 const pastMaxAge = (now: number) => sql`${deliveries.at} + (SELECT ${webhooks.maxAgeSeconds} FROM ${webhooks} WHERE ${webhooks.id} = ${deliveries.webhookId}) * 1000 < ${now}`
 
 /** A queued delivery older than its webhook's maximum age will not run any more. */
-async function expireQueued(db: Db, scope: SQL | undefined, now: number) {
-  await db.update(deliveries).set({ outcome: "expired", state: null, payload: null, detail: "Not picked up in time." })
+function expireQueued(db: Db, scope: SQL | undefined, now: number) {
+  return db.update(deliveries).set({ outcome: "expired", state: null, payload: null, detail: "Not picked up in time." })
     .where(and(scope, eq(deliveries.state, "queued"), pastMaxAge(now)))
 }
 
@@ -301,7 +324,8 @@ async function expireQueued(db: Db, scope: SQL | undefined, now: number) {
 const targeted = (machineId: string) => or(eq(webhooks.machineId, machineId), eq(webhooks.anyComputer, true))
 
 /** Part of the sync poll's own UPDATE: is something waiting that this computer could take? */
-export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId">, now: number) {
+export function waitingDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, now: number) {
+  if (machine.skillsOnly) return sql<number>`0`
   return sql<number>`${exists(db.select({ id: deliveries.id }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
     .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id),
       or(eq(deliveries.state, "queued"), and(eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS))))))}`
@@ -335,26 +359,31 @@ export const DeliveryReport = v.strictObject({
 export const DeviceHooksBody = v.variant("action", [DeliveryClaim, DeliveryReport])
 
 /** Gives this computer the waiting deliveries it can run now. Each claim is one conditional update, so two computers never share one. */
-export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId">, runners: v.InferOutput<typeof DeliveryClaim>["runners"], now = Date.now()) {
+export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, runners: v.InferOutput<typeof DeliveryClaim>["runners"], now = Date.now()) {
+  if (machine.skillsOnly) throw skillsOnlyComputer()
   const inWorkspace = inArray(deliveries.webhookId, db.select({ id: webhooks.id }).from(webhooks).where(eq(webhooks.workspaceId, machine.workspaceId)))
   await db.update(deliveries).set({ state: "queued", machineId: null, claimedAt: null })
     .where(and(inWorkspace, eq(deliveries.state, "claimed"), lt(deliveries.claimedAt, now - CLAIM_LEASE_MS)))
   await expireQueued(db, inWorkspace, now)
 
-  const [rows, [report]] = await Promise.all([
-    db.select({ delivery: deliveries, hook: webhooks }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-      .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id), eq(deliveries.state, "queued")))
-      .orderBy(asc(deliveries.at)).limit(20),
+  const [hooks, [report]] = await Promise.all([
+    db.select({ id: webhooks.id, provider: webhooks.provider }).from(webhooks)
+      .where(and(eq(webhooks.workspaceId, machine.workspaceId), eq(webhooks.enabled, true), targeted(machine.id))),
     db.select({ accounts: teleproxyReports.accounts }).from(everyplaceWorkspaces)
       .innerJoin(teleproxyReports, eq(teleproxyReports.machineId, everyplaceWorkspaces.primaryMachineId))
       .where(eq(everyplaceWorkspaces.id, machine.workspaceId)),
   ])
+  // Decided before the LIMIT, so deliveries this computer cannot run never hide the ones it can.
+  const runnable = hooks.filter(({ provider }) => {
+    const family = providerFamily(provider)
+    return (runners.t3 || (family && runners[family])) && providerHasQuota(report?.accounts ?? [], provider, now)
+  }).map(hook => hook.id)
+  const rows = await db.select({ delivery: deliveries, hook: webhooks }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
+    .where(and(sql`${webhooks.id} IN (SELECT value FROM json_each(${JSON.stringify(runnable)}))`, eq(deliveries.state, "queued")))
+    .orderBy(asc(deliveries.at)).limit(20)
   const claimed = []
   for (const { delivery, hook } of rows) {
     if (claimed.length >= CLAIMS_PER_POLL) break
-    const family = providerFamily(hook.provider)
-    if (!runners.t3 && !(family && runners[family])) continue
-    if (!providerHasQuota(report?.accounts ?? [], hook.provider, now)) continue
     const [won] = await db.update(deliveries).set({ state: "claimed", machineId: machine.id, claimedAt: now })
       .where(and(eq(deliveries.id, delivery.id), eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
     if (!won) continue
