@@ -57,6 +57,26 @@ test("an unpaired Loadout installation retains its local usage after upgrading",
   assert.equal(paths(env).data, join(home, "everyplace"))
 })
 
+test("a person at a terminal reads the usage summary as text, and a pipe gets the result", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-cli-text-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const folder = join(home, ".claude", "projects", "project")
+  mkdirSync(folder, { recursive: true })
+  const ts = Date.now()
+  writeFileSync(join(folder, "session.jsonl"), [
+    { type: "assistant", sessionId: "s", timestamp: ts - 1000, message: { content: [{ type: "tool_use", id: "x", name: "mcp__github__search", input: {} }] } },
+    { type: "user", sessionId: "s", timestamp: ts, message: { content: [{ type: "tool_result", tool_use_id: "x", content: "ok" }] } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const lines: string[] = []
+  assert.equal(await main(["usage"], { env, log: (line: string) => lines.push(line), output: { isTTY: true } }), 0)
+  assert.match(lines.join("\n"), /^[^\n]*\n\nLocal activity · UTC · all projects\n(\d{4}-\d{2}-\d{2}  \S+  \S+  ×1  0 failed  [^\n]+\n?){2}$/)
+  assert.match(lines.join("\n"), /\d{4}-\d{2}-\d{2}  mcp  github\/search  ×1  0 failed  1000 ms across 1 timed/)
+  lines.length = 0
+  assert.equal(await main(["usage"], { env, log: (line: string) => lines.push(line) }), 0)
+  assert.equal(JSON.parse(lines[0]!).output.days[0].name, "search")
+})
+
 test("usage stays local until a paired sync explicitly shares it", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "everyplace-cli-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -216,19 +236,49 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   }
   assert.equal(replies[4].result.isError, true)
   assert.equal(replies[5].result.isError, true)
-  assert.equal(replies[4].result.content[0].text, "get_local_usage failed: Use a UTC date in YYYY-MM-DD format.")
-  assert.equal(replies[5].result.content[0].text, "get_local_usage failed: Choose a page between 1 and 1000000.")
-  assert.equal(replies[6].error.code, -32602)
+  assert.equal(replies[4].result.structuredContent.failure.code, "EVERYPLACE_FAILED")
+  assert.equal(replies[4].result.structuredContent.failure.why, "get_local_usage failed: Use a UTC date in YYYY-MM-DD format.")
+  assert.equal(replies[4].result.structuredContent.changed, "no")
+  assert.equal(replies[5].result.structuredContent.failure.code, "WHOCALLS_INVALID_INPUT")
+  assert.match(replies[5].result.structuredContent.failure.why, /^usage\.local rejected its input: page:/)
+  assert.equal(replies[6].result.structuredContent.failure.code, "WHOCALLS_INVALID_INPUT")
   assert.equal(replies[7].error.code, -32602)
   const logs: string[] = []
   await main(["usage", "--json", "--from", date, "--to", date, "--page", "2"], { env, log: (s: string) => logs.push(s) })
-  assert.deepEqual(JSON.parse(logs[0]!), second)
+  assert.deepEqual(JSON.parse(logs[0]!).output, second)
   assert.equal(bodies.length, 0)
   const [shared] = await send([share], "--share-usage")
-  assert.equal(JSON.parse(shared.result.content[0].text).synced, true)
+  assert.equal(shared.result.structuredContent.output.synced, true)
   assert.equal(bodies.length, 1)
   assert.match(bodies[0]!, /today/)
   assert.doesNotMatch(bodies[0]!, /old_|2020|secret/)
+})
+
+test("usage without a page prints every daily total to a person and one page to an agent", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-history-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: join(home, "data") }
+  const folder = join(env.EVERYPLACE_HOME, "usage", "inbox")
+  mkdirSync(folder, { recursive: true })
+  const events = Array.from({ length: 60 }, (_, i) => ({ v: 1, id: String(i), ts: Date.parse("2026-01-01") + i * 86_400_000, kind: "tool", name: "Read" }))
+  writeFileSync(join(folder, "calls.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
+  const usage = async (...args: string[]) => {
+    const logs: string[] = []
+    assert.equal(await main(args, { env, log: (s: string) => logs.push(s) }), 0)
+    return JSON.parse(logs[0]!).output
+  }
+  for (const args of [["usage", "--json"], ["--json", "usage"]]) {
+    const { days } = await usage(...args)
+    assert.equal(days.length, 60)
+    assert.ok(days.some((row: { day: string }) => row.day === "2026-03-01"))
+  }
+  assert.equal((await usage("--from", "2026-02-01", "usage", "--page", "1")).days.length, 29)
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "get_local_usage" } }) + "\n"])
+  const output = new PassThrough()
+  await main(["mcp"], { env, input, output })
+  const report = JSON.parse(JSON.parse(output.read().toString()).result.content[0].text)
+  assert.equal(report.days.length, 50)
+  assert.equal(report.nextPage, 2)
 })
 
 test("sample one call per three for each skill, keeping adjacent tools in the same local session", async t => {
@@ -249,7 +299,7 @@ test("sample one call per three for each skill, keeping adjacent tools in the sa
   writeFileSync(join(folder, "calls.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
   const logs: string[] = []
   await main(["usage", "--sample-skills", "--json", "--from", day], { env, log: (s: string) => logs.push(s) })
-  const report = JSON.parse(logs[0]!)
+  const report = JSON.parse(logs[0]!).output
   assert.deepEqual(report.samples.map((r: { at: string }) => r.at), [7, 6, 1].map(i => new Date(Date.parse(day) + i).toISOString()))
   assert.deepEqual(report.samples.map((row: { assessment: string }) => row.assessment), ["unconfirmed", "repeated", "failed"])
   assert.equal(report.samples[2].error, true)
@@ -281,7 +331,7 @@ test("the optional auditor summarizes current sampled skills without exposing th
   writeFileSync(join(folder, "calls.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
   const logs: string[] = []
   await main(["usage", "--sample-skills", "--json"], { env, log: (s: string) => logs.push(s) })
-  const report = JSON.parse(logs[0]!)
+  const report = JSON.parse(logs[0]!).output
   assert.deepEqual(report.currentSkills, [{ name: "notes", clauses: 2, conflicts: 1, review: 1 }])
   assert.equal(report.samples[0].assessment, "completed")
   assert.doesNotMatch(logs[0]!, /private instructions|audit.mjs|SKILL.md/)
@@ -317,7 +367,7 @@ test("a failing auditor never echoes its own message", async t => {
     writeFileSync(plugin, source)
     const result = await call()
     assert.equal(result.isError, true)
-    assert.match(result.content[0].text, /^get_local_usage failed: The skill auditor in EVERYPLACE_SKILL_AUDITOR failed\./)
+    assert.match(result.content[0].text, /get_local_usage failed: The skill auditor in EVERYPLACE_SKILL_AUDITOR failed\./)
     assert.doesNotMatch(result.content[0].text, /private instructions|SKILL\.md|audit\.mjs/)
   }
 })
@@ -348,8 +398,8 @@ test("Codex skill samples skip their own tool call, not separate calls at the sa
   const samples = async () => {
     const logs: string[] = []
     await main(["usage", "--sample-skills", "--json"], { env, log: (line: string) => logs.push(line) })
-    assert.equal(JSON.parse(logs[0]!).samples[1].assessment, "read-failed")
-    const report = JSON.parse(logs[0]!)
+    assert.equal(JSON.parse(logs[0]!).output.samples[1].assessment, "read-failed")
+    const report = JSON.parse(logs[0]!).output
     assert.equal(report.samples[0].assessment, "inferred")
     return report.samples.map(({ name, previous, next }: { name: string, previous: string | null, next: string | null }) => [name, previous, next])
   }
