@@ -2,17 +2,16 @@
 // the CLI and the gateway both read it through gatewayGrants.
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { isRecord } from "skillrc/io"
+import { isRecord, lockFile } from "skillrc/io"
 import { writeFile } from "./files.mjs"
 import { containsSecret } from "./redaction.mjs"
 
 export const GRANTS_VERSION = 1
-const PATH = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/
+const PATH = /^(?!executor\.)[a-z0-9_-]+\.[a-z0-9_-]+$/i
 
 export const grantsFile = data => join(data, "gateway", "grants.json")
-export const isToolPath = path => typeof path === "string" && PATH.test(path)
-/** Whether a gateway can serve `path`: one tool of one server, never Executor, never a secret. */
-export const isServable = path => /^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) && !/^executor\./i.test(path) && !containsSecret(path)
+/** A path the gateway accepts as a grant. One path it refuses would stop it from serving the whole file. */
+export const isToolPath = path => typeof path === "string" && PATH.test(path) && !containsSecret(path)
 export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
 
 /** Throws unless `grant` is an HTTPS endpoint with a non-empty match, as the gateway enforces for --writes-from. */
@@ -66,16 +65,27 @@ function parseGrants(text) {
   return { ...grants, reads, prompts, writes }
 }
 
-/** Throws for grants that would make every gateway reading them refuse the whole file. */
-export function checkGrants({ reads, prompts, writes }) {
-  if (![...reads, ...prompts, ...Object.keys(writes)].every(isServable))
-    throw new Error("A gateway cannot serve that grant. Executor tools and tool names with a dot are not supported.")
-  if ([...reads, ...prompts].some(path => path in writes))
+/** Reads the grants, applies `change` and saves them under one lock, so two commands never drop each other's change. */
+export function editGrants(file, change) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const unlock = lockFile(file)
+  if (!unlock) throw new Error("Another command is changing the grants. Nothing was changed. Try again.")
+  try {
+    const grants = gatewayGrants(file)
+    change(grants)
+    saveGrants(file, grants)
+  } finally {
+    unlock()
+  }
+}
+
+/** Throws when a path is a write and also a read or a prompt, which the gateway refuses to serve. */
+export function checkSeparate(grants) {
+  if ([...grants.reads, ...grants.prompts].some(path => path in grants.writes))
     throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
 }
 
-export function saveGrants(file, grants) {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+function saveGrants(file, grants) {
   const sorted = list => [...new Set(list)].sort()
   writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts) }, null, 2) + "\n")
 }

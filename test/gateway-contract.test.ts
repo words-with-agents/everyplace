@@ -375,7 +375,7 @@ test("contract 12: an endpoint mismatch stops before any read and a script canno
   const save = `return await call("docs.save", { project: "demo", page: "written" })`
   const written = await run([script(save), script(`// "${page}"\n${save}`)],
     [...allow(page), "--writes-from", grant({ "docs.save": docsGrant })])
-  for (const reply of written) assert.equal(reply.result?.isError, true)
+  for (const reply of written) assert.deepEqual(reply.result, failure("Use write for a granted change and execute for reads."))
   assert.equal(calls().length, 1)
 })
 

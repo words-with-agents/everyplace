@@ -8,10 +8,7 @@ import { workflowFolder } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
-import { toolFailure } from "./failure.mjs"
-import { fleetLimitations, fleetTool } from "./fleet-limitations.mjs"
-import { decisionReport, decisionTool } from "./decisions.mjs"
-import { workflowReport, workflowTools, workflowWindow } from "./workflow-report.mjs"
+import { workflowReport, workflowWindow } from "./workflow-report.mjs"
 
 const requireHere = createRequire(import.meta.url)
 let limitationsMod
@@ -201,7 +198,6 @@ export function workflowClient(where, config, values, checkPairing, send) {
   if (!Number.isInteger(page) || page < 1 || page > 1_000_000) throw new Error("Check the workflow page.")
   const share = values["share-workflows"]
   if (share && !config) throw new Error("Pair this computer before sharing workflows.")
-  const writeReports = values["report-limitations"]
   const shareReports = values["share-limitations"]
   const allowed = new Set(values["limitation-tool"])
   if (shareReports && !config) throw new Error("Pair this computer before sharing limitation counts.")
@@ -252,10 +248,10 @@ export function workflowClient(where, config, values, checkPairing, send) {
         } catch {
           checkPairing()
           if (readSnapshot(folder, syncSetting) !== saved)
-            throw new Error("Could not sync limitation counts. Sharing changed. Check everyplace limitations --status.")
+            throw new Error("Could not sync limitation counts. Sharing changed. Check everyplace limitations sharing status.")
           if (values.withdraw)
             throw new Error("Automatic sharing is off. Withdrawal is pending. Run everyplace sync to retry.")
-          throw new Error("Could not sync limitation counts. Automatic sharing is enabled and will retry. Run everyplace limitations --pause to stop.")
+          throw new Error("Could not sync limitation counts. Automatic sharing is enabled and will retry. Run everyplace limitations sharing pause to stop.")
         }
       }
     }
@@ -282,11 +278,6 @@ export function workflowClient(where, config, values, checkPairing, send) {
       throw error
     }
   }
-  const offered = values.workflows ? [...workflowTools] : []
-  if (values.decisions) offered.push(decisionTool)
-  const limTools = writeReports ? loadLimitations() : null
-  if (limTools) offered.push(limTools.reportTool)
-  if (values["fleet-limitations"]) offered.push(fleetTool)
   return {
     configureLimitations, syncLimitations,
     async refresh() {
@@ -306,31 +297,18 @@ export function workflowClient(where, config, values, checkPairing, send) {
       }
       return report
     },
-    tools: offered,
-    instructions: limTools ? limTools.reportingInstructions + " Report text stays on this computer. Only opted-in counts and approved tool names sync." : undefined,
-    async call(name, args) {
-      try {
-        if (name === "report_limitation") {
-          const { parseFeedback } = loadLimitations()
-          const report = await parseFeedback(args)
-          const sharing = update(folder, db => {
-            checkPairing()
-            saveLimitation(db, report)
-          }, syncSetting)
-          if (sharing) setImmediate(() => syncLimitations().catch(() => {
-            process.stderr.write("Limitation counts will retry on the next sync.\n")
-          }))
-          return { result: { content: [{ type: "text", text: "Report saved locally." }] } }
-        }
+    report(name, query) {
+      checkPairing()
+      return workflowReport(name, workflowDays(folder, workflowWindow(query?.days)), query)
+    },
+    async saveReport(report) {
+      const sharing = update(folder, db => {
         checkPairing()
-        const report = name === fleetTool.name
-          ? await fleetLimitations(config, checkPairing, args)
-          : name === decisionTool.name ? decisionReport(where.data, config?.workspaceId)
-          : workflowReport(name, workflowDays(folder, workflowWindow(args?.days)), args)
-        return { result: { content: [{ type: "text", text: JSON.stringify(report) }] } }
-      } catch (error) {
-        return { result: { isError: true, content: [{ type: "text", text: toolFailure(name, error) }] } }
-      }
+        saveLimitation(db, report)
+      }, syncSetting)
+      if (sharing) setImmediate(() => syncLimitations().catch(() => {
+        process.stderr.write("Limitation counts will retry on the next sync.\n")
+      }))
     },
     record: values["collect-workflows"] && ((at, steps) => {
       try {

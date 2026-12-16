@@ -114,7 +114,7 @@ test("missing sync, hidden names and a zero count are distinct", async t => {
   requests[0].resolve({ ...report, rows: [], coverage: { ...report.coverage, reportingMachines: 0 } })
   await vue.nextTick()
   assert.match(await html(), /No counts shared/)
-  assert.match(await html(), /everyplace limitations --sync/)
+  assert.match(await html(), /everyplace limitations sharing sync/)
   view.refresh++
   await vue.nextTick()
   requests[1].resolve({ ...report, rows: [], praise: [{ ...report.rows[0], tool_name: null, feedback_type: "praise" }] })
