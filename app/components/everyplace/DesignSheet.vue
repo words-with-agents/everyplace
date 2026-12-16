@@ -26,7 +26,7 @@ const prompt = computed(() => ({ workspace: props.workspace, item: { id: props.s
       </div>
       <iframe
         :key="skill.version" :srcdoc="framedSheet(sheet)" :title="`Design sheet for ${skill.name}`"
-        sandbox="allow-scripts" allow="clipboard-write" referrerpolicy="no-referrer"
+        sandbox="allow-scripts" referrerpolicy="no-referrer"
         class="min-h-[75dvh] w-full flex-1 border-0 lg:min-h-0"
       />
     </template>

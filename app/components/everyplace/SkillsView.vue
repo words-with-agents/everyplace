@@ -39,6 +39,8 @@ watch(selectedId, async id => {
   branch?.scrollIntoView({ block: "nearest" })
 })
 const file = ref("")
+const openFirst = () => { file.value = selected.value?.files?.[DESIGN_SHEET] === undefined ? "" : DESIGN_SHEET }
+watch(selectedId, openFirst, { immediate: true })
 const attachment = computed(() => selected.value?.files?.[file.value])
 const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
 const skillOpen = computed(() => !sheetOpen.value && attachment.value === undefined)
@@ -62,7 +64,7 @@ defineExpose({ finishEditing, showActivity })
 async function select(id?: string) {
   if (!await finishEditing()) return
   selection.value = id ?? null
-  file.value = selected.value?.files?.[DESIGN_SHEET] === undefined ? "" : DESIGN_SHEET
+  openFirst()
 }
 
 const updates = shallowRef(new Map<string, number>())

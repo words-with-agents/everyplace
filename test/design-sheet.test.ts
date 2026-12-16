@@ -12,13 +12,15 @@ test("a skill with a DESIGN.md or a sheet beside its SKILL.md is a design", () =
   equal(isDesign(null), false)
 })
 
-test("a sheet is out of date when a file it was drawn from changed or is gone", () => {
-  const sheet = `<body>${source("SKILL.md", "\nUse it\n")}${source("DESIGN.md", "Blue")}${source("theme.css", ":root { --a: \"$&\" }")}</body>`
-  const files = new Map([["SKILL.md", "Use it"], ["DESIGN.md", "Blue"], ["theme.css", ":root { --a: \"$&\" }"], ["assets/logo.svg", "<svg/>"]])
+test("a sheet is out of date when a file was added, changed or removed since", () => {
+  const sheet = `<body>${source("SKILL.md", "\nUse it\n")}${source("DESIGN.md", "Blue <\\/script> <\\!-- <script>")}<script data-file='a &amp; b.css' class="source">:root { --a: "$&" }</script></body>`
+  const files = new Map([["SKILL.md", "Use it"], ["DESIGN.md", "Blue </script> <!-- <script>"], ["a & b.css", ":root { --a: \"$&\" }"], ["design-sheet.html", sheet]])
   deepStrictEqual(changedSinceDrawn(sheet, files), [])
   files.set("DESIGN.md", "Red")
-  files.delete("theme.css")
-  deepStrictEqual(changedSinceDrawn(sheet, files), ["DESIGN.md", "theme.css"])
+  files.set("assets/logo.svg", "<svg/>")
+  files.delete("a & b.css")
+  deepStrictEqual(changedSinceDrawn(sheet, files), ["DESIGN.md", "assets/logo.svg", "a removed file"])
+  deepStrictEqual(changedSinceDrawn(source("DESIGN.md", "Blue"), new Map([["SKILL.md", "Use it"], ["DESIGN.md", "Blue"]])), [])
 })
 
 test("the frame's policy comes before anything in the sheet and allows no other host", () => {

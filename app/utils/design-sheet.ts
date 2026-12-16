@@ -6,16 +6,26 @@ type Files = Record<string, string> | null | undefined
 export const isDesign = (files: Files) =>
   Object.keys(files ?? {}).some(path => path === DESIGN_SHEET || path.toLowerCase() === "design.md")
 
-/** The files that changed since the sheet was drawn. The sheet carries a copy of each file it was drawn from. */
+/**
+ * What changed since the sheet was drawn. The sheet carries a copy of each text file it was drawn from, with "</" written
+ * as "<\/" and "<!--" as "<\!--". SKILL.md can be newer than the sheet, so it counts only when the sheet has a copy.
+ */
 export function changedSinceDrawn(sheet: string, current: ReadonlyMap<string, string>) {
-  const text = (value = "") => value.replaceAll("\r\n", "\n").trim()
-  return [...sheet.matchAll(/<script type="text\/plain" class="source" data-file="([^"]+)">([\s\S]*?)<\/script>/g)]
-    .filter(([, path, drawn]) => text(drawn) !== text(current.get(path!)))
-    .map(([, path]) => path!)
+  const text = (value?: string) => value?.replaceAll("\r\n", "\n").replace(/<\\([/!])/g, "<$1").trim()
+  const drawn = new Map<string, string>()
+  for (const [, attributes, copy] of sheet.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const path = attributes!.match(/\bdata-file=(["'])(.*?)\1/)?.[2]
+    if (path) drawn.set(path.replaceAll("&amp;", "&"), copy!)
+  }
+  const changed = [...current.keys()].filter(path =>
+    path !== DESIGN_SHEET && (path !== "SKILL.md" || drawn.has(path)) && text(current.get(path)) !== text(drawn.get(path)))
+  // A shared sheet can name any path, so a path the skill does not have is not shown.
+  return [...drawn.keys()].some(path => !current.has(path)) ? [...changed, "a removed file"] : changed
 }
 
 // A shared skill can bring a sheet someone else wrote. The sandbox keeps it away from the page and the account,
-// and this policy limits its network use to the two font hosts the design-sheet skill allows.
+// and this policy limits its network use to the font hosts the design-sheet skill allows. Neither stops the sheet from
+// opening another address in its own frame. The frame-src policy in nuxt.config.ts does.
 const policy = [
   "default-src 'none'", "script-src 'unsafe-inline'", "img-src data:",
   "style-src 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com",
