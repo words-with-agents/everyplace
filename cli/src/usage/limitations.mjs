@@ -10,12 +10,20 @@ const feedback = defineMcpFeedbackTool({
   handler() {},
 })
 export const reportingInstructions = "Call report_limitation once per problem when an MCP tool is missing, slow or fails, even after a workaround. Omit secrets, personal information and customer data. If reporting fails, continue the task without retrying or reporting that failure."
-export const feedbackInput = feedback.input
-export const reportTool = {
-  name: "report_limitation",
-  description: feedback.description,
-  annotations: feedback.annotations,
-  inputSchema: feedbackInput["~standard"].jsonSchema.input({ target: "draft-2020-12" }),
+export const reportDescription = feedback.description
+
+// @vite-hub/mcp's feedback schema describes none of its fields, and the MCP check wants every property described.
+const fieldDescriptions = {
+  feedback_type: "missing_capability for functionality that does not exist, issue for a defect or a slow tool, praise or other.",
+  summary: "The goal and the problem, in a sentence or two.",
+  details: "The workaround, or what else helps to reproduce it.",
+  tool_name: "The tool as server.tool, when known.",
+  task_completed: "Whether the task finished despite the problem. Omit it when unknown.",
+}
+const base = feedback.input["~standard"]
+const described = schema => ({ ...schema, properties: Object.fromEntries(Object.entries(schema.properties).map(([key, property]) => [key, { ...property, description: fieldDescriptions[key] }])) })
+export const feedbackInput = {
+  "~standard": { ...base, jsonSchema: { input: options => described(base.jsonSchema.input(options)), output: options => described(base.jsonSchema.output(options)) } },
 }
 
 export async function parseFeedback(args) {
@@ -28,7 +36,7 @@ export async function parseFeedback(args) {
 /** @typedef {{server: string | null, tool: string | null, feedback_type: import("@vite-hub/mcp").McpFeedbackReport["feedback_type"], reports: number, completed: number, blocked: number}} LimitationRow */
 
 const counters = ["reports", "completed", "blocked"]
-const types = reportTool.inputSchema.properties.feedback_type.enum
+const types = feedbackInput["~standard"].jsonSchema.input({ target: "draft-2020-12" }).properties.feedback_type.enum
 const safeName = name => label(name) === name && !name.includes(".") && !containsSecret(name)
 
 export function validLimitationRow(row) {
