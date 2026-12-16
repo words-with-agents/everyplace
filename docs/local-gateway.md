@@ -109,6 +109,8 @@ An earlier release offered `search`, `describe`, `call` and `execute` with a `ca
 | `expectedEndpoint` on a read | `endpoints` on `execute` |
 | `--code` | Remove the flag. Scripts are always on, and the gateway rejects the flag. |
 
+`call` passed a result through at any size and kept image and audio blocks as they were. A script returns JSON text of at most 65,536 characters, so an image arrives as base64 text, and a longer page has to be read in parts or filtered.
+
 A stale client that still sends `describe`, `call` or `execute` with `calls` gets an error result. It makes no reads:
 
 ```text
