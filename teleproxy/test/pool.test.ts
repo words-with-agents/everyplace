@@ -767,7 +767,6 @@ test("the native listener observes quota in WebSocket handshakes and first frame
 })
 
 test("Codex requests and WebSockets reach the provider with the headers Codex sent", { timeout: 5000 }, async t => {
-  // Recorded from Codex 0.177.4.
   const sent = {
     originator: "codex_exec", "user-agent": "codex_exec/0.177.4", "session-id": "thread-a", "thread-id": "thread-a",
     "x-client-request-id": "thread-a", "x-codex-window-id": "thread-a:0", "x-codex-beta-features": "remote_compaction_v2",
