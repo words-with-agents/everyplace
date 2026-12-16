@@ -39,7 +39,7 @@ export function installLauncher(data, log) {
   const stat = lstatSync(file, { throwIfNoEntry: false })
   if (stat && (!stat.isFile() || readFileSync(file, "utf8").split("\n")[1] !== MARK))
     throw new Error(`${file} was not written by everyplace gateway launcher. Move it away, then run the command again.`)
-  if (stat && readFileSync(file, "utf8") === text) {
+  if (stat && (stat.mode & 0o777) === 0o700 && readFileSync(file, "utf8") === text) {
     log(`The gateway launcher is current: ${file}`)
     return 0
   }

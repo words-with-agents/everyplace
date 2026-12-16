@@ -411,6 +411,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
   if (argv[0] === "gateway" && argv[1] === "launcher") {
     if (argv.length !== 2) throw new Error("Run everyplace gateway launcher.")
+    if (env.EVERYPLACE_GATEWAY) throw new Error("Install the launcher outside the gateway, in your own terminal.")
     const { installLauncher } = await import("./gateway-launcher.mjs")
     return installLauncher(paths(env).data, log)
   }
