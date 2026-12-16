@@ -44,7 +44,6 @@ export function presetScopes(url, access = "read", writes = []) {
   const scopes = new Set(preset[access])
   for (const tool of writes) {
     if (!preset.writes[tool]) throw new Error(`No write scope is known for ${tool}. Known writes: ${Object.keys(preset.writes).join(", ")}.`)
-    for (const name of preset.read) scopes.add(name)
     for (const name of preset.writes[tool]) scopes.add(name)
   }
   return [...scopes]

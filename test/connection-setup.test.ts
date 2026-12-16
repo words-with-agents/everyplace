@@ -355,6 +355,29 @@ test("setup C3+C4: login refuses a callback with the wrong state, host, port or 
   assert.deepEqual(server.tokenRequests, [])
 })
 
+test("setup C3+C4: login says when a sign-in was cancelled or refused", { timeout: 40_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  const answers: [string, (redirect: URL, state: string) => string | undefined, RegExp][] = [
+    ["cancelled", () => undefined, /^Sign-in cancelled\. Nothing was sent\.$/m],
+    ["refused", (redirect, state) => `${redirect.href}?error=access_denied&state=${state}`,
+      /^The sign-in was refused, so nothing was saved\. Run the command again to retry\.$/m],
+  ]
+  for (const [name, answer, message] of answers) {
+    const login = box.startCli(["connections", "login", "google_calendar"])
+    const [printed] = await login.waitFor(GOOGLE_AUTH)
+    const shown = new URL(printed)
+    const pasted = answer(new URL(shown.searchParams.get("redirect_uri")!), shown.searchParams.get("state")!)
+    if (pasted) login.write(pasted + "\n")
+    else login.end()
+    const result = await login.result(8_000)
+    assert.notEqual(result.code, 0, name)
+    assert.match(result.stderr, message, name)
+    assert.doesNotMatch(result.stdout + result.stderr, /access_denied|does not match/, name)
+  }
+  assert.deepEqual([...box.events("http"), ...box.events("bad-callback"), ...box.events("callback")], [], "nothing was handed to Codex")
+})
+
 test("setup C3+C4: login leaves other services' URLs unchanged and passes --scopes through", { timeout: 40_000 }, async t => {
   const box = sandbox(t)
   const server = await authServer(t)
@@ -390,6 +413,24 @@ test("setup C3+C4: login maps --access and --write to scopes, read by default", 
   assert.notDeepEqual(metadata, read)
   for (const scope of read) assert.ok(write.has(scope), "a write keeps the read scopes")
   assert.ok(write.size > read.size, "a write adds a scope")
+})
+
+test("setup C3+C4: a write with --access metadata asks for no read scope", { timeout: 60_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  const scopes = async (...flags: string[]) => {
+    const login = box.startCli(["connections", "login", "google_calendar", ...flags])
+    await login.waitFor(GOOGLE_AUTH)
+    login.child.kill("SIGKILL")
+    await login.exited
+    return new Set<string>(scopesOf(loginArgv(box).at(-1)).split(","))
+  }
+  const metadata = await scopes("--access", "metadata")
+  const read = await scopes("--access", "read")
+  const written = await scopes("--access", "metadata", "--write", "create_event")
+  for (const scope of metadata) assert.ok(written.has(scope), "the metadata scopes stay")
+  for (const scope of read) if (!metadata.has(scope)) assert.ok(!written.has(scope), "no read scope beyond the metadata ones")
+  assert.ok(written.size > metadata.size, "the write adds its scope")
 })
 
 test("setup C3+C4: login refuses under EVERYPLACE_GATEWAY=1", { timeout: 30_000 }, async t => {
