@@ -1,0 +1,197 @@
+import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs"
+import { createServer, request } from "node:http"
+import { join } from "node:path"
+import { parseArgs } from "node:util"
+import { buildPairingLink, createPairingAuthority } from "fleetlink/pairing"
+import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
+import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
+import { createSpanRecorder } from "fleetlink/trace"
+import { countedLog, createSessions, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
+import { filePairingStore, machineKey } from "./link-store.mjs"
+import { t3Home } from "./recovery-t3.mjs"
+
+// `everyplace link`: paired devices list this computer's agent sessions and watch one live.
+
+const DEFAULT_PORT = 18477
+const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
+const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
+
+const linkDir = where => join(where.data, "link")
+const controlSocket = where => join(linkDir(where), "control.sock")
+
+/** One wide event per finished span: ids, hop, name, duration and code. Attributes stay in `trace.get`. */
+const spanEvent = logger => span => logger.info({
+  span: { traceId: span.traceId, spanId: span.spanId, parentId: span.parentId, hop: span.hop, name: span.name, durationMs: span.endMs - span.startMs, code: span.code },
+})
+
+function callControl(socketPath, method, path, body) {
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, method, path, headers: { "content-type": "application/json" } }, (res) => {
+      let text = ""
+      res.on("data", chunk => { text += chunk })
+      res.on("end", () => {
+        const answer = JSON.parse(text)
+        if (res.statusCode === 200) resolve(answer)
+        else reject(new Error(answer.error))
+      })
+    })
+    req.on("error", reject)
+    req.end(body === undefined ? undefined : JSON.stringify(body))
+  })
+}
+
+const answers = socketPath => callControl(socketPath, "GET", "/list").then(() => true, () => false)
+
+/**
+ * Starts the machine endpoint, publishes it on loopback and, when Tailscale is up, through
+ * `tailscale serve`, and opens the control socket the other `link` commands use.
+ * `methods` builds the handler table from the sessions; each entry is `{ scope, run }`.
+ */
+export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, methods = sessionMethods }) {
+  const dir = linkDir(where)
+  const control = controlSocket(where)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  chmodSync(dir, 0o700)
+  if (existsSync(control)) {
+    if (await answers(control)) throw new Error("everyplace link serve is already running.")
+    unlinkSync(control)
+  }
+
+  const recorder = createSpanRecorder({ sink: spanEvent(logger) })
+  const pairing = await createPairingAuthority({ machineKey: await machineKey(dir), store: await filePairingStore(dir), trace: recorder })
+  const events = createEventLog()
+  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir: t3Home(env, where.home) })
+  const table = methods(sessions)
+  const published = []
+  const endpoints = () => published.map(route => route.endpoint)
+  const endpoint = createMachineEndpoint({
+    pairing,
+    log: countedLog(events, sessions),
+    snapshot: sessions.snapshot,
+    handlers: Object.fromEntries(Object.entries(table).map(([name, method]) => [name, method.run])),
+    scopesFor: action => [action.kind === "subscribe" ? topicScope(action.topic) : table[action.method]?.scope].filter(Boolean),
+    trace: recorder,
+    allowedOrigins: [siteOrigin, ...origins],
+    publishedOrigins: () => endpoints().map(route => route.httpUrl),
+  })
+  const server = createServer((req, res) => {
+    let text = ""
+    req.on("data", chunk => { text += chunk })
+    req.on("end", async () => {
+      try {
+        const answer = await controlRoute(`${req.method} ${req.url}`, text ? JSON.parse(text) : {})
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer))
+      } catch (error) {
+        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: error.message }))
+      }
+    })
+  })
+
+  async function controlRoute(route, body) {
+    if (route === "GET /list") return pairing.list()
+    if (route === "POST /revoke") {
+      if (!(await pairing.revoke(body.id))) throw new Error(`There is no device or link ${body.id}.`)
+      return { revoked: body.id }
+    }
+    if (route === "POST /grant") {
+      const grant = await pairing.createGrant({ scopes: body.scopes, ttlSeconds: body.ttlSeconds, label: body.label })
+      const payload = { v: 1, endpoints: endpoints(), machineThumbprint: pairing.machineThumbprint, secret: grant.secret, ...(body.label && { label: body.label }) }
+      return { id: grant.id, scopes: grant.scopes, expiresAt: grant.expiresAt, link: buildPairingLink({ base: body.page || new URL("/link", siteOrigin).href, payload }) }
+    }
+    throw new Error(`Unknown control request ${route}.`)
+  }
+
+  let closing
+  const close = () => closing ??= (async () => {
+    await new Promise(resolve => server.close(resolve))
+    for (const route of published.reverse()) await route.close()
+    await endpoint.close()
+    sessions.close()
+  })()
+
+  try {
+    const listener = await endpoint.listen({ host: "127.0.0.1", port })
+    published.push(await loopbackRoute().publish(listener.origin, { trace: recorder }))
+    if (tailscale) {
+      await tailscaleRoute({ servePort: tailscalePort }).publish(listener.origin, { trace: recorder }).then(
+        route => published.push(route),
+        error => {
+          if (!TAILSCALE_DOWN.has(error.code)) throw error
+          logger.info({ link: { event: "tailscale_unavailable", code: error.code } })
+        },
+      )
+    }
+    await new Promise((resolve, reject) => server.once("error", reject).listen(control, resolve))
+    chmodSync(control, 0o600)
+  } catch (error) {
+    await close()
+    throw error
+  }
+  return { endpoints, sessions, close }
+}
+
+const when = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z")
+
+async function serve(values, { where, env, siteOrigin, log, logger }) {
+  const origins = values.origin ?? []
+  const bad = origins.find(origin => !LOCAL_ORIGIN.test(origin))
+  if (bad) throw new Error(`Use --origin http://localhost:<port>, not ${bad}.`)
+  const link = await startLink({
+    where, env, siteOrigin, logger, origins,
+    port: values.port ? Number(values.port) : DEFAULT_PORT,
+    tailscale: !values["no-tailscale"],
+    tailscalePort: values["tailscale-port"] ? Number(values["tailscale-port"]) : 443,
+  })
+  log(`Serving agent sessions at ${link.endpoints().map(route => route.httpUrl).join(" and ")}. Pair a device with everyplace link pair.`)
+  await new Promise(resolve => {
+    process.once("SIGINT", resolve)
+    process.once("SIGTERM", resolve)
+  })
+  await link.close()
+  return 0
+}
+
+export async function link(argv, { where, env, siteOrigin, log }) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      port: { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, origin: { type: "string", multiple: true },
+      send: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
+    },
+  })
+  const [command, id] = positionals
+  if (command === "serve") return serve(values, { where, env, siteOrigin, log, logger: await evlogLogger() })
+  const socket = controlSocket(where)
+  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|pair|list|revoke.")
+  if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
+  if (command === "pair") {
+    const grant = await callControl(socket, "POST", "/grant", {
+      scopes: values.send ? ["read", "send"] : ["read"], label: values.label, ttlSeconds: values.ttl ? Number(values.ttl) : undefined, page: values.page,
+    })
+    log(grant.link)
+    log(`Open it on the device before ${when(grant.expiresAt)}. It works once and allows ${grant.scopes.join(" and ")}.`)
+    return 0
+  }
+  if (command === "revoke") {
+    if (!id) throw new Error("Use everyplace link revoke <id> with an id from everyplace link list.")
+    await callControl(socket, "POST", "/revoke", { id })
+    log(`Revoked ${id}.`)
+    return 0
+  }
+  const { grants, sessions } = await callControl(socket, "GET", "/list")
+  const devices = sessions.filter(session => !session.revokedAt && session.expiresAt > Date.now())
+  const pending = grants.filter(grant => !grant.consumedAt && !grant.revokedAt && grant.expiresAt > Date.now())
+  log(devices.length ? "Devices" : "No paired devices.")
+  for (const device of devices)
+    log(`  ${device.id}  ${device.label ?? "unnamed"}  ${device.scopes.join(",")}  ${device.lastSeenAt ? `seen ${when(device.lastSeenAt)}` : "never seen"}`)
+  if (pending.length) log("Pending links")
+  for (const grant of pending) log(`  ${grant.id}  ${grant.label ?? "unnamed"}  ${grant.scopes.join(",")}  expires ${when(grant.expiresAt)}`)
+  return 0
+}
+
+async function evlogLogger() {
+  const { initLogger, log } = await import("evlog")
+  initLogger({ env: { service: "everyplace-link", environment: "local" }, pretty: false })
+  return log
+}

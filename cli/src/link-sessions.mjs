@@ -1,0 +1,296 @@
+import { existsSync, readdirSync, realpathSync, watch } from "node:fs"
+import { basename, dirname, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
+import { FleetlinkError } from "fleetlink"
+import { startSpan } from "fleetlink/trace"
+import { hasT3, t3Database } from "./recovery-t3.mjs"
+
+// The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
+
+const DAY = 24 * 60 * 60 * 1000
+const RECENT = 50
+const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + "…" : text)
+
+/** Every Claude Code `projects` folder: the home one and one per Teleproxy account, each listed once. */
+function claudeProjects(home, poolDir) {
+  const accounts = join(poolDir, "claude")
+  const dirs = [join(home, ".claude", "projects"), ...(existsSync(accounts) ? readdirSync(accounts).map(name => join(accounts, name, "projects")) : [])]
+  return [...new Set(dirs.filter(dir => existsSync(dir)).map(dir => realpathSync(dir)))]
+}
+
+/** Where the transcripts live. The Teleproxy pool sits in `<data>/accounts` unless TELEPROXY_POOL_DIR moves it. */
+export function sessionSources(env, where) {
+  const codexHome = env.CODEX_HOME || join(where.home, ".codex")
+  return {
+    claude: createSource("claude", { paths: claudeProjects(where.home, env.TELEPROXY_POOL_DIR || join(where.data, "accounts")) }),
+    codex: createSource("codex", { paths: [join(codexHome, "sessions"), join(codexHome, "archived_sessions")] }),
+  }
+}
+
+/** One transcript message as devices get it: text, tool calls with a short input, tool results cut short. */
+function shapeMessage(message) {
+  const of = type => message.blocks.filter(block => block.type === type)
+  return {
+    role: message.role,
+    at: message.timestamp,
+    text: of("text").map(block => block.text).join("\n\n"),
+    tools: of("tool_call").map(block => ({ id: block.toolCallId, name: block.toolName, input: cut(block.toolInput ?? "", 200) })),
+    results: of("tool_result").map(block => ({ id: block.toolCallId, text: cut(block.text ?? "", 500), error: Boolean(block.isError) })),
+  }
+}
+
+const T3_THREADS = `
+  SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native, p.thread_id AS threadId, t.title
+  FROM orchestration_v2_projection_provider_threads p
+  JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
+  WHERE t.deleted_at IS NULL AND json_extract(p.payload_json, '$.nativeThreadRef.nativeId') IN (SELECT value FROM json_each(?))
+  ORDER BY p.updated_at DESC`
+
+/** T3 Code threads by the native session id their provider runs, read from T3's database without writing. */
+function t3Threads(dir, ids) {
+  const found = new Map()
+  if (!hasT3(dir) || ids.length === 0) return found
+  const db = new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
+  try {
+    for (const row of db.prepare(T3_THREADS).all(JSON.stringify(ids)))
+      if (!found.has(row.native)) found.set(row.native, { threadId: row.threadId, title: row.title })
+  } finally {
+    db.close()
+  }
+  return found
+}
+
+function parseId(id) {
+  const [, tool, native] = /^(claude|codex):(.+)$/.exec(String(id)) ?? []
+  if (!tool) throw new FleetlinkError("invalid_request", "Use a session id from sessions.list.")
+  return { tool, native }
+}
+
+const HEAD = 20 // messages read from the top of a new session file for its first prompt and folder
+
+/** A source over one session file's folder, so finding the session does not walk every account. */
+const near = (tool, file) => createSource(tool, { paths: [dirname(file.path)] })
+
+/** Session files, not the subagent transcripts Claude Code keeps beside them. */
+const sessionFile = file => basename(file.path).includes(file.sessionId) && basename(dirname(file.path)) !== "subagents"
+
+/**
+ * First prompts and folders from the top of each file, through the library's own listing. Listing
+ * whole sources reads every message of every active file, gigabytes on a busy computer.
+ */
+async function heads(tool, files) {
+  if (files.length === 0) return []
+  const source = {
+    name: tool,
+    available: () => true,
+    async *read() {
+      for (const file of files) {
+        let count = 0
+        for await (const message of near(tool, file).read({ sessionId: file.sessionId })) {
+          yield message
+          if (++count === HEAD) break
+        }
+      }
+    },
+  }
+  return (await listSourceSessions(source, 0, files.length)).sessions
+}
+
+/**
+ * Recent sessions from a cache refreshed in the background, transcript tails, and one file watcher
+ * per watched session. `retain` and `release` count the subscribers of a topic.
+ */
+export function createSessions({ sources, events, recorder, logger, t3Dir, windowMs = 7 * DAY, perTool = 200, pollMs = 15_000 }) {
+  const cache = { sessions: [], checkedAt: 0 }
+  const summaries = new Map()
+  let recent = new Map()
+  let stamp
+  let running
+  const watchers = new Map()
+
+  /** The newest session file per id, at most `perTool` per tool, touched within the window. */
+  async function recentFiles() {
+    const since = Date.now() - windowMs
+    const found = new Map()
+    for (const [tool, source] of Object.entries(sources)) {
+      const files = (await source.files()).filter(file => file.mtime >= since && sessionFile(file)).sort((a, b) => b.mtime - a.mtime)
+      let kept = 0
+      for (const file of files) {
+        const id = `${tool}:${file.sessionId}`
+        if (found.has(id)) continue
+        found.set(id, { ...file, tool })
+        if (++kept === perTool) break
+      }
+    }
+    return found
+  }
+
+  async function relist() {
+    for (const tool of Object.keys(sources)) {
+      const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
+      for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, { title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
+    }
+    for (const id of summaries.keys()) if (!recent.has(id)) summaries.delete(id)
+    const threads = t3Threads(t3Dir, [...recent.values()].map(file => file.sessionId))
+    cache.sessions = [...recent].map(([id, file]) => ({
+      id, tool: file.tool, title: null, folder: null, ...summaries.get(id), lastActivity: file.mtime,
+      ...(threads.has(file.sessionId) && { t3: threads.get(file.sessionId) }),
+    })).sort((a, b) => b.lastActivity - a.lastActivity)
+  }
+
+  /** Relists only when a session file appeared or changed size or time since the last check. */
+  function refresh(parent) {
+    running ??= (async () => {
+      const span = startSpan(recorder, { parent, hop: "handler", name: "sessions.refresh" })
+      try {
+        recent = await recentFiles()
+        const next = [...recent.values()].map(file => `${file.path}\0${file.size}\0${file.mtime}`).join("\n")
+        if (next !== stamp) {
+          const first = stamp === undefined
+          await relist()
+          stamp = next
+          if (!first) events.append("sessions", { type: "changed" }, { trace: span.context })
+          span.annotate({ relisted: true, sessions: cache.sessions.length })
+        }
+        cache.checkedAt = Date.now()
+        span.end()
+      } catch (error) {
+        span.end("internal_error")
+        logger.warn({ link: { event: "sessions_refresh_failed", message: error.message } })
+      } finally {
+        running = undefined
+      }
+    })()
+    return running
+  }
+
+  const ready = refresh()
+  const timer = setInterval(refresh, pollMs)
+  timer.unref()
+
+  async function list({ sinceMs = 0, limit = 50 } = {}, ctx) {
+    const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "sessions.cache.read" })
+    await ready
+    const sessions = cache.sessions.filter(session => session.lastActivity >= sinceMs).slice(0, Math.max(1, limit))
+    span.end()
+    return { sessions, cachedAt: cache.checkedAt, ageMs: Date.now() - cache.checkedAt, windowMs }
+  }
+
+  async function locate(id) {
+    const { tool, native } = parseId(id)
+    const file = recent.get(id) ?? (await sources[tool].files()).find(file => file.sessionId === native && sessionFile(file))
+    return file && { source: near(tool, file), tool, native, path: file.path }
+  }
+
+  async function tail({ id, limit = RECENT } = {}, ctx) {
+    const span = startSpan(recorder, { parent: ctx?.trace, hop: "handler", name: "session.file.read" })
+    const found = await locate(id)
+    const read = found && await readSourceSessionTail(found.source, found.native, { limit: Math.min(Math.max(1, limit), 500) })
+    span.end(read ? "ok" : "not_found")
+    if (!read) throw new FleetlinkError("not_found", "There is no session with that id.")
+    return { id, total: read.total, messages: read.messages.map(shapeMessage) }
+  }
+
+  function startWatcher(topic) {
+    const w = { count: 0, stopped: false, recent: [], position: undefined }
+    const pull = (source, path) => {
+      w.chain = w.chain.then(async () => {
+        if (w.stopped) return
+        const read = await source.resume(path, { position: w.position })
+        w.position = read.position
+        const shaped = read.messages.map(shapeMessage)
+        if (read.restarted) {
+          w.recent = shaped.slice(-RECENT)
+          events.append(topic, { type: "reset", messages: w.recent })
+        } else {
+          for (const message of shaped) events.append(topic, { type: "message", message })
+          w.recent = [...w.recent, ...shaped].slice(-RECENT)
+        }
+      }).catch(error => logger.warn({ link: { event: "session_read_failed", message: error.message } }))
+    }
+    w.ready = (async () => {
+      const found = await locate(topic.slice("session:".length))
+      if (!found || w.stopped) return false
+      const read = await found.source.resume(found.path)
+      w.position = read.position
+      w.recent = read.messages.slice(-RECENT).map(shapeMessage)
+      w.chain = Promise.resolve()
+      if (w.stopped) return false
+      let debounce
+      const watcher = watch(found.path, () => {
+        clearTimeout(debounce)
+        debounce = setTimeout(() => pull(found.source, found.path), 50)
+      })
+      w.stop = () => { clearTimeout(debounce); watcher.close() }
+      return true
+    })().catch(error => {
+      logger.warn({ link: { event: "session_read_failed", message: error.message } })
+      return false
+    })
+    return w
+  }
+
+  function retain(topic) {
+    if (!topic.startsWith("session:")) return
+    const w = watchers.get(topic) ?? startWatcher(topic)
+    watchers.set(topic, w)
+    w.count += 1
+  }
+
+  function release(topic) {
+    const w = watchers.get(topic)
+    if (!w || --w.count > 0) return
+    watchers.delete(topic)
+    w.stopped = true
+    w.stop?.()
+  }
+
+  async function snapshot(topic, ctx) {
+    if (topic === "sessions") return { data: await list({}, ctx) }
+    const w = watchers.get(topic)
+    if (!w) return undefined
+    const span = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: "session.file.read", attributes: { watch: true } })
+    const found = await w.ready
+    span.end(found ? "ok" : "not_found")
+    if (!found) return undefined
+    return { data: { messages: w.recent }, seq: events.head(topic) }
+  }
+
+  return {
+    list, tail, snapshot, retain, release, watching: () => watchers.size,
+    close() {
+      clearInterval(timer)
+      for (const w of watchers.values()) {
+        w.stopped = true
+        w.stop?.()
+      }
+      watchers.clear()
+    },
+  }
+}
+
+/** The handler table. Each method names the scope it needs; `session.send` under `send` goes here next. */
+export function sessionMethods(sessions) {
+  return {
+    "sessions.list": { scope: "read", run: (params, ctx) => sessions.list(params ?? {}, ctx) },
+    "sessions.tail": { scope: "read", run: (params, ctx) => sessions.tail(params ?? {}, ctx) },
+  }
+}
+
+/** Topics and the scope a subscriber needs. */
+export const topicScope = topic => (topic === "sessions" || topic.startsWith("session:") ? "read" : undefined)
+
+/** An event log whose subscribe also counts subscribers per topic, so a watcher runs only while someone listens. */
+export function countedLog(events, sessions) {
+  return Object.assign(Object.create(events), {
+    subscribe(topic, listener) {
+      sessions.retain(topic)
+      const detach = events.subscribe(topic, listener)
+      return () => {
+        detach()
+        sessions.release(topic)
+      }
+    },
+  })
+}
