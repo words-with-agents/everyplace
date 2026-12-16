@@ -59,7 +59,7 @@ const sensitive = failure("Stopped before returning potentially sensitive data."
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 const skills = attachments => {
   const { description, inputSchema } = skillsTool(attachments)
-  return tool("skills", "Profile skills", description, inputSchema)
+  return tool("skills", "Gateway skills", description, inputSchema)
 }
 
 function validCall(call, position, batch) {
@@ -260,16 +260,16 @@ function serversByName(servers) {
 // The cause class of a connector the catalog drops, from Codex's own status fields. The server's error text is never read.
 function connectorFault(server) {
   if (!server || server.runtimeStatus === "disabled")
-    return { why: "is not enabled in the selected Codex profile", next: "Enable it there, then retry." }
+    return { why: "is not enabled in the selected Codex home", next: "Enable it there, then retry." }
   if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired")
-    return { why: "is not signed in", next: "Sign in to that server in the selected Codex profile, then retry." }
+    return { why: "is not signed in", next: "Sign in to that server in the selected Codex home, then retry." }
   if (server.runtimeStatus === "starting")
     return { why: "was still starting when the startup wait ended", next: "Retry once." }
   if (server.runtimeStatus !== "connected")
-    return { why: "did not start", next: "Check that the server starts in the selected Codex profile, then retry." }
+    return { why: "did not start", next: "Check that the server starts in the selected Codex home, then retry." }
   // Codex also fills toolsError when startup fails, so this only means a tools error once connected.
   if (server.toolsError)
-    return { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex profile." }
+    return { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex home." }
 }
 
 // Only a granted alias can be named. A duplicated name or an executor connection stays anonymous.
@@ -328,7 +328,7 @@ const waitTarget = aliases => aliases.size === 1 ? { waitFor: [...aliases][0] } 
 // A scoped gateway accepts exactly these two inputs, including the selected team slug.
 function netlifyLists(scope) {
   const match = /^(netlify-[a-z0-9_-]+):([a-z0-9][a-z0-9-]*)$/.exec(scope)
-  if (!match) throw new Error("Provide a distinct netlify-<profile> alias and team slug as --netlify-team <alias>:<slug>.")
+  if (!match) throw new Error("Provide a distinct netlify-<name> alias and team slug as --netlify-team <alias>:<slug>.")
   const [, alias, teamSlug] = match
   return new Map([
     [`${alias}.netlify-team-services-reader`, { selectSchema: { operation: "get-teams" } }],
@@ -344,20 +344,20 @@ export function codexFailure(error, subject, stopped = false) {
   const after = stopped ? " Nothing after it ran." : ""
   switch (error?.code) {
     case "CODEX_TIMEOUT":
-      return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex profile.`
+      return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex home.`
     case "CODEX_TRANSPORT":
-      return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected profile.`
+      return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
     case "CODEX_RPC":
-      return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex profile, then retry.`
+      return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
     case "ENOENT":
-      return `${subject} could not start codex: it is not on PATH or the profile directory is missing.${after} Install Codex or fix the gateway's PATH and --codex-home.`
+      return `${subject} could not start codex: it is not on PATH or the Codex home is missing.${after} Install Codex or fix the gateway's PATH and --codex-home.`
     default:
-      return `${subject} failed for a reason the gateway does not report.${after} Retry once, then check the selected Codex profile and its connections.`
+      return `${subject} failed for a reason the gateway does not report.${after} Retry once, then check the selected Codex home and its connections.`
   }
 }
 
 const toolFailure = (subject, stopped) =>
-  `${subject} returned an error.${stopped ? " Nothing after it ran." : ""} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex profile.`
+  `${subject} returned an error.${stopped ? " Nothing after it ran." : ""} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
 
 async function dispatch(invoke, target, input, step) {
   const start = Date.now()
@@ -401,7 +401,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   if (skillFiles && manifest === undefined) throw new Error("--skill-files requires --skills-from.")
   if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || (!allowed.length && !promptGrants.length) ||
       [...allowed, ...promptGrants].some(path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path))) {
-    throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
+    throw new Error("Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   const allowedSet = new Set(allowed)
@@ -481,12 +481,12 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     list: () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } })),
     get: observe((steps, name, args) => {
       if (!watchAllowedSet.has(name) && !promptGrantSet.has(name))
-        return promptError("Prompt unavailable. List this profile's prompts.")
+        return promptError("Prompt unavailable. List this gateway's prompts.")
       if (Object.values(args).some(value => value.length > MAX_ARGUMENT))
         return promptError("Unknown prompt or invalid arguments")
       return prompted(async (listed, invoke) => {
         const entry = listed.get(name)
-        if (!entry) return promptError("Prompt unavailable. List this profile's prompts.")
+        if (!entry) return promptError("Prompt unavailable. List this gateway's prompts.")
         const { target, prompt: { arguments: fields } } = entry
         if (Object.keys(args).some(key => !fields.some(field => field.name === key))
             || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
@@ -509,7 +509,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     const reply = json(matches)
     if (!faults.size) return reply
     const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
-    const note = `Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex profile.`
+    const note = `Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`
     return { result: { content: [...reply.result.content, { type: "text", text: note }] } }
   }
   const offered = tools(writes.size, code)
@@ -559,7 +559,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       if (name !== "search" && paths.length < calls.length && (paths.length === 0 || !workflows?.record)) {
         if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
         else for (const _call of calls) steps.push(planned(undefined))
-        return failure("Tool unavailable. Search this profile for allowed tools.")
+        return failure("Tool unavailable. Search this gateway for allowed tools.")
       }
       const wait = name === "search"
         ? { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
@@ -594,7 +594,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
           if (!calls.every(call => available.has(call.path))) {
             const faults = connectorFaults(servers, new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
-            return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this profile for allowed tools.")
+            return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this gateway for allowed tools.")
           }
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
             return endpointMismatch

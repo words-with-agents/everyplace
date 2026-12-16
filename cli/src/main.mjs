@@ -51,7 +51,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace skills --help                                     publish, share and install skills with Everyplace
   everyplace triage [--json | --guide]                         check local migration settings or read the guide
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
-  everyplace connections check [--json]                        compare synced connections with the current Codex profile
+  everyplace connections check [--json]                        compare synced connections with the current Codex home
   everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
   everyplace posthog-events --check <server> <project-id> <project-name>  check the active PostHog project without querying events
   everyplace stripe-access <bindings.json>  check local Stripe registration settings without connecting
