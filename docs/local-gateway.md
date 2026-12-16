@@ -54,7 +54,7 @@ The result is `{"name","revision","file","content"}`. The revision changes when 
 
 `search` matches each word in the path or description, in any order. For example, `docs get page` finds `docs.get-page`. Tools with all the words in their path come first. Use `{}` to list all available tools in grant order.
 
-The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It does not evaluate code.
+The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It evaluates code only when you start it with `--code`, described under [Read with a script](#read-with-a-script).
 
 To restrict `describe`, `call`, or an individual read in `execute` to a known endpoint, add `expectedEndpoint` alongside `path`. The gateway compares it to the full HTTP(S) URL of the connection resolved for that request, including the path and query string. A missing URL or mismatch stops the request before any reads. This field is not forwarded to the upstream tool.
 
@@ -74,6 +74,31 @@ This example uses a test fixture, not the ViteHub connection above. The fixture'
 Use `describe` to check the destination tool's input fields, and inspect an earlier result to choose a pointer. A pointer can select a text field as a whole, but it does not parse JSON encoded inside that field.
 
 The pointer must reach one non-empty string, a number or a boolean, such as a cursor or an ID. It applies to the result the client would receive, after watch data and sensitive results have been withheld. The gateway rejects the whole batch before any read when `from` does not point to an earlier read, the pointer is malformed or a field is also set in `input`. If the selected value is missing when the read is due, it stops there and makes no further calls. `call` accepts no `use`.
+
+### Read with a script
+
+A batch returns every result in full and cannot loop, filter or read JSON inside a text field. Add `--code` to the gateway command to replace the batch with a script. The client's model writes a short script, the reads happen inside the gateway, and only the script's value comes back.
+
+```sh
+everyplace gateway --codex-home "$profile" --allow docs.list-pages --allow docs.get-page --code
+```
+
+With `--code`, `execute` takes `code` in place of `calls`. The code is the body of an async JavaScript function. It reads with `await call(path, input)`, which resolves to the same `{content, structuredContent}` the `call` tool returns, and it returns one value that the gateway sends back as JSON.
+
+```json
+{"code":"const found = []\nfor (const path of [\"/docs/queue\", \"/docs/kv\"]) {\n  const page = await call(\"docs.get-page\", { path })\n  found.push(page.content[0].text.slice(0, 200))\n}\nreturn found"}
+```
+
+Each script runs in its own worker thread, in QuickJS compiled to WebAssembly. Both load when a script arrives, and the thread ends with the script. The script has no files, network, environment, timers or Node modules, and `call` is its only way out. The same rules as a batch apply to every read:
+
+- A script reads only tools granted with `--allow` whose full path appears in the code as a quoted string, such as `"docs.get-page"`. The gateway checks those paths on the live connection before the script starts. A read of any other path, including one the script builds from pieces, stops the run.
+- Write grants, Drop's `get_watch_prompt` and `--netlify-team` gateways are never available to a script. `execute` stays a read-only tool.
+- Each result is screened before the script sees it. A failed or withheld read ends the run, and the script cannot catch it or learn the reason. The gateway screens the returned value again, since a script can join harmless pieces into a secret.
+- To pin endpoints, pass `endpoints` beside `code` as a map from a path in the script to its full URL: `{"code":"…","endpoints":{"docs.get-page":"https://vitehub.dev/mcp"}}`. A mismatch stops the request before the script starts.
+
+A run stops after 30 reads, 2 seconds of the script's own running time, 64 MiB of memory or the 45-second deadline of the request. Time spent waiting for a read does not count toward the 2 seconds. The call stack is limited to 256 KiB. Reads run one at a time in the order the script asks for them, so `Promise.all` works but does not run them in parallel. The code may be up to 16,384 characters, the input of one read up to 65,536 as JSON and the returned JSON up to 32,768. A larger value is an error, so filter or summarize inside the script. A returned value that JSON cannot hold, such as a BigInt, is an error too. Script errors come back as the error's name and message without a line number.
+
+`--collect-workflows` counts each read a script makes. It never records the code or its inputs.
 
 ### What happens on the first search
 
