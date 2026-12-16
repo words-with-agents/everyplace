@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite"
 
 const home = process.env.T3CODE_HOME || join(homedir(), ".t3")
 const primary = process.env.TELEPROXY_T3_SSH
+const claudePool = process.env.TELEPROXY_CLAUDE_POOL_DIR || process.env.TELEPROXY_POOL_DIR
 const resume = "Your last turn stopped at a usage limit. Continue the same task from the saved context. Check what already ran and what is still running before acting. Do not repeat completed actions. Keep the original instructions and permissions."
 
 // Start with the index of recently updated, open threads. A message already
@@ -39,8 +40,8 @@ const failures = `
       WHERE n.thread_id = t.thread_id AND n.ordinal > r.ordinal
         AND (n.status != 'queued' OR n.requested_at >= r.completed_at))`
 
-function command(bin: string, args: string[], input?: string) {
-  const result = spawnSync(bin, args, { input, encoding: "utf8", timeout: 15_000 })
+function command(bin: string, args: string[], input?: string, env = process.env) {
+  const result = spawnSync(bin, args, { input, env, encoding: "utf8", timeout: 15_000 })
   if (result.status !== 0) {
     console.error(`Could not run ${bin} for T3 recovery`)
     return
@@ -86,7 +87,9 @@ function recover(t3: DatabaseSync, claims: DatabaseSync) {
     const input = JSON.stringify({ sessionId, failedAt, model }) + "\n"
     const result = primary
       ? command("ssh", ["-o", "BatchMode=yes", "--", primary, ".local/bin/everyplace-recover-codex"], input)
-      : command("teleproxy-pilot", [claude ? "recover-claude" : "recover-codex"], input)
+      : claude
+        ? command("teleproxy-pilot", ["recover-claude"], input, { ...process.env, TELEPROXY_POOL_DIR: claudePool })
+        : command("teleproxy-pilot", ["recover-codex"], input)
     if (result?.ready !== true) continue
     const eligible = () => {
       const checked = latest.get({ ...window, 3: threadId, 4: runId })

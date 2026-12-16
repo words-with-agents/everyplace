@@ -12,6 +12,12 @@ Choose one setting in `~/.config/everyplace/t3-recovery.env`. On the primary, us
 TELEPROXY_POOL_DIR=/home/alex/.local/share/everyplace/accounts
 ```
 
+If Claude has its own pool, name it too.
+
+```sh
+TELEPROXY_CLAUDE_POOL_DIR=/home/alex/.local/share/everyplace/accounts-claude
+```
+
 On another T3 host, use a noninteractive SSH alias for the primary instead.
 
 ```sh

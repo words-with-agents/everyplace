@@ -55,7 +55,7 @@ function fixture(t: TestContext) {
       *) exit 2 ;;
     esac`)
   const helper = 'cat >> requests; if [ -e moved ]; then echo "{}" > race; fi; echo "$REPLY"'
-  stub("teleproxy-pilot", 'echo "$1" >> commands\n' + helper)
+  stub("teleproxy-pilot", 'echo "$1 $TELEPROXY_POOL_DIR" >> commands\n' + helper)
   stub("ssh", 'echo "$@" >> ssh.log\n' + helper)
   const run = (extra = {}) => promisify(execFile)(process.execPath, [command], { env: {
     PATH: home + ":/usr/bin:/bin", T3CODE_HOME: home, TELEPROXY_POOL_DIR: home, SEND_STATUS: "0", REPLY: '{"ready":true}', ...extra,
@@ -91,10 +91,10 @@ test("ask for Claude threads by their own command, and only on the computer with
   add("other-code", false, {}, {}, "claudeAgent", "claude-fable-5-2")
   await run({ TELEPROXY_T3_SSH: "primary" })
   assert.deepEqual(lines(), [])
-  await run()
-  assert.deepEqual(lines("commands"), ["recover-claude"])
-  assert.equal(JSON.parse(lines("requests")[0]).model, "claude-fable-5-2")
-  assert.deepEqual(lines(), ["claude"])
+  add("codex", false)
+  await run({ TELEPROXY_POOL_DIR: "/codex", TELEPROXY_CLAUDE_POOL_DIR: "/claude" })
+  assert.deepEqual(lines("commands").sort(), ["recover-claude /claude", "recover-codex /codex"])
+  assert.deepEqual(lines().sort(), ["claude", "codex"])
 })
 
 test("leave manual snoozes, stops, approvals, children, stale runs and other errors alone", async t => {
