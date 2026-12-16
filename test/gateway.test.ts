@@ -233,8 +233,8 @@ test("a cold search skips OAuth discovery for public docs, then reads with the C
     request("execute", { calls: [read] }), request("search"), { method: "prompts/list" },
   ], flags)
   assert.deepEqual(JSON.parse(search.result.content[0].text), [
-    { path: read.path, description: "Read a document" },
-    { path: "local.get-page", description: "Read a document" },
+    { path: read.path, description: "Read a document", inputSchema: { type: "object" } },
+    { path: "local.get-page", description: "Read a document", inputSchema: { type: "object" } },
   ])
   assert.equal(JSON.parse(describe.result.content[0].text).path, read.path)
   assert.deepEqual(direct.result.structuredContent, read.input)
@@ -273,20 +273,20 @@ test("a live docs search paginates only the granted servers", async t => {
   const { run, flags, home, calls } = publicProfile(t)
   const [search] = await run([request("search")], flags)
   assert.deepEqual(JSON.parse(search.result.content[0].text), [
-    { path: read.path, description: "Read a document" }, { path: "local.get-page", description: "Read a document" },
+    { path: read.path, description: "Read a document", inputSchema: { type: "object" } }, { path: "local.get-page", description: "Read a document", inputSchema: { type: "object" } },
   ])
   assert.equal(readFileSync(join(home, "targets"), "utf8"), "my-docs\nlocal\n")
   assert.deepEqual(calls(), [])
 })
 
-test("a prepared first search starts no Codex process and never supplies a schema or authorizes a read", async t => {
+test("a prepared first search starts no Codex process and never authorizes a read", async t => {
   const { prepare, run, flags, index, starts, calls, setEndpoint } = publicProfile(t)
   assert.equal(await prepare(), 0)
   assert.equal(statSync(index()).mode & 0o777, 0o600)
   const saved = readFileSync(index(), "utf8")
-  assert.doesNotMatch(saved, /inputSchema|private|https?:|annotations|environmentId/)
+  assert.doesNotMatch(saved, /private|https?:|annotations|environmentId/)
   const [match, all] = await run([request("search", { query: "local document" }), request("search")], flags)
-  assert.deepEqual(JSON.parse(match.result.content[0].text), [{ path: "local.get-page", description: "Read a document" }])
+  assert.deepEqual(JSON.parse(match.result.content[0].text), [{ path: "local.get-page", description: "Read a document", inputSchema: { type: "object" } }])
   assert.equal(JSON.parse(all.result.content[0].text).length, 2)
   assert.equal(starts(), 1)
   setEndpoint(publicDocs + "/changed")
@@ -303,7 +303,7 @@ test("a prepared first search starts no Codex process and never supplies a schem
 function preparedIndex(t: TestContext) {
   const { env, home, index } = publicProfile(t)
   const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
-  const entries = [{ label: read.path, keywords: "Read a document" }]
+  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
   open(true).save(entries)
   return { file: index(), entries, readIndex: () => open(false) }
 }
@@ -316,6 +316,17 @@ test("a search index accepts the current millisecond and rejects future timestam
   assert.deepEqual(readIndex()?.entries, entries)
   utimesSync(file, 0, (now + 2) / 1000)
   assert.equal(readIndex(), undefined)
+})
+
+test("a search index saved without schemas is replaced by a live search", async t => {
+  const { run, flags, home, env, starts } = publicProfile(t)
+  const old = [read.path, "local.get-page"].map(label => ({ label, keywords: "Read a document" }))
+  preparedSearch(env.EVERYPLACE_HOME, home, old.map(({ label }) => label), ["my-docs", "local"], true).save(old)
+  for (let count = 0; count < 2; count++) {
+    const [search] = await run([request("search")], flags)
+    for (const entry of JSON.parse(search.result.content[0].text)) assert.deepEqual(entry.inputSchema, { type: "object" })
+  }
+  assert.equal(starts(), 1)
 })
 
 test("a running gateway does not restore a removed search index", t => {
@@ -438,7 +449,7 @@ test("a prompt-only profile can answer search without starting Codex", async t =
 test("search only waits for the server with granted tools", async t => {
   const { run, home } = fixture(t, true)
   const [search] = await run([request("search")], ["--codex-home", home, "--allow", read.path])
-  assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document" }])
+  assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document", inputSchema: { type: "object" } }])
 })
 
 test("the gateway replies before Codex exits and waits for it on shutdown", async t => {
@@ -506,7 +517,7 @@ test("gateway advertises four MCP tools and filters the selected Codex home befo
   assert.equal(use.minProperties, 1)
   assert.equal(use.maxProperties, 8)
   assert.equal(use.additionalProperties.properties.select.maxLength, 256)
-  assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document" }])
+  assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document", inputSchema: { type: "object" } }])
   assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
   assert.deepEqual(calls(), [])
@@ -514,8 +525,8 @@ test("gateway advertises four MCP tools and filters the selected Codex home befo
 
 test("search matches every word across the path and description and ranks path matches first", async t => {
   const { run, home, calls } = fixture(t)
-  const page = { path: read.path, description: "Read a document" }
-  const drop = { path: "my-docs.read_drop", description: "Read a document" }
+  const page = { path: read.path, description: "Read a document", inputSchema: { type: "object" } }
+  const drop = { path: "my-docs.read_drop", description: "Read a document", inputSchema: { type: "object" } }
   const cases = [
     ["  DOCS  get page ", [page]],
     ["drop read", [drop]],

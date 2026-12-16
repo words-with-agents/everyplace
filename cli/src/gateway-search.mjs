@@ -66,11 +66,12 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
     const raw = fs.readFileSync(file, "utf8")
     const saved = JSON.parse(raw)
     if (saved.digest !== hash(JSON.stringify([key, saved.entries])) || !Array.isArray(saved.entries) || saved.entries.length !== paths.length
-        || saved.entries.some(({ label, keywords }, i) => label !== paths[i] || typeof keywords !== "string" || containsSecret(keywords))) return
+        || saved.entries.some((entry, i) => entry.label !== paths[i] || typeof entry.keywords !== "string" || containsSecret(JSON.stringify(entry)))) return
     const mtimeMs = Math.floor(stat.mtimeMs)
     const age = Date.now() - mtimeMs
     if (age < 0) return
-    const fresh = age < maxAge
+    // An index saved before entries carried schemas counts as expired, so the next live search replaces it.
+    const fresh = age < maxAge && saved.entries.every(entry => Object.hasOwn(entry, "inputSchema"))
     if (fresh) {
       lastText = raw
       savedAt = mtimeMs
