@@ -52,7 +52,7 @@ The result is `{"name","revision","file","content"}`. The revision changes when 
 
 To keep grants in a private file you change with `everyplace connections grant` and `revoke`, without editing the launcher, see [Set up a connection on a computer with no browser](connection-setup.md).
 
-The gateway also offers `write` when you start it with `--writes-from`, and `skills` when you start it with `--skills-from`.
+The gateway also offers `write` when you start it with `--writes-from` or `--grants-from`, and `skills` when you start it with `--skills-from`.
 
 `search` matches each word in the path or description, in any order. For example, `docs get page` finds `docs.get-page`. Tools with all the words in their path come first. Use `{}` to list all available tools in grant order.
 
@@ -111,6 +111,8 @@ An earlier release offered `search`, `describe`, `call` and `execute` with a `ca
 | `expectedEndpoint` on a read | `endpoints` on `execute` |
 | `--code` | Remove the flag. Scripts are always on, and the gateway rejects the flag. |
 
+`call` passed a result through at any size and kept image and audio blocks as they were. A script returns JSON text of at most 65,536 characters, so an image arrives as base64 text, and a longer page has to be read in parts or filtered.
+
 A stale client that still sends `describe`, `call` or `execute` with `calls` gets an error result. It makes no reads:
 
 ```text
@@ -137,9 +139,9 @@ To let a new client search before it connects to Codex, run this once in the sam
 everyplace gateway prepare --codex-home "$codex_home" --allow docs.list-pages --allow docs.get-page
 ```
 
-Keep the original `gateway` command in the client. The setup command checks the live catalog and exits without calling a tool. It requires the public docs configuration above. The only other grants it accepts are local Node servers configured with just `command` and `args`. Use `node` or the current Node executable and an absolute script path as the first argument. Only prepare servers whose tool descriptions are safe to share with every local client of those grants. Gateways with prompt grants, Drop watch or Netlify team access always use live discovery.
+Keep the original `gateway` command in the client. The setup command checks the live catalog and exits without calling a tool. It requires the public docs configuration above. The only other grants it accepts are local Node servers configured with just `command` and `args`. Use `node` or the current Node executable and an absolute script path as the first argument. Only prepare servers whose tool descriptions and schemas are safe to share with every local client of those grants. Gateways with prompt grants, Drop watch or Netlify team access always use live discovery.
 
-On Unix, the gateway saves only the complete list of approved paths and descriptions and a Codex home fingerprint in the private `gateway-search` directory under the Everyplace data directory. It saves no schemas, queries, results or credentials. A listing may be up to 24 hours old. A live search refreshes an expired index. To pick up remote changes sooner, run `gateway prepare` again. Repeat it after changing grants, the pairing, Codex home configuration, credential files or server scripts. A missing, changed or unreadable index falls back to live discovery. Remove the index to return to live search on startup.
+On Unix, the gateway saves only the complete list of approved paths with their descriptions and schemas and a Codex home fingerprint in the private `gateway-search` directory under the Everyplace data directory. It saves no queries, results or credentials. A listing may be up to 24 hours old. A live search refreshes an expired index. To pick up remote changes sooner, run `gateway prepare` again. Repeat it after changing grants, the pairing, Codex home configuration, credential files or server scripts. A missing, changed or unreadable index falls back to live discovery. Remove the index to return to live search on startup.
 
 ### Checks before a read
 

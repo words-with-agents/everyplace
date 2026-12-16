@@ -1,0 +1,1055 @@
+{
+  "label": "new",
+  "cli": {
+    "head": "40b2973803ed829757f4c45606f1dcea040197a8",
+    "commit": "40b2973803ed829757f4c45606f1dcea040197a8",
+    "dirty": false
+  },
+  "claude": "2.1.346 (Claude Code)",
+  "tasksSha256": "41b40233d175159eea8c311d4fca3dbe4618719525e55da8d24a3fd199bd15a8",
+  "startedAt": "2026-12-16T15:20:00.461Z",
+  "runs": [
+    {
+      "task": "find-queue-retries",
+      "run": 0,
+      "wallMs": 106548,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "execute": 3,
+        "search": 1
+      },
+      "totalRequests": 4,
+      "characters": 24397,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 8,
+      "cacheCreationTokens": 11330,
+      "cacheReadTokens": 22395,
+      "outputTokens": 706,
+      "turns": 5,
+      "resultError": false,
+      "answer": "3",
+      "right": true
+    },
+    {
+      "task": "find-queue-retries",
+      "run": 1,
+      "wallMs": 52161,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 28967,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 13039,
+      "cacheReadTokens": 19085,
+      "outputTokens": 606,
+      "turns": 4,
+      "resultError": false,
+      "answer": "3",
+      "right": true
+    },
+    {
+      "task": "find-queue-retries",
+      "run": 2,
+      "wallMs": 65199,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 21496,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 10556,
+      "cacheReadTokens": 26810,
+      "outputTokens": 815,
+      "turns": 5,
+      "resultError": false,
+      "answer": "3",
+      "right": true
+    },
+    {
+      "task": "find-sandbox-sleep",
+      "run": 0,
+      "wallMs": 67463,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 9893,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 5677,
+      "cacheReadTokens": 23771,
+      "outputTokens": 875,
+      "turns": 5,
+      "resultError": false,
+      "answer": "6 hours",
+      "right": true
+    },
+    {
+      "task": "find-sandbox-sleep",
+      "run": 1,
+      "wallMs": 40373,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 8291,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 4805,
+      "cacheReadTokens": 18570,
+      "outputTokens": 557,
+      "turns": 4,
+      "resultError": false,
+      "answer": "6 hours",
+      "right": true
+    },
+    {
+      "task": "find-sandbox-sleep",
+      "run": 2,
+      "wallMs": 50416,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 8291,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 4787,
+      "cacheReadTokens": 18570,
+      "outputTokens": 556,
+      "turns": 4,
+      "resultError": false,
+      "answer": "6 hours",
+      "right": true
+    },
+    {
+      "task": "find-schedule-interval",
+      "run": 0,
+      "wallMs": 53262,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 7356,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 4383,
+      "cacheReadTokens": 23367,
+      "outputTokens": 620,
+      "turns": 5,
+      "resultError": false,
+      "answer": "1m",
+      "right": true
+    },
+    {
+      "task": "find-schedule-interval",
+      "run": 1,
+      "wallMs": 41133,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 7600,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 4435,
+      "cacheReadTokens": 18514,
+      "outputTokens": 480,
+      "turns": 4,
+      "resultError": false,
+      "answer": "1m",
+      "right": true
+    },
+    {
+      "task": "find-schedule-interval",
+      "run": 2,
+      "wallMs": 50851,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 7356,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 4403,
+      "cacheReadTokens": 23375,
+      "outputTokens": 646,
+      "turns": 5,
+      "resultError": false,
+      "answer": "1m",
+      "right": true
+    },
+    {
+      "task": "find-webhook-page-size",
+      "run": 0,
+      "wallMs": 75625,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 2,
+        "execute": 3
+      },
+      "totalRequests": 5,
+      "characters": 7651,
+      "errors": {
+        "execute": 2
+      },
+      "totalErrors": 2,
+      "retries": 0,
+      "inputTokens": 12,
+      "cacheCreationTokens": 4616,
+      "cacheReadTokens": 32709,
+      "outputTokens": 1034,
+      "turns": 6,
+      "resultError": false,
+      "answer": "unknown (page reads were blocked)",
+      "right": false,
+      "failure": "wrong answer"
+    },
+    {
+      "task": "find-webhook-page-size",
+      "run": 1,
+      "wallMs": 108071,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 2,
+        "execute": 6
+      },
+      "totalRequests": 8,
+      "characters": 14883,
+      "errors": {
+        "execute": 4
+      },
+      "totalErrors": 4,
+      "retries": 3,
+      "inputTokens": 16,
+      "cacheCreationTokens": 9130,
+      "cacheReadTokens": 53571,
+      "outputTokens": 1795,
+      "turns": 9,
+      "resultError": false,
+      "answer": "not found (docs reads were blocked)",
+      "right": false,
+      "failure": "wrong answer"
+    },
+    {
+      "task": "find-webhook-page-size",
+      "run": 2,
+      "wallMs": 65861,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 2,
+        "execute": 3
+      },
+      "totalRequests": 5,
+      "characters": 7651,
+      "errors": {
+        "execute": 2
+      },
+      "totalErrors": 2,
+      "retries": 0,
+      "inputTokens": 12,
+      "cacheCreationTokens": 4574,
+      "cacheReadTokens": 32642,
+      "outputTokens": 938,
+      "turns": 6,
+      "resultError": false,
+      "answer": "not determined (page reads were blocked)",
+      "right": false,
+      "failure": "wrong answer"
+    },
+    {
+      "task": "join-code-max",
+      "run": 0,
+      "wallMs": 61083,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 10404,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 10,
+      "cacheCreationTokens": 6006,
+      "cacheReadTokens": 23578,
+      "outputTokens": 727,
+      "turns": 5,
+      "resultError": false,
+      "answer": "Auth",
+      "right": true
+    },
+    {
+      "task": "join-code-max",
+      "run": 1,
+      "wallMs": 105424,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 2,
+        "execute": 4
+      },
+      "totalRequests": 6,
+      "characters": 16268,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 12,
+      "cacheCreationTokens": 8942,
+      "cacheReadTokens": 31282,
+      "outputTokens": 1135,
+      "turns": 7,
+      "resultError": false,
+      "answer": "Auth",
+      "right": true
+    },
+    {
+      "task": "join-code-max",
+      "run": 2,
+      "wallMs": 72689,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 10863,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 6298,
+      "cacheReadTokens": 24277,
+      "outputTokens": 848,
+      "turns": 5,
+      "resultError": false,
+      "answer": "Auth",
+      "right": true
+    },
+    {
+      "task": "join-code-sum",
+      "run": 0,
+      "wallMs": 108053,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 2,
+        "execute": 3
+      },
+      "totalRequests": 5,
+      "characters": 4906,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 10,
+      "cacheCreationTokens": 3624,
+      "cacheReadTokens": 23130,
+      "outputTokens": 883,
+      "turns": 6,
+      "resultError": false,
+      "answer": "254",
+      "right": true
+    },
+    {
+      "task": "join-code-sum",
+      "run": 1,
+      "wallMs": 56773,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 4347,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 3269,
+      "cacheReadTokens": 17663,
+      "outputTokens": 767,
+      "turns": 4,
+      "resultError": false,
+      "answer": "254",
+      "right": true
+    },
+    {
+      "task": "join-code-sum",
+      "run": 2,
+      "wallMs": 62024,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 2,
+        "execute": 2
+      },
+      "totalRequests": 4,
+      "characters": 14107,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 7680,
+      "cacheReadTokens": 19698,
+      "outputTokens": 702,
+      "turns": 5,
+      "resultError": false,
+      "answer": "254",
+      "right": true
+    },
+    {
+      "task": "join-diagnostic-pages",
+      "run": 0,
+      "wallMs": 49446,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 3439,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 3052,
+      "cacheReadTokens": 16791,
+      "outputTokens": 1129,
+      "turns": 4,
+      "resultError": false,
+      "answer": "96",
+      "right": true
+    },
+    {
+      "task": "join-diagnostic-pages",
+      "run": 1,
+      "wallMs": 60358,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 26422,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 12238,
+      "cacheReadTokens": 26471,
+      "outputTokens": 1181,
+      "turns": 4,
+      "resultError": false,
+      "answer": "96",
+      "right": true
+    },
+    {
+      "task": "join-diagnostic-pages",
+      "run": 2,
+      "wallMs": 89242,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 4
+      },
+      "totalRequests": 5,
+      "characters": 28687,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 12,
+      "cacheCreationTokens": 13946,
+      "cacheReadTokens": 57676,
+      "outputTokens": 1369,
+      "turns": 6,
+      "resultError": false,
+      "right": false,
+      "failure": "wrong answer"
+    },
+    {
+      "task": "join-vercel-titles",
+      "run": 0,
+      "wallMs": 71874,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 27806,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 13753,
+      "cacheReadTokens": 32405,
+      "outputTokens": 1031,
+      "turns": 5,
+      "resultError": false,
+      "answer": "7",
+      "right": true
+    },
+    {
+      "task": "join-vercel-titles",
+      "run": 1,
+      "wallMs": 70875,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 27810,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 13751,
+      "cacheReadTokens": 32512,
+      "outputTokens": 1008,
+      "turns": 5,
+      "resultError": false,
+      "answer": "7",
+      "right": true
+    },
+    {
+      "task": "join-vercel-titles",
+      "run": 2,
+      "wallMs": 80789,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 3
+      },
+      "totalRequests": 4,
+      "characters": 28191,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 10,
+      "cacheCreationTokens": 13876,
+      "cacheReadTokens": 32752,
+      "outputTokens": 1032,
+      "turns": 5,
+      "resultError": false,
+      "answer": "7",
+      "right": true
+    },
+    {
+      "task": "single-kv-key",
+      "run": 0,
+      "wallMs": 56210,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 2,
+        "execute": 2
+      },
+      "totalRequests": 4,
+      "characters": 19535,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 12982,
+      "cacheReadTokens": 15674,
+      "outputTokens": 382,
+      "turns": 5,
+      "resultError": false,
+      "answer": "512",
+      "right": true
+    },
+    {
+      "task": "single-kv-key",
+      "run": 1,
+      "wallMs": 39942,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 1
+      },
+      "totalRequests": 2,
+      "characters": 12850,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 6,
+      "cacheCreationTokens": 6789,
+      "cacheReadTokens": 11539,
+      "outputTokens": 289,
+      "turns": 3,
+      "resultError": false,
+      "answer": "512",
+      "right": true
+    },
+    {
+      "task": "single-kv-key",
+      "run": 2,
+      "wallMs": 21098,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 1
+      },
+      "totalRequests": 2,
+      "characters": 12850,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 6,
+      "cacheCreationTokens": 6788,
+      "cacheReadTokens": 11537,
+      "outputTokens": 289,
+      "turns": 3,
+      "resultError": false,
+      "answer": "512",
+      "right": true
+    },
+    {
+      "task": "single-longest",
+      "run": 0,
+      "wallMs": 38435,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 2167,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 8,
+      "cacheCreationTokens": 5273,
+      "cacheReadTokens": 12819,
+      "outputTokens": 433,
+      "turns": 4,
+      "resultError": false,
+      "answer": "AGENT_R0877",
+      "right": true
+    },
+    {
+      "task": "single-longest",
+      "run": 1,
+      "wallMs": 37288,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 2285,
+      "errors": {
+        "execute": 1
+      },
+      "totalErrors": 1,
+      "retries": 1,
+      "inputTokens": 8,
+      "cacheCreationTokens": 2156,
+      "cacheReadTokens": 16028,
+      "outputTokens": 445,
+      "turns": 4,
+      "resultError": false,
+      "answer": "AGENT_R0877",
+      "right": true
+    },
+    {
+      "task": "single-longest",
+      "run": 2,
+      "wallMs": 41035,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 3110,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 2628,
+      "cacheReadTokens": 17070,
+      "outputTokens": 545,
+      "turns": 4,
+      "resultError": false,
+      "answer": "AGENT_R0877",
+      "right": true
+    },
+    {
+      "task": "single-r2-key",
+      "run": 0,
+      "wallMs": 44017,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 1
+      },
+      "totalRequests": 2,
+      "characters": 6482,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 6,
+      "cacheCreationTokens": 3758,
+      "cacheReadTokens": 11545,
+      "outputTokens": 278,
+      "turns": 3,
+      "resultError": false,
+      "answer": "1024",
+      "right": true
+    },
+    {
+      "task": "single-r2-key",
+      "run": 1,
+      "wallMs": 40779,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 2
+      },
+      "totalRequests": 3,
+      "characters": 11907,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 8,
+      "cacheCreationTokens": 6212,
+      "cacheReadTokens": 18328,
+      "outputTokens": 383,
+      "turns": 4,
+      "resultError": false,
+      "answer": "1,024",
+      "right": true
+    },
+    {
+      "task": "single-r2-key",
+      "run": 2,
+      "wallMs": 22465,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 1
+      },
+      "totalRequests": 2,
+      "characters": 6482,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 6,
+      "cacheCreationTokens": 3759,
+      "cacheReadTokens": 11547,
+      "outputTokens": 282,
+      "turns": 3,
+      "resultError": false,
+      "answer": "1,024",
+      "right": true
+    },
+    {
+      "task": "single-rate-limit-counters",
+      "run": 0,
+      "wallMs": 37716,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 1
+      },
+      "totalRequests": 2,
+      "characters": 9021,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 6,
+      "cacheCreationTokens": 4561,
+      "cacheReadTokens": 11529,
+      "outputTokens": 254,
+      "turns": 3,
+      "resultError": false,
+      "answer": "100,000",
+      "right": true
+    },
+    {
+      "task": "single-rate-limit-counters",
+      "run": 1,
+      "wallMs": 27348,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 1
+      },
+      "totalRequests": 2,
+      "characters": 9408,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 6,
+      "cacheCreationTokens": 4701,
+      "cacheReadTokens": 11668,
+      "outputTokens": 263,
+      "turns": 3,
+      "resultError": false,
+      "answer": "100,000",
+      "right": true
+    },
+    {
+      "task": "single-rate-limit-counters",
+      "run": 2,
+      "wallMs": 23326,
+      "apiKeySource": "none",
+      "model": "claude-sonnet-5-5",
+      "gatewayTools": [
+        "execute",
+        "search"
+      ],
+      "requests": {
+        "search": 1,
+        "execute": 1
+      },
+      "totalRequests": 2,
+      "characters": 9021,
+      "errors": {},
+      "totalErrors": 0,
+      "retries": 0,
+      "inputTokens": 6,
+      "cacheCreationTokens": 4563,
+      "cacheReadTokens": 11532,
+      "outputTokens": 266,
+      "turns": 3,
+      "resultError": false,
+      "answer": "100,000",
+      "right": true
+    }
+  ],
+  "finishedAt": "2026-12-16T15:37:35.659Z"
+}
