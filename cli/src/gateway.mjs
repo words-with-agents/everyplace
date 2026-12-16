@@ -394,7 +394,7 @@ async function readOne(invoke, target, input, step, subject) {
   return { result: read.result }
 }
 
-// The profile's saved connections, or none before the first sync.
+// The profile's saved connections, or none before the first sync. Executor is never served, so it is left out.
 function savedConnections(store) {
   let rows
   try {
@@ -402,7 +402,7 @@ function savedConnections(store) {
   } catch {
     return []
   }
-  return Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && typeof row.url === "string") : []
+  return Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && URL.canParse(row.url) && !isExecutorUrl(new URL(row.url))) : []
 }
 
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
@@ -571,9 +571,16 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
   async function setupEntries(live) {
     const saved = ownHome ? savedConnections(store) : []
     if (!saved.length) return []
+    let servers
+    try {
+      servers = codexServers(home)
+    } catch {
+      // Codex reports a broken config.toml itself. Setup hints must not end the gateway.
+      return []
+    }
     if (!(listing?.expires > Date.now()))
       listing = { rows: configuredMcpServers(profile, home).catch(() => []), expires: Date.now() + 30_000 }
-    const sources = { servers: codexServers(home), listed: await listing.rows, live, granted: [...allowed, ...promptGrants] }
+    const sources = { servers, listed: await listing.rows, live, granted: [...allowed, ...promptGrants] }
     const steps = new Map()
     for (const row of saved) {
       const step = setupStep(row, sources)

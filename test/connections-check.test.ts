@@ -381,6 +381,16 @@ test("one classifier names the setup step, and a key that could read as a flag g
   assert.equal(step({ live: [live({ toolsError: "private" })] })?.missing, "connection")
   assert.deepEqual(step({ live: [live({})], granted: [] }), { missing: "grant", command: "everyplace connections grant app --reads" })
   assert.equal(step({ live: [live({})] }), undefined)
+  // Signing in again does not help a disabled server or one still starting.
+  assert.equal(step({ live: [live({ runtimeStatus: "starting" })] }), undefined)
+  assert.equal(step({ live: [live({ runtimeStatus: "disabled" })] }), undefined)
+  assert.equal(step({ servers: { app: { url, enabled: false } }, granted: [] }), undefined)
+  // The same address written differently, or registered twice, is still registered.
+  assert.equal(step({ servers: { app: { url: "https://APP.invalid/mcp" } } }), undefined)
+  const twice = { old: { url }, app: { url } }
+  assert.equal(step({ servers: twice, listed: [{ name: "old", auth_status: "not_logged_in" }] }), undefined)
+  assert.equal(step({ servers: twice, granted: [] })?.command, "everyplace connections grant old --reads")
+  assert.equal(setupStep({ name: "sk-" + "abcdefghij".repeat(3), url }, {}), undefined, "a name that looks like a secret gets no command")
 })
 
 test("a malformed config.toml fails with a fixed message that never quotes the secret", async t => {
@@ -405,4 +415,17 @@ test("offline access is appended to the address Codex printed without reserialis
   assert.equal(offline("https://login.example/authorize?state=s~1"), "https://login.example/authorize?state=s~1")
   assert.equal(URL_LINE.exec("Open this address:\nhttps://accounts.google.com/o/oauth2/v2/au"), null, "an address cut at a chunk boundary")
   assert.equal(URL_LINE.exec("https://accounts.google.com/o/oauth2/v2/auth?state=s~1\r\n")?.[1], "https://accounts.google.com/o/oauth2/v2/auth?state=s~1")
+})
+
+test("a server key with capitals can still be granted and revoked", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-keys-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const env = { PATH: root, EVERYPLACE_HOME: root, CODEX_HOME: root }
+  const run = (...args: string[]) => main(["connections", ...args], { env, log: () => {} })
+  const reads = () => JSON.parse(readFileSync(join(root, "gateway", "grants.json"), "utf8")).reads
+  await run("grant", "Linear", "list_issues")
+  assert.deepEqual(reads(), ["Linear.list_issues"])
+  await run("revoke", "Linear", "list_issues")
+  assert.deepEqual(reads(), [])
+  await assert.rejects(run("login", "Linear"), /Linear is not registered/)
 })

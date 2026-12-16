@@ -440,7 +440,7 @@ function describe(name, server, live, url) {
     auth: authStates.has(auth) ? auth : "unknown",
     tools, executor,
   }
-  const missing = missingStep({ key: server?.name, live, authStatus: auth })
+  const missing = missingStep({ key: server?.name, live, authStatus: auth, enabled: server?.enabled })
   const next = missing && setupCommand(missing, server?.name ?? name)
   if (next) row.next = next
   liveOf.set(row, { live, host: url?.hostname })

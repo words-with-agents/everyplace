@@ -5,10 +5,11 @@ import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { isRecord } from "skillrc/io"
 import { parse as parseToml } from "smol-toml"
-import { KEY } from "./connection-state.mjs"
 import { checkWriteGrant, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath, saveGrants } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, or grants [import -- <gateway flags>]."
+// Wider than the keys `add` makes, so a name registered by hand can still be signed in, granted and revoked.
+const SERVER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 
 export const codexHome = env => env.CODEX_HOME || join(env.HOME || homedir(), ".codex")
 
@@ -75,7 +76,7 @@ async function changeGrants(command, args, { file, env, log }) {
     log(`${command === "grant" ? "Granted" : "Revoked"} the write ${target}.`)
     return 0
   }
-  if (!KEY.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined) throw new Error(USAGE)
+  if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined) throw new Error(USAGE)
   const paths = tools.map(tool => `${target}.${tool}`)
   if (!paths.every(isToolPath)) throw new Error(USAGE)
   if (command === "grant") {
@@ -146,7 +147,7 @@ async function login(args, { env, input, output, log }) {
     access: { type: "string" }, write: { type: "string", multiple: true }, scopes: { type: "string" },
   } })
   const [key] = positionals
-  if (positionals.length !== 1 || !KEY.test(key)) throw new Error(USAGE)
+  if (positionals.length !== 1 || !SERVER.test(key)) throw new Error(USAGE)
   const url = codexServers(codexHome(env))[key]?.url
   if (typeof url !== "string") throw new Error(`${key} is not registered in this Codex home. Run everyplace connections add first.`)
   const { signIn } = await import("./connection-oauth.mjs")
