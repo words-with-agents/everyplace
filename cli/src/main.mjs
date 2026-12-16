@@ -67,7 +67,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace connections login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>]
                                                                sign in without a browser here; asks Google for offline access
   everyplace connections grant <key> (<tool>... | --reads)     let gateways read these tools, kept in a private grants file
-  everyplace connections grant <key>.<tool> --write --match '<json>'  let gateways make this write when its input matches
+  everyplace connections grant <key>.<tool> --write --match ('<json>' | any) [--destructive]  let gateways make this write when its input matches
   everyplace connections revoke <key> (<tool>... | --reads) | <key>.<tool> --write  take a grant back
   everyplace connections grants [import -- <gateway flags>]   list grants, or copy them from a gateway command line
   everyplace connections requests [--clear]                    list the access agents asked for with request_access, or clear them

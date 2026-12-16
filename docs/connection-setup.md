@@ -58,7 +58,13 @@ everyplace connections grant google_calendar.create_event --write --match '{"cal
 everyplace connections revoke google_calendar.create_event --write
 ```
 
-`--match` is a JSON object with at least one field. The gateway makes that write only when its input matches, and only through its `write` tool. The address must be HTTPS, and a grant holding a secret is refused.
+`--match` is a JSON object with at least one field, or `any` to accept every input. The gateway makes that write only when its input matches, and only through its `write` tool. The address must be HTTPS, and a grant holding a secret is refused.
+
+A tool that does not declare `destructiveHint: false` may overwrite or delete, so the gateway leaves it out. Add `--destructive` to allow it:
+
+```sh
+everyplace connections grant docs.publish --write --match any --destructive
+```
 
 List what is granted:
 
@@ -66,7 +72,7 @@ List what is granted:
 everyplace connections grants
 ```
 
-Each line starts with `read`, `prompt` or `write`. Writes also show their match.
+Each line starts with `read`, `prompt` or `write`. Writes also show their match, and `destructive` when you allowed it.
 
 ### Import a hand-written launcher line
 
@@ -84,7 +90,7 @@ It keeps what the file already holds and reports `Imported 1 reads, 0 prompts an
 everyplace gateway --codex-home "$codex_home" --grants-from /absolute/path/gateway/grants.json
 ```
 
-`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before. When `--writes-from` and the grants file grant one write path with a different `endpoint` or `match`, the grants file wins and the gateway says so once on stderr.
+`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before. When `--writes-from` and the grants file grant one write path with a different `endpoint`, `match` or `destructive`, the grants file wins and the gateway says so once on stderr.
 
 `grant` and `revoke` apply without a restart. The gateway notices the file changed before the next request. A missing file grants nothing.
 

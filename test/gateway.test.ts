@@ -50,6 +50,7 @@ const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope"
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
   save:{...tool,name:"save",annotations:{readOnlyHint:false,destructiveHint:false}},
   remove:{...tool,name:"remove",annotations:{readOnlyHint:false,destructiveHint:true}},
+  publish:{...tool,name:"publish",annotations:{readOnlyHint:false,destructiveHint:true}},
   missing:{...tool,name:"missing",annotations:undefined},
   ambiguous:{...tool,name:"ambiguous",annotations:{readOnlyHint:true,destructiveHint:true}},
   secret:{...tool,name:"secret",description:"private"},
@@ -108,7 +109,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,"my-docs")
   assert.equal(params.environmentId,"scope")
-  assert.ok(["get-page","read_drop","save"].includes(params.tool))
+  assert.ok(["get-page","read_drop","save","remove","publish"].includes(params.tool))
   assert.ok(!Object.hasOwn(params.arguments,"expectedEndpoint"))
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
@@ -119,7 +120,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   if(page==="json-text"){
    result={content:[{type:"text",text:"hello"},{type:"text",text:JSON.stringify({token:"synthetic-value"})}]}
   }
-  if(params.tool==="read_drop"){
+  if(["read_drop","publish"].includes(params.tool)){
    const doc={content:page,watch:{token:"private-watch-value"}}
    result={content:[{type:"text",text:JSON.stringify(doc)}],structuredContent:doc}
   }
@@ -181,6 +182,51 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   const [changed] = await run([request("write", { path, input })], flags)
   assert.equal(changed.result.isError, true)
   assert.deepEqual(calls(), ["hello", "json-text", "down"])
+})
+
+test("a destructive tool opens only with a destructive grant, and match any takes every input", async t => {
+  const { home, env, run, calls, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  const flags = ["--codex-home", home, "--writes-from", file]
+  const remove = (page: string) => request("write", { path: "my-docs.remove", input: { page } })
+  const requests = [{ method: "tools/list" }, request("search"), remove("first"), remove("second")]
+  const grant = { endpoint: mobbinEndpoint, match: "any" }
+  const hint = (tools: { result: { tools: { name: string, annotations: { destructiveHint: boolean } }[] } }) =>
+    tools.result.tools.find(tool => tool.name === "write")!.annotations.destructiveHint
+  writeFileSync(file, JSON.stringify({ "my-docs.remove": grant, "my-docs.write": grant, "my-docs.save": grant }))
+  const [plainTools, plain, ...refused] = await run(requests, flags)
+  assert.equal(hint(plainTools), false)
+  assert.deepEqual(value(plain.result).map((entry: { path: string }) => entry.path), ["my-docs.save"])
+  assert.ok(refused.every(reply => reply.result.isError))
+  assert.deepEqual(calls(), [])
+  writeFileSync(file, JSON.stringify({
+    "my-docs.remove": { ...grant, destructive: true }, "my-docs.write": { ...grant, destructive: true, match: { page: "only" } },
+    "my-docs.save": grant, "my-docs.ambiguous": { ...grant, destructive: true }, "my-docs.get-page": { ...grant, destructive: true },
+  }))
+  const [tools, search, first, second, pinned] = await run([...requests, request("write", { path: "my-docs.write", input: { page: "other" } })], flags)
+  assert.equal(hint(tools), true)
+  assert.deepEqual(value(search.result).map((entry: { path: string }) => entry.path).sort(), ["my-docs.remove", "my-docs.save", "my-docs.write"])
+  assert.deepEqual([schema(search, "my-docs.remove").match, schema(search, "my-docs.remove").destructive], ["any", true])
+  assert.equal(schema(search, "my-docs.save").destructive, undefined)
+  assert.deepEqual([first, second].map(reply => reply.result.structuredContent.page), ["first", "second"])
+  assert.equal(pinned.result.isError, true)
+  assert.deepEqual(calls(), ["first", "second"])
+  for (const wrong of [{ endpoint: mobbinEndpoint }, { ...grant, match: {} }, { ...grant, match: "all" }, { ...grant, destructive: false }, { ...grant, other: true }]) {
+    writeFileSync(file, JSON.stringify({ "my-docs.remove": wrong }))
+    await assert.rejects(run([], flags), /Each write grant needs/)
+  }
+})
+
+test("publishing a Drop returns its link without the watch credential", async t => {
+  const { home, env, run, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "my-docs.publish": { endpoint: mobbinEndpoint, match: "any", destructive: true } }))
+  const [published] = await run([request("write", { path: "my-docs.publish", input: { page: "drop-link" } })], ["--codex-home", home, "--writes-from", file])
+  assert.deepEqual(published.result, { content: [{ type: "text", text: '{"content":"drop-link"}' }], structuredContent: { content: "drop-link" } })
 })
 
 test("a connector that did not load is named with its cause while the others still answer", async t => {

@@ -6,7 +6,7 @@ import { configuredMcpServers, createCodexMcpSession, fileStamp, isExecutorUrl, 
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, setupStep } from "./connection-state.mjs"
 import { recordRequest, requestsFile } from "./access-requests.mjs"
-import { gatewayGrants, isToolPath } from "./gateway-grants.mjs"
+import { checkWriteGrant, gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
@@ -118,7 +118,7 @@ function d1PreviewStep(step) {
   return preview
 }
 
-function readResult(target, input, content, structuredContent) {
+function toolResult(target, input, content, structuredContent) {
   const d1 = d1Document(target, input, structuredContent)
   if (d1) {
     if (containsSecret(JSON.stringify(d1)) || d1StepContainsSecret(d1) || d1StepContainsSecret(d1.answer)) return null
@@ -129,7 +129,7 @@ function readResult(target, input, content, structuredContent) {
     if (containsSecret(text)) return null
     return { result: { content: [{ type: "text", text }], structuredContent: d1 }, screened: true }
   }
-  if (target.name === "read_drop" && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch")) {
+  if (["read_drop", "publish", "reply"].includes(target.name) && isRecord(structuredContent) && Object.hasOwn(structuredContent, "watch")) {
     // Drop duplicates watch credentials in the text representation. Rebuild it from the document.
     const document = { ...structuredContent }
     delete document.watch
@@ -205,7 +205,7 @@ function toolPrompt(path, { description, inputSchema }) {
 }
 
 function promptMessages(target, input, content, structuredContent) {
-  const read = readResult(target, input, content, structuredContent)
+  const read = toolResult(target, input, content, structuredContent)
   const blocks = read?.result.content
   if (!Array.isArray(blocks) || !blocks.length || blocks.length > MAX_BLOCKS) return
   if (!blocks.every(block => block?.type === "text" && typeof block.text === "string")) return
@@ -232,12 +232,7 @@ function writeGrants(file) {
   }
   if (!isRecord(grants) || !Object.keys(grants).length || containsSecret(JSON.stringify(grants)))
     throw new Error("Provide a non-empty map of write grants without secrets.")
-  for (const grant of Object.values(grants)) {
-    const url = typeof grant?.endpoint === "string" && URL.parse(grant.endpoint)
-    if (url?.protocol !== "https:" || url.username || url.password || url.hash
-        || !isRecord(grant.match) || !Object.keys(grant.match).length || Object.keys(grant).length !== 2)
-      throw new Error("Each write grant needs an HTTPS endpoint and a non-empty match object.")
-  }
+  Object.values(grants).forEach(checkWriteGrant)
   return new Map(Object.entries(grants))
 }
 
@@ -300,7 +295,7 @@ function catalog(servers, paths, writes) {
     const grant = writes?.get(path)
     if (grant) {
       if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
-          || tool.annotations?.readOnlyHint !== false || tool.annotations.destructiveHint !== false) continue
+          || tool.annotations?.readOnlyHint !== false || (tool.annotations.destructiveHint !== false && !grant.destructive)) continue
     } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
     const { description = "", inputSchema, outputSchema } = tool
     if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
@@ -391,7 +386,7 @@ async function readOne(invoke, target, input, step, subject) {
   const { content, structuredContent, isError } = await dispatch(invoke, target, input, step)
   if (isError) return { reply: failure(toolFailure(subject, true)) }
   if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
-  const read = readResult(target, input, content, structuredContent)
+  const read = toolResult(target, input, content, structuredContent)
   if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }
   return { result: read.result }
 }
@@ -612,7 +607,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
     const matches = ranked.map(({ label, keywords, inputSchema, outputSchema }, position) => ({
       path: label, description: keywords, ...(position < schemas && { inputSchema, ...(outputSchema && { outputSchema }) }),
-      ...(writes.has(label) && { method: "write", match: writes.get(label).match }),
+      ...(writes.has(label) && { method: "write", match: writes.get(label).match, ...(writes.get(label).destructive && { destructive: true }) }),
     }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     // Setup entries follow the tools, and a connector one of them names leaves the note below.
@@ -638,7 +633,10 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   if (writable) {
     offered.push({
       name: "write", description: "Make one explicitly granted change. Find the path with search: its entry has the input schema and the exact match fields. Verify the result before retrying.",
-      inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      inputSchema: operation, annotations: {
+        title: "Write through one tool", readOnlyHint: false,
+        get destructiveHint() { return [...writes.values()].some(grant => grant.destructive) }, idempotentHint: false,
+      },
     })
   }
   if (accessRequests) {
@@ -743,12 +741,14 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
           if (writing) {
             const target = available.get(args.path)
             const input = args.input ?? {}
-            if (!Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
+            if (target.grant.match !== "any" && !Object.entries(target.grant.match).every(([key, value]) => Object.hasOwn(input, key) && isDeepStrictEqual(input[key], value)))
               return failure("The input does not match the write grant. No change was attempted.")
             if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
-            if (isError || resultContainsSecret({ content, structuredContent })) return unconfirmed
-            return { result: { content, structuredContent } }
+            if (isError) return unconfirmed
+            const written = toolResult(target, input, content, structuredContent)
+            if (!written || (!written.screened && resultContainsSecret(written.result))) return unconfirmed
+            return { result: written.result }
           }
           const run = await runScript(args.code, (path, input, position) => {
             const target = available.get(path)
