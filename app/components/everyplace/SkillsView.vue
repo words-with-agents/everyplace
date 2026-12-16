@@ -2,6 +2,8 @@
 import LoadError from "./LoadError.vue"
 import { skillSource } from "../../utils/skill-source"
 import { availableUpdates } from "../../utils/skill-review"
+import { isDesign } from "../../utils/design-sheet"
+import { DESIGN_SHEET } from "../../../shared/design-sheet"
 import { estimateTokens } from "@loadsheet/core"
 import { skillFields } from "../../../shared/skill-fields"
 import { summarize, utcDay, type UsageRow } from "../../../shared/usage-view"
@@ -9,6 +11,7 @@ import type { Item, WorkspaceDetail } from "../Workspace.vue"
 import AddSkillForm from "./AddSkillForm.vue"
 import AgentMatrix from "./AgentMatrix.vue"
 import CopyPrompt from "./CopyPrompt.vue"
+import DesignSheet from "./DesignSheet.vue"
 import ItemEditor from "./ItemEditor.vue"
 import SkillLibraryControls from "./SkillLibraryControls.vue"
 import PageHeader from "./PageHeader.vue"
@@ -19,7 +22,7 @@ const intro = { icon: "i-mingcute-book-6-line", text: "Write a skill or import o
 const items = computed(() => props.workspace.items)
 const skills = computed(() => items.value
   .filter(item => item.kind === "skill")
-  .map(item => ({ ...item, description: skillFields(item.body).description, group: skillSource(item) }))
+  .map(item => ({ ...item, description: skillFields(item.body).description, design: isDesign(item.files), group: skillSource(item) }))
   .sort((a, b) => a.name.localeCompare(b.name)))
 const selection = ref<string | null>()
 const selectedId = computed(() => selection.value === undefined ? props.itemId : selection.value)
@@ -37,7 +40,10 @@ watch(selectedId, async id => {
 })
 const file = ref("")
 const attachment = computed(() => selected.value?.files?.[file.value])
-const paths = computed(() => Object.keys(selected.value?.files ?? {}))
+const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
+const skillOpen = computed(() => !sheetOpen.value && attachment.value === undefined)
+// The design sheet has its own row above SKILL.md.
+const paths = computed(() => Object.keys(selected.value?.files ?? {}).filter(path => path !== DESIGN_SHEET))
 const folders = computed(() => Map.groupBy(paths.value, path => path.slice(0, path.lastIndexOf("/") + 1)))
 const detail = useTemplateRef("detail")
 watch(file, () => {
@@ -55,8 +61,8 @@ async function showActivity() {
 defineExpose({ finishEditing, showActivity })
 async function select(id?: string) {
   if (!await finishEditing()) return
-  file.value = ""
   selection.value = id ?? null
+  file.value = selected.value?.files?.[DESIGN_SHEET] === undefined ? "" : DESIGN_SHEET
 }
 
 const updates = shallowRef(new Map<string, number>())
@@ -76,6 +82,7 @@ const summary = computed(() => summarize(data.value?.rows ?? [], {
 }))
 const usage = computed(() => new Map(summary.value.skills.map(row => [row.name, row])))
 const filter = ref("all")
+const hasDesigns = computed(() => skills.value.some(skill => skill.design))
 const columns = [
   { key: "name", label: "Skill" },
   { key: "calls", label: "Calls · 30d" },
@@ -92,6 +99,7 @@ const rows = computed(() => skills.value.map(skill => ({
   skill, items: [skill], calls: usage.value.get(skill.name)?.calls, errors: usage.value.get(skill.name)?.errors,
   tokens: estimateTokens(skill.body.length),
 })).filter(row => {
+  if (filter.value === "designs") return row.skill.design
   if (summary.value.empty || filter.value === "all") return true
   return filter.value === "missing" ? row.calls === 0 : row.errors
 }).sort((a, b) => {
@@ -145,10 +153,12 @@ function deleted() {
                 @click="select(skill.id)"
               >
                 <span class="truncate">{{ skill.name }}</span>
+                <UiIcon v-if="skill.design" name="i-mingcute-palette-line" class="shrink-0 text-muted" role="img" aria-label="Design" />
                 <span v-if="updates.has(skill.id)" class="shrink-0 text-xs text-muted">v{{ updates.get(skill.id) }} available</span>
               </button>
               <div v-if="selectedId === skill.id" class="explorer-branch text-xs">
-                <button type="button" class="everyplace-nav" :aria-current="attachment === undefined ? 'page' : undefined" @click="file = ''">SKILL.md</button>
+                <button v-if="skill.design" type="button" class="everyplace-nav" :aria-current="sheetOpen ? 'page' : undefined" @click="file = DESIGN_SHEET">Design sheet</button>
+                <button type="button" class="everyplace-nav" :aria-current="skillOpen ? 'page' : undefined" @click="file = ''">SKILL.md</button>
                 <div v-for="[folder, paths] in folders" :key="folder">
                   <div v-if="folder" class="flex items-center gap-1 px-2 py-1 text-muted">
                     <UiIcon name="i-lucide-folder" /><span class="truncate">{{ folder.slice(0, -1) }}</span>
@@ -174,26 +184,31 @@ function deleted() {
     </aside>
     <div v-if="selected" :key="selected.id" ref="detail" class="explorer-panel">
       <UiButton class="lg:hidden" variant="ghost" icon="i-lucide-arrow-left" label="All skills" @click="select()" />
-      <label v-if="paths.length" class="mb-3 block text-sm lg:hidden">
+      <label v-if="paths.length || selected.design" class="mb-3 block text-sm lg:hidden">
         <span class="font-medium">Skill file</span>
         <select v-model="file" class="mt-1 block w-full rounded-md border border-default bg-default px-2 py-2">
+          <option v-if="selected.design" :value="DESIGN_SHEET">Design sheet</option>
           <option value="">SKILL.md</option>
           <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
         </select>
       </label>
-      <template v-if="attachment !== undefined">
+      <DesignSheet v-if="sheetOpen" :skill="selected" :workspace="workspace" @close="file = ''" />
+      <template v-else-if="attachment !== undefined">
         <div class="explorer-bar"><button type="button" @click="file = ''">{{ selected.name }}</button> / <span class="truncate">{{ file }}</span></div>
         <pre class="mt-4 text-sm whitespace-pre-wrap wrap-anywhere">{{ attachment }}</pre>
       </template>
-      <ItemEditor v-show="attachment === undefined" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
+      <ItemEditor v-show="skillOpen" ref="editor" :item="selected" :update-version="updates.get(selected.id)" :workspace="workspace" @saved="emit('refresh')" @deleted="deleted" @refresh="emit('refresh')" />
     </div>
     <section v-else class="explorer-panel">
       <div class="my-4 flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold">{{ rows.length }} {{ rows.length === 1 ? 'skill' : 'skills' }}</h2>
-        <select v-if="!summary.empty" v-model="filter" aria-label="Filter by activity in the last 30 days" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
-          <option value="all">All activity</option>
-          <option value="missing">No reported calls</option>
-          <option value="errors">With reported skill errors</option>
+        <select v-if="!summary.empty || hasDesigns" v-model="filter" aria-label="Filter skills" class="min-h-10 rounded-md border border-default bg-default px-2 py-1 text-sm">
+          <option value="all">All skills</option>
+          <option v-if="hasDesigns" value="designs">Designs</option>
+          <template v-if="!summary.empty">
+            <option value="missing">No reported calls in 30 days</option>
+            <option value="errors">With reported skill errors in 30 days</option>
+          </template>
         </select>
       </div>
       <AgentMatrix v-model:activity-only="activityOnly" :rows="rows" :workspace="workspace" :row-key="row => row.skill.id" :row-name="row => row.skill.name" noun="skill" row-label="Skill" :sort="sort === 'name' ? (descending ? 'descending' : 'ascending') : undefined" @refresh="emit('refresh')">
@@ -214,7 +229,10 @@ function deleted() {
         </template>
         <template #row-head="{ row }">
           <button type="button" :title="row.skill.description" class="block w-full cursor-pointer py-2 text-left" @click="select(row.skill.id)">
-            <span class="block truncate font-medium">{{ row.skill.name }}</span>
+            <span class="flex items-center gap-1.5 font-medium">
+              <span class="truncate">{{ row.skill.name }}</span>
+              <UiIcon v-if="row.skill.design" name="i-mingcute-palette-line" class="shrink-0 text-muted" role="img" aria-label="Design" />
+            </span>
             <span v-if="updates.has(row.skill.id)" class="block text-xs text-success">v{{ updates.get(row.skill.id) }} available</span>
             <span class="block truncate text-xs text-muted" :title="row.skill.group.title">{{ row.skill.group.label }}</span>
           </button>
@@ -227,7 +245,7 @@ function deleted() {
           <td class="px-1 text-right tabular-nums">{{ row.tokens }}</td>
         </template>
       </AgentMatrix>
-      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all activity</button></p>
+      <p v-if="!rows.length" class="py-4 text-sm text-muted">No matching skills. <button class="underline" @click="filter = 'all'">Show all skills</button></p>
       <LoadError v-if="error" title="Skill usage unavailable" label="Retry usage" :loading="status === 'pending'" @retry="refreshUsage()" />
       <p v-else-if="!data || summary.empty" class="mt-4 text-xs text-muted" role="status">
         <template v-if="!data">Loading usage…</template>
