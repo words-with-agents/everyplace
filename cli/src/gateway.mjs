@@ -245,11 +245,50 @@ function writeGrants(file) {
   return new Map(Object.entries(grants))
 }
 
+const isExecutor = server => {
+  const url = URL.parse(server.httpUrl || server.httpOrigin || "")
+  return url !== null && isExecutorUrl(url)
+}
+
+// A name used by two servers resolves to neither.
+function serversByName(servers) {
+  const byName = new Map()
+  for (const server of servers) byName.set(server.name, byName.has(server.name) ? null : server)
+  return byName
+}
+
+// The cause class of a connector the catalog drops, from Codex's own status fields. The server's error text is never read.
+function connectorFault(server) {
+  if (!server || server.runtimeStatus === "disabled")
+    return { why: "is not enabled in the selected Codex profile", next: "Enable it there, then retry." }
+  if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired")
+    return { why: "is not signed in", next: "Sign in to that server in the selected Codex profile, then retry." }
+  if (server.runtimeStatus === "starting")
+    return { why: "was still starting when the startup wait ended", next: "Retry once." }
+  if (server.runtimeStatus !== "connected")
+    return { why: "did not start", next: "Check that the server starts in the selected Codex profile, then retry." }
+  // Codex also fills toolsError when startup fails, so this only means a tools error once connected.
+  if (server.toolsError)
+    return { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex profile." }
+}
+
+// Only a granted alias can be named. A duplicated name or an executor connection stays anonymous.
+function connectorFaults(servers, aliases) {
+  const byName = serversByName(servers)
+  const faults = new Map()
+  for (const alias of aliases) {
+    const server = byName.get(alias)
+    if (server === null || (server && isExecutor(server))) continue
+    const fault = connectorFault(server)
+    if (fault) faults.set(alias, fault)
+  }
+  return faults
+}
+
 function catalog(servers, paths, writes) {
   const available = new Map()
   if (!paths.length) return available
-  const byName = new Map()
-  for (const server of servers) byName.set(server.name, byName.has(server.name) ? null : server)
+  const byName = serversByName(servers)
   const checked = new Set()
   for (const path of paths) {
     if (available.has(path)) continue
@@ -260,9 +299,7 @@ function catalog(servers, paths, writes) {
     if (!server) continue
     if (!checked.has(alias)) {
       checked.add(alias)
-      const url = server.httpUrl || server.httpOrigin
-      if (server.runtimeStatus !== "connected" || server.toolsError || server.authStatus === "notLoggedIn"
-          || (url && isExecutorUrl(new URL(url)))) {
+      if (connectorFault(server) || isExecutor(server)) {
         byName.set(alias, null)
         continue
       }
@@ -465,11 +502,15 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   const index = entries => ({ entries, expires: Date.now() + 30_000 })
   let searchIndex
   let firstRequest = true
-  function search(entries, query, steps) {
+  function search(entries, query, steps, faults = new Map()) {
     const matches = rankEntries(entries, query ?? "")
       .map(({ label, keywords }) => ({ path: label, description: keywords, ...(writes.has(label) && { method: "write" }) }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
-    return json(matches)
+    const reply = json(matches)
+    if (!faults.size) return reply
+    const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
+    const note = `Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex profile.`
+    return { result: { content: [...reply.result.content, { type: "text", text: note }] } }
   }
   const offered = tools(writes.size, code)
   if (manifest !== undefined) offered.push(skills(skillFiles))
@@ -546,11 +587,15 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps)
+            return search(entries, args.query, steps, connectorFaults(servers, allowedAliases))
           }
           if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
           else if (!scripted) for (const call of calls) steps.push(planned(available.get(call.path)))
-          if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed tools.")
+          if (!calls.every(call => available.has(call.path))) {
+            const faults = connectorFaults(servers, new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+            const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
+            return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this profile for allowed tools.")
+          }
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
             return endpointMismatch
           if (name === "describe") {
