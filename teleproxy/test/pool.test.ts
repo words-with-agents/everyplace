@@ -1225,3 +1225,25 @@ test("chatReply closes after the final batch even if upstream stays open", async
     assert.equal((await reader.read()).done, true)
   }
 })
+
+test("the 503 says why no subscription can take the request and when one is back", async t => {
+  const pool = new Pool(fixture(t), {}, async () => new Response("ok"))
+  const [first, second] = pool.accounts
+  const message = async (headers = new Headers()) => {
+    const reply = await pool.request("/v1/responses", new URLSearchParams(), headers,
+      Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+    assert.equal(reply.status, 503)
+    return (await reply.json()).error.message as string
+  }
+  assert.match(await message(new Headers({ "x-codex-turn-state": "unknown" })), /no longer knows .* Start a new conversation/)
+  first.blockedUntil = Date.now() + 90 * 60_000
+  second.week = { left: 0, renews: Date.now() + 3 * 86400_000 }
+  second.session = { left: 50, renews: Date.now() + 60 * 60_000 }
+  assert.match(await message(), /^All 2 Codex subscriptions are out of quota or cooling down\. The first one is back in 1 h 30 min \(\w{3},? \d\d:\d\d\)\.$/)
+  first.needsLogin = true
+  assert.match(await message(), /back in (3 d 0 h|2 d 23 h) .*1 of them needs a new sign-in\. Run `everyplace teleproxy login codex <name>`/)
+  second.needsLogin = true
+  assert.match(await message(), /^All 2 Codex subscriptions need a new sign-in\./)
+  pool.accounts.length = 0
+  assert.match(await message(), /^No Codex subscription is connected\./)
+})

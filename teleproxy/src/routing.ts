@@ -20,6 +20,7 @@ export function remaining(account: Limits, now: number, model?: string) {
   return {
     left: Math.min(100, ...active.map(limit => limit.left)),
     reset: Math.min(Infinity, ...active.map(limit => limit.renews ?? Infinity)),
+    refill: Math.max(0, ...active.filter(limit => limit.left <= 0).map(limit => limit.renews ?? Infinity)),
   }
 }
 
