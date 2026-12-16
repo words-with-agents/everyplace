@@ -25,6 +25,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace settings enable <profile>|check|apply|disable       follow matching preferences from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
+  everyplace recovery ward [--json]                            show dead threads in observation, intensive care and review
+  everyplace recovery send on|off|status                       let the supervisor message dead threads (off: it only records decisions)
   everyplace ask "<question>" --choice "<option>" --choice "<option>" [--timeout <seconds>]  wait for a workspace answer
   everyplace usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json] [--page N] [--sample-skills]  review local history in UTC
   everyplace decisions [--workspace <id> --server <url>]         count deferred decisions locally in the paired workspace
@@ -387,6 +389,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "antigravity") {
     const { antigravity } = await import("./antigravity.mjs")
     return antigravity(argv.slice(1), paths(env), log)
+  }
+  if (argv[0] === "recovery") {
+    const { recovery } = await import("./recovery.mjs")
+    return recovery(argv.slice(1), paths(env), { log })
   }
   if (argv[0] === "service") {
     const { service } = await import("./service.mjs")
@@ -925,6 +931,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const workflowsDbPath = join(folder, "workflows.db")
     const sharedLimitationsDbPath = join(folder, "limitations-shared.db")
     let nextRecovery = Date.now() + 30 * 60_000
+    const supervisor = values.watch ? (await import("./recovery.mjs")).watcher({ where, env, log }) : undefined
     while (true) {
       if (Date.now() >= nextRecovery) {
         if (config.privateFrom || existsSync(join(where.data, "private", "skill-recovery", files.pairingKey(config)))) since = -1
@@ -1003,6 +1010,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
         log(`Could not reach ${config.server}, retrying (${error.message})`)
       }
       if (!values.watch) return !consentOnly && applied < 0 ? 2 : 0
+      await supervisor?.tick()
       await sleep(Math.min(interval * 2 ** failures, 5 * 60 * 1000))
     }
   }

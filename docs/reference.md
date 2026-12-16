@@ -600,3 +600,7 @@ everyplace.example.com {
 To update, `git pull`, then `pnpm install --frozen-lockfile && pnpm build && docker compose up -d --build`. Everyplace copies the database to `/app/.data/backups` before it applies new migrations. To back up everything, stop it and copy the volume. `docker compose down -v` deletes the data.
 
 Use the command in **Computers → Add computer** to pair with your server. The Tailscale pairing shortcut works only with the hosted app.
+
+## Bring dead T3 threads back
+
+On a computer with T3, `sync --watch` also supervises dead agent threads. It only records its decisions until you run `everyplace recovery send on`. See [Recovery supervisor](recovery.md).

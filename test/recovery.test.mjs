@@ -1,0 +1,347 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { DatabaseSync } from "node:sqlite"
+import { listActions } from "../cli/src/actions.mjs"
+import { superviseOnce, ward } from "../cli/src/recovery.mjs"
+import { classify } from "../cli/src/recovery-t3.mjs"
+import { FAILURES, createT3 } from "./fixtures/recovery-t3.mjs"
+
+const MIN = 60_000
+const T0 = Date.parse("2026-12-15T22:00:00Z")
+
+/** Whether anything has been recorded yet: the log creates its table with the first action. */
+function logged(data) {
+  const db = new DatabaseSync(join(data, "actions.db"), { readOnly: true })
+  try {
+    return !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'actions'").get()
+  } finally {
+    db.close()
+  }
+}
+
+/** A fake T3, a data directory for the action log, and a clock the test moves by hand. */
+function ward_(t, overrides = {}) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-recovery-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const t3 = createT3(root)
+  const data = join(root, "data")
+  t3.ledger(data)
+  const options = { memory: () => ({ low: true, why: "test" }), capacity: async () => undefined, ...overrides }
+  return {
+    t3, data, root,
+    tick: (now, extra = {}) => {
+      t3.clock(now)
+      return superviseOnce({ dir: data, t3dir: t3.t3dir, now, send: false, t3: t3.bin, ...options, ...extra })
+    },
+    row: (thread) => {
+      const db = new DatabaseSync(join(data, "actions.db"), { readOnly: true })
+      try {
+        return db.prepare("SELECT * FROM recovery_threads WHERE thread = ?").get(thread)
+      } finally {
+        db.close()
+      }
+    },
+    actions: (filter = {}) => (logged(data) ? listActions(data, { limit: 500, ...filter }).reverse() : []),
+    sends: () => t3.calls().filter(call => call.verb === "send"),
+  }
+}
+
+test("classifies a death from T3's structured failure, never from its text", () => {
+  const cause = (status, failure, stopped = false) => classify({ status, failure, stopped })
+  assert.equal(cause("failed", FAILURES.outage), "provider_outage")
+  assert.equal(cause("failed", { class: "provider_error", code: "api_error_503" }), "provider_outage")
+  assert.equal(cause("failed", { class: "provider_error", code: null }), "provider_outage")
+  assert.equal(cause("failed", FAILURES.other), "other")
+  assert.equal(cause("failed", FAILURES.quota), "quota")
+  assert.equal(cause("failed", FAILURES.memory), "memory")
+  assert.equal(cause("failed", { class: "transport_error", code: "oom_kill" }), "memory")
+  assert.equal(cause("failed", FAILURES.transient), "transient")
+  assert.equal(cause("interrupted", null), "restart")
+  assert.equal(cause("interrupted", null, true), "stopped")
+  assert.equal(cause("failed", null), "other")
+  // The words do not decide: a 503 in the text of an unclassified failure changes nothing.
+  assert.equal(cause("failed", { class: "validation_error", code: "x", message: "503 Service Unavailable" }), "other")
+})
+
+test("log-only: decides and records a first revival, and sends nothing", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.memory)
+  // A memory kill waits in intensive care until pressure has been low for ten minutes.
+  for (let minute = 1; minute <= 10; minute++) {
+    await w.tick(T0 + minute * MIN)
+    assert.equal(w.row("a").state, "icu", `minute ${minute}`)
+  }
+  await w.tick(T0 + 12 * MIN)
+  assert.equal(w.row("a").state, "observation")
+  assert.equal(w.row("a").attempts, 1)
+  assert.deepEqual(w.sends(), [])
+  const revive = w.actions({ kind: "revive" })
+  assert.equal(revive.length, 1)
+  assert.deepEqual([revive[0].actor, revive[0].subjectKind, revive[0].subject, revive[0].cause, revive[0].outcome], ["recovery", "thread", "a", "memory", "skipped"])
+  assert.equal(revive[0].detail.mode, "log-only")
+  assert.match(revive[0].detail.message, /^\[Everyplace recovery 1\/3\] .*usage|^\[Everyplace recovery 1\/3\] .*killed/)
+  // Another pass makes no second decision about the same death.
+  await w.tick(T0 + 30 * MIN)
+  assert.equal(w.actions({ kind: "revive" }).length, 1)
+})
+
+test("a restart death is revived after a short wait, once, with the attempt on the log before the send", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, null)
+  w.t3.behave({ default: "hold" })
+  await w.tick(T0 + 30_000, { send: true })
+  assert.equal(w.row("a").state, "observation")
+  assert.deepEqual(w.sends(), [], "waits 90 seconds first")
+  await w.tick(T0 + 2 * MIN, { send: true })
+  const [call] = w.sends()
+  assert.equal(call.thread, "a")
+  assert.equal(call.pendingRowBeforeSend, 1, "the pending row was written before the message went out")
+  assert.match(call.text, /^\[Everyplace recovery 1\/3\] Your last run stopped because T3 restarted\./)
+  assert.match(call.text, /check what already ran/)
+  assert.equal(w.actions({ kind: "revive" })[0].outcome, "ok")
+  // The new run is still going: later passes send nothing.
+  await w.tick(T0 + 3 * MIN, { send: true })
+  await w.tick(T0 + 20 * MIN, { send: true })
+  assert.equal(w.sends().length, 1)
+})
+
+test("a send that timed out counts as sent and is never repeated", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, null)
+  let calls = 0
+  const sendTo = () => (calls++, { ok: false, timedOut: true })
+  await w.tick(T0 + 2 * MIN, { send: true, sendTo })
+  await w.tick(T0 + 3 * MIN, { send: true, sendTo })
+  await w.tick(T0 + 60 * MIN, { send: true, sendTo })
+  assert.equal(calls, 1)
+  const [revive] = w.actions({ kind: "revive" })
+  assert.equal(revive.outcome, "failed")
+  assert.equal(revive.detail.timedOut, true)
+  assert.equal(w.row("a").attempts, 1)
+})
+
+test("a refused send is released and tried again later, at most three times", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, null)
+  let calls = 0
+  const sendTo = () => (calls++, { ok: false, timedOut: false, error: "t3 is down" })
+  for (let minute = 2; minute < 40; minute++) await w.tick(T0 + minute * MIN, { send: true, sendTo })
+  assert.equal(calls, 3)
+  assert.equal(w.actions({ kind: "revive" }).every(a => a.outcome === "failed"), true)
+})
+
+test("leaves alone what is not its own to revive", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("stopped", T0, null, { stop: true })
+  w.t3.dead("child", T0, FAILURES.transient, { parent: "boss" })
+  w.t3.dead("archived", T0, FAILURES.transient, { archived: true })
+  w.t3.dead("excluded", T0, FAILURES.transient)
+  w.t3.dead("other", T0, FAILURES.other)
+  w.t3.dead("settled", T0, FAILURES.transient)
+  w.t3.dead("pending", T0, FAILURES.transient)
+  w.t3.dead("manual-snooze", T0, FAILURES.transient, { snoozedUntil: "2026-12-30T00:00:00.000Z" })
+  w.t3.settings({ settled: ["settled"], pending: ["pending"] })
+  await w.tick(T0 + 10 * MIN, { send: true, exclude: ["excluded"] })
+  const reasons = Object.fromEntries(["stopped", "child", "archived", "excluded", "other", "settled", "pending", "manual-snooze"].map(id => [id, [w.row(id).state, w.row(id).reason]]))
+  assert.deepEqual(reasons, {
+    stopped: ["ignored", "stopped by hand"],
+    child: ["ignored", "a delegate: its parent decides"],
+    archived: ["ignored", "archived"],
+    excluded: ["ignored", "excluded"],
+    other: ["ignored", "other: PERMISSION_DENIED"],
+    settled: ["ignored", "settled or archived"],
+    pending: ["ignored", "waiting for an answer from you"],
+    "manual-snooze": ["ignored", "snoozed by hand"],
+  })
+  assert.deepEqual(w.sends(), [])
+  assert.deepEqual(w.actions(), [], "nothing was done to them, so nothing is logged")
+})
+
+test("a thread that finishes after a revival is discharged", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.transient)
+  w.t3.behave({ default: "complete" })
+  await w.tick(T0 + 2 * MIN, { send: true })
+  assert.equal(w.sends().length, 1)
+  await w.tick(T0 + 4 * MIN, { send: true })
+  assert.equal(w.row("a").state, "discharged")
+  const [discharge] = w.actions({ kind: "discharge" })
+  assert.deepEqual([discharge.outcome, discharge.detail.from, discharge.detail.to], ["ok", "observation", "discharged"])
+  assert.deepEqual(ward(w.data, T0 + 5 * MIN).threads, [])
+})
+
+test("a second death waits longer, a third goes to intensive care, and leaving it is one attempt", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.transient)
+  w.t3.behave({ default: "restart" })
+  let now = T0
+  const step = async (minutes) => { now += minutes * MIN; await w.tick(now, { send: true }) }
+  await step(2) // first revival: sent, dies at +30 s
+  assert.equal(w.sends().length, 1)
+  await step(1) // second death seen: waits 5 minutes
+  assert.deepEqual([w.row("a").state, w.row("a").deaths], ["observation", 2])
+  await step(3)
+  assert.equal(w.sends().length, 1, "still waiting")
+  await step(3)
+  assert.equal(w.sends().length, 2)
+  await step(1) // third death
+  assert.deepEqual([w.row("a").state, w.row("a").deaths], ["icu", 3])
+  const [park] = w.actions({ kind: "park" })
+  assert.deepEqual([park.outcome, park.detail.from, park.detail.to], ["ok", "observation", "icu"])
+  await step(20)
+  assert.equal(w.sends().length, 2, "nothing is sent to a thread in intensive care")
+  await step(15) // its rest is over: one attempt
+  assert.equal(w.sends().length, 3)
+  assert.match(w.sends()[2].text, /^\[Everyplace recovery 3\/3\]/)
+  // It dies again after leaving intensive care: review, one attempt a day.
+  await step(1)
+  assert.equal(w.row("a").state, "review")
+  assert.equal(w.row("a").next_at - w.row("a").died_at, 24 * 60 * MIN)
+  for (let day = 1; day <= 3; day++) {
+    now = w.row("a").next_at
+    await w.tick(now, { send: true })
+    assert.equal(w.sends().length, 3 + day)
+    await w.tick(now + 2 * MIN, { send: true })
+  }
+  assert.deepEqual([w.row("a").state, JSON.parse(w.row("a").wake).kind], ["review", "none"])
+  assert.equal(w.actions({ kind: "give_up" }).length, 1)
+  await w.tick(now + 10 * 24 * 60 * MIN, { send: true })
+  assert.equal(w.sends().length, 6, "listed and left")
+  assert.match(ward(w.data, now).threads[0].next, /left for you/)
+})
+
+test("a quota death T3 has armed is left to T3, however long it takes", async (t) => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.quotaReset(T0 + 3 * 60 * MIN))
+  for (let minute = 1; minute <= 240; minute += 5) await w.tick(T0 + minute * MIN, { send: true })
+  assert.deepEqual([w.row("a").state, JSON.parse(w.row("a").wake).kind], ["icu", "t3"])
+  assert.deepEqual(w.sends(), [])
+  assert.match(ward(w.data, T0 + MIN).threads[0].next, /^T3 resumes it at /)
+})
+
+test("a quota death without a reset leaves when Teleproxy has an account with capacity, one thread a tick", async (t) => {
+  let capacity = { available: false }
+  const w = ward_(t, { capacity: async () => capacity })
+  for (const id of ["a", "b", "c"]) w.t3.dead(id, T0 - MIN, FAILURES.quota)
+  w.t3.behave({ default: "hold" })
+  await w.tick(T0, { send: true })
+  await w.tick(T0 + MIN, { send: true })
+  assert.deepEqual(["a", "b", "c"].map(id => w.row(id).state), ["icu", "icu", "icu"])
+  assert.deepEqual(w.sends(), [])
+  capacity = { available: true }
+  await w.tick(T0 + 2 * MIN, { send: true })
+  assert.deepEqual(w.sends().map(call => call.thread), ["a"])
+  assert.match(w.sends()[0].text, /usage limit/)
+  await w.tick(T0 + 3 * MIN, { send: true })
+  assert.deepEqual(w.sends().map(call => call.thread), ["a", "b"])
+})
+
+test("a quota death leaves when the reset Teleproxy knows has passed", async (t) => {
+  const w = ward_(t, { capacity: async () => ({ available: false, resetAt: T0 + 30 * MIN }) })
+  w.t3.dead("a", T0, FAILURES.quota)
+  w.t3.behave({ default: "hold" })
+  await w.tick(T0 + 10 * MIN, { send: true })
+  assert.deepEqual(w.sends(), [])
+  await w.tick(T0 + 31 * MIN, { send: true })
+  assert.equal(w.sends().length, 1)
+})
+
+test("memory deaths leave intensive care one at a time, while pressure stays low", async (t) => {
+  let low = true
+  const w = ward_(t, { memory: () => ({ low, why: "test" }) })
+  for (const id of ["a", "b", "c"]) w.t3.dead(id, T0, FAILURES.memory)
+  w.t3.behave({ default: "hold" })
+  const out = []
+  for (let minute = 1; minute <= 30; minute++) {
+    if (minute === 5) low = false // pressure spikes: the ten minutes start over
+    if (minute === 6) low = true
+    await w.tick(T0 + minute * MIN, { send: true })
+    out.push(w.sends().length)
+  }
+  assert.equal(out[14], 0, "ten minutes after the spike have not passed")
+  assert.equal(out[15], 1, "one thread leaves")
+  assert.equal(out[16], 1)
+  assert.equal(out[17], 2, "the next two minutes later")
+  assert.equal(out[18], 2)
+  assert.equal(out[19], 3, "and the last two minutes after that")
+  assert.match(w.sends()[0].text, /killed|memory/)
+})
+
+test("the breaker opens on two provider errors, parks every thread of that provider, and leaves one probe at a time", async (t) => {
+  const w = ward_(t)
+  for (let i = 0; i < 6; i++) w.t3.dead(`codex-${i}`, T0 + i * 20_000, FAILURES.outage)
+  w.t3.dead("claude-0", T0, FAILURES.outage, { provider: "claudeAgent" })
+  w.t3.behave({ default: "outage" })
+  await w.tick(T0 + 2 * MIN, { send: true })
+  for (let i = 0; i < 6; i++) assert.deepEqual([w.row(`codex-${i}`).state, JSON.parse(w.row(`codex-${i}`).wake).kind, w.row(`codex-${i}`).attempts], ["icu", "breaker", 0])
+  assert.equal(w.row("claude-0").state, "observation", "one death does not make an outage")
+  assert.equal(w.actions({ kind: "park" }).filter(a => a.detail.to === "icu").length, 6)
+  for (let minute = 3; minute <= 120; minute++) await w.tick(T0 + minute * MIN, { send: true })
+  const codex = w.sends().filter(call => call.thread.startsWith("codex"))
+  assert.ok(codex.length >= 4 && codex.length <= 7, `${codex.length} probes`)
+  const gaps = codex.slice(1).map((call, i) => call.at - codex[i].at)
+  assert.deepEqual([...gaps].sort((a, b) => a - b), gaps, "the waits grow")
+  assert.ok(gaps.at(-1) >= 24 * MIN)
+  for (let i = 0; i < 6; i++) assert.equal(w.row(`codex-${i}`).attempts, 0, "probes spend no attempts")
+  assert.equal(w.row(`codex-0`).state, "icu")
+})
+
+test("replays the 15 December outage: a handful of probes, nothing abandoned, everything back", async (t) => {
+  const w = ward_(t)
+  const outageEnds = T0 + 50 * MIN
+  for (let i = 0; i < 30; i++) {
+    const id = `codex-${i}`
+    const at = T0 + i * 15_000
+    // A third of the threads had already died of the same outage an hour earlier.
+    if (i % 3 === 0) w.t3.thread(id, { at: at - 60 * MIN }).run(id, 1, "failed", at - 60 * MIN, { failure: FAILURES.outage }).run(id, 2, "completed", at - 40 * MIN)
+    else w.t3.thread(id, { at })
+    w.t3.run(id, i % 3 === 0 ? 3 : 1, "failed", at, { failure: FAILURES.outage })
+  }
+  const sentWhileDown = []
+  let now = T0
+  for (; now <= T0 + 4 * 60 * MIN; now += MIN) {
+    w.t3.behave({ default: now < outageEnds ? "outage" : "complete" })
+    const before = w.sends().length
+    await w.tick(now, { send: true })
+    if (now < outageEnds) sentWhileDown.push(...w.sends().slice(before))
+  }
+  assert.ok(sentWhileDown.length >= 2 && sentWhileDown.length <= 6, `${sentWhileDown.length} probe attempts during the outage`)
+  assert.equal(w.actions({ kind: "give_up" }).length, 0)
+  const states = new Set(Array.from({ length: 30 }, (_, i) => w.row(`codex-${i}`).state))
+  assert.deepEqual([...states], ["discharged"])
+  assert.equal(new Set(w.sends().map(call => call.thread)).size, 30, "every thread got its message")
+  assert.ok(w.sends().length <= 36, `${w.sends().length} messages in all`)
+  assert.deepEqual(ward(w.data, now).threads, [])
+})
+
+test("the ward prints its threads, and sending is a setting that starts off", async (t) => {
+  const { recovery, readSettings, watcher } = await import("../cli/src/recovery.mjs")
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.quotaReset(T0 + 60 * MIN), { title: "Fix the thing" })
+  w.t3.dead("b", T0, FAILURES.memory, { title: "Build the other" })
+  await w.tick(T0 + MIN)
+  const lines = []
+  const where = { data: w.data }
+  assert.equal(recovery(["ward"], where, { log: line => lines.push(line) }), 0)
+  assert.match(lines[0], /log-only mode/)
+  assert.ok(lines.some(line => /intensive care\s+quota\s+Fix the thing\s+-> T3 resumes it at/.test(line)))
+  assert.ok(lines.some(line => /intensive care\s+memory\s+Build the other\s+-> memory pressure low for 10 minutes/.test(line)))
+  const json = []
+  recovery(["ward", "--json"], where, { log: line => json.push(line) })
+  assert.deepEqual(JSON.parse(json[0]).threads.map(row => row.thread).sort(), ["a", "b"])
+
+  assert.equal(readSettings(w.data).send, false)
+  recovery(["send", "on"], where, { log: line => lines.push(line) })
+  assert.equal(readSettings(w.data).send, true)
+  assert.match(lines.at(-1), /sends messages/)
+  recovery(["send", "off"], where, { log: line => lines.push(line) })
+  assert.equal(readSettings(w.data).send, false)
+  assert.throws(() => recovery(["send", "maybe"], where), /Use everyplace recovery send/)
+  assert.throws(() => recovery(["fix"], where), /Use everyplace recovery ward/)
+
+  // Without a T3 data directory there is nothing to supervise.
+  assert.equal(watcher({ where: { data: w.data, home: join(w.root, "nobody") }, env: {}, log() {} }), undefined)
+})
