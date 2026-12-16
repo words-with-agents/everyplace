@@ -6,6 +6,8 @@ import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { type Db, getDoctorWorkspace, ownWorkspace, requestDoctor } from "./everyplace.ts"
 import { agentLibrary } from "./agent-library.ts"
+import type { SkillFolder } from "../../shared/skill-releases.ts"
+import { searchSkills } from "../../shared/skill-search.ts"
 import { MAX_BODY, SKILL_NAME } from "../../shared/item-rules.ts"
 import { ProposalBody, SkillFiles } from "./skill-actions.ts"
 import { reportTool, workflowTools } from "../../cli/src/operations.mjs"
@@ -107,7 +109,10 @@ const reportInput: StandardJsonSchema<unknown, McpFeedbackReport & { id: string 
   },
 }
 
-export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
+/** A skill that comes with Everyplace. Every profile can read it and no profile holds it. */
+export type BuiltInSkill = SkillFolder & { id: `it_${string}` }
+
+export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", builtInSkills: BuiltInSkill[] = []) {
   // Keep h3-mcp for the March 2025 handshake and July 2026 server/discover.
   function tool<T>(name: string, title: string, definition: McpToolDefinition<StandardJsonSchema<unknown, T>>) {
     const { description, annotations, input, handler } = defineMcpTool(definition)
@@ -176,15 +181,20 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
           handler: () => workspaces.map(({ id, name, access }) => ({ id, name, access })),
         }),
         tool("search_skills", "Find skills and instructions", {
-          description: "Find skills by name and description, or instructions by name. Omit query to list them. Use get_skill with the result's id as itemId to read it.",
+          description: "Find skills by name and description, or instructions by name. Omit query to list them. Use get_skill with the result's id as itemId to read it. A query also finds skills that come with Everyplace, marked builtIn, such as design-sheet, which draws a design system as one page.",
           annotations: read, input: searchSkillsInput,
-          handler: async ({ id, query }) => library.list(readWorkspace(id), "content", query),
+          async handler({ id, query }) {
+            const saved = await library.list(readWorkspace(id), "content", query)
+            if (!query?.trim()) return saved
+            const builtIn = searchSkills(builtInSkills.map(({ id, name, body }) => ({ id, kind: "skill", name, body, builtIn: true })), query)
+            return [...saved, ...builtIn.filter(({ name }) => !saved.some(item => item.name === name))]
+          },
         }),
         tool("get_skill", "Read a skill or instruction", {
-          description: "Read an installed skill or instruction by itemId, with its supporting files as a path-to-text map. For proposals, use get_skill_proposal_base instead.",
+          description: "Read an installed skill or instruction by itemId, with its supporting files as a path-to-text map. omitted names files left out because they repeat the others for people. For proposals, use get_skill_proposal_base instead.",
           annotations: read, input: readItemInput,
           async handler({ id, itemId }) {
-            const item = await library.read(readWorkspace(id), itemId)
+            const item = builtInSkills.find(skill => skill.id === itemId) ?? await library.read(readWorkspace(id), itemId)
             if (!item) throw new HTTPError({ status: 404, message: "Skill or instruction unavailable. Use search_skills in an enabled profile to find its current itemId." })
             return item
           },
@@ -293,7 +303,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
             input: createSkillInput, handler: publish,
           }),
           tool("update_skill", "Update a published skill", {
-            description: "After explicit approval, replace a skill you own. Pass its current version from get_skill. Without files, only SKILL.md changes and a skill that already has files is rejected. With files, send the complete folder from get_skill: files you omit are removed. For shared skills use propose_skill.",
+            description: "After explicit approval, replace a skill you own. Pass its current version from get_skill. Without files, only SKILL.md changes and a skill that already has files is rejected. With files, send the complete folder from get_skill: files you omit are removed, except a design-sheet.html that get_skill listed as omitted. For shared skills use propose_skill.",
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
             input: editSkillInput, handler: publish,
           }),
