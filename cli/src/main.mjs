@@ -56,6 +56,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace triage [--json | --guide]                         check local migration settings or read the guide
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex home
+  everyplace connections grant <key> (<tool>... | --reads)     let gateways read these tools, kept in a private grants file
+  everyplace connections grant <key>.<tool> --write --match '<json>'  let gateways make this write when its input matches
+  everyplace connections revoke <key> (<tool>... | --reads) | <key>.<tool> --write  take a grant back
+  everyplace connections grants [import -- <gateway flags>]   list grants, or copy them from a gateway command line
   everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
   everyplace posthog-events --check <server> <project-id> <project-name>  check the active PostHog project without querying events
   everyplace stripe-access <bindings.json>  check local Stripe registration settings without connecting
@@ -399,6 +403,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "recovery") {
     const { recovery } = await import("./recovery.mjs")
     return recovery(argv.slice(1), paths(env), { log })
+  }
+  if (argv[0] === "connections" && argv[1] !== "check") {
+    const { connectionCommand } = await import("./connection-commands.mjs")
+    return connectionCommand(argv.slice(1), { where: paths(env), env, log, input, output })
   }
   if (argv[0] === "service") {
     const { service } = await import("./service.mjs")
