@@ -213,7 +213,7 @@ test("contract 4: a search query returns each tool's input schema and declared o
   assert.deepEqual(calls(), [])
 })
 
-test("contract 5: schemas on the first eight entries, and write entries always carry method and match", async t => {
+test("contract 5: schemas on the first eight entries that fit, and write entries always carry method and match", async t => {
   const { run, grant, calls } = fixture(t)
   const note = (n: number, schema = true) =>
     ({ path: `notes.note-${n}`, description: `Read memo ${n}`, ...schema && { inputSchema: noteInput(n) } })
@@ -388,5 +388,37 @@ test("contract 13: a refused describe is recorded as a skipped everyplace step",
     .filter((row: { server: string; tool: string }) => row.server === "everyplace" && row.tool === "describe")
   const sum = (field: string) => rows.reduce((total: number, row: Record<string, number>) => total + row[field]!, 0)
   assert.deepEqual({ skipped: sum("skipped"), attempts: sum("attempts") }, { skipped: 1, attempts: 0 })
+  assert.deepEqual(calls(), [])
+})
+
+test("contract 14: a search over many tools stays small, lists every match and completes an exact path", async t => {
+  const long = (n: number) => `Read record ${n} 🗂️ ${"in full ".repeat(40)}\n\n${"More detail. ".repeat(400)}`
+  const big = (n: number) => ({ type: "object", properties: { [`field${n}`]: { type: "string", description: "x".repeat(n === 2 ? 30_000 : 2_000) } } })
+  const names = Array.from({ length: 600 }, (_, i) => `record-${i + 1}`)
+  const records = { ...notes, name: "records", tools: {
+    ...Object.fromEntries(names.map((name, i) => [name, { name, description: long(i + 1), inputSchema: big(i + 1), annotations: readOnly }])),
+    save: { ...notes.tools.save, description: "Save a record draft" },
+  } }
+  const { run, grant, calls } = fixture(t, [records])
+  const replies = await run([call("search", {}), call("search", { query: "record" }), call("search", { query: "records.record-2" })],
+    [...allow(...names.map(name => `records.${name}`)), "--writes-from", grant({ "records.save": notesGrant })])
+  const [all, found, exact] = replies.map(reply => JSON.parse(reply.result!.content[0].text))
+  const complete = (n: number) => ({ path: `records.record-${n}`, description: long(n), inputSchema: big(n) })
+  const paths = [...names.map(name => `records.${name}`), "records.save"]
+  for (const [index, entries] of [all, found].entries()) {
+    assert.ok(replies[index]!.result.content[0].text.length < 60_000, `${replies[index]!.result.content[0].text.length} characters`)
+    assert.deepEqual(entries.map((entry: { path: string }) => entry.path), paths)
+    // Past the described entries only the path is left, and a write still says what it needs.
+    assert.deepEqual(entries.slice(50), [...paths.slice(50, -1).map(path => ({ path })),
+      { path: "records.save", method: "write", match: notesGrant.match }])
+    const { description, ...rest } = entries[49]
+    assert.deepEqual(rest, { path: paths[49] })
+    assert.match(description, /^Read record 50 🗂️ [^\n]{100,150}…$/u)
+  }
+  // The second match is too large for what is left, so it is shortened and the ones after it still fit.
+  assert.deepEqual([0, 1, 2, 3, 4].map(index => Object.hasOwn(found[index], "inputSchema")), [true, false, true, true, false])
+  assert.deepEqual(found[0], complete(1))
+  assert.ok(all.every((entry: object) => !Object.hasOwn(entry, "inputSchema")))
+  assert.deepEqual(exact[0], complete(2))
   assert.deepEqual(calls(), [])
 })
