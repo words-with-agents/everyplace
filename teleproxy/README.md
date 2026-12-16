@@ -211,7 +211,7 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 ### What the pilot forwards over HTTP
 
-- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions.
+- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions. With a subscription pool, requests to the Codex endpoints also keep Codex's session, `x-codex-*` and client headers, and its `User-Agent`. Responses return `x-reasoning-included`.
 - Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. The other response headers allowed through are `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id`.
 - Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
 - An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.
