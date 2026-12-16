@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { actionCursor, listActions, markUploaded, pendingUpload, recordAction, resetUploaded, updateAction } from "../cli/src/actions.mjs"
 
+const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
 const base = { kind: "revive", actor: "recovery", subjectKind: "thread", subject: "t-1", outcome: "pending" }
 const withDir = (run) => {
   const dir = mkdtempSync(join(tmpdir(), "actions-"))
@@ -23,7 +24,7 @@ test("an action is saved once, in a private file, and a repeated id changes noth
 }))
 
 test("unknown kinds, causes and outcomes are refused before they reach the file", () => withDir((dir) => {
-  for (const bad of [{ kind: "reboot" }, { actor: "me" }, { subjectKind: "pod" }, { cause: "rain" }, { outcome: "done" }, { subject: "" }])
+  for (const bad of [{ kind: "reboot" }, { actor: "me" }, { subjectKind: "pod" }, { cause: "rain" }, { outcome: "done" }, { subject: "" }, { id: "x" }, { parentId: "x" }])
     assert.throws(() => recordAction(dir, { ...base, ...bad }), /must be|non-empty/)
   assert.deepEqual(listActions(dir), [])
 }))
@@ -57,7 +58,7 @@ test("lists newest first, filtered, with a cursor for older pages", () => withDi
 }))
 
 test("actions with the same time page without gaps", () => withDir((dir) => {
-  for (let i = 0; i < 5; i++) recordAction(dir, { ...base, at: 7, id: `id-${i}` })
+  for (let i = 0; i < 5; i++) recordAction(dir, { ...base, at: 7, id: uuid(i) })
   const seen = []
   for (let before; ;) {
     const page = listActions(dir, { limit: 2, before })
@@ -65,7 +66,7 @@ test("actions with the same time page without gaps", () => withDir((dir) => {
     seen.push(...page.map(row => row.id))
     before = actionCursor(page.at(-1))
   }
-  assert.deepEqual(seen, ["id-4", "id-3", "id-2", "id-1", "id-0"])
+  assert.deepEqual(seen, [4, 3, 2, 1, 0].map(uuid))
 }))
 
 test("reading a computer that never recorded anything returns nothing and creates no file", () => withDir((dir) => {

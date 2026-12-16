@@ -15,7 +15,8 @@ import { fleetCounts, productLimitations, reportLimitation } from "./limitations
 import type { McpFeedbackReport } from "@vite-hub/mcp"
 import { workspaceWorkflowsForWorkspace } from "./workflows.ts"
 import { usagePageForWorkspace } from "./usage.ts"
-import { DeviceIcon, FleetFilters, ItemParams, MachineParams, ProductQuery, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
+import { workspaceActions } from "./actions.ts"
+import { ActionLogFilters, DeviceIcon, FleetFilters, ItemParams, MachineParams, ProductQuery, UsageQuery, WorkflowQuery, WorkspaceParams, WorkspaceSettings } from "./everyplace-schemas.ts"
 
 const result = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], isError,
@@ -72,6 +73,7 @@ const readParamsInput = schemaFor(readParams)
 const usageQueryInput = schemaFor(v.partial(UsageQuery, ["id"]))
 const workflowQueryInput = schemaFor(v.partial(WorkflowQuery, ["id"]))
 const myLimitationsInput = schemaFor(v.strictObject({ ...readParams.entries, ...FleetFilters.entries }))
+const actionsInput = schemaFor(v.strictObject({ ...readParams.entries, ...ActionLogFilters.entries }))
 const productQueryInput = schemaFor(ProductQuery)
 const workspaceLogoInput = schemaFor(v.strictObject({ ...WorkspaceParams.entries, logo: WorkspaceSettings.entries.logo }))
 const computerIconInput = schemaFor(v.strictObject({ ...MachineParams.entries, icon: DeviceIcon }))
@@ -210,6 +212,17 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "") {
           description: "Read shared daily totals for a workspace that allows connector usage access. Filter by machineId or UTC day (YYYY-MM-DD). Pass the same workspace id on every page and nextPage as page. If you omitted id on the first page, use the returned id for subsequent pages.",
           annotations: read, input: usageQueryInput,
           handler: query => readUsage(query, id => usagePageForWorkspace(db, { ...query, id })),
+        }),
+        tool("get_actions", "Review automatic actions", {
+          description: "Read what Everyplace did automatically on the computers of a workspace that allows connector usage access, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has kind, actor, cause, outcome, time, a hashed subject and the project name. Titles and error text stay on the computer. Filter by machineId, kind or after (epoch ms). Pass nextCursor as before, with the same workspace id, for older actions.",
+          annotations: read, input: actionsInput,
+          async handler({ id, ...query }) {
+            const workspaceId = readWorkspace(id)
+            if (!workspaces.find(w => w.id === workspaceId)?.usage)
+              throw new HTTPError({ status: 404, message: "Usage unavailable. Check list_workspaces and ask the owner to enable usage access on the Usage page." })
+            const page = await workspaceActions(db, userId, workspaceId, query)
+            return !id && page.nextCursor ? { ...page, id: workspaceId } : page
+          },
         }),
         ...workflowTools.map(({ name, description }) => tool(name, name === "get_workflows" ? "Review shared workflows" : "Find tool friction", {
           description: description + " Requires connector usage access. Pass the same workspace id on each page.",

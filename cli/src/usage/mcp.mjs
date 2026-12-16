@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
+import { actionsTool, localActions } from "../actions-local.mjs"
 import { serveTools } from "../mcp-stdio.mjs"
 import { toolFailure } from "./failure.mjs"
 import { localUsage } from "./index.mjs"
@@ -52,16 +53,19 @@ const share = {
 }
 
 // A local client can neither select a filesystem path nor choose the upload destination.
-export async function serveUsage(input, output, where, upload, includeTeleproxy, workflows) {
+export async function serveUsage(input, output, where, upload, includeTeleproxy, workflows, includeActions) {
   const tools = upload ? [getUsage, share] : [getUsage]
   if (includeTeleproxy) tools.push(teleproxy)
+  if (includeActions) tools.push(actionsTool)
   if (workflows) tools.push(...workflows.tools)
   let collectedAt = 0
   return serveTools(input, output, "everyplace-usage", tools, async (tool, args) => {
     if (workflows?.tools.includes(tool)) return workflows.call(tool.name, args)
     try {
       let value
-      if (tool === teleproxy) {
+      if (tool === actionsTool) {
+        value = localActions(where.data, args)
+      } else if (tool === teleproxy) {
         value = requestTotals(where.teleproxyUsage, args.promptSignals)
       } else if (tool === share) {
         await upload()

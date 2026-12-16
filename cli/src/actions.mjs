@@ -10,6 +10,7 @@ export const ACTION_CAUSES = ["quota", "provider_outage", "memory", "restart", "
 export const ACTION_OUTCOMES = ["pending", "ok", "failed", "skipped"]
 
 const MAX_LIMIT = 500
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const columns = "id, at, kind, actor, subject_kind AS subjectKind, subject, cause, outcome, parent_id AS parentId, detail, uploaded_at AS uploadedAt"
 
 function check(name, value, allowed, optional) {
@@ -60,6 +61,8 @@ export function recordAction(dir, action) {
   check("subjectKind", action.subjectKind, ACTION_SUBJECTS)
   check("cause", action.cause, ACTION_CAUSES, true)
   check("outcome", action.outcome, ACTION_OUTCOMES)
+  if (action.id !== undefined && !UUID.test(action.id)) throw new Error("Action id must be a lowercase uuid.")
+  if (action.parentId != null && !UUID.test(action.parentId)) throw new Error("Action parentId must be a lowercase uuid.")
   if (!action.subject || typeof action.subject !== "string") throw new Error("Action subject must be a non-empty string.")
   const id = action.id ?? randomUUID()
   using(dir, {}, db => db.prepare(`
