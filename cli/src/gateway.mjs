@@ -311,16 +311,20 @@ function catalog(servers, paths, writes) {
       if (server.httpUrl !== grant.endpoint || server.pluginId != null || !["oAuth", "bearerToken"].includes(server.authStatus)
           || tool.annotations?.readOnlyHint !== false || tool.annotations.destructiveHint !== false) continue
     } else if (tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint) continue
-    const { description = "", inputSchema } = tool
+    const { description = "", inputSchema, outputSchema } = tool
     if (containsSecret(JSON.stringify({ description, inputSchema }))) continue
     const watch = name === "get_watch_prompt" && server.serverInfo?.name === "drop"
     if (watch && (!server.httpOrigin?.startsWith("https://") || !["oAuth", "bearerToken"].includes(server.authStatus))) continue
-    available.set(path, { server, name, description, inputSchema, watch, grant })
+    const output = outputSchema !== undefined && !containsSecret(JSON.stringify(outputSchema)) && { outputSchema }
+    available.set(path, { server, name, description, inputSchema, ...output, watch, grant })
   }
   return available
 }
 
-const searchEntries = available => Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
+const searchEntries = available => Array.from(available, ([label, { description, inputSchema, outputSchema }]) =>
+  ({ label, keywords: description, inputSchema, ...(outputSchema && { outputSchema }) }))
+// Schemas go on the first matches of a query, or on a whole list that is this short.
+const SCHEMAS = 8
 
 const counted = (count, word) => count ? [`${count} ${word}${count === 1 ? "" : "s"}`] : []
 
@@ -519,8 +523,12 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   let searchIndex
   let firstRequest = true
   function search(entries, query, steps, faults = new Map()) {
-    const matches = rankEntries(entries, query ?? "")
-      .map(({ label, keywords }) => ({ path: label, description: keywords, ...(writes.has(label) && { method: "write" }) }))
+    const ranked = rankEntries(entries, query ?? "")
+    const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
+    const matches = ranked.map(({ label, keywords, inputSchema, outputSchema }, position) => ({
+      path: label, description: keywords, ...(position < schemas && { inputSchema, ...(outputSchema && { outputSchema }) }),
+      ...(writes.has(label) && { method: "write", match: writes.get(label).match }),
+    }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     const reply = json(matches)
     const note = text => reply.result.content.push({ type: "text", text })
