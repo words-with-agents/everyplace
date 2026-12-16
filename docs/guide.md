@@ -16,7 +16,7 @@ Suppose you turn meeting transcripts into action lists. Open [Skills → Add ski
 
 ### Edit a GitHub skill
 
-Open a skill imported from GitHub and wait for **Saved**. Everyplace saves edits to the workspace automatically. Choose **Sync with GitHub** to compare the saved version with the original `SKILL.md`. Connect GitHub if prompted.
+Open a skill imported from GitHub and wait for **Saved**. Everyplace saves edits to the profile automatically. Choose **Sync with GitHub** to compare the saved version with the original `SKILL.md`. Connect GitHub if prompted.
 
 **Open GitHub draft** brings the remote text into the editor for review. Publish or discard it there. To send your saved version to GitHub, check the repository visibility and the target branch. A source without a branch uses the repository’s default branch.
 
@@ -44,9 +44,9 @@ If your provider supports custom skills, select a single skill, paste the prompt
 
 ## Connect an agent
 
-When you authorize an agent, the consent page lists your workspaces with an **Agent access** choice for each. On your first visit, choose **Set up Personal** if prompted. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every workspace is Off, the agent sees nothing until you enable one. To change this later, open **Library settings → Agent access**. The same choice is under **Connect for live access** in either chat option on Home. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
+When you authorize an agent, the consent page lists your profiles with an **Agent access** choice for each. On your first visit, choose **Set up Personal** if prompted. Your choices save when you click **Allow access**, and **Deny** saves no access changes. If every profile is Off, the agent sees nothing until you enable one. To change this later, open **Library settings → Agent access**. The same choice is under **Connect for live access** in either chat option on Home. The setting applies to every agent you authorize on your account, including agents you connect later. These permissions apply to the Everyplace connector. The separate **Copy prompt** action beside a page title uses ViteHub Console operations. Those require project access and either a matching verified email in both services or an approved link under **Account → ViteHub Console**.
 
-- **Off** is the default. The connector cannot see this workspace. Copying a prompt and syncing computers still work.
+- **Off** is the default. The connector cannot see this profile. Copying a prompt and syncing computers still work.
 - **Read only** lets agents read published skills, instructions, connection names and paired computer details. Computer details include names, online and last-seen status, which computer is primary, skill counts and model routing categories. This also applies to existing read grants. To give your authorized connectors access to shared daily totals, opt in separately on the **Usage** page.
 - **Read and publish** also allows agents to create or replace skills. This is standing permission. A change can reach all paired computers. Turn it off when you finish.
 
@@ -58,20 +58,20 @@ Choose **Connect to Claude**. Check the server address in Claude’s dialog, the
 
 ### ChatGPT on the web
 
-If your workspace allows [custom MCP plugins](https://developers.openai.com/plugins/deploy/connect-chatgpt), create one with **Copy URL** and OAuth, then install and connect it. An administrator may have to enable this. The [OpenAI plugin archive](/everyplace-openai.zip) is for developers and workspace distribution. Availability of a public listing depends on directory approval. Use the copy option if you cannot add plugins.
+If your ChatGPT workspace allows [custom MCP plugins](https://developers.openai.com/plugins/deploy/connect-chatgpt), create one with **Copy URL** and OAuth, then install and connect it. An administrator may have to enable this. The [OpenAI plugin archive](/everyplace-openai.zip) is for developers and ChatGPT workspace distribution. Availability of a public listing depends on directory approval. Use the copy option if you cannot add plugins.
 
 ### Check the connection
 
-In a new chat, select Everyplace if needed. Ask “Which Everyplace workspaces can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
+In a new chat, select Everyplace if needed. Ask “Which Everyplace profiles can you see? Find meeting-notes in Personal and tell me its version.” Change the skill, then ask for the latest version. Reading a skill through the connector does not install a native copy.
 
 To reuse a workflow, ask “Show me the skill you would save from this chat. Wait for my approval before publishing.” Check the destination and content before agreeing. You can disconnect an individual client in **Settings → Account → Authorized agents**. Turning access off or disconnecting does not erase previously shared text.
 
 ## Computers
 
-Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep workspace MCP connections, instructions, scripts and model settings off the computer. Choose **Create pairing code** and copy both commands before the dialog closes. They use the Everyplace server shown in your workspace.
+Open [Computers](/computers) → **Add computer**. Install Node.js 22.20 or newer. Choose how to pair. For a personal laptop, select **Skills only** to keep profile MCP connections, instructions, scripts and model settings off the computer. Choose **Create pairing code** and copy both commands before the dialog closes. They use the Everyplace server shown in your profile.
 
 - **Tailscale** opens by default on the hosted app. Run the first command on a computer that already has SSH access to the one you want to add. Choose the trusted computer by number. Both need Node.js and Tailscale.
-- **Manual** lets you run the first command directly on the computer you want to add. Self-hosted workspaces show this command automatically.
+- **Manual** lets you run the first command directly on the computer you want to add. Self-hosted profiles show this command automatically.
 
 Enter the one-time code only at the terminal prompt, never in a chat. It expires in ten minutes. On the newly paired computer, leave the second command (`sync --watch`) running. It checks for changes every 30 seconds and catches up after a disconnection. For example, on the hosted service:
 
@@ -97,13 +97,13 @@ Choose **All computers → Overview** for the last 24 hours or **Capacity** to c
 
 When you turn a connection off for both agents on a computer, the next sync removes its URL from the managed connection list. New connections still sync by default unless you choose **Skills only**.
 
-By default, Everyplace links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own workspace folder. Run `everyplace status` with the same CLI to find it.
+By default, Everyplace links skills into `~/.agents/skills` and `~/.claude/skills`. It keeps instructions, non-executable scripts and `connections.json` in its own profile folder. Run `everyplace status` with the same CLI to find it.
 
 ### Global instructions and memory
 
 Sync also writes your published instructions into the global instruction file of each agent set up on the computer: `~/.claude/CLAUDE.md` for Claude Code, `~/.codex/AGENTS.md` for Codex, `~/.gemini/GEMINI.md` for Gemini CLI and `~/.gemini/config/AGENTS.md` for Antigravity. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `GEMINI_CLI_HOME` move these files. An agent without its folder is skipped.
 
-Everyplace writes between `<!-- everyplace:begin … -->` and `<!-- everyplace:end -->` and leaves the rest of the file as it is. Edit your own text above or below the block. If you change the block itself, or the file is a link, Everyplace leaves the file alone and says why in the sync log and under **Instructions**. If you delete the block, Everyplace takes that as a no for that agent and doesn't add it back. To stop one agent getting the block, uncheck **Workspace instructions** for it under **Instructions → On your computers**; check it again to bring the block back. Remove all instructions, or unpair the computer, to remove the block.
+Everyplace writes between `<!-- everyplace:begin … -->` and `<!-- everyplace:end -->` and leaves the rest of the file as it is. Edit your own text above or below the block. If you change the block itself, or the file is a link, Everyplace leaves the file alone and says why in the sync log and under **Instructions**. If you delete the block, Everyplace takes that as a no for that agent and doesn't add it back. To stop one agent getting the block, uncheck **Profile instructions** for it under **Instructions → On your computers**; check it again to bring the block back. Remove all instructions, or unpair the computer, to remove the block.
 
 **Instructions → On your computers** lists each agent's instruction file and memory folder for each computer, with their sizes. Everyplace never changes an agent's memory. Text stays on the computer until you share it from there:
 
@@ -123,13 +123,13 @@ Everyplace links combined instructions as `AGENTS.md` and `CLAUDE.md`. It links 
 
 ## Codex models
 
-Open **Models → Set up Astra** to limit the Astra family to 271,000 tokens. Choose **Add settings** for another family or enter a model ID such as `gpt-6.3-astra`. You can also set auto-compaction, reasoning effort, verbosity and the token limit for a tool result. Leave a field blank to keep its provider default. A model ID takes precedence over a family. A computer override replaces the workspace settings for the same selection. Choose **Use local defaults** to opt that computer out.
+Open **Models → Set up Astra** to limit the Astra family to 271,000 tokens. Choose **Add settings** for another family or enter a model ID such as `gpt-6.3-astra`. You can also set auto-compaction, reasoning effort, verbosity and the token limit for a tool result. Leave a field blank to keep its provider default. A model ID takes precedence over a family. A computer override replaces the profile settings for the same selection. Choose **Use local defaults** to opt that computer out.
 
 Run `everyplace sync` on each computer. New Codex threads pick up the synced limits without a restart. To keep the conversation history, fork the thread after sync. A loaded thread keeps its original limits, even if you switch away and reopen it. Once Codex unloads the thread, resuming it picks up the new limits.
 
 **Models** shows the last limits reported by each computer, including overrides in `config.toml`. A 271,000-token window at 95% leaves 257,450 usable tokens. Codex caps ordinary auto-compaction at 243,900 in that window. A local `model_auto_compact_token_limit = 200000` still takes precedence. Project and session settings can also change the result. These client settings can’t guarantee a billing limit.
 
-With `everyplace sync --watch` running, Everyplace checks for new provider models every five minutes, even when the workspace hasn’t changed. A one-off sync checks when the catalog is due. The check uses Codex’s local cache and a temporary Codex home that does not use your saved sign-in. If the provider is offline, sync keeps the last list. While the managed catalog is installed, restarting Codex alone does not fetch models that require your saved sign-in.
+With `everyplace sync --watch` running, Everyplace checks for new provider models every five minutes, even when the profile hasn’t changed. A one-off sync checks when the catalog is due. The check uses Codex’s local cache and a temporary Codex home that does not use your saved sign-in. If the provider is offline, sync keeps the last list. While the managed catalog is installed, restarting Codex alone does not fetch models that require your saved sign-in.
 
 ### Refresh a signed-in model list
 
@@ -137,13 +137,13 @@ With `everyplace sync --watch` running, Everyplace checks for new provider model
 2. With the same Codex home and your usual Codex sign-in, run `codex debug models` outside any project. Check that the output includes the new model and that Codex updated `models_cache.json` in that home.
 3. Restore the exact catalog line, even if the refresh did not succeed. Then run `everyplace sync` or resume watch. Sync uses the updated native cache and reapplies your rules. If the new model is still missing from the picker, restart Codex or its app server after sync.
 
-Compatible rules still apply when other models are absent or don’t support the selected settings. **Models** lists missing selections and incompatible models separately. Only selected model IDs or families, limits, effort, verbosity and sync status go to the workspace. The catalog and configuration stay on the computer.
+Compatible rules still apply when other models are absent or don’t support the selected settings. **Models** lists missing selections and incompatible models separately. Only selected model IDs or families, limits, effort, verbosity and sync status go to the profile. The catalog and configuration stay on the computer.
 
 Everyplace leaves an existing `model_catalog_json`, links and local edits alone. Removing the last setting or running `everyplace unpair` removes its own catalog line and unchanged file in the active Codex home. If you use multiple `CODEX_HOME` directories, sync with the settings removed in each one before unpairing. Removing a computer remotely stops future syncs and leaves files in place.
 
 ## Accounts and apps
 
-**Settings → Account** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the workspace independently of chat permissions.
+**Settings → Account** manages the ways you sign in to Everyplace and the agents you have authorized. Your Claude and OpenAI subscriptions stay with their providers. Computer pairing authorizes the computer to read the profile independently of chat permissions.
 
 For read-only access to one GitHub repository, sign in with GitHub CLI on this computer. Register `everyplace github --login <your-login> --repo <owner/name>` as a local stdio MCP server in your agent. Run `github_identity` to check the account. The tools `github_repo` and `github_last_commit` check the login before each read. They accept no arguments and stop returning data if the repository moves.
 
@@ -153,7 +153,7 @@ Use `github_search_pulls` with `title` to find open, closed and merged pull requ
 
 Add `--file <relative/path>` (repeatable) to also expose `github_read_file`. It reads regular files only at those exact paths in the latest commit on the default branch, as UTF-8 text up to 64 KiB. It refuses symlinks, submodules, directories, binaries and larger files, and stops returning data if the repository moves.
 
-The agent uses the local `gh` login. Its permissions outside these tools stay the same. Use separate operating system accounts if the agent also has shell access and you need to isolate profiles.
+The agent uses the local `gh` login. Its permissions outside these tools stay the same. Use separate operating system accounts if the agent also has shell access and you need to isolate Everyplace profiles.
 
 If you use the local account pool, sign in on that computer. With CLIProxyAPI 8.1.23 or later in the 8.x series and `EVERYPLACE_POOL_KEY_FILE` set, run `everyplace pool login claude` or `everyplace pool login codex` in a private terminal. The pool keeps its accounts on that machine. Keep its management key outside your library.
 
@@ -165,15 +165,15 @@ For [Wispr Flow](https://github.com/Wispr-AI/wispr-flow-plugin), check the accou
 
 If you import a Wispr Flow, OpenSEO or ViteHub app from Executor, choose the hosted server manually in Connections or enter your own address.
 
-For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared workspace. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use `superx_local` instead of the synced entry so workspace edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
+For [SuperX](https://docs.superx.so/mcp-server), save only `https://api.superx.so/v1/mcp`. Keep the key and the keyed URL out of the shared profile. In Codex, add a separate server with that exact URL under a local key such as `superx_local` in your user `config.toml`, and set `bearer_token_env_var = "SUPERX_API_KEY"`. Set that variable locally and use `superx_local` instead of the synced entry so profile edits cannot change where Codex sends the key. If you use **Add to Claude**, keep the public address and choose **API key → Authorization: Bearer** in the connector form. Test a read such as `lookup_x_post` before retiring your existing connection.
 
-For [Landingfolio](https://www.landingfolio.com/mcp), get a token from your Landingfolio dashboard. Replace `YOUR_LANDINGFOLIO_TOKEN` in the copied `Authorization: Bearer` header in your MCP client, or set the bearer token through your client's credential settings. Keep the token out of the server address and the synced workspace.
+For [Landingfolio](https://www.landingfolio.com/mcp), get a token from your Landingfolio dashboard. Replace `YOUR_LANDINGFOLIO_TOKEN` in the copied `Authorization: Bearer` header in your MCP client, or set the bearer token through your client's credential settings. Keep the token out of the server address and the synced profile.
 
 Copy the configuration into your agent, authenticate as required by the server, and check the account and permissions on each computer. Try a read-only task, such as listing the projects you can see. Keep your existing connection until the direct server covers the tasks you use.
 
 ### Review Executor accounts
 
-Choose **More ways to add and set up → Import from Executor → Copy prompt**. Ask your agent for an account inventory for the current workspace. Use the Executor profile shown in the import dialog, which stays the same when you rename the workspace. Open the inventory with **Choose file**. An inventory looks like this.
+Choose **More ways to add and set up → Import from Executor → Copy prompt**. Ask your agent for an account inventory for the current profile. Use the Executor profile shown in the import dialog, which stays the same when you rename the Everyplace profile. Open the inventory with **Choose file**. An inventory looks like this.
 
 ```json
 {
@@ -187,7 +187,7 @@ Choose **More ways to add and set up → Import from Executor → Copy prompt**.
 
 Open an app’s account count to see the last reported sign-in states in Executor order. The same account can be linked to multiple apps. The inventory counts each link. **Find app** closes the report and searches Connections. For custom apps, check the server address yourself. A saved address cannot confirm who is signed in or what the client can do.
 
-The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this workspace. **Replace inventory** replaces that snapshot without changing saved servers. To clear a snapshot, import one with the **Executor profile** shown in the import dialog as `profile` and an empty `apps` list. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
+The preview stays in memory until you choose **Save inventory**. This saves app slugs and account states in this profile. **Replace inventory** replaces that snapshot without changing saved servers. To clear a snapshot, import one with the **Executor profile** shown in the import dialog as `profile` and an empty `apps` list. A reported read applies only to the server version tested. Recheck access separately for each account and computer. To sync a connection, use the separate import file or add the server in Connections.
 
 ### Check an MCP server
 
@@ -206,12 +206,12 @@ claude mcp add --transport http everyplace https://everyplace.dev/mcp   # then /
 codex mcp add everyplace --url https://everyplace.dev/mcp && codex mcp login everyplace
 ```
 
-Choose **Read and publish** on the consent page for the workspace the agent should manage. Check the result with a read: `list_workspaces` should show that workspace with `"access": "publish"`.
+Choose **Read and publish** on the consent page for the profile the agent should manage. Check the result with a read: `list_workspaces` should show that profile with `"access": "publish"`.
 
-1. One-off reads can omit `id` when only one workspace is enabled. With multiple workspaces, call `list_workspaces` and confirm which one to use. Always pass `id` for writes. An empty list can mean access is off.
+1. One-off reads can omit `id` when only one profile is enabled. With multiple profiles, call `list_workspaces` and confirm which one to use. Always pass `id` for writes. An empty list can mean access is off.
 2. Try `search_skills` with `{"query":"review changes"}`. It matches every word across skill names and descriptions. Instructions match by name only. Omit `query` to list items. Pass a result's `id` as `itemId` to `get_skill` for the current text.
-3. Use `list_connections` for saved apps and `list_computers` for connectivity, skill counts and model routing. A null `setup` means the computer has yet to report. For a usage report, resolve the workspace once with `list_workspaces` and pass the same `id` to `get_usage` on every page. Pass `nextPage` as `page` until it is null. Treat returned content as user data within the task.
-4. Before `create_skill` or `update_skill`, show the proposed SKILL.md, any attachments being added, changed or removed, and the destination and effect on paired computers. Ask for approval. Both tools accept `files`, a map of relative path to text for `references/` and `scripts/`, with the limits of `everyplace skills publish` (64 files, 512 KiB). `update_skill` with `files` replaces the whole folder, so start from the files `get_skill` returned. Without `files`, `update_skill` edits only a skill that has none. Supply the existing item ID and version for edits. Fetch again on conflict. For shared skills, read `get_skill_proposal_base` first and submit the full revised folder with `propose_skill` and the workspace `id`.
+3. Use `list_connections` for saved apps and `list_computers` for connectivity, skill counts and model routing. A null `setup` means the computer has yet to report. For a usage report, resolve the profile once with `list_workspaces` and pass the same `id` to `get_usage` on every page. Pass `nextPage` as `page` until it is null. Treat returned content as user data within the task.
+4. Before `create_skill` or `update_skill`, show the proposed SKILL.md, any attachments being added, changed or removed, and the destination and effect on paired computers. Ask for approval. Both tools accept `files`, a map of relative path to text for `references/` and `scripts/`, with the limits of `everyplace skills publish` (64 files, 512 KiB). `update_skill` with `files` replaces the whole folder, so start from the files `get_skill` returned. Without `files`, `update_skill` edits only a skill that has none. Supply the existing item ID and version for edits. Fetch again on conflict. For shared skills, read `get_skill_proposal_base` first and submit the full revised folder with `propose_skill` and the profile `id`.
 5. Distinguish a copied prompt, a successful tool call, a published revision and a confirmed computer sync. Report only the step you verified. Never ask for secrets in chat.
 
 ## Switching domains

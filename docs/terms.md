@@ -6,7 +6,7 @@ Use only accounts and material you have permission to use. Protect your sign-in 
 
 ## Content and agents
 
-You keep your rights to your content. You give us permission to store, process and deliver it to provide the features you choose. Check what a workspace shares before you publish. A change to a skill or script can affect every connected computer.
+You keep your rights to your content. You give us permission to store, process and deliver it to provide the features you choose. Check what a profile shares before you publish. A change to a skill or script can affect every connected computer.
 
 You choose which third-party services to connect. Their terms and privacy policies apply when they handle your data. Review permissions before granting access and check agent output before relying on it.
 

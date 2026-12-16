@@ -1,6 +1,6 @@
 # Share skills in an organization
 
-An organization owns its skills and release history. Each member chooses which releases to install in a personal workspace. An agent can propose a change for review or read a fixed release.
+An organization owns its skills and release history. Each member chooses which releases to install in a personal profile. An agent can propose a change for review or read a fixed release.
 
 ## Create or join an organization
 
@@ -23,7 +23,7 @@ everyplace org --help
 everyplace skills --help
 ```
 
-An explicit `--workspace` or `EVERYPLACE_WORKSPACE` must match the token’s private library. Add `--json` for machine-readable output. Omit `--yes` for a local preview of a write. The preview includes the files you would upload, so keep it out of shared logs.
+An explicit `--profile` or `EVERYPLACE_WORKSPACE` must match the token’s private library. Add `--json` for machine-readable output. Omit `--yes` for a local preview of a write. The preview includes the files you would upload, so keep it out of shared logs.
 
 ## Create and invite from the CLI
 
@@ -64,9 +64,9 @@ everyplace skills show it_source --org quiver --version 1
 everyplace skills install quiver/review --version 1 --yes
 ```
 
-Omit `--version` to pin the latest release. Installation returns a local item ID. Choose **Computers** on that item in your workspace or use [the workspace CLI token](skill-releases.md#choose-a-workspace) and `everyplace skills target it_local mc_example claude on --yes`. Run `everyplace sync` on the selected computer.
+Omit `--version` to pin the latest release. Installation returns a local item ID. Choose **Computers** on that item in your profile or use [the profile CLI token](skill-releases.md#choose-a-profile) and `everyplace skills target it_local mc_example claude on --yes`. Run `everyplace sync` on the selected computer.
 
-The installed version stays pinned until you request an update. Use `everyplace skills update quiver/review --yes` for one skill, `everyplace skills update --org quiver --yes` for one organization or `everyplace skills update --yes` for all installed organization skills in this workspace.
+The installed version stays pinned until you request an update. Use `everyplace skills update quiver/review --yes` for one skill, `everyplace skills update --org quiver --yes` for one organization or `everyplace skills update --yes` for all installed organization skills in this profile.
 
 ## Review a change
 
