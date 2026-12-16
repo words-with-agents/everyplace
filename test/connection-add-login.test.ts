@@ -2,7 +2,10 @@
 import assert from "node:assert/strict"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { PassThrough } from "node:stream"
 import { test } from "node:test"
+// @ts-expect-error plain JavaScript package
+import { readLine } from "../cli/src/connection-setup.mjs"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 const { CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, sandbox } = harness as any
@@ -74,4 +77,15 @@ test("codex output never reaches the terminal when the sign-in fails", { timeout
   const result = await box.cli(["connections", "login", "google_calendar"])
   assert.equal(result.code, 1)
   assert.doesNotMatch(result.stdout + result.stderr, /rt-leaked/)
+})
+
+test("the hidden prompt appears only once the terminal stops echoing", async () => {
+  const steps: string[] = []
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: (on: boolean) => steps.push(on ? "echo off" : "echo on") })
+  const output = { write: (text: string) => steps.push(text) }
+  const answer = readLine(input, output, "Client secret: ", true)
+  input.write("typed-at-once\r")
+  assert.equal(await answer, "typed-at-once")
+  assert.deepEqual(steps.slice(0, 2), ["echo off", "Client secret: "])
+  assert.equal(steps.join("").includes("typed-at-once"), false)
 })

@@ -15,10 +15,11 @@ const places = standardPlaces("everyplace")
 
 /** One line from `input`. On a terminal, `hidden` keeps it off the screen. Aborting `signal` stops waiting. */
 export function readLine(input, output, prompt, hidden = false, signal) {
-  output.write(prompt)
   const terminal = Boolean(input.isTTY)
   const echo = terminal && hidden ? new Writable({ write: (_chunk, _encoding, done) => done() }) : output
   const reader = createInterface({ input, output: terminal ? echo : undefined, terminal, signal })
+  // After the reader, which turns the terminal's own echo off, so an answer typed at once stays hidden.
+  output.write(prompt)
   return new Promise((done, fail) => {
     reader.once("line", line => {
       if (echo !== output) output.write("\n")
