@@ -26,7 +26,7 @@ const LINEAR_URL = "https://mcp.linear.app/mcp"
 const GOOGLE_AUTH = /https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?\S+/
 const LOCAL_AUTH = /http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+/
 const CALLBACK = /^http:\/\/127\.0\.0\.1\/callback(\/[A-Za-z0-9_-]+)?$/
-const COMMAND = /^everyplace connections (add|login|grant) [a-z0-9_-]+(\.[a-z0-9_-]+)?( --[a-z-]+( [a-z0-9_,.-]+)?)*$/
+const COMMAND = /^everyplace connections (check|(add|login|grant) [a-z0-9_-]+(\.[a-z0-9_-]+)?( --[a-z-]+( [a-z0-9_,.-]+)?)*)$/
 const GITHUB_TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -528,7 +528,7 @@ test("setup C4: search names each missing setup step with its command after the 
   assert.equal(byPath.notion?.setup?.missing, "grant")
   assert.match(byPath.notion.setup.command, /^everyplace connections grant notion\b/)
   assert.equal(byPath.linear?.setup?.missing, "connection")
-  assert.match(byPath.linear.setup.command, /^everyplace connections [a-z]+ linear\b/)
+  assert.equal(byPath.linear.setup.command, "everyplace connections check")
   assert.equal(byPath.google_calendar, undefined, "a working connection has no setup entry")
 
   const gmail = await gw.search({ query: "gmail" })

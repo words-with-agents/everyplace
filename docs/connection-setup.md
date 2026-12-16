@@ -120,7 +120,7 @@ When `connections.json` is present, `search` lists a setup entry after the tools
 | `registration` | `everyplace connections add <key>` |
 | `sign-in` | `everyplace connections login <key>` |
 | `grant` | `everyplace connections grant <key> --reads` |
-| `connection` | `everyplace connections login <key>` |
+| `connection` | `everyplace connections check` |
 
 A working connection has no entry. Without `connections.json`, `search` adds none. It also adds none when `--codex-home` is not the Codex home in the gateway's own environment (`CODEX_HOME`, or `~/.codex`), because the saved connections belong to that one. The agent cannot run the command for the person. It reads the step and tells you.
 
