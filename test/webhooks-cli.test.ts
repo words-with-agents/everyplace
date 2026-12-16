@@ -155,3 +155,43 @@ test("the data block fence changes every time and nothing in the request can clo
   const fence = /<<<(webhook-data-[0-9a-f]+)/.exec(first)![1]!
   assert.equal(first.split(fence).length, 4)
 })
+
+test("turning webhooks on covers one pairing, so another workspace can't run anything here", async (t) => {
+  const s = await setup(t, ["t3"])
+  const output: string[] = []
+  const run = (...args: string[]) => main(args, { env: s.env, log: (line: string) => output.push(line) })
+  await run("webhooks", "enable")
+  assert.ok(output.includes("Webhooks on this computer: on"))
+  await run("unpair")
+  await assert.rejects(run("webhooks", "enable"), /Pair this computer first/)
+
+  const [, other] = await privateWorkspaces(s.db, "someone-else")
+  assert.equal(await run("pair", (await createPairing(s.db, "someone-else", other!.id)).code, "--server", s.config.server), 0)
+  output.length = 0
+  await run("webhooks", "status")
+  assert.deepEqual(output, ["Webhooks on this computer: off"])
+  let asked = false
+  await takeWebhooks({ post: async () => { asked = true; return { deliveries: [] } }, config: JSON.parse(readFileSync(s.where.config, "utf8")), where: s.where, env: s.env, log: () => {} })
+  assert.equal(asked, false)
+})
+
+test("nothing runs when the start can't be confirmed, so a lapsed claim never runs twice", async (t) => {
+  const s = await setup(t, ["t3"])
+  await s.send()
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  const post = realPost(s.config.server)
+  const offline = async (server: string, path: string, body: { action: string }, token: string) => {
+    if (body.action === "report") throw new Error("offline")
+    return post(server, path, body, token)
+  }
+  await takeWebhooks({ post: offline, config: s.config, where: s.where, env: s.env, log: () => {} })
+  await settled()
+  assert.equal(existsSync(join(s.root, "t3.args")), false)
+  assert.equal((await s.delivery()).state, "claimed")
+
+  // The claim lapses and the next poll runs it.
+  await s.db.update(webhookDeliveries).set({ claimedAt: Date.now() - 11 * 60_000 })
+  await s.poll()
+  const row = await s.delivery()
+  assert.deepEqual([row.state, row.sessionId], ["finished", "thr_1"])
+})

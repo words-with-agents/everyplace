@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { recordAction, updateAction } from "./actions.mjs"
+import { pairingKey } from "./files.mjs"
 
 const MAX_ACTIVE = 2
 const RUN_LIMIT_MS = 2 * 60 * 60_000
@@ -11,18 +12,18 @@ let active = 0
 
 const optIn = where => join(where.data, "webhooks.json")
 
-export function webhooksEnabled(where) {
+export function webhooksEnabled(where, config) {
   try {
-    return JSON.parse(readFileSync(optIn(where), "utf8")).enabled === true
+    return JSON.parse(readFileSync(optIn(where), "utf8")).pairing === pairingKey(config)
   } catch {
     return false
   }
 }
 
-/** The server only hands out work to a computer that was told to accept it, so this is a local switch. */
-export function setWebhooks(where, enabled) {
+/** A local switch for this pairing only: pairing with another workspace must not let its webhooks run here. */
+export function setWebhooks(where, config, enabled) {
   mkdirSync(where.data, { recursive: true, mode: 0o700 })
-  writeFileSync(optIn(where), JSON.stringify({ enabled }), { mode: 0o600 })
+  writeFileSync(optIn(where), JSON.stringify({ pairing: enabled ? pairingKey(config) : null }), { mode: 0o600 })
 }
 
 export function installedRunners(env = process.env) {
@@ -137,7 +138,6 @@ const runners = {
       } catch {}
     }
     const result = await execute("codex", ["exec", "--json", "--model", d.model, "-"], { cwd, input, env, onLine })
-    if (!sessionId) started(undefined)
     return result.code === 0
       ? { status: "finished", sessionId }
       : { status: "failed", sessionId, detail: firstLine(result.stderr) || `Codex exited with code ${result.code}.` }
@@ -182,10 +182,18 @@ async function runDelivery(d, { post, config, where, env, log, found }) {
     await report({ status: "failed", detail: chosen.error })
     return
   }
+  // Starting is confirmed first. Without that the claim lapses and another computer would run the same request again.
+  const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token)
+    .catch(() => ({ recorded: false }))
+  if (!recorded) {
+    finish("skipped", { error: "Everyplace didn't confirm the start, so nothing ran." })
+    log(`Webhook ${d.webhook.name} didn't start: Everyplace didn't confirm it.`)
+    return
+  }
   let reported
   const started = (sessionId) => {
     finish("pending", { runner: chosen.runner, session: sessionId })
-    reported ??= report({ status: "started", runner: chosen.runner, ...(sessionId && { sessionId }) })
+    reported = report({ status: "started", runner: chosen.runner, sessionId })
   }
   const result = await runners[chosen.runner](d, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
   await reported
@@ -195,7 +203,7 @@ async function runDelivery(d, { post, config, where, env, log, found }) {
 
 /** Asks for waiting deliveries and starts them in the background, up to two at a time. Returns once they are started. */
 export async function takeWebhooks({ post, config, where, env = process.env, log }) {
-  if (active >= MAX_ACTIVE || !webhooksEnabled(where)) return
+  if (active >= MAX_ACTIVE || !webhooksEnabled(where, config)) return
   const found = installedRunners(env)
   const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token)
   for (const delivery of deliveries) {

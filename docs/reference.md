@@ -160,6 +160,10 @@ The prompt is saved as written. Pick which values of the request the agent shoul
 
 A computer runs webhooks only after you run `everyplace webhooks enable` on it, and only while `everyplace sync --watch` runs, such as the installed service. It starts a session on its next poll, so expect a delay of up to the poll interval (90 seconds for the service). With T3 installed the session is a T3 thread. Without T3 it runs `claude -p` or `codex exec` in the project folder and records the session id, but model options and worktrees need T3. T3 doesn't pick those sessions up on its own. It looks for outside sessions only when you open its import flow, in folders of its projects and in the Claude or Codex config folder it uses.
 
+Turning webhooks on covers the current pairing only. After you unpair and pair again, run `everyplace webhooks enable` again.
+
+Everyplace passes no permission settings to the agent. A T3 thread starts in T3's default mode, and `claude` and `codex` use the permissions configured on the computer. Nobody watches the session start, and marking request values as untrusted lowers the risk of prompt injection without removing it. Before you enable webhooks, check what those defaults allow.
+
 If Teleproxy reports no quota for the provider, the delivery waits and runs once quota is back, unless it is older than the webhook's maximum age (one hour by default). A computer that claims a delivery and doesn't report within 10 minutes loses it to the next computer. Each run is recorded in the local action log.
 
 ## Share agent activity

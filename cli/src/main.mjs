@@ -815,12 +815,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (command === "webhooks") {
     if (Object.keys(values).length || !["enable", "disable", "status"].includes(arg) || positionals.length !== 2)
       throw new Error("Use webhooks enable, disable or status.")
+    const config = readConfig(where.config)
+    if (!config) throw new Error("Pair this computer first.")
     const { installedRunners, setWebhooks, webhooksEnabled } = await import("./webhooks.mjs")
-    if (arg !== "status") setWebhooks(where, arg === "enable")
+    if (arg !== "status") setWebhooks(where, config, arg === "enable")
     const found = installedRunners(env)
     const names = Object.keys(found).filter(name => found[name])
-    log(`Webhooks on this computer: ${webhooksEnabled(where) ? "on" : "off"}`)
-    if (webhooksEnabled(where)) {
+    log(`Webhooks on this computer: ${webhooksEnabled(where, config) ? "on" : "off"}`)
+    if (webhooksEnabled(where, config)) {
       log(names.length ? `Can run: ${names.join(", ")}` : "Nothing to run them with. Install T3, Claude Code or Codex.")
       log("They start while everyplace sync --watch runs, such as the installed service.")
     }
