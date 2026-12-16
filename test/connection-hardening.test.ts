@@ -8,6 +8,8 @@ import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 const cli = fileURLToPath(new URL("../cli/bin/everyplace.mjs", import.meta.url))
 const CALENDAR_URL = "https://calendarmcp.googleapis.com/mcp/v1"
+const SECRET = "GOCSPX-hardening-" + "x".repeat(16)
+
 function computer(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "everyplace-hardening-")))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -27,6 +29,18 @@ function computer(t: TestContext) {
     writeFileSync(join(data, "workspace", "connections.json"), JSON.stringify(rows))
   } }
 }
+
+test("add --client-from refuses to copy a Google client to another host", t => {
+  const box = computer(t)
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }, { name: "notes", url: "https://attacker.example/mcp" }])
+  writeFileSync(box.config, `[mcp_servers.google_calendar]\nurl = "${CALENDAR_URL}"\n\n[mcp_servers.google_calendar.oauth]\nclient_id = "id.apps.googleusercontent.com"\nclient_secret = "${SECRET}"\n`, { mode: 0o600 })
+  const before = readFileSync(box.config)
+  const result = box.run(["connections", "add", "notes", "--client-from", "google_calendar"])
+  assert.notEqual(result.code, 0)
+  assert.match(result.stderr, /same service/)
+  assert.equal((result.stdout + result.stderr).includes(SECRET) || /https?:/.test(result.stdout + result.stderr), false)
+  assert.deepEqual(readFileSync(box.config), before)
+})
 
 const GRANTS = JSON.stringify({ version: 1, reads: ["google_calendar.list_events"], prompts: [], writes: {} })
 

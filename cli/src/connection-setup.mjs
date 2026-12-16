@@ -1,0 +1,115 @@
+// `everyplace connections add`: register a saved connection in this computer's Codex home, with the
+// OAuth client settings Codex needs to refresh. The client secret has one copy, in that config.toml.
+import { randomBytes } from "node:crypto"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { createInterface } from "node:readline"
+import { Writable } from "node:stream"
+import { standardPlaces } from "fleethosts/places"
+import { setTomlTable } from "skillrc/io"
+import { serversIn } from "./connection-commands.mjs"
+import { needsClient } from "./connection-presets.mjs"
+import { KEY } from "./connection-state.mjs"
+import { writeFile } from "./files.mjs"
+
+const places = standardPlaces("everyplace")
+
+/** One line from `input`. On a terminal, `hidden` keeps it off the screen. Aborting `signal` stops waiting. */
+export function readLine(input, output, prompt, hidden = false, signal) {
+  output.write(prompt)
+  const terminal = Boolean(input.isTTY)
+  const echo = terminal && hidden ? new Writable({ write: (_chunk, _encoding, done) => done() }) : output
+  const reader = createInterface({ input, output: terminal ? echo : undefined, terminal, signal })
+  return new Promise((done, fail) => {
+    reader.once("line", line => {
+      if (echo !== output) output.write("\n")
+      done(line.trim())
+      reader.close()
+    })
+    reader.once("close", () => {
+      input.unref?.()
+      fail(new Error("No input was given."))
+    })
+  })
+}
+
+function savedConnection(store, name) {
+  let rows
+  try {
+    rows = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
+  } catch {
+    throw new Error("Cannot read connections.json. Sync this profile first.")
+  }
+  const saved = Array.isArray(rows) && rows.find(row => row?.name === name && URL.canParse(row.url))
+  if (!saved) throw new Error(`No saved connection named ${name} in this profile.`)
+  return saved
+}
+
+function insideCheckout(dir) {
+  for (let at = existsSync(dir) ? realpathSync(dir) : resolve(dir); ; at = dirname(at)) {
+    if (existsSync(join(at, ".git"))) return true
+    if (dirname(at) === at) return false
+  }
+}
+
+function readSecretFile(file) {
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077)
+    throw new Error("The client secret file must be a regular file you own with mode 0600.")
+  return readFileSync(file, "utf8").trim()
+}
+
+// A client is reused only on the same host, or between Google's hosted servers, which share one client.
+function sameService(from, to) {
+  const host = typeof from === "string" && URL.parse(from)?.hostname
+  return Boolean(host) && (host === URL.parse(to)?.hostname || (needsClient(from) && needsClient(to)))
+}
+
+async function clientSettings({ clientId, clientSecretFile, clientFrom }, servers, url, io) {
+  if (clientFrom !== undefined) {
+    if (clientId !== undefined || clientSecretFile !== undefined) throw new Error("Use --client-from alone, or --client-id with its secret.")
+    const oauth = servers[clientFrom]?.oauth
+    if (!oauth?.client_id || !oauth.client_secret) throw new Error(`${clientFrom} has no OAuth client in this Codex home.`)
+    if (!sameService(servers[clientFrom].url, url)) throw new Error("--client-from works only between connections of the same service.")
+    return { client_id: oauth.client_id, client_secret: oauth.client_secret }
+  }
+  if (clientId === undefined) {
+    if (clientSecretFile !== undefined) throw new Error("Pass --client-id with --client-secret-file.")
+    if (needsClient(url)) throw new Error("This service needs an OAuth client. Pass --client-id <id> --client-secret-file <file>, or --client-from <key>.")
+    return
+  }
+  const secret = clientSecretFile !== undefined ? readSecretFile(clientSecretFile) : await readLine(io.input, io.output, "Client secret (input hidden): ", true)
+  if (!clientId || !secret || /\s/.test(clientId + secret)) throw new Error("The client ID and secret must each be one word.")
+  return { client_id: clientId, client_secret: secret }
+}
+
+export async function addConnection(options, { store, home, input, output, log }) {
+  const saved = savedConnection(store, options.name)
+  if (insideCheckout(home)) throw new Error("The Codex home is inside a git checkout, where the client secret could be committed. Use a Codex home outside it.")
+  const config = join(home, "config.toml")
+  const stat = lstatSync(config, { throwIfNoEntry: false })
+  if (stat && !stat.isFile()) throw new Error("config.toml in the Codex home is a symlink or not a file. Everyplace edits only a plain file.")
+  const text = stat ? readFileSync(config, "utf8") : ""
+  const servers = serversIn(text)
+  const adopted = Object.keys(servers).find(key => servers[key]?.url === saved.url)
+  const key = adopted ?? options.as ?? options.name
+  if (!adopted && !KEY.test(key)) throw new Error("Choose a key of lowercase letters, digits, - and _ with --as <key>.")
+  if (!adopted && servers[key]) throw new Error(`${key} is already registered with another address. Choose another key with --as <key>.`)
+  const client = await clientSettings(options, servers, saved.url, { input, output })
+  const next = `Next: everyplace connections login ${key}`
+  if (adopted && !client) {
+    log(`${key} is already registered with this address. ${next}`)
+    return 0
+  }
+  const existing = servers[key] ?? { url: saved.url }
+  const value = client
+    ? { ...existing, oauth: { ...existing.oauth, ...client, callback_url: existing.oauth?.callback_url ?? `http://127.0.0.1/callback/${randomBytes(9).toString("base64url")}` } }
+    : existing
+  const edit = setTomlTable(places, text, "mcp_servers", key, value)
+  if ("refused" in edit) throw new Error(`Cannot edit config.toml: ${edit.refused}`)
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  chmodSync(home, 0o700)
+  writeFile(config, edit.text)
+  log(`${adopted ? "Updated" : "Registered"} ${key} in this Codex home${client ? " with its OAuth client" : ""}. ${next}`)
+  return 0
+}

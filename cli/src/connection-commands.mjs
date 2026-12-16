@@ -1,4 +1,4 @@
-// `everyplace connections grant|revoke|grants`: set up a saved connection on this computer.
+// `everyplace connections add|login|grant|revoke|grants`: set up a saved connection on this computer.
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
@@ -7,7 +7,7 @@ import { isRecord } from "skillrc/io"
 import { parse as parseToml } from "smol-toml"
 import { checkWriteGrant, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath, saveGrants } from "./gateway-grants.mjs"
 
-const USAGE = "Run everyplace connections grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, or grants [import -- <gateway flags>]."
+const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, or grants [import -- <gateway flags>]."
 const SERVER = /^[A-Za-z0-9_-]+$/
 
 export const codexHome = env => env.CODEX_HOME || join(env.HOME || homedir(), ".codex")
@@ -128,15 +128,44 @@ function importGrants(args, { file, log }) {
   return 0
 }
 
-export async function connectionCommand(argv, { where, env, log }) {
+async function add(args, { where, env, input, output, log }) {
+  if (args.some(arg => /^--client-secret(=|$)/.test(arg)))
+    throw new Error("Never pass the client secret as an argument. Use --client-secret-file <file> or answer the hidden prompt.")
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    as: { type: "string" }, "client-id": { type: "string" }, "client-secret-file": { type: "string" }, "client-from": { type: "string" },
+  } })
+  if (positionals.length !== 1) throw new Error(USAGE)
+  const { addConnection } = await import("./connection-setup.mjs")
+  return addConnection({
+    name: positionals[0], as: values.as, clientId: values["client-id"], clientSecretFile: values["client-secret-file"], clientFrom: values["client-from"],
+  }, { store: where.store, home: codexHome(env), input, output, log })
+}
+
+async function login(args, { env, input, output, log }) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    access: { type: "string" }, write: { type: "string", multiple: true }, scopes: { type: "string" },
+  } })
+  const [key] = positionals
+  if (positionals.length !== 1 || !/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(key)) throw new Error(USAGE)
+  const url = codexServers(codexHome(env))[key]?.url
+  if (typeof url !== "string") throw new Error(`${key} is not registered in this Codex home. Run everyplace connections add first.`)
+  const { signIn } = await import("./connection-oauth.mjs")
+  await signIn(key, url, { access: values.access, writes: values.write, scopes: values.scopes }, { env, input, output })
+  log(`Signed in to ${key}. Grant its reads with everyplace connections grant ${key} --reads.`)
+  return 0
+}
+
+export async function connectionCommand(argv, { where, env, input, output, log }) {
   const [command, ...args] = argv
   const file = grantsFile(where.data)
   if (command === "grants" && !args.length) {
     if (!listGrants(readGrants(file), log)) log("No grants yet. Grant reads with everyplace connections grant <key> --reads.")
     return 0
   }
-  if (!["grant", "revoke", "grants"].includes(command)) throw new Error(USAGE)
-  if (env.EVERYPLACE_GATEWAY) throw new Error("Change grants outside the gateway, in your own terminal.")
+  if (!["add", "login", "grant", "revoke", "grants"].includes(command)) throw new Error(USAGE)
+  if (env.EVERYPLACE_GATEWAY) throw new Error("Set up connections outside the gateway, in your own terminal.")
+  if (command === "add") return add(args, { where, env, input, output, log })
+  if (command === "login") return login(args, { env, input, output, log })
   if (command === "grants") {
     if (args[0] !== "import") throw new Error(USAGE)
     return importGrants(args.slice(1), { file, log })

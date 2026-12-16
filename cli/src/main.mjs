@@ -56,6 +56,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace triage [--json | --guide]                         check local migration settings or read the guide
   everyplace migrate [--json] [--skill <name>... | --all] [--out <file>] list local skills and MCP servers, bundle ready skills
   everyplace connections check [--json]                        compare synced connections with the current Codex home
+  everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>]
+                                                               register a saved connection in this Codex home, secret asked privately
+  everyplace connections login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>]
+                                                               sign in without a browser here; asks Google for offline access
   everyplace connections grant <key> (<tool>... | --reads)     let gateways read these tools, kept in a private grants file
   everyplace connections grant <key>.<tool> --write --match '<json>'  let gateways make this write when its input matches
   everyplace connections revoke <key> (<tool>... | --reads) | <key>.<tool> --write  take a grant back

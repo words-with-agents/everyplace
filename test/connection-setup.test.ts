@@ -3,21 +3,44 @@
 // Gateway reads go only through `search` and `execute` with a script, so every gateway case that reads
 // stays red until part 1 lands (schemas in search, `execute` without --code).
 import assert from "node:assert/strict"
-import { writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
-const { authServer, CALENDAR_READ_PATHS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, mode, sandbox, snapshot } = harness as any
+const { authServer, CALENDAR_READ_PATHS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, snapshot } = harness as any
 
+const NOTION_URL = "https://mcp.notion.com/mcp"
 const GOOGLE_AUTH = /https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?\S+/
+const LOCAL_AUTH = /http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+/
+const CALLBACK = /^http:\/\/127\.0\.0\.1\/callback(\/[A-Za-z0-9_-]+)?$/
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
 type Result = { code: number | null; stdout: string; stderr: string }
 const succeeded = (result: Result, what: string) => assert.equal(result.code, 0, `${what}: ${result.stdout}${result.stderr}`.slice(0, 600))
 function refused(result: Result, what: string) {
   assert.equal(typeof result.code, "number", `${what} must exit by itself`)
   assert.notEqual(result.code, 0, `${what} must be refused`)
 }
+/** A client secret file the user owns, mode 0600 unless told otherwise. */
+function secretFile(box: any, fileMode = 0o600) {
+  const file = join(box.root, "client-secret.txt")
+  writeFileSync(file, CLIENT_SECRET + "\n", { mode: fileMode })
+  chmodSync(file, fileMode)
+  return file
+}
+const addArgs = (name: string, file: string, ...extra: string[]) =>
+  ["connections", "add", name, "--client-id", CLIENT_ID, "--client-secret-file", file, ...extra]
+
+/** The table as Codex writes it, with the random callback suffix normalised after checking its shape. */
+function normalised(table: any) {
+  assert.match(table?.oauth?.callback_url ?? "", CALLBACK)
+  return { ...table, oauth: { ...table.oauth, callback_url: "http://127.0.0.1/callback" } }
+}
 const expectedTable = (url: string) => ({ url, oauth: { client_id: CLIENT_ID, client_secret: CLIENT_SECRET, callback_url: "http://127.0.0.1/callback" } })
+const occurrences = (haystack: string, needle: string) => haystack.split(needle).length - 1
+
 /** A computer with Google Calendar registered and signed in, its saved connection in the profile. */
 function calendarBox(t: TestContext) {
   const box = sandbox(t)
@@ -26,6 +49,8 @@ function calendarBox(t: TestContext) {
   box.signIn("google_calendar")
   return box
 }
+const loginArgv = (box: any) => box.argvs().filter((argv: string[]) => argv[0] === "mcp" && argv[1] === "login")
+const scopesOf = (argv: string[]) => argv[argv.indexOf("--scopes") + 1]
 
 // ---------------------------------------------------------------------------------------------
 // Harness self-tests, green today.
@@ -91,6 +116,90 @@ test("setup harness: the fake codex logs its argv and stdin and answers add, lis
 // ---------------------------------------------------------------------------------------------
 // C2 (+ C4 for the wiring): register a saved connection with private client settings.
 
+test("setup C2+C4: add writes the Codex table with the secret once, private, and nowhere else", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }])
+  const result = await box.cli(addArgs("google_calendar", secretFile(box)))
+  succeeded(result, "connections add")
+  const table = box.readToml().mcp_servers.google_calendar
+  assert.deepEqual(normalised(table), expectedTable(CALENDAR_URL))
+  assert.equal(occurrences(readFileSync(box.config, "utf8"), CLIENT_SECRET), 1)
+  assert.equal(mode(box.config), 0o600)
+  assert.equal(mode(box.codexHome), 0o700)
+  assert.equal(result.stdout.includes(CLIENT_SECRET) || result.stderr.includes(CLIENT_SECRET), false, "never printed")
+  assert.deepEqual(filesContaining([box.home, box.data, box.bin], CLIENT_SECRET), [box.config], "one copy, in config.toml only")
+  assert.equal(box.argvs().some((argv: string[]) => argv.some(arg => arg.includes(CLIENT_SECRET))), false, "never in argv")
+})
+
+test("setup C2+C4: add adopts a server already registered with the same URL under its key", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([{ name: "gmail", url: GMAIL_URL }])
+  box.writeConfig(`[mcp_servers.google_gmail]\nurl = "${GMAIL_URL}"\n`)
+  const result = await box.cli(addArgs("gmail", secretFile(box)))
+  succeeded(result, "connections add")
+  const servers = box.readToml().mcp_servers
+  assert.deepEqual(Object.keys(servers), ["google_gmail"], "never renamed or duplicated")
+  assert.equal(servers.google_gmail.url, GMAIL_URL)
+  assert.equal(servers.google_gmail.oauth?.client_id, CLIENT_ID)
+  assert.match(result.stdout, /google_gmail/)
+})
+
+test("setup C2+C4: add takes --as and reuses a client with --client-from", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }, { name: "google_gmail", url: GMAIL_URL }])
+  succeeded(await box.cli(addArgs("google_calendar", secretFile(box), "--as", "cal")), "add --as")
+  const reused = await box.cli(["connections", "add", "google_gmail", "--client-from", "cal"])
+  succeeded(reused, "add --client-from")
+  const servers = box.readToml().mcp_servers
+  assert.deepEqual(Object.keys(servers).sort(), ["cal", "google_gmail"])
+  assert.deepEqual(normalised(servers.cal), expectedTable(CALENDAR_URL))
+  assert.deepEqual(normalised(servers.google_gmail), expectedTable(GMAIL_URL))
+  assert.equal(reused.stdout.includes(CLIENT_SECRET) || reused.stderr.includes(CLIENT_SECRET), false)
+  assert.equal(box.argvs().some((argv: string[]) => argv.some(arg => arg.includes(CLIENT_SECRET))), false)
+})
+
+test("setup C2+C4: add refuses a symlinked config, a home inside a checkout, a loose secret file and a secret in argv", { timeout: 40_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }])
+  const file = secretFile(box)
+  const elsewhere = join(box.root, "elsewhere.toml")
+  writeFileSync(elsewhere, "# not Codex's\n", { mode: 0o600 })
+  symlinkSync(elsewhere, box.config)
+  const linked = await box.cli(addArgs("google_calendar", file))
+  refused(linked, "add through a symlinked config.toml")
+  assert.equal(readFileSync(elsewhere, "utf8"), "# not Codex's\n")
+  rmSync(box.config)
+
+  const checkout = join(box.root, "checkout")
+  mkdirSync(checkout)
+  assert.equal(spawnSync("git", ["init", "-q", checkout], { env: box.env }).status, 0)
+  const inside = join(checkout, ".codex")
+  mkdirSync(inside, { mode: 0o700 })
+  const nested = await box.cli(addArgs("google_calendar", file), { env: { CODEX_HOME: inside } })
+  refused(nested, "add into a Codex home inside a checkout")
+  assert.equal(existsSync(join(inside, "config.toml")), false)
+
+  chmodSync(file, 0o644)
+  refused(await box.cli(addArgs("google_calendar", file)), "add with a 0644 secret file")
+  chmodSync(file, 0o600)
+  const inline = await box.cli(["connections", "add", "google_calendar", "--client-id", CLIENT_ID, "--client-secret", CLIENT_SECRET])
+  refused(inline, "add with the secret in argv")
+  assert.equal(existsSync(box.config), false, "nothing written by a refusal")
+  for (const result of [linked, nested, inline]) assert.equal((result.stdout + result.stderr).includes(CLIENT_SECRET), false)
+
+  succeeded(await box.cli(addArgs("google_calendar", file)), "the same add once the problems are gone")
+  assert.deepEqual(normalised(box.readToml().mcp_servers.google_calendar), expectedTable(CALENDAR_URL))
+})
+
+test("setup C2+C4: add refuses under EVERYPLACE_GATEWAY=1", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }])
+  const file = secretFile(box)
+  refused(await box.cli(addArgs("google_calendar", file), { env: { EVERYPLACE_GATEWAY: "1" } }), "add from inside a gateway")
+  assert.equal(existsSync(box.config), false)
+  succeeded(await box.cli(addArgs("google_calendar", file)), "the same add outside a gateway")
+})
+
 // ---------------------------------------------------------------------------------------------
 // C1 (+ C4 for the wiring): the grants store.
 
@@ -154,6 +263,158 @@ test("setup C1+C4: grant refuses under EVERYPLACE_GATEWAY=1 and leaves the grant
 
 // ---------------------------------------------------------------------------------------------
 // C3 (+ C4 for the wiring): headless sign-in.
+
+test("setup C3+C4: login asks Google for offline access and hands one validated callback to Codex", { timeout: 40_000 }, async t => {
+  const box = sandbox(t)
+  const server = await authServer(t)
+  box.useAuthServer(server)
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }])
+  box.register("google_calendar", CALENDAR_URL)
+  const login = box.startCli(["connections", "login", "google_calendar"])
+  const [printed] = await login.waitFor(GOOGLE_AUTH)
+  const original = new URL(box.events("login-url")[0].url)
+  const shown = new URL(printed)
+  assert.equal(shown.origin + shown.pathname, original.origin + original.pathname)
+  assert.equal(shown.searchParams.get("access_type"), "offline")
+  assert.equal(shown.searchParams.get("prompt"), "consent")
+  const rest = [...shown.searchParams].filter(([key]) => key !== "access_type" && key !== "prompt")
+  assert.deepEqual(rest.sort(), [...original.searchParams].sort(), "redirect_uri, client_id, scope and state unchanged")
+  const argv = loginArgv(box)
+  assert.equal(argv.length, 1)
+  assert.deepEqual(argv[0].slice(0, 5), ["mcp", "login", "google_calendar", "--no-browser", "--scopes"])
+  assert.equal(argv[0].length, 6)
+  assert.ok(scopesOf(argv[0]).length > 0)
+
+  const location = await server.browse(printed)
+  const code = new URL(location).searchParams.get("code")!
+  assert.deepEqual([server.authorizations[0].access_type, server.authorizations[0].prompt], ["offline", "consent"])
+  login.write(location + "\n")
+  const result = await login.result()
+  succeeded(result, "connections login")
+  assert.equal(box.events("callback").length, 1, "the callback arrived exactly once")
+  assert.deepEqual([...box.events("bad-callback"), ...box.events("late-callback")], [])
+  assert.deepEqual(box.events("exchanged").map((entry: any) => entry.refresh), [true], "Google returned a refresh token")
+  assert.deepEqual(server.tokenRequests.map((form: any) => form.grant_type), ["authorization_code"])
+  assert.equal(result.stdout.includes(code) || result.stderr.includes(code), false, "the callback is never printed")
+  assert.deepEqual(filesContaining([box.data, box.codexHome, box.home], code), [], "the callback is never stored")
+})
+
+test("setup C3+C4: login refuses a callback with the wrong state, host, port or path and it reaches nothing", { timeout: 60_000 }, async t => {
+  const box = sandbox(t)
+  const server = await authServer(t)
+  box.useAuthServer(server)
+  box.register("google_calendar", CALENDAR_URL)
+  const variants: [string, (redirect: URL, state: string, marker: string) => Promise<{ url: string; hits?: string[] }>][] = [
+    ["state", async (redirect, _state, marker) => ({ url: `${redirect.href}?code=${marker}&state=forged` })],
+    ["host", async (redirect, state, marker) => {
+      const trap = await sentinel(t, "127.0.0.2", Number(redirect.port))
+      return { url: `http://127.0.0.2:${trap.port}${redirect.pathname}?code=${marker}&state=${state}`, hits: trap.hits }
+    }],
+    ["port", async (redirect, state, marker) => {
+      const trap = await sentinel(t)
+      return { url: `http://127.0.0.1:${trap.port}${redirect.pathname}?code=${marker}&state=${state}`, hits: trap.hits }
+    }],
+    ["path", async (redirect, state, marker) => ({ url: `${redirect.origin}/callback/elsewhere?code=${marker}&state=${state}` })],
+  ]
+  for (const [name, forge] of variants) {
+    const login = box.startCli(["connections", "login", "google_calendar"])
+    const [printed] = await login.waitFor(GOOGLE_AUTH)
+    const shown = new URL(printed)
+    const marker = `code-forged-${name}`
+    const { url, hits } = await forge(new URL(shown.searchParams.get("redirect_uri")!), shown.searchParams.get("state")!, marker)
+    login.write(url + "\n")
+    await Promise.race([login.exited, delay(1_500)])
+    login.end()
+    const result = await login.result(8_000)
+    assert.notEqual(result.code, 0, `a wrong ${name} must not sign in`)
+    assert.deepEqual(hits ?? [], [], `a wrong ${name} reached a listener`)
+    assert.equal(result.stdout.includes(marker) || result.stderr.includes(marker), false)
+    assert.deepEqual(filesContaining([box.data, box.codexHome, box.home], marker), [], `a wrong ${name} was stored`)
+  }
+  assert.deepEqual([...box.events("http"), ...box.events("bad-callback"), ...box.events("callback")], [], "nothing was handed to Codex")
+  assert.deepEqual(server.tokenRequests, [])
+})
+
+test("setup C3+C4: login leaves other services' URLs unchanged and passes --scopes through", { timeout: 40_000 }, async t => {
+  const box = sandbox(t)
+  const server = await authServer(t)
+  box.useAuthServer(server)
+  box.connections([{ name: "notion", url: NOTION_URL }])
+  box.register("notion", NOTION_URL)
+  const login = box.startCli(["connections", "login", "notion", "--scopes", "a,b"])
+  const [printed] = await login.waitFor(LOCAL_AUTH)
+  assert.equal(printed, box.events("login-url")[0].url, "nothing appended outside accounts.google.com")
+  assert.deepEqual(loginArgv(box), [["mcp", "login", "notion", "--no-browser", "--scopes", "a,b"]])
+  login.write(await server.browse(printed) + "\n")
+  succeeded(await login.result(), "connections login notion")
+  assert.equal(box.events("callback").length, 1)
+  assert.deepEqual(box.events("exchanged").map((entry: any) => entry.refresh), [false])
+  assert.equal(server.authorizations[0].access_type, undefined)
+})
+
+test("setup C3+C4: login maps --access and --write to scopes, read by default", { timeout: 60_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  const scopes = async (...flags: string[]) => {
+    const login = box.startCli(["connections", "login", "google_calendar", ...flags])
+    await login.waitFor(GOOGLE_AUTH)
+    login.child.kill("SIGKILL")
+    await login.exited
+    return new Set<string>(scopesOf(loginArgv(box).at(-1)).split(","))
+  }
+  const preset = await scopes()
+  const read = await scopes("--access", "read")
+  const metadata = await scopes("--access", "metadata")
+  const write = await scopes("--write", "create_event")
+  assert.deepEqual(preset, read, "read is the default")
+  assert.notDeepEqual(metadata, read)
+  for (const scope of read) assert.ok(write.has(scope), "a write keeps the read scopes")
+  assert.ok(write.size > read.size, "a write adds a scope")
+})
+
+test("setup C3+C4: login refuses under EVERYPLACE_GATEWAY=1", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  refused(await box.cli(["connections", "login", "google_calendar"], { env: { EVERYPLACE_GATEWAY: "1" } }), "login inside a gateway")
+  assert.deepEqual(loginArgv(box), [], "Codex was never asked to sign in")
+  const login = box.startCli(["connections", "login", "google_calendar"])
+  await login.waitFor(GOOGLE_AUTH)
+  login.child.kill("SIGKILL")
+  await login.exited
+})
+
+test("setup C2+C3+C4: real codex writes the same table and signs in against the fake authorization server", { timeout: 90_000 }, async t => {
+  const codex = realCodex()
+  if (!codex) {
+    t.skip("codex is not on PATH")
+    return
+  }
+  const reference = sandbox(t, { codex })
+  const added = await reference.codex(["mcp", "add", "google_calendar", "--url", CALENDAR_URL, "--oauth-client-id", CLIENT_ID, "--oauth-client-secret", CLIENT_SECRET]).result(30_000)
+  succeeded(added, "real codex mcp add")
+
+  const box = sandbox(t, { codex })
+  const server = await authServer(t)
+  box.writeConfig('mcp_oauth_credentials_store = "file"\n')
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }, { name: "fixture", url: server.origin + "/mcp" }])
+  const file = secretFile(box)
+  succeeded(await box.cli(addArgs("google_calendar", file)), "connections add google_calendar")
+  assert.deepEqual(normalised(box.readToml().mcp_servers.google_calendar), normalised(reference.readToml().mcp_servers.google_calendar),
+    "the TOML equals what real Codex writes")
+  assert.equal(mode(box.config), mode(reference.config))
+
+  succeeded(await box.cli(addArgs("fixture", file)), "connections add fixture")
+  const login = box.startCli(["connections", "login", "fixture", "--scopes", "mcp"])
+  const [printed] = await login.waitFor(LOCAL_AUTH, 30_000)
+  assert.equal(new URL(printed).searchParams.get("access_type"), null, "nothing appended outside accounts.google.com")
+  login.write(await server.browse(printed) + "\n")
+  const result = await login.result(30_000)
+  succeeded(result, "connections login fixture with real codex")
+  assert.equal((result.stdout + result.stderr).includes(CLIENT_SECRET), false)
+  assert.equal(server.tokenRequests.filter((form: any) => form.grant_type === "authorization_code").length, 1)
+  const listed = await box.codex(["mcp", "list", "--json"]).result(30_000)
+  assert.equal(JSON.parse(listed.stdout).find((row: any) => row.name === "fixture")?.auth_status, "o_auth")
+})
 
 // ---------------------------------------------------------------------------------------------
 // C4: the gateway reads grants from the file, reloads them, and names missing setup steps in search.

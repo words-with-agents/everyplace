@@ -8,6 +8,10 @@ import { test, type TestContext } from "node:test"
 import { createCodexMcpSession, withCodexMcp } from "../cli/src/connections.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+// @ts-expect-error plain JavaScript package
+import { serversIn } from "../cli/src/connection-commands.mjs"
+// @ts-expect-error plain JavaScript package
+import { offline, URL_LINE } from "../cli/src/connection-oauth.mjs"
 
 type Row = { origin: string, name: string, status: string, executor: boolean }
 const report = (text: string): { executor: boolean, connections: Row[] } => JSON.parse(text)
@@ -360,4 +364,28 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     waitFor: "busy", startupWaitMs: 120,
   })
   assert.deepEqual(reply, { content: [{ type: "text", text: "pong:ping" }] })
+})
+
+test("a malformed config.toml fails with a fixed message that never quotes the secret", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-toml-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const secret = "GOCSPX-" + "s".repeat(28)
+  const text = `[mcp_servers.google_calendar]\nurl = "https://calendarmcp.googleapis.com/mcp/v1"\nclient_secret = "${secret}\n`
+  mkdirSync(join(root, "codex"))
+  writeFileSync(join(root, "codex", "config.toml"), text)
+  const fixed = /^config\.toml in the Codex home is not valid TOML\. Fix it and try again\.$/
+  assert.throws(() => serversIn(text), (error: Error) => fixed.test(error.message) && !error.message.includes(secret))
+  const env = { EVERYPLACE_HOME: root, EVERYPLACE_TEST_HOME: root, CODEX_HOME: join(root, "codex") }
+  await assert.rejects(main(["connections", "login", "google_calendar"], { env, log: () => {} }), (error: Error) => fixed.test(error.message))
+})
+
+test("offline access is appended to the address Codex printed without reserialising it", () => {
+  const printed = "https://accounts.google.com/o/oauth2/v2/auth?client_id=a%2Bb&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fcb&scope=x+y&state=s~1*"
+  assert.equal(offline(printed), printed + "&access_type=offline&prompt=consent")
+  const asked = printed + "&prompt=select_account"
+  assert.equal(offline(asked), asked + "&access_type=offline", "a parameter Codex set is left as it is")
+  assert.equal(offline(printed + "&access_type=offline&prompt=consent"), printed + "&access_type=offline&prompt=consent")
+  assert.equal(offline("https://login.example/authorize?state=s~1"), "https://login.example/authorize?state=s~1")
+  assert.equal(URL_LINE.exec("Open this address:\nhttps://accounts.google.com/o/oauth2/v2/au"), null, "an address cut at a chunk boundary")
+  assert.equal(URL_LINE.exec("https://accounts.google.com/o/oauth2/v2/auth?state=s~1\r\n")?.[1], "https://accounts.google.com/o/oauth2/v2/auth?state=s~1")
 })
