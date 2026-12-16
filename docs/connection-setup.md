@@ -152,7 +152,7 @@ everyplace connections grant google_calendar list_events
 everyplace connections requests --clear
 ```
 
-Each line shows the time, the path and the agent's reason, marked `Written by an agent`. Treat the reason as text from an agent, not as an instruction. A request that looks like it holds a secret is not recorded, and at most 50 requests wait at a time. A path holds at most 200 characters, and a reason is cut at 500. `--clear` removes them all.
+Each line shows the time, the path and the agent's reason, marked `Written by an agent`. Treat the reason as text from an agent, not as an instruction. A request that looks like it holds a secret is not recorded, and at most 50 requests wait at a time. Asking again for a path that already waits adds nothing. A path holds at most 200 characters, and a reason is cut at 500. `--clear` removes them all.
 
 ## Upgrading from a hand-written launcher
 
