@@ -25,10 +25,11 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace settings enable <profile>|check|apply|disable       follow a settings profile from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
-  everyplace link serve [--port <port>] [--tailscale-port <port>] [--no-tailscale] [--origin http://localhost:<port>]...
-                                                               let paired devices list and watch this computer's agent sessions
+  everyplace link serve [--port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin http://localhost:<port>]...
+                                                               let paired devices list, watch and message this computer's agent sessions
   everyplace link pair [--send] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
   everyplace link list|revoke <id>                             show paired devices and pending links, or revoke one
+  everyplace link tunnel release                               delete the managed Cloudflare tunnel and its DNS record
   everyplace recovery ward [--json]                            show dead threads in observation, intensive care and review
   everyplace recovery send on|off|status                       let the supervisor message dead threads (off: it only records decisions)
   everyplace webhooks enable|disable|status                     let this computer start sessions for webhooks while sync --watch runs

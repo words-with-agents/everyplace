@@ -8,6 +8,7 @@ import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
+import { managedConfig, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
 import { t3Home } from "./recovery-t3.mjs"
 
 // `everyplace link`: paired devices list this computer's agent sessions, watch one live and send it a message.
@@ -46,8 +47,12 @@ const answers = socketPath => callControl(socketPath, "GET", "/list").then(() =>
  * Starts the machine endpoint, publishes it on loopback and, when Tailscale is up, through
  * `tailscale serve`, and opens the control socket the other `link` commands use.
  * `methods` builds the handler table from the sessions and the sender; each entry is `{ scope, run }`.
+ * `tunnel` (`quick` or `managed`) also publishes a public listener through Cloudflare once
+ * `startLink` has returned; `say` gets one line when the tunnel comes up, moves or fails.
+ * `tunnelOptions` passes `probe`, `readyTimeoutMs` and `backoff` to the fleetlink tunnel route.
  */
-export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, methods = sessionMethods }) {
+export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT_PORT, origins = [], tailscale = true, tailscalePort = 443, tunnel, publicPort = 0, tunnelOptions, say = () => {}, methods = sessionMethods }) {
+  if (tunnel === "managed") managedConfig(env)
   const dir = linkDir(where)
   const control = controlSocket(where)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -78,6 +83,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const publish = (route) => {
     published.push(route)
     endpoint.setEndpoints(endpoints())
+    return route
   }
   const server = createServer((req, res) => {
     let text = ""
@@ -106,8 +112,34 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     throw new Error(`Unknown control request ${route}.`)
   }
 
+  const stopTunnel = new AbortController()
+  let tunnelling = Promise.resolve()
+  async function startTunnel(origin) {
+    const name = tunnel === "quick" ? "quick tunnel" : "managed tunnel"
+    let entry
+    const onEndpoint = (next) => {
+      if (!entry) return
+      entry.endpoint = next
+      endpoint.setEndpoints(endpoints())
+      say(`The ${name} moved to ${next.httpUrl}.`)
+    }
+    try {
+      const route = await tunnelRoute(tunnel, { dir, env, recorder, origin, machineId: pairing.machineThumbprint, options: tunnelOptions })
+      const up = await route.publish(origin, { trace: recorder, signal: stopTunnel.signal, onEndpoint })
+      entry = publish({ endpoint: up.endpoint, close: up.close })
+      logger.info({ link: { event: "tunnel_up", route: route.id } })
+      say(`Also serving at ${up.endpoint.httpUrl} through a Cloudflare ${name}.`)
+    } catch (error) {
+      if (stopTunnel.signal.aborted) return
+      logger.info({ link: { event: "tunnel_unavailable", mode: tunnel, code: error.code } })
+      say(`The Cloudflare ${name} did not come up (${error.message}). Still serving without it.`)
+    }
+  }
+
   let closing
   const close = () => closing ??= (async () => {
+    stopTunnel.abort()
+    await tunnelling
     await new Promise(resolve => server.close(resolve))
     for (const route of published.reverse()) await route.close()
     await endpoint.close()
@@ -119,6 +151,8 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     const listener = await endpoint.listen({ host: "127.0.0.1", port })
     publish(await loopbackRoute().publish(listener.origin, { trace: recorder }))
     if (tailscale) {
+      if (await tailscalePortTaken(tailscalePort, listener.origin))
+        throw new Error(`tailscale serve already uses port ${tailscalePort}. Pick another with --tailscale-port.`)
       await tailscaleRoute({ servePort: tailscalePort }).publish(listener.origin, { trace: recorder }).then(
         publish,
         error => {
@@ -129,6 +163,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     }
     await new Promise((resolve, reject) => server.once("error", reject).listen(control, resolve))
     chmodSync(control, 0o600)
+    if (tunnel) tunnelling = startTunnel((await endpoint.listen({ exposure: "public", host: "127.0.0.1", port: publicPort })).origin)
   } catch (error) {
     await close()
     throw error
@@ -139,6 +174,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
 const when = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z")
 
 async function serve(values, { where, env, siteOrigin, log, logger }) {
+  if (values.tunnel && !["quick", "managed"].includes(values.tunnel)) throw new Error("Use --tunnel quick or --tunnel managed.")
   const origins = values.origin ?? []
   const bad = origins.find(origin => !LOCAL_ORIGIN.test(origin))
   if (bad) throw new Error(`Use --origin http://localhost:<port>, not ${bad}.`)
@@ -147,6 +183,8 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
     port: values.port ? Number(values.port) : DEFAULT_PORT,
     tailscale: !values["no-tailscale"],
     tailscalePort: values["tailscale-port"] ? Number(values["tailscale-port"]) : 443,
+    tunnel: values.tunnel,
+    say: log,
   })
   log(`Serving agent sessions at ${link.endpoints().map(route => route.httpUrl).join(" and ")}. Pair a device with everyplace link pair.`)
   await new Promise(resolve => {
@@ -162,14 +200,20 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     args: argv,
     allowPositionals: true,
     options: {
-      port: { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, origin: { type: "string", multiple: true },
+      port: { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
       send: { type: "boolean" }, label: { type: "string" }, ttl: { type: "string" }, page: { type: "string" },
     },
   })
   const [command, id] = positionals
   if (command === "serve") return serve(values, { where, env, siteOrigin, log, logger: await evlogLogger() })
   const socket = controlSocket(where)
-  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|pair|list|revoke.")
+  if (command === "tunnel" && id === "release") {
+    if (existsSync(socket) && await answers(socket)) throw new Error("Stop everyplace link serve before releasing its tunnel.")
+    const released = await releaseTunnels({ dir: linkDir(where), env })
+    log(released.length ? `Released ${released.join(" and ")}.` : "There is no managed tunnel to release.")
+    return 0
+  }
+  if (!["pair", "list", "revoke"].includes(command)) throw new Error("Use everyplace link serve|pair|list|revoke|tunnel release.")
   if (!existsSync(socket)) throw new Error("everyplace link serve is not running.")
   if (command === "pair") {
     const grant = await callControl(socket, "POST", "/grant", {
