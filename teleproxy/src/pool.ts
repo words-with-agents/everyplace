@@ -490,6 +490,14 @@ function auth(account: Account, input?: Headers) {
   return headers
 }
 
+function backAt(time: number, now: number) {
+  const minutes = Math.ceil((time - now) / 60_000)
+  const wait = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+    : `${Math.floor(minutes / 1440)} d ${Math.floor(minutes % 1440 / 60)} h`
+  const clock = new Date(time).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" })
+  return `in ${wait} (${clock})`
+}
+
 export function retryAt(header: string | null, now: number) {
   const time = header && /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header || "")
   return time > now ? time : now + 60_000
@@ -716,6 +724,28 @@ export class Pool {
     }
   }
 
+  // The client shows this message as is, so it says why select() found no account and what ends the wait.
+  unavailable(payload: ModelBody, headers: Headers) {
+    const owner = this.#continuation(payload, headers)
+    if (owner === null) return "Teleproxy no longer knows which Codex subscription started this conversation, so it cannot continue it. Start a new conversation."
+    const accounts = owner ? [owner] : this.accounts
+    if (!accounts.length) return "No Codex subscription is connected. Run `everyplace teleproxy login codex <name>` to add one."
+    const now = Date.now()
+    const signedIn = accounts.filter(a => !a.needsLogin)
+    const signin = accounts.length - signedIn.length
+    const back = Math.min(...signedIn.map(a => {
+      const quota = remaining(a, now, payload.model)
+      return Math.max(a.blockedUntil, quota.left > 0 ? 0 : quota.reset)
+    }))
+    const subject = owner ? "The Codex subscription this conversation is pinned to"
+      : accounts.length === 1 ? "The only Codex subscription" : `All ${accounts.length} Codex subscriptions`
+    const login = "Run `everyplace teleproxy login codex <name>` to sign in again."
+    if (!signedIn.length) return `${subject} ${accounts.length === 1 ? "needs" : "need"} a new sign-in. ${login}`
+    const wait = `${subject} ${accounts.length === 1 ? "is" : "are"} out of quota or cooling down.`
+    const next = back > now && Number.isFinite(back) ? ` ${accounts.length === 1 ? "It" : "The first one"} is back ${backAt(back, now)}.` : ""
+    return wait + next + (signin ? ` ${signin} of them ${signin === 1 ? "needs" : "need"} a new sign-in. ${login}` : "")
+  }
+
   upstream(account: Account, endpoint: string, requestHeaders: Headers, query: URLSearchParams) {
     const target = new URL(codexApi + endpoint.slice(3))
     target.search = query.toString()
@@ -764,7 +794,7 @@ export class Pool {
           if (drains.length) await Promise.allSettled(drains)
           const until = this.pinnedLimit(payload, input)
           if (until) return Response.json(usageError(until), { status: 429 })
-          return Response.json({ error: { message: "No available subscription" } }, { status: 503 })
+          return Response.json({ error: { message: this.unavailable(payload, input) } }, { status: 503 })
         }
         const { target, headers } = this.upstream(account, endpoint, input, query)
         account.busy++
