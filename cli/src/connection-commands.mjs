@@ -1,14 +1,15 @@
-// `everyplace connections add|login|grant|revoke|grants`: set up a saved connection on this computer.
-import { readFileSync } from "node:fs"
+// `everyplace connections add|login|grant|revoke|grants|requests`: set up a saved connection on this computer.
+import { readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { isRecord } from "skillrc/io"
 import { parse as parseToml } from "smol-toml"
+import { listedRequests, requestsFile } from "./access-requests.mjs"
 import { KEY } from "./connection-state.mjs"
 import { checkWriteGrant, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath, saveGrants } from "./gateway-grants.mjs"
 
-const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, or grants [import -- <gateway flags>]."
+const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
 
 export const codexHome = env => env.CODEX_HOME || join(env.HOME || homedir(), ".codex")
 
@@ -162,13 +163,26 @@ export async function connectionCommand(argv, { where, env, input, output, log }
     if (!listGrants(readGrants(file), log)) log("No grants yet. Grant reads with everyplace connections grant <key> --reads.")
     return 0
   }
-  if (!["add", "login", "grant", "revoke", "grants"].includes(command)) throw new Error(USAGE)
+  if (command === "requests" && !args.length) {
+    const { shown, hidden } = listedRequests(requestsFile(where.data))
+    for (const { at, path, reason } of shown) log(reason === undefined ? `${at} ${path}` : `${at} ${path}  Written by an agent: "${reason}"`)
+    if (hidden) log(`${hidden} more requests are not shown. Clear them with everyplace connections requests --clear.`)
+    if (!shown.length) log("No access requests. Gateways started with --access-requests record them.")
+    return 0
+  }
+  if (!["add", "login", "grant", "revoke", "grants", "requests"].includes(command)) throw new Error(USAGE)
   if (env.EVERYPLACE_GATEWAY) throw new Error("Set up connections outside the gateway, in your own terminal.")
   if (command === "add") return add(args, { where, env, input, output, log })
   if (command === "login") return login(args, { env, input, output, log })
   if (command === "grants") {
     if (args[0] !== "import") throw new Error(USAGE)
     return importGrants(args.slice(1), { file, log })
+  }
+  if (command === "requests") {
+    if (args.length !== 1 || args[0] !== "--clear") throw new Error(USAGE)
+    rmSync(requestsFile(where.data), { force: true })
+    log("Cleared the access requests.")
+    return 0
   }
   return changeGrants(command, args, { file, env, log })
 }
