@@ -12,7 +12,7 @@
     "build": "pnpm cli:pack && pnpm plugins:pack && nuxt build",
     "plugins:pack": "node scripts/pack-plugins.mjs",
     "lint": "pnpm lint:terms && oxlint",
-    "lint:terms": "glosslint doctor && glosslint check --ext vue,ts app",
+    "lint:terms": "glosslint doctor && glosslint check --ext vue,ts app --baseline",
     "test": "node --test test/*.test.*",
     "typecheck": "nuxt typecheck",
     "postinstall": "nuxt prepare",

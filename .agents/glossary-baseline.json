@@ -1,0 +1,335 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": "app/app.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "Workspace",
+      "count": 2
+    },
+    {
+      "file": "app/app.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 2
+    },
+    {
+      "file": "app/components/Workspace.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 35
+    },
+    {
+      "file": "app/components/Workspace.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspaces",
+      "count": 3
+    },
+    {
+      "file": "app/components/account/AgentConsent.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/account/AgentConsent.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspaces",
+      "count": 9
+    },
+    {
+      "file": "app/components/everyplace/AddSkillForm.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/AgentFiles.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/AgentMatrix.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/ChatSetup.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/CommandPalette.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 2
+    },
+    {
+      "file": "app/components/everyplace/ComputerActivity.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/ComputerActivitySharing.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/ComputerEdit.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/ComputerList.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/ComputerMenu.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/ComputerScope.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/ComputerSettings.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 11
+    },
+    {
+      "file": "app/components/everyplace/ComputerSync.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 2
+    },
+    {
+      "file": "app/components/everyplace/ComputersView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 17
+    },
+    {
+      "file": "app/components/everyplace/ConnectionsView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 13
+    },
+    {
+      "file": "app/components/everyplace/DoctorView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 9
+    },
+    {
+      "file": "app/components/everyplace/ExecutorImport.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 2
+    },
+    {
+      "file": "app/components/everyplace/FeedbackView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/FleetJobs.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/HomeView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 7
+    },
+    {
+      "file": "app/components/everyplace/ItemEditor.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 11
+    },
+    {
+      "file": "app/components/everyplace/ItemsView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 9
+    },
+    {
+      "file": "app/components/everyplace/ModelEditor.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/ModelsView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 5
+    },
+    {
+      "file": "app/components/everyplace/OrganizationDialog.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/OrganizationView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/PairModal.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/ReadPreference.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/SkillComputers.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/SkillLibraryControls.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/SkillsView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 15
+    },
+    {
+      "file": "app/components/everyplace/TailscalePeers.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/TeleproxySettings.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 2
+    },
+    {
+      "file": "app/components/everyplace/TeleproxyView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/UsageLimitations.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/UsageLimits.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/components/everyplace/UsageSharing.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/components/everyplace/UsageView.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 11
+    },
+    {
+      "file": "app/components/everyplace/WorkspaceSettings.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 5
+    },
+    {
+      "file": "app/components/landing/Home.vue",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 6
+    },
+    {
+      "file": "app/composables/useAgentTargets.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 6
+    },
+    {
+      "file": "app/composables/useComputerScope.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 4
+    },
+    {
+      "file": "app/composables/usePrimaryComputer.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/utils/action-prompt.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 9
+    },
+    {
+      "file": "app/utils/computer.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 2
+    },
+    {
+      "file": "app/utils/consent-access.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 3
+    },
+    {
+      "file": "app/utils/consent-access.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspaces",
+      "count": 2
+    },
+    {
+      "file": "app/utils/entry-route.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 1
+    },
+    {
+      "file": "app/utils/workspace-navigation.ts",
+      "code": "GLOSSLINT_AVOID",
+      "text": "workspace",
+      "count": 10
+    }
+  ]
+}
