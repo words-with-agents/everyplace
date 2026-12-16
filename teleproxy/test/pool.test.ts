@@ -10,7 +10,7 @@ import { createServer, request } from "node:http"
 import type { AddressInfo } from "node:net"
 import { createTeleproxy, loadConfig } from "../src/server.ts"
 import { client, control, manage } from "../src/control.ts"
-import { keepAliveFetch, parseRequestBody, Pool } from "../src/pool.ts"
+import { keepAliveFetch, parseRequestBody, Pool, usageError } from "../src/pool.ts"
 import { chatReply } from "../src/chat.ts"
 import { fresh, login } from "../src/accounts.ts"
 import { observeWebSocketTurnState } from "../src/continuations.ts"
@@ -49,7 +49,7 @@ test("Claude subscriptions stay outside the pool and ambient credentials cannot 
   for (const path of ["/v1/messages", "/v1/messages/count_tokens"]) {
     const reply = await pool.request(path, new URLSearchParams(), new Headers(), Buffer.from("{}"), AbortSignal.timeout(1000))
     assert.equal(reply.status, 403)
-    assert.match((await reply.json()).error.message, /disabled/)
+    assert.match((await reply.json()).error.message, /^Anthropic API access is disabled\. This endpoint serves Codex only\. For Claude, run `everyplace teleproxy claude`/)
   }
   assert.deepEqual(calls, [])
   assert.throws(() => new Pool(dir, { TELEPROXY_ANTHROPIC_API_KEY: "subscription" }), /Console/)
@@ -104,13 +104,41 @@ test("native Codex requests use only the selected account and retry on rate limi
   assert.equal((await send("/auth-files")).status, 404)
   const allowed = (key: string) => fetch(base + "/v1/messages", { method: "POST",
     headers: { authorization: "Bearer " + key, "content-type": "application/json" }, body: "{}" })
-  assert.equal((await allowed(second)).status, 403)
-  assert.equal((await allowed(second + "x")).status, 401)
+  const disabled = await allowed(second)
+  assert.equal(disabled.status, 403)
+  assert.match((await disabled.json()).error.message, /^Anthropic API access is disabled\. This endpoint serves Codex only\./)
+  const refused = await allowed(second + "x")
+  assert.equal(refused.status, 401)
+  const refusal = (await refused.json()).error.message
+  assert.match(refusal, /^invalid client token: the request carried no token or a wrong one\. Send the TELEPROXY_CLIENT_TOKEN/)
+  assert.ok(!refusal.includes(second))
   assert.equal(await (await send("/v1/responses")).text(), "ok")
   assert.equal((await send("/v1/messages")).status, 403)
   assert.equal(calls.length, 2)
   assert.notEqual(calls[0], calls[1])
   assert.doesNotMatch(lines.join(""), /private|refresh|client|secret/)
+})
+
+test("a Codex service that does not answer says so and that a retry is safe", async t => {
+  let hang = false
+  const pool = new Pool(fixture(t), {}, async (_, init) => {
+    if (!hang) throw new TypeError("fetch failed")
+    return new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("aborted"))))
+  })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: fixture(t), TELEPROXY_TIMEOUT_MS: "200" })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const send = async () => {
+    const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`, { method: "POST",
+      headers: { "x-api-key": config.clientToken, "content-type": "application/json" }, body: JSON.stringify({ model: "test" }) })
+    return [reply.status, (await reply.json()).error.message]
+  }
+  assert.deepEqual(await send(), [502, "upstream unreachable: Teleproxy could not connect to the Codex service (ChatGPT). No reply had started, so retrying is safe."])
+  hang = true
+  assert.deepEqual(await send(), [504, "upstream timed out: the Codex service (ChatGPT) did not answer within 0.2 s. No reply had started, so retrying is safe."])
 })
 
 test("no retry after a broken connection", async t => {
@@ -304,7 +332,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   assert.equal(calls.length, 5)
 }
 
-test("an invalid Claude profile does not break quota reporting for other accounts", async t => {
+test("an invalid Claude account does not break quota reporting for other accounts", async t => {
   const pool = new Pool(fixture(t), {})
   const claude = join(pool.dir, "claude")
   mkdirSync(claude, { mode: 0o700 })
@@ -736,6 +764,39 @@ test("the native listener observes quota in WebSocket handshakes and first frame
   }
 })
 
+test("a WebSocket upgrade gets 429 with Retry-After when every subscription is out of quota", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async () => assert.fail("must not reach the provider"))
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const proxy = createTeleproxy(config, () => {})
+  proxy.listen(0, "127.0.0.1")
+  await once(proxy, "listening")
+  t.after(() => { proxy.close() })
+  const url = new URL(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1/responses`)
+  const upgrade = () => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
+    request(url, { headers: { "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", response => {
+        const chunks: Buffer[] = []
+        response.on("data", chunk => chunks.push(chunk))
+        response.once("end", () => resolve({ status: response.statusCode!, retry: response.headers["retry-after"], body: Buffer.concat(chunks).toString() }))
+      })
+      .once("upgrade", () => reject(new Error("must not upgrade"))).once("error", reject).end()
+  })
+  const now = Date.now()
+  const [first, second] = pool.accounts
+  first.week = { left: 0, renews: now + 5 * 86400_000 }
+  second.week = { left: 0, renews: now + 3 * 86400_000 }
+  const limited = await upgrade()
+  assert.equal(limited.status, 429)
+  assert.equal(JSON.parse(limited.body).error.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.match(JSON.parse(limited.body).error.message, /^Every Codex subscription is out of quota\. The first one is back in (3 d 0 h|2 d 23 h) \(.+\)\.$/)
+  assert.ok(Math.abs(Number(limited.retry) - 3 * 86400) < 5)
+  second.needsLogin = true
+  assert.deepEqual(await upgrade(), { status: 503, retry: undefined, body: "" })
+})
+
 test("other sessions pinned to a depleted subscription also get an actionable quota failure", async t => {
   const pool = new Pool(fixture(t), {}, async () => assert.fail("must not send a blocked continuation"))
   const model = "gpt-6.3-astra"
@@ -750,7 +811,10 @@ test("other sessions pinned to a depleted subscription also get an actionable qu
   headers.set("x-codex-turn-state", "sibling-turn")
   const reply = await post()
   assert.equal(reply.status, 429)
-  assert.equal((await reply.json()).error.type, "usage_limit_reached")
+  const limit = (await reply.json()).error
+  assert.equal(limit.type, "usage_limit_reached")
+  assert.equal(limit.resets_at, Math.floor(reset / 1000))
+  assert.match(limit.message, /^This conversation is pinned to a Codex subscription that is out of quota\. It is back in 1 h 0 min \(.+\)\. A new conversation can use another subscription\.$/)
   other.checked = Date.now()
   other.week = { left: 100, renews: reset }
   assert.equal(pool.recoverCodex({ sessionId: "sibling", failedAt: new Date().toISOString(), model }), true)
@@ -767,6 +831,64 @@ test("a fresh zero quota reading protects pinned sessions before a request fails
   owner.checked = Date.now()
   owner.week = { left: 0, renews: Date.now() + 3600_000 }
   assert.equal(pool.pinnedLimit({}, headers), owner.week.renews)
+})
+
+test("a pinned subscription with both windows spent is back when the later one renews", async t => {
+  const pool = new Pool(fixture(t), {})
+  const [owner] = pool.accounts
+  const headers = new Headers({ "thread-id": "pinned" })
+  pool.acceptWebSocket(headers, undefined, owner)
+  owner.checked = Date.now()
+  owner.session = { left: 0, renews: Date.now() + 3600_000 }
+  owner.week = { left: 0, renews: Date.now() + 7200_000 }
+  assert.equal(pool.pinnedLimit({}, headers), owner.week.renews)
+})
+
+test("a usage limit only offers another subscription when one has quota", async t => {
+  const until = Date.now() + 3600_000
+  const back = /back in (59 min|1 h 0 min)/
+  const all = usageError(until).error
+  assert.match(all.message, /^Every Codex subscription is out of quota\. The first one is back in (59 min|1 h 0 min) \(.+\)\.$/)
+  assert.doesNotMatch(all.message, /pinned|another/)
+  assert.equal(all.resets_at, Math.floor(until / 1000))
+  const pool = new Pool(fixture(t), {})
+  const [owner, other] = pool.accounts
+  pool.usageLimit(undefined, owner, until)
+  const open = pool.pinnedUsageError(until).error.message
+  assert.match(open, back)
+  assert.match(open, /^This conversation is pinned to a Codex subscription that is out of quota\..+A new conversation can use another subscription\.$/)
+  other.needsLogin = true
+  assert.match(pool.pinnedUsageError(until).error.message, /pinned.+No other Codex subscription has quota right now either\.$/)
+  other.needsLogin = false
+  other.week = { left: 0, renews: until }
+  assert.match(pool.pinnedUsageError(until).error.message, /No other Codex subscription has quota right now either\.$/)
+})
+
+test("a WebSocket upgrade refused for a pinned depleted subscription carries the pinned wording", async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async () => assert.fail("must not reach the provider"))
+  const [owner, other] = pool.accounts
+  pool.acceptWebSocket(new Headers({ session_id: "pinned" }), undefined, owner)
+  pool.usageLimit(undefined, owner, Date.now() + 3600_000)
+  other.needsLogin = true
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const server = createTeleproxy(config, () => {})
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => { server.close() })
+  const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+    request(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`, { headers: {
+      "x-api-key": config.clientToken, session_id: "pinned", connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", resolve).once("error", reject).end()
+  })
+  assert.equal(response.statusCode, 429)
+  let body = ""
+  for await (const chunk of response) body += chunk
+  const error = JSON.parse(body).error
+  assert.equal(error.type, "usage_limit_reached")
+  assert.match(error.message, /^This conversation is pinned .+No other Codex subscription has quota right now either\.$/)
 })
 
 test("Pool.tick polls Codex accounts concurrently up to 4 and isolates per-account errors", async t => {
@@ -908,7 +1030,7 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
       const result = parseRequestBody(Buffer.from(raw), false)
       assert.ok(result instanceof Response)
       assert.equal(result.status, 400)
-      assert.equal((await result.json()).error.message, "Invalid JSON")
+      assert.equal((await result.json()).error.message, "Invalid JSON: the request body is not valid JSON. Send one JSON object.")
     }
   }
 
@@ -920,7 +1042,7 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
     const res = parseRequestBody(Buffer.from(raw), false)
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
-    assert.equal((await res.json()).error.message, "Invalid JSON")
+    assert.equal((await res.json()).error.message, "Invalid JSON: the request body is not valid JSON. Send one JSON object.")
   }
 
   // Missing or non-string model / non-object JSON
@@ -928,15 +1050,15 @@ test("parseRequestBody scans top-level fields without full decode and matches JS
     const res = parseRequestBody(Buffer.from(raw), false)
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
-    assert.equal((await res.json()).error.message, "A model is required")
+    assert.equal((await res.json()).error.message, 'A model is required: the request body must be a JSON object with a "model" field that is a string.')
   }
 
   // Invalid previous_response_id
-  for (const raw of ['{"model":"x","previous_response_id":123}', '{"model":"x","previous_response_id":{}}']) {
+  for (const [raw, type] of [['{"model":"x","previous_response_id":123}', "number"], ['{"model":"x","previous_response_id":{}}', "object"]]) {
     const res = parseRequestBody(Buffer.from(raw), false)
     assert.ok(res instanceof Response, raw)
     assert.equal(res.status, 400)
-    assert.equal((await res.json()).error.message, "Invalid previous response ID")
+    assert.equal((await res.json()).error.message, `Invalid previous response ID: "previous_response_id" must be a string or null, not ${type}.`)
   }
 })
 
@@ -1246,4 +1368,35 @@ test("the 503 says why no subscription can take the request and when one is back
   assert.match(await message(), /^All 2 Codex subscriptions need a new sign-in\./)
   pool.accounts.length = 0
   assert.match(await message(), /^No Codex subscription is connected\./)
+})
+
+test("an unpinned request gets 429 with the first renewal when every subscription is out of quota", async t => {
+  const pool = new Pool(fixture(t), {}, async () => assert.fail("must not send without quota"))
+  const [first, second] = pool.accounts
+  const now = Date.now()
+  const post = (headers = new Headers()) => pool.request("/v1/responses", new URLSearchParams(), headers,
+    Buffer.from(JSON.stringify({ model: "test" })), AbortSignal.timeout(1000))
+  first.week = { left: 0, renews: now + 5 * 86400_000 }
+  second.week = { left: 0, renews: now + 3 * 86400_000 }
+  const reply = await post()
+  assert.equal(reply.status, 429)
+  const limit = (await reply.json()).error
+  assert.equal(limit.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.match(limit.message, /^Every Codex subscription is out of quota\. The first one is back in (3 d 0 h|2 d 23 h) \(.+\)\.$/)
+  assert.ok(Math.abs(Number(reply.headers.get("retry-after")) - 3 * 86400) < 5)
+  // Nothing recorded: no account carries a usage limit and no session is bound for recovery.
+  assert.equal(pool.accounts.some(a => a.usageBlockedUntil || a.blockedUntil > now), false)
+  assert.equal(pool.recoverCodex({ sessionId: "s", failedAt: new Date().toISOString(), model: "test" }), false)
+
+  for (const [setup, status] of [
+    [() => { second.week = { left: 100, renews: now + 86400_000 }; second.blockedUntil = now + 60_000 }, 503],
+    [() => { second.week = { left: 0, renews: now + 3 * 86400_000 }; second.needsLogin = true }, 503],
+    [() => { second.needsLogin = false; second.week = { left: 0, renews: null } ; first.week = { left: 0, renews: null } }, 503],
+    [() => { first.needsLogin = second.needsLogin = true }, 503],
+    [() => { pool.accounts.length = 0 }, 503],
+  ] as const) {
+    setup()
+    assert.equal((await post()).status, status)
+  }
+  assert.equal((await post(new Headers({ "x-codex-turn-state": "unknown" }))).status, 503)
 })

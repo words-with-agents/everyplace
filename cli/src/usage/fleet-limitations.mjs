@@ -6,10 +6,9 @@ const name = /^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$/
 const impacts = ["blocked", "completed", "unknown"]
 const toolName = { type: "string", pattern: name.source }
 
-export const fleetUnavailable = "Fleet limitations unavailable. Check the pairing, filters and Everyplace server version."
 export const fleetTool = {
   name: "get_my_limitations",
-  description: "Read private limitation counts from computers in this pairing’s workspace. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
+  description: "Read private limitation counts from computers in this pairing’s profile. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
   annotations: { readOnlyHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false,
@@ -50,24 +49,27 @@ export async function fleetLimitations(config, checkPairing, query) {
   const url = new URL("/api/device/limitations", config.server)
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue
-    if (!validFilter(key, value)) throw new Error("Check the fleet limitation filters.")
+    if (!validFilter(key, value)) throw new Error(`Filter ${Object.hasOwn(fleetTool.inputSchema.properties, key) ? key : "(unknown name)"} is not valid. Check it against the tool schema.`)
     url.searchParams.set(key, value)
   }
-  let data
+  let response
   try {
-    const response = await fetch(url, {
+    response = await fetch(url, {
       headers: { authorization: `Bearer ${config.token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
     })
-    if (response.ok) data = await response.json().catch(() => undefined)
-  } catch {
-    throw new Error("Could not reach Everyplace for fleet limitations.")
+  } catch (error) {
+    throw new Error(error?.name === "TimeoutError"
+      ? "Everyplace did not answer within 10 s. Retry once. If it repeats, check the network and run everyplace status."
+      : "Could not reach Everyplace. Check the network and the server address in everyplace status.")
   }
+  if (!response.ok) throw Object.assign(new Error("Everyplace refused the request."), { status: response.status })
+  const data = await response.json().catch(() => undefined)
   checkPairing(true)
   const { machines, coverage, rows, praise, nextPage } = data ?? {}
   if (!Array.isArray(machines) || !machines.every(m => validFilter("machineId", m?.id) && typeof m.name === "string" && typeof m.reporting === "boolean")
       || !count(coverage?.expectedMachines) || !count(coverage.reportingMachines) || !count(coverage.completeDays)
       || !Array.isArray(rows) || !rows.every(fleetRow) || !Array.isArray(praise) || !praise.every(fleetRow)
       || !(nextPage === null || validFilter("page", nextPage)))
-    throw new Error(fleetUnavailable)
+    throw new Error("Everyplace answered in a format this CLI does not read. Update Everyplace on this computer and check the server version.")
   return { machines, coverage, rows, praise, nextPage }
 }

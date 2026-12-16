@@ -222,14 +222,23 @@ function dayStart(value) {
 
 async function auditCurrentSkills({ store, skillAuditor }, samples) {
   if (!isAbsolute(skillAuditor)) throw new Error("Use an absolute path for EVERYPLACE_SKILL_AUDITOR.")
-  const { audit } = await import(pathToFileURL(skillAuditor).href)
+  // The auditor is outside code, so its own messages could carry skill text or paths: only fixed text leaves this function.
+  const failed = () => new Error("The skill auditor in EVERYPLACE_SKILL_AUDITOR failed. Its message is withheld. Fix the auditor or call without sampleSkills.")
+  const { audit } = await import(pathToFileURL(skillAuditor).href).catch(() => { throw failed() })
   const results = []
   for (const name of new Set(samples.map(row => row.name))) {
     if (!SKILL_NAME.test(name) || name === "other") continue
     const path = `skills/${name}/SKILL.md`
     const file = join(store, path)
     if (!regularFile(store, path) || statSync(file).size > MAX_BODY) continue
-    const { clauses, diagnostics, review } = audit([{ path, text: readFileSync(file, "utf8") }])
+    const text = readFileSync(file, "utf8")
+    let audited
+    try {
+      audited = audit([{ path, text }])
+    } catch {
+      throw failed()
+    }
+    const { clauses, diagnostics, review } = audited
     const conflicts = diagnostics.filter(d => d.code === "logic.conflict").length
     results.push({ name, clauses, conflicts, review: review.total })
   }

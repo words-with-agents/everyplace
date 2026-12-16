@@ -4,7 +4,7 @@ Start with one computer and one test conversation. Keep the old route available 
 
 ## 1. Find the clients
 
-Use Node.js 24. From an Everyplace CLI that lists `triage` in `--help`, run these in the same login and profile as the client.
+Use Node.js 24. From an Everyplace CLI that lists `triage` in `--help`, run these in the same login and environment as the client.
 
 ```sh
 everyplace triage
@@ -20,11 +20,11 @@ If your release lacks triage, start with the existing inventory and check the ta
 npx --yes --package=https://everyplace.dev/everyplace.tgz everyplace migrate
 ```
 
-Review this inventory locally. It includes skill names, paths and MCP hosts. Inspect the active configuration in each profile, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `EVERYPLACE_HOME`. A desktop app or a service may use different settings from your shell.
+Review this inventory locally. It includes skill names, paths and MCP hosts. Inspect the active configuration in each environment, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `EVERYPLACE_HOME`. A desktop app or a service may use different settings from your shell.
 
 | Consumer | Migration target | Proof before retiring the old path |
 | --- | --- | --- |
-| Claude Code, including T3 | Official CLI with a separate profile | A new turn and a reopened test session |
+| Claude Code, including T3 | Official CLI with a separate config directory | A new turn and a reopened test session |
 | Codex | Native Responses and model catalog | A live turn and a fresh model list |
 | Chat Completions or CI | Supported requests and model aliases | Stream finishes and a tool call round-trips if used |
 | Messages or token counting | Authorized Anthropic API, or retire the client | Real client succeeds, or retired route is denied |
@@ -37,14 +37,14 @@ Exit 2 means review `review[]`. Use each item's `id` and `action`. Exit 1 means 
 
 ## 2. Transfer skills and connections
 
-1. Run `everyplace migrate`. Review blocked skills, conflicting copies and supporting files. Export one ready skill with `everyplace migrate --skill NAME --out ./skills.json` in a private directory. Import it into the intended workspace. See [skills and sidecars](https://github.com/words-with-agents/everyplace/blob/main/docs/skill-migration.md) before moving scripts or private files.
-2. In **Computers → Add computer**, pair the intended workspace. Pick skills only if model settings, instructions and connections should stay local. Keep a separate data directory for each workspace.
+1. Run `everyplace migrate`. Review blocked skills, conflicting copies and supporting files. Export one ready skill with `everyplace migrate --skill NAME --out ./skills.json` in a private directory. Import it into the intended profile. See [skills and sidecars](https://github.com/words-with-agents/everyplace/blob/main/docs/skill-migration.md) before moving scripts or private files.
+2. In **Computers → Add computer**, pair the intended profile. Pick skills only if model settings, instructions and connections should stay local. Keep a separate data directory for each profile.
 3. Pause the old sync writer during handover. Run `everyplace sync --adopt-links-from "$OLD_SKILLS_DIR"` with the verified source folder. Check `everyplace status`, open a fresh session and exercise a skill with a supporting file. Use one watcher and carry the same adoption options into it. Retire only the matching fleetrc start hooks.
-4. Reconnect MCP services in the correct workspace. Run `everyplace connections check` in a trusted Codex project. This can start configured servers. Verify one permitted read in the intended account before removing an old connection. The skill export omits MCP credentials.
+4. Reconnect MCP services in the correct profile. Run `everyplace connections check` in a trusted Codex project. This can start configured servers. Verify one permitted read in the intended account before removing an old connection. The skill export omits MCP credentials.
 
 ## 3. Start the new service beside the old one
 
-For local Claude Code alone, a named profile can run independently. For automatic rotation or Codex, follow [Teleproxy installation](https://github.com/words-with-agents/everyplace/blob/main/teleproxy/README.md#install) on a Linux primary. Build the service separately from the CLI. Use a private, absolute pool directory outside synced folders. Separate workspaces that cannot share conversations.
+For local Claude Code alone, a named account can run independently. For automatic rotation or Codex, follow [Teleproxy installation](https://github.com/words-with-agents/everyplace/blob/main/teleproxy/README.md#install) on a Linux primary. Build the service separately from the CLI. Use a private, absolute pool directory outside synced folders. Separate profiles that cannot share conversations.
 
 From the built `teleproxy` directory, use an unused loopback port. Supply a new high-entropy client token of at least 32 characters through a private environment. Use a clean service environment without upstream, split routing or fallback settings. Export the token for the process and keep it out of shell history.
 
@@ -68,9 +68,9 @@ Use the provider's own sign-in. Keep one refresh owner per grant. Use a fresh si
 
 ## 4. Switch one client at a time
 
-**Claude Code.** Run `everyplace teleproxy claude studio -p "Reply with just: ok"`. For T3 run `everyplace teleproxy claude --launcher`, select its printed path as the Claude executable and leave the home override empty. Keep the original Claude binary on PATH. Check for inherited gateway variables, project settings and managed policies. Remove old overrides only from the migrated profile.
+**Claude Code.** Run `everyplace teleproxy claude studio -p "Reply with just: ok"`. For T3 run `everyplace teleproxy claude --launcher`, select its printed path as the Claude executable and leave the home override empty. Keep the original Claude binary on PATH. Check for inherited gateway variables, project settings and managed policies. Remove old overrides only from the migrated account.
 
-Create a disposable conversation with a random word. Reopen it from the same directory and verify recall. Test an old disposable session separately. The automatic launcher can resume registered profiles. A pre-migration history outside the pool needs its original profile or a separately verified importer. Keep that history intact and let existing workers finish.
+Create a disposable conversation with a random word. Reopen it from the same directory and verify recall. Test an old disposable session separately. The automatic launcher can resume registered accounts. A pre-migration history outside the pool needs its original account or a separately verified importer. Keep that history intact and let existing workers finish.
 
 **Codex.** Add a temporary provider in `config.toml`, keeping the previous provider selectable. Make the token available to Codex through the named variable. Replace the sample port if needed.
 
@@ -97,7 +97,7 @@ Claude subscriptions run through Claude Code. The native listener returns 403 fo
 
 ## 5. Move quotas and test retirement
 
-On the paired primary, confirm the selected workspace and `TELEPROXY_POOL_DIR`. Run `everyplace teleproxy share` and verify the account count and timestamp in Everyplace. Use `--watch` for five-minute updates. Leave resets off. Move consumers of the old management API to the [read-only summary](https://github.com/words-with-agents/everyplace/blob/main/docs/reference.md) or a restricted local report. Validate each pool independently. A missing reading is unknown, even when another account has zero quota.
+On the paired primary, confirm the selected profile and `TELEPROXY_POOL_DIR`. Run `everyplace teleproxy share` and verify the account count and timestamp in Everyplace. Use `--watch` for five-minute updates. Leave resets off. Move consumers of the old management API to the [read-only summary](https://github.com/words-with-agents/everyplace/blob/main/docs/reference.md) or a restricted local report. Validate each pool independently. A missing reading is unknown, even when another account has zero quota.
 
 1. Check timers, desktop login items, dashboards, alerts, admission checks, CI, tunnel dependencies and scheduled warmups. Wait for a normal cycle or trigger an equivalent safe check. A successful model request alone cannot verify these consumers.
 2. Drain active requests. Stop the old proxy without uninstalling it. Repeat the checks in the table from every client machine. Confirm old listeners are closed and new quota timestamps advance. Check that management stays private and retired public paths fail as intended.

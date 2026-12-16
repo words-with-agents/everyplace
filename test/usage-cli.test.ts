@@ -13,6 +13,31 @@ import { UsageBody } from "../server/utils/everyplace-schemas.ts"
 import { saveUsage, workspaceUsage } from "../server/utils/usage.ts"
 import { testDb } from "./helpers.ts"
 import { usageShareCommand } from "../app/utils/action-prompt.ts"
+// @ts-expect-error plain JavaScript package
+import { toolFailure } from "../cli/src/usage/failure.mjs"
+
+test("tool failures name the tool, the cause class and one next step without echoing error text", () => {
+  const coded = (code: string, message = "open /home/someone/usage.db") => Object.assign(new Error(message), { code })
+  const text = {
+    pairing: toolFailure("get_workflows", Object.assign(new Error("Pairing changed. Restart Everyplace."), { status: 401 })),
+    access: toolFailure("get_my_limitations", Object.assign(new Error("This computer syncs skills only."), { status: 403 })),
+    status: toolFailure("get_my_limitations", Object.assign(new Error("token=abc"), { status: 503 })),
+    missing: toolFailure("get_workflows", coded("ENOENT")),
+    sqlite: toolFailure("get_local_usage", coded("ERR_SQLITE_ERROR", "unable to open /home/someone/usage.db")),
+    syntax: toolFailure("get_workflows", new SyntaxError("Unexpected token in /home/someone/x.json")),
+    invalid: toolFailure("get_local_usage", new Error("Choose a page between 1 and 1000000.")),
+    unknown: toolFailure("get_workflows", new TypeError("cannot read /home/someone/x")),
+  }
+  assert.match(text.pairing, /^get_workflows was rejected by Everyplace \(HTTP 401\): this computer is not paired.*everyplace status/)
+  assert.match(text.access, /^get_my_limitations was refused by Everyplace \(HTTP 403\): .*skills-only pairing\. Pair it again .*full access\.$/)
+  assert.match(text.status, /^get_my_limitations failed: Everyplace answered HTTP 503\. Retry later\./)
+  assert.match(text.missing, /a local file it needs is missing\. Run everyplace sync/)
+  assert.match(text.sqlite, /the local database could not be read\. Run everyplace status/)
+  assert.match(text.syntax, /a local file could not be parsed/)
+  assert.equal(text.invalid, "get_local_usage failed: Choose a page between 1 and 1000000.")
+  assert.match(text.unknown, /for a reason that stays on this computer/)
+  assert.doesNotMatch(Object.values(text).join("\n"), /someone|token=abc|Pairing changed|skills only/)
+})
 
 test("an unpaired Loadout installation retains its local usage after upgrading", t => {
   const home = mkdtempSync(join(tmpdir(), "loadout-usage-upgrade-"))
@@ -76,7 +101,7 @@ test("usage stays local until a paired sync explicitly shares it", async (t) => 
   assert.doesNotMatch(lines.join(" "), /private-/)
   assert.equal(uploads, 0)
   assert.equal(usageShareCommand("https://example.test", pairing.workspaceId, "versioned.tgz"),
-    `npx --yes --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --workspace '${pairing.workspaceId}' --server 'https://example.test'`)
+    `npx --yes --package=https://example.test/versioned.tgz everyplace sync --watch --share-usage --profile '${pairing.workspaceId}' --server 'https://example.test'`)
   const shareTo = (workspaceId: string, origin: string) => ["sync", "--share-usage", "--workspace", workspaceId, "--server", origin]
   await assert.rejects(run(...shareTo("ws_other", "https://example.test")), /does not match/)
   await assert.rejects(run(...shareTo(pairing.workspaceId, "https://other.example.test")), /does not match/)
@@ -191,6 +216,8 @@ test("stdio and CLI page through the same local dates, and only the startup flag
   }
   assert.equal(replies[4].result.isError, true)
   assert.equal(replies[5].result.isError, true)
+  assert.equal(replies[4].result.content[0].text, "get_local_usage failed: Use a UTC date in YYYY-MM-DD format.")
+  assert.equal(replies[5].result.content[0].text, "get_local_usage failed: Choose a page between 1 and 1000000.")
   assert.equal(replies[6].error.code, -32602)
   assert.equal(replies[7].error.code, -32602)
   const logs: string[] = []
@@ -263,6 +290,36 @@ test("the optional auditor summarizes current sampled skills without exposing th
   const output = new PassThrough()
   await main(["mcp"], { env, input, output })
   assert.deepEqual(JSON.parse(JSON.parse(output.read().toString()).result.content[0].text), report)
+})
+
+test("a failing auditor never echoes its own message", async t => {
+  const home = mkdtempSync(join(tmpdir(), "everyplace-audit-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const plugin = join(home, "audit.mjs")
+  const env = { EVERYPLACE_TEST_HOME: home, EVERYPLACE_HOME: home, EVERYPLACE_SKILL_AUDITOR: plugin }
+  const folder = join(home, "usage", "inbox")
+  const skill = join(home, "workspace", "skills", "notes")
+  mkdirSync(folder, { recursive: true })
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, "SKILL.md"), "private instructions")
+  writeFileSync(join(folder, "calls.jsonl"), JSON.stringify({ v: 1, id: "notes", ts: Date.now(), durationMs: 20, kind: "skill", name: "notes" }) + "\n")
+  const call = async () => {
+    const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+      params: { name: "get_local_usage", arguments: { sampleSkills: true } } }) + "\n"])
+    const output = new PassThrough()
+    await main(["mcp"], { env, input, output })
+    return JSON.parse(output.read().toString()).result
+  }
+  for (const source of [
+    `export function audit([{ path, text }]) { throw new Error(path + " " + text) }`,
+    `throw new Error("private instructions at load")`,
+  ]) {
+    writeFileSync(plugin, source)
+    const result = await call()
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^get_local_usage failed: The skill auditor in EVERYPLACE_SKILL_AUDITOR failed\./)
+    assert.doesNotMatch(result.content[0].text, /private instructions|SKILL\.md|audit\.mjs/)
+  }
 })
 
 test("Codex skill samples skip their own tool call, not separate calls at the same time", async t => {

@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
-import { createCodexMcpSession, isExecutorUrl } from "./connections.mjs"
+import { createCodexMcpSession, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
+import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { plannedInput, use, validUse } from "./gateway-plan.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
@@ -20,7 +21,21 @@ const limit = 10
 function tool(name, title, description, inputSchema) {
   return { name, description, inputSchema, annotations: { title, readOnlyHint: true, destructiveHint: false } }
 }
-const tools = writable => [
+const script = tool("execute", "Read with a script", "Run a short JavaScript script that reads with `await call(path, input)` and returns one value as JSON. "
+  + "Each call resolves to the call tool's result, `{content, structuredContent}`. Use it to page, filter or join reads so only the answer comes back. "
+  + `Write every tool path as a quoted string. At most ${MAX_READS} reads, one at a time. A failed read stops the script. No writes, network or files.`, {
+  type: "object", properties: {
+    code: {
+      type: "string", maxLength: MAX_SOURCE,
+      description: "The body of an async function, such as: const list = await call(\"docs.list-pages\", { query: \"queue\" }); return list.structuredContent.pages.map(page => page.title)",
+    },
+    endpoints: {
+      type: "object", additionalProperties: expectedEndpoint,
+      description: "Optional. Maps a path in the script to the full HTTP(S) endpoint its live connection must match.",
+    },
+  }, required: ["code"], additionalProperties: false,
+})
+const tools = (writable, code) => [
   tool("search", "Find tools", writable
     ? "Find tools by words in the path and description. Use write only for paths marked with method write."
     : "Find available read-only tools by words in the path and description. Omit query to list all.", {
@@ -30,7 +45,7 @@ const tools = writable => [
     type: "object", properties: selection, required: ["path"], additionalProperties: false,
   }),
   tool("call", "Read from one tool", "Call a single selected tool. Use its input schema.", operation),
-  tool("execute", "Read in order", "Call up to ten tools in order. A read can take a value from an earlier result with `use`. Stops on the first failure. Accepts no code.", {
+  code ? script : tool("execute", "Read in order", "Call up to ten tools in order. A read can take a value from an earlier result with `use`. Stops on the first failure. Accepts no code.", {
     type: "object", properties: { calls: { type: "array", description: "Between 1 and 10 reads.", items: step, minItems: 1, maxItems: limit } },
     required: ["calls"], additionalProperties: false,
   }),
@@ -44,7 +59,7 @@ const sensitive = failure("Stopped before returning potentially sensitive data."
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 const skills = attachments => {
   const { description, inputSchema } = skillsTool(attachments)
-  return tool("skills", "Profile skills", description, inputSchema)
+  return tool("skills", "Gateway skills", description, inputSchema)
 }
 
 function validCall(call, position, batch) {
@@ -133,6 +148,19 @@ function isPlainTextBlock(block) {
   return isRecord(block) && block.type === "text" && typeof block.text === "string" && Object.keys(block).length === 2
 }
 
+// JSON escapes quotes and line breaks, which can hide a secret inside a string, so each string is screened as written too.
+function valueContainsSecret(text) {
+  if (containsSecret(text)) return true
+  const pending = [JSON.parse(text)]
+  while (pending.length) {
+    const value = pending.pop()
+    if (typeof value === "string" && containsSecret(value)) return true
+    if (isRecord(value)) pending.push(...Object.keys(value), ...Object.values(value))
+    else if (Array.isArray(value)) pending.push(...value)
+  }
+  return false
+}
+
 function resultContainsSecret({ content, structuredContent }) {
   if (Array.isArray(content)) {
     for (const block of content) {
@@ -217,11 +245,50 @@ function writeGrants(file) {
   return new Map(Object.entries(grants))
 }
 
+const isExecutor = server => {
+  const url = URL.parse(server.httpUrl || server.httpOrigin || "")
+  return url !== null && isExecutorUrl(url)
+}
+
+// A name used by two servers resolves to neither.
+function serversByName(servers) {
+  const byName = new Map()
+  for (const server of servers) byName.set(server.name, byName.has(server.name) ? null : server)
+  return byName
+}
+
+// The cause class of a connector the catalog drops, from Codex's own status fields. The server's error text is never read.
+function connectorFault(server) {
+  if (!server || server.runtimeStatus === "disabled")
+    return { why: "is not enabled in the selected Codex home", next: "Enable it there, then retry." }
+  if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired")
+    return { why: "is not signed in", next: "Sign in to that server in the selected Codex home, then retry." }
+  if (server.runtimeStatus === "starting")
+    return { why: "was still starting when the startup wait ended", next: "Retry once." }
+  if (server.runtimeStatus !== "connected")
+    return { why: "did not start", next: "Check that the server starts in the selected Codex home, then retry." }
+  // Codex also fills toolsError when startup fails, so this only means a tools error once connected.
+  if (server.toolsError)
+    return { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex home." }
+}
+
+// Only a granted alias can be named. A duplicated name or an executor connection stays anonymous.
+function connectorFaults(servers, aliases) {
+  const byName = serversByName(servers)
+  const faults = new Map()
+  for (const alias of aliases) {
+    const server = byName.get(alias)
+    if (server === null || (server && isExecutor(server))) continue
+    const fault = connectorFault(server)
+    if (fault) faults.set(alias, fault)
+  }
+  return faults
+}
+
 function catalog(servers, paths, writes) {
   const available = new Map()
   if (!paths.length) return available
-  const byName = new Map()
-  for (const server of servers) byName.set(server.name, byName.has(server.name) ? null : server)
+  const byName = serversByName(servers)
   const checked = new Set()
   for (const path of paths) {
     if (available.has(path)) continue
@@ -232,9 +299,7 @@ function catalog(servers, paths, writes) {
     if (!server) continue
     if (!checked.has(alias)) {
       checked.add(alias)
-      const url = server.httpUrl || server.httpOrigin
-      if (server.runtimeStatus !== "connected" || server.toolsError || server.authStatus === "notLoggedIn"
-          || (url && isExecutorUrl(new URL(url)))) {
+      if (connectorFault(server) || isExecutor(server)) {
         byName.set(alias, null)
         continue
       }
@@ -263,7 +328,7 @@ const waitTarget = aliases => aliases.size === 1 ? { waitFor: [...aliases][0] } 
 // A scoped gateway accepts exactly these two inputs, including the selected team slug.
 function netlifyLists(scope) {
   const match = /^(netlify-[a-z0-9_-]+):([a-z0-9][a-z0-9-]*)$/.exec(scope)
-  if (!match) throw new Error("Provide a distinct netlify-<profile> alias and team slug as --netlify-team <alias>:<slug>.")
+  if (!match) throw new Error("Provide a distinct netlify-<name> alias and team slug as --netlify-team <alias>:<slug>.")
   const [, alias, teamSlug] = match
   return new Map([
     [`${alias}.netlify-team-services-reader`, { selectSchema: { operation: "get-teams" } }],
@@ -273,6 +338,26 @@ function netlifyLists(scope) {
 
 // Only resolved catalog entries can supply a name. An unavailable path stays anonymous.
 const planned = target => ({ server: target?.server.name ?? "unknown", tool: target?.name ?? "unknown", status: "skipped" })
+
+// Name the cause class from Codex's own error codes. Codex and upstream text can hold account details, so it is never echoed.
+export function codexFailure(error, subject, stopped = false) {
+  const after = stopped ? " Nothing after it ran." : ""
+  switch (error?.code) {
+    case "CODEX_TIMEOUT":
+      return `${subject} timed out after ${REQUEST_TIMEOUT_MS / 1000} s.${after} Retry once. If it repeats, check that server's connection in the selected Codex home.`
+    case "CODEX_TRANSPORT":
+      return `${subject} lost the Codex app-server.${after} Retry once. If it repeats, check that codex starts in the selected Codex home.`
+    case "CODEX_RPC":
+      return `${subject} was refused by Codex, for example when the connector is offline or signed out.${after} Check that server's sign-in in the selected Codex home, then retry.`
+    case "ENOENT":
+      return `${subject} could not start codex: it is not on PATH or the Codex home is missing.${after} Install Codex or fix the gateway's PATH and --codex-home.`
+    default:
+      return `${subject} failed for a reason the gateway does not report.${after} Retry once, then check the selected Codex home and its connections.`
+  }
+}
+
+const toolFailure = (subject, stopped) =>
+  `${subject} returned an error.${stopped ? " Nothing after it ran." : ""} The tool's own message is withheld. Check its input, then retry. If it repeats, check that server's sign-in in the selected Codex home.`
 
 async function dispatch(invoke, target, input, step) {
   const start = Date.now()
@@ -290,7 +375,17 @@ async function dispatch(invoke, target, input, step) {
   }
 }
 
-export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
+// One read as the client may see it: `{ result }`, or `{ reply }` when the batch or script has to stop.
+async function readOne(invoke, target, input, step, subject, stopped) {
+  const { content, structuredContent, isError } = await dispatch(invoke, target, input, step)
+  if (isError) return { reply: failure(toolFailure(subject, stopped)) }
+  if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
+  const read = readResult(target, input, content, structuredContent)
+  if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }
+  return { result: read.result }
+}
+
+export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, code = false, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
   const writes = writeGrants(writesFrom)
   if (writes.size) {
     if (prepare || [...allowed, ...promptGrants].some(path => writes.has(path)))
@@ -299,21 +394,29 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   }
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
-    if (allowed.length || promptGrants.length || manifest !== undefined) throw new Error("Use --netlify-team without other grants.")
+    if (allowed.length || promptGrants.length || manifest !== undefined || code) throw new Error("Use --netlify-team without other grants.")
     allowed = [...lists.keys()]
   }
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
   if (skillFiles && manifest === undefined) throw new Error("--skill-files requires --skills-from.")
   if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || (!allowed.length && !promptGrants.length) ||
       [...allowed, ...promptGrants].some(path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path))) {
-    throw new Error("Run gateway --codex-home <absolute profile directory> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
+    throw new Error("Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
   }
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
-  const unavailable = "Could not complete the read. Check the selected Codex profile and its connections."
   const allowedSet = new Set(allowed)
   const watchAllowed = allowed.filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
   const watchAllowedSet = new Set(watchAllowed)
   const promptGrantSet = new Set(promptGrants)
+  // A script may read only granted tools whose path it spells out, so each is checked before it starts.
+  const readable = allowed.filter(path => !writes.has(path) && !watchAllowedSet.has(path))
+  const scriptCalls = ({ code: source, endpoints = {} }) => {
+    if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
+    // Quoted, so naming my-docs.get-page does not also name docs.get-page.
+    const named = readable.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
+    if (Object.keys(endpoints).some(path => !named.includes(path))) return
+    return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
+  }
   const promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
   const allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
   const promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
@@ -360,8 +463,8 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
         }
         return await read(listed, invoke)
       }, wait)
-    } catch {
-      return promptFailure(unavailable)
+    } catch (error) {
+      return promptFailure(codexFailure(error, "The prompt request"))
     }
   }
   const observe = read => async (...args) => {
@@ -378,18 +481,18 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     list: () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } })),
     get: observe((steps, name, args) => {
       if (!watchAllowedSet.has(name) && !promptGrantSet.has(name))
-        return promptError("Prompt unavailable. List this profile's prompts.")
+        return promptError("Prompt unavailable. List this gateway's prompts.")
       if (Object.values(args).some(value => value.length > MAX_ARGUMENT))
         return promptError("Unknown prompt or invalid arguments")
       return prompted(async (listed, invoke) => {
         const entry = listed.get(name)
-        if (!entry) return promptError("Prompt unavailable. List this profile's prompts.")
+        if (!entry) return promptError("Prompt unavailable. List this gateway's prompts.")
         const { target, prompt: { arguments: fields } } = entry
         if (Object.keys(args).some(key => !fields.some(field => field.name === key))
             || fields.some(field => field.required && !Object.hasOwn(args, field.name))) return promptError("Unknown prompt or invalid arguments")
         steps.push(planned(target))
         const { content, structuredContent, isError } = await dispatch(invoke, target, args, steps[0])
-        if (isError) return promptFailure("The prompt read failed.")
+        if (isError) return promptFailure(toolFailure(`Prompt ${name}`))
         const messages = promptMessages(target, args, content, structuredContent)
         if (!messages) return promptFailure("Stopped before returning potentially sensitive or oversized prompt content.")
         return { result: { description: target.description, messages } }
@@ -399,13 +502,17 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   const index = entries => ({ entries, expires: Date.now() + 30_000 })
   let searchIndex
   let firstRequest = true
-  function search(entries, query, steps) {
+  function search(entries, query, steps, faults = new Map()) {
     const matches = rankEntries(entries, query ?? "")
       .map(({ label, keywords }) => ({ path: label, description: keywords, ...(writes.has(label) && { method: "write" }) }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
-    return json(matches)
+    const reply = json(matches)
+    if (!faults.size) return reply
+    const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
+    const note = `Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`
+    return { result: { content: [...reply.result.content, { type: "text", text: note }] } }
   }
-  const offered = tools(writes.size)
+  const offered = tools(writes.size, code)
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writes.size) {
     offered.push({
@@ -428,8 +535,10 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
         const { profileSkills } = await import("./gateway-skills.mjs")
         return profileSkills(manifest, args, { attachments: skillFiles })
       }
-      const batch = name === "execute"
-      const calls = batch ? args.calls : [args]
+      const scripted = code && name === "execute"
+      const batch = name === "execute" && !scripted
+      const calls = scripted ? scriptCalls(args) : batch ? args.calls : [args]
+      if (scripted && calls?.length === 0) return failure("Write at least one allowed read path as a quoted string in the script. No reads were made.")
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
         if (!allowed.length) return search([], args.query, steps)
@@ -439,7 +548,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
           if (prepared?.entries) searchIndex = index(prepared.entries)
         }
         if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps)
-      } else if (!Array.isArray(calls) || !calls.length || calls.length > limit || !calls.every((call, position) => validCall(call, position, batch))) return invalid
+      } else if (!Array.isArray(calls) || !calls.length || (!scripted && calls.length > limit) || !calls.every((call, position) => validCall(call, position, batch))) return invalid
 
       firstRequest = false
       searchIndex = undefined
@@ -450,11 +559,13 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       if (name !== "search" && paths.length < calls.length && (paths.length === 0 || !workflows?.record)) {
         if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
         else for (const _call of calls) steps.push(planned(undefined))
-        return failure("Tool unavailable. Search this profile for allowed tools.")
+        return failure("Tool unavailable. Search this gateway for allowed tools.")
       }
       const wait = name === "search"
         ? { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
         : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+      let subject = name === "call" || name === "execute" ? "Listing the connections" : `The ${name} request`
+      let stopped = false
       try {
         return await session.use(async (servers, invoke, publicSearch) => {
           const available = catalog(servers, paths, writes)
@@ -476,11 +587,15 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps)
+            return search(entries, args.query, steps, connectorFaults(servers, allowedAliases))
           }
           if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
-          else for (const call of calls) steps.push(planned(available.get(call.path)))
-          if (!calls.every(call => available.has(call.path))) return failure("Tool unavailable. Search this profile for allowed tools.")
+          else if (!scripted) for (const call of calls) steps.push(planned(available.get(call.path)))
+          if (!calls.every(call => available.has(call.path))) {
+            const faults = connectorFaults(servers, new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+            const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
+            return failure(named.length ? `${named.join(" ")} No calls were made.` : "Tool unavailable. Search this gateway for allowed tools.")
+          }
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
             return endpointMismatch
           if (name === "describe") {
@@ -502,22 +617,35 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
             return failure("Only the configured Netlify lists are available. No reads were made.")
           if (batch && calls.some(call => available.get(call.path).watch))
             return failure("Use call for the Drop watch prompt. No reads were made.")
+          if (scripted) {
+            const run = await runScript(args.code, (path, input, position) => {
+              const target = available.get(path)
+              if (!target) return { reply: failure(`Read ${position} used a path that is not an allowed read written as a quoted string. No further calls were made.`) }
+              subject = `Read ${position} (${path})`
+              stopped = true
+              steps.push(planned(target))
+              return readOne(invoke, target, input, steps.at(-1), subject, stopped)
+            })
+            if (run.reply) return run.reply
+            // A script can join screened pieces into a secret, so its own words are screened again.
+            if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
+            if (run.stopped) return failure(run.stopped)
+            return { result: { content: [{ type: "text", text: run.text }] } }
+          }
           const results = []
           for (const call of calls) {
-            const target = available.get(call.path)
             const input = plannedInput(call, results)
             if (!input) return failure(`Read ${results.length + 1} could not use the selected value. No further calls were made.`)
-            const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[results.length])
-            if (isError) return failure(`Read ${results.length + 1} failed. No further calls were made.`)
-            if (target.watch) return watchResult(target.server.httpOrigin, content)
-            const read = readResult(target, input, content, structuredContent)
-            if (!read || (!read.screened && resultContainsSecret(read.result))) return sensitive
-            results.push(read.result)
+            subject = batch ? `Read ${results.length + 1} (${call.path})` : `Read of ${call.path}`
+            stopped = batch
+            const { reply, result } = await readOne(invoke, available.get(call.path), input, steps[results.length], subject, stopped)
+            if (reply) return reply
+            results.push(result)
           }
           return name === "call" ? { result: results[0] } : json(results)
         }, wait)
-      } catch {
-        return writing ? unconfirmed : failure(unavailable)
+      } catch (error) {
+        return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
       }
     }), { prompts, instructions: workflows?.instructions })
   } finally {

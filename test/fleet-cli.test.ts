@@ -126,6 +126,28 @@ test("HTML from an older server gives sanitized fleet advice in the CLI and MCP"
   assert.doesNotMatch(JSON.stringify(reply), /workflow files|private-message|example.test|fake/)
 })
 
+test("fleet MCP failures say whether Everyplace refused, timed out or could not be reached", async t => {
+  const { pair, rpc } = fixture(t)
+  pair()
+  const answers = [
+    () => Response.json({ message: "private-message" }, { status: 403 }),
+    () => new Response("private-message", { status: 502 }),
+    () => { throw Object.assign(new Error("private-message"), { name: "TimeoutError" }) },
+    () => { throw new TypeError("fetch failed private-message") },
+  ]
+  t.mock.method(globalThis, "fetch", async () => answers.shift()!())
+  const replies = await rpc(["mcp", "--fleet-limitations"], ...Array.from({ length: 4 }, () => (
+    { method: "tools/call", params: { name: "get_my_limitations" } })))
+  const [rejected, bad, slow, offline] = replies.map(reply => reply.result.content[0].text)
+  assert.match(rejected, /^get_my_limitations was refused by Everyplace \(HTTP 403\): this computer's pairing does not allow it, for example a skills-only pairing\./)
+  assert.match(bad, /^get_my_limitations failed: Everyplace answered HTTP 502\. Retry later\./)
+  assert.match(slow, /^get_my_limitations failed: Everyplace did not answer within 10 s\. Retry once\./)
+  assert.match(offline, /^get_my_limitations failed: Could not reach Everyplace\. Check the network/)
+  assert.doesNotMatch(JSON.stringify(replies), /private-message|example.test|fake/)
+  const [invalid] = await rpc(["mcp", "--fleet-limitations"], { method: "tools/call", params: { name: "get_my_limitations", arguments: { days: "7" } } })
+  assert.equal(invalid.result.content[0].text, "get_my_limitations failed: Filter days is not valid. Check it against the tool schema.")
+})
+
 type Upload = { day: string, updatedAt: number, limitations: { rows: { server: string | null, tool: string | null, reports: number }[] } }
 
 function uploads(t: TestContext, send: () => Promise<Response> = async () => Response.json({ stored: true })): Upload[] {

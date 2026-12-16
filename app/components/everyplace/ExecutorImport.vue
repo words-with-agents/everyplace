@@ -137,7 +137,7 @@ async function saveInventory() {
     })
   } catch (error) {
     if ((error as { statusCode?: number }).statusCode === 409) {
-      failure.value = "This workspace changed. Review the latest inventory and choose the file again."
+      failure.value = "This profile changed. Review the latest inventory and choose the file again."
       emit("refresh")
     } else failure.value = "Couldn’t save the inventory. Try again."
     return
@@ -189,7 +189,7 @@ async function save() {
             {{ inventory.accounts }} {{ inventory.accounts === 1 ? 'account' : 'accounts' }} ·
             {{ inventory.attention }} to review
           </p>
-          <p v-if="!inventory.apps.length" class="text-muted">This snapshot has no accounts. Saving it clears the workspace inventory without removing any saved servers.</p>
+          <p v-if="!inventory.apps.length" class="text-muted">This snapshot has no accounts. Saving it clears the profile inventory without removing any saved servers.</p>
           <ul v-else class="divide-y divide-default">
             <li v-for="app in inventory.apps" :key="app.slug" class="flex items-start gap-3 py-3">
               <div class="min-w-0 flex-1 wrap-anywhere">

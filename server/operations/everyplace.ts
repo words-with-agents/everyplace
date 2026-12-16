@@ -46,7 +46,7 @@ export async function searchConnectionCatalog({ query = "", category = "All cate
 export default [
   defineOperation({
     name: "everyplace.link-console", section, kind: "destructive",
-    description: "Accept a pending Console link requested in Account. Confirm the verified Everyplace email with the owner first.",
+    description: "Accept a pending Console link requested in Settings, under Sign-in. Confirm the verified Everyplace email with the owner first.",
     input: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email()) }), cli: false,
     async run({ email }, context) {
       const { db } = await import("vite-hub/database")
@@ -55,7 +55,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.workspaces", section, kind: "read",
-    description: "List your Everyplace workspaces and their IDs.",
+    description: "List your Everyplace profiles and their IDs.",
     input: v.object({}),
     async run(_, context) {
       const { db, user } = await session(context)
@@ -91,7 +91,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.private-reports", section, kind: "read", mcp: false,
-    description: "Review your workspace's limitation reports and machine totals. Set includeDetails only to read private examples from direct reports.",
+    description: "Review your profile's limitation reports and machine totals. Set includeDetails only to read private examples from direct reports.",
     input: LimitationQuery, cli: workspace,
     async run(query, context) {
       const { db, user } = await session(context)
@@ -109,7 +109,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.clear-limitations", section, kind: "destructive",
-    description: "Delete all private reports sent directly to this workspace. Retract computer summaries on the originating computers.",
+    description: "Delete all private reports sent directly to this profile. Retract computer summaries on the originating computers.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)
@@ -139,7 +139,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.remove", section, kind: "destructive",
-    description: "Remove a library entry from the workspace and every computer on its next sync.",
+    description: "Remove a library entry from the profile and every computer on its next sync.",
     input: ItemParams, cli: { positional: ["id", "itemId"] },
     async run({ id, itemId }, context) {
       const { db, user } = await session(context)
@@ -157,7 +157,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.sync-scope", section, kind: "destructive",
-    description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes workspace sync, including connection URLs.",
+    description: "Set skillsOnly for one computer. True removes unchanged managed non-skill files at next sync. False resumes profile sync, including connection URLs.",
     input: v.strictObject({ ...MachineParams.entries, ...SyncScope.entries }), cli: { positional: ["id", "machineId"] },
     async run({ id, machineId, skillsOnly }, context) {
       const { db, user } = await session(context)
@@ -265,7 +265,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.config", section, kind: "read",
-    description: "Read the workspace's HTTP MCP client configuration. Keep server URLs private.",
+    description: "Read the profile's HTTP MCP client configuration. Keep server URLs private.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, context) {
       const { db, user } = await session(context)

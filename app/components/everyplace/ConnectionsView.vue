@@ -343,7 +343,7 @@ const actions = (item: Item) => [
         <div v-if="!selected && !term && connections.length" class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-sm text-dimmed">
             <template v-if="hasInventory">{{ connections.length }} saved {{ connections.length === 1 ? 'address' : 'addresses' }}. </template>
-            {{ workspace.machines.length ? `${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer has' : 'computers have'} the latest workspace revision.` : "No computers paired yet." }}
+            {{ workspace.machines.length ? `${current} of ${workspace.machines.length} ${workspace.machines.length === 1 ? 'computer has' : 'computers have'} the latest profile revision.` : "No computers paired yet." }}
           </p>
           <UiCopyButton class="h-auto min-h-9 max-w-full whitespace-normal" variant="outline" :label="`Copy MCP configuration (${connections.length} ${connections.length === 1 ? 'address' : 'addresses'})`" :value="connectionConfig(connections)" @copy="configCopied(connections)" />
         </div>
@@ -353,7 +353,7 @@ const actions = (item: Item) => [
         <template #body>
           <div v-if="verification" class="space-y-2 text-sm">
             <p><strong>{{ verification.name }}</strong> · {{ verification.address }}</p>
-            <p>Check that the connection used the expected account and permissions for the <strong>{{ verification.profile }}</strong> import profile.</p>
+            <p>Check that the connection used the expected account and permissions for the <strong>{{ verification.profile }}</strong> Executor profile.</p>
           </div>
         </template>
         <template #footer>
@@ -456,7 +456,7 @@ const actions = (item: Item) => [
           <p v-if="isLandingfolioMcp(form.url)" class="text-sm text-muted">
             Get your token from the <a href="https://www.landingfolio.com/mcp" target="_blank" rel="noreferrer" class="text-default underline">Landingfolio dashboard</a>.
             In your MCP client's settings, send it as <code>Authorization: Bearer &lt;token&gt;</code>.
-            Keep the token out of the server address and the synced workspace.
+            Keep the token out of the server address and the synced profile.
           </p>
           <button v-if="directApp" type="button" class="self-start text-sm underline" :aria-expanded="advanced" :disabled="!!urlError || !form.name.trim() || !form.url" @click="advanced = !advanced">
             {{ advanced ? "Hide settings" : "Advanced settings" }}

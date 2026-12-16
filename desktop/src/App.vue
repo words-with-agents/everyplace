@@ -139,13 +139,13 @@ onUnmounted(() => {
       <button v-if="warning" class="outline" @click="retry(api.get, $event)">Try again</button>
     </div>
     <form v-else-if="setup" class="page" @input="clearError" @submit.prevent="run(() => api.connect(server, key))">
-      <h2>Connect your workspace</h2>
+      <h2>Connect your profile</h2>
       <label>Everyplace address
         <input id="server" v-model.trim="server" type="url" required spellcheck="false" :disabled="busy"
           :aria-invalid="field === 'server'" :aria-describedby="field === 'server' ? 'server-error' : undefined" @input="key = ''">
       </label>
       <p v-if="field === 'server'" id="server-error" class="notice" role="alert">{{ warning }}</p>
-      <p>Sign in and choose a workspace. Under Teleproxy settings, copy the key from Read-only API.</p>
+      <p>Sign in and choose a profile. Under Teleproxy settings, copy the key from Read-only API.</p>
       <button type="button" class="link" @click="open">Open Teleproxy <ArrowUpRight /></button>
       <label>Read-only key
         <input id="key" v-model.trim="key" type="password" placeholder="epq_…" required autocomplete="off" :disabled="busy"
@@ -157,7 +157,7 @@ onUnmounted(() => {
 
     <section v-else-if="settings && report.local" class="page">
       <h2>Local report</h2>
-      <p>Everyplace reads local-summary.json on this computer. Stop the local collector, move the file and reopen the app to connect a workspace.</p>
+      <p>Everyplace reads local-summary.json on this computer. Stop the local collector, move the file and reopen the app to connect a profile.</p>
     </section>
     <section v-else-if="settings" class="page">
       <h2>Connection</h2>

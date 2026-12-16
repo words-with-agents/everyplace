@@ -50,7 +50,7 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
       const since = Date.now() - savedAt
       if (!prepare && text !== undefined && text === lastText && since >= 0 && since < maxAge) return
       if (!privateEntry(dir).isDirectory()) throw new Error("Expected a private search directory.")
-      if (key !== revision(data, home, paths, aliases)) throw new Error("Gateway profile changed during discovery.")
+      if (key !== revision(data, home, paths, aliases)) throw new Error("Gateway Codex home changed during discovery.")
       if (!entries) {
         lastText = undefined
         savedAt = -Infinity
@@ -77,6 +77,6 @@ export function preparedSearch(data, home, paths, aliases, prepare) {
     }
     return { entries: fresh ? saved.entries : undefined, save }
   } catch {
-    if (prepare) throw new Error("Check the gateway profile and permissions on its local search directory.")
+    if (prepare) throw new Error("Check the gateway Codex home and permissions on its local search directory.")
   }
 }

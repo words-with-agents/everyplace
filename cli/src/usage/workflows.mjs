@@ -8,7 +8,8 @@ import { workflowFolder } from "../files.mjs"
 import { label } from "./label.mjs"
 import { DAY, hasher } from "./store.mjs"
 import { analyzeWorkflow, summarizeWorkflows } from "./workflow-library.mjs"
-import { fleetLimitations, fleetTool, fleetUnavailable } from "./fleet-limitations.mjs"
+import { toolFailure } from "./failure.mjs"
+import { fleetLimitations, fleetTool } from "./fleet-limitations.mjs"
 import { decisionReport, decisionTool } from "./decisions.mjs"
 import { workflowReport, workflowTools, workflowWindow } from "./workflow-report.mjs"
 
@@ -327,11 +328,8 @@ export function workflowClient(where, config, values, checkPairing, send) {
           : name === decisionTool.name ? decisionReport(where.data, config?.workspaceId)
           : workflowReport(name, workflowDays(folder, workflowWindow(args?.days)), args)
         return { result: { content: [{ type: "text", text: JSON.stringify(report) }] } }
-      } catch {
-        const text = name === "report_limitation"
-          ? "Could not save report. Check the pairing and fields. Omit sensitive data."
-          : name === fleetTool.name ? fleetUnavailable : "Check the pairing, workflow files and query."
-        return { result: { isError: true, content: [{ type: "text", text }] } }
+      } catch (error) {
+        return { result: { isError: true, content: [{ type: "text", text: toolFailure(name, error) }] } }
       }
     },
     record: values["collect-workflows"] && ((at, steps) => {

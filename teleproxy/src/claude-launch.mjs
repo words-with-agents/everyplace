@@ -69,7 +69,7 @@ export function refreshStatusLine(home) {
   try {
     settings = JSON.parse(readRegularFile(path))
   } catch {
-    // An unrelated profile with invalid settings must not block launcher upgrades.
+    // An unrelated Claude account with invalid settings must not block launcher upgrades.
     return
   }
   if (settings?.statusLine?.type !== "command") return
@@ -194,14 +194,14 @@ async function route(dir, selection, timeoutMs = 5000) {
     for await (const chunk of response) body += chunk
   } catch (error) {
     if (signal.aborted) {
-      const action = selection.event ? "record a Claude event" : "select a Claude profile"
+      const action = selection.event ? "record a Claude event" : "select a Claude account"
       throw new Error(`Timed out after ${timeoutMs / 1000}s waiting for Teleproxy to ${action}`)
     }
     if (error.code === "ENOENT" || error.code === "ECONNREFUSED")
       throw new Error(`Teleproxy control socket unavailable (${error.code}). Start the native Teleproxy service for automatic Claude rotation`)
     throw new Error(`Teleproxy control socket failed (${error.code})`)
   }
-  if (response.statusCode !== 200) throw new Error("Teleproxy refused Claude rotation")
+  if (response.statusCode !== 200) throw new Error(`Teleproxy refused Claude rotation (HTTP ${response.statusCode}). Check that the launcher and the native Teleproxy service run the same version, and that this Claude account is still registered`)
   const result = parseFrame(body)
   if (!result) throw new Error("Invalid Teleproxy response for Claude rotation")
   return result
@@ -544,7 +544,7 @@ export async function runPoolClaude(dir, args, env) {
     && !flags.includes("--fork-session") && !option("--resume-session-at") && !option("--max-budget-usd")
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
   if (flags.some(a => a === "--from-pr" || a.startsWith("--from-pr=")) || (args[0] === "auth" && args[1] !== "status") || args[0] === "setup-token")
-    throw new Error("Choose a named Claude profile for this command")
+    throw new Error("Choose a named Claude account for this command")
   const terminal = handoff && process.stdin.isTTY && process.stdout.isTTY && (args.length === 0
     || (continuing && args.length === 1) || (resume === 0 && args.length === (flags[0].includes("=") ? 1 : 2)))
   const selection = {
@@ -563,7 +563,7 @@ export async function runPoolClaude(dir, args, env) {
     if (next.error) result = next
     else {
       if (next.transcript && !supported)
-        throw new Error(`Cross-profile resume requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
+        throw new Error(`Resuming on another Claude account requires Claude Code 2.1.${minimumHandoffPatch} or newer`)
       result = await route(dir, { ...selection, handoff: Boolean(next.transcript) })
     }
   }
@@ -571,9 +571,9 @@ export async function runPoolClaude(dir, args, env) {
   try {
     for (;;) {
       const { name, error, registration, transcript } = result
-      if (error === "unknown_session") throw new Error("No signed-in profile owns this session")
-      if (error === "session_limited") throw new Error("This session's profile has no available quota. Resume after the reset.")
-      if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error("No available Claude profile")
+      if (error === "unknown_session") throw new Error("No signed-in Claude account owns this session")
+      if (error === "session_limited") throw new Error("This session's Claude account has no available quota. Resume after the reset.")
+      if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error(result.message ?? "No available Claude account")
       const home = join(dir, "claude", name)
       let launch = registration ? installHooks(home, args, flags) : args
       if (transcript) {
@@ -588,7 +588,8 @@ export async function runPoolClaude(dir, args, env) {
         : await printClaude(dir, launch, clean, format, sdk, selection.model)
       if (typeof outcome === "number") return outcome
       result = await route(dir, handoffSelection(outcome, selection.model))
-      if (!result.transcript || result.registration === registration) throw new Error("Claude handoff unavailable")
+      if (!result.error && (!result.transcript || result.registration === registration))
+        throw new Error(`Claude handoff unavailable: ${result.transcript ? "no other Claude account can take this session" : "Teleproxy found no transcript to move to another Claude account"}`)
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
         MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }
     }

@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
-import type { Router } from "./routing.ts"
+import { backAt, remaining, type Router } from "./routing.ts"
 
 export interface ClaudeSelection {
   key?: string
@@ -24,6 +24,7 @@ export interface ClaudeSelectionResult {
   registration?: string
   transcript?: string
   error?: string
+  message?: string
 }
 
 const RACY_MS = 20
@@ -364,6 +365,15 @@ function validateInput(input: ClaudeSelection) {
   }
 }
 
+// The launcher prints this as is, so it says why no Claude account can take the launch and when the first one is back.
+function noCapacity(candidates: Array<{ blockedUntil: number } & Parameters<typeof remaining>[0]>, model: string, now: number) {
+  if (!candidates.length) return "No Claude account is registered. Run `everyplace teleproxy login claude <name>` to add one."
+  const back = Math.min(...candidates.map(c => Math.max(c.blockedUntil, remaining(c, now, model).refill)))
+  const only = candidates.length === 1
+  const wait = `${only ? "The only Claude account is" : `All ${candidates.length} Claude accounts are`} out of quota${model ? ` for ${model}` : ""} or cooling down.`
+  return wait + (back > now && Number.isFinite(back) ? ` ${only ? "It is" : "The first one is"} back ${backAt(back, now)}.` : "")
+}
+
 function planSelection(
   store: RotationStore,
   router: Router,
@@ -373,7 +383,7 @@ function planSelection(
 ): SelectionPlan {
   const { key, resume, probe, registration, directory, interactiveDirectory, event } = input
   if (event) {
-    if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown profile")
+    if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown Claude account")
     if (event === "limited") {
       const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
       const known = Number.isSafeInteger(reset) && reset > now
@@ -409,7 +419,7 @@ function planSelection(
   const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
   const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
   const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
-  if (!selected) return { done: { error: owner ? "session_limited" : "no_capacity" } }
+  if (!selected) return { done: owner ? { error: "session_limited" } : { error: "no_capacity", message: noCapacity(candidates, model, now) } }
   const needsTranscript = Boolean(session && source && (!preferred || active))
   return { needsTranscript, sourceHome: source?.home, session: session || undefined, selected, probe: Boolean(probe) }
 }
