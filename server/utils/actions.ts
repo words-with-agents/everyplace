@@ -32,7 +32,7 @@ export async function saveActions(db: Db, machineId: string, body: InferOutput<t
         json_extract(row.value, '$.cause'), json_extract(row.value, '$.outcome'), json_extract(row.value, '$.parentId'),
         json_extract(row.value, '$.project')
       FROM ${machines}, json_each(${JSON.stringify(body.actions)}) AS row
-      WHERE ${machines.id} = ${machineId} AND ${machines.actionsEpoch} = ${epoch} AND ${machines.skillsOnly} = 0
+      WHERE ${machines.id} = ${machineId} AND ${machines.actionsEpoch} = ${epoch}
       ON CONFLICT (machine_id, id) DO UPDATE SET outcome = excluded.outcome
     `),
     () => db.select({ epoch: machines.actionsEpoch }).from(machines).where(eq(machines.id, machineId)),

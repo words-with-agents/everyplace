@@ -154,7 +154,7 @@ Everyplace records each thing it does on a computer without being asked, such as
 
 Sharing is off by default. Run `everyplace sync --share-actions` with the saved pairing to upload the last 29 days and keep uploading on later syncs. It checks the workspace and server first and does not start a library sync. Run `everyplace sync --no-share-actions` to stop and delete this computer's shared actions. Local rows stay intact.
 
-The server receives the kind, actor, cause, outcome, times, parent action and a hashed subject. The hash uses the pairing key, so a thread's actions line up with its shared activity session without revealing its ID. It also receives the project name when the action records one. Thread titles, prompts, paths, error text and detail stay local. Shared actions older than 30 days are deleted by later uploads.
+The server receives the kind, actor, cause, outcome, times, parent action and a hashed subject. The hash uses the pairing key, so a thread's actions line up with its shared activity session without revealing its ID. It also receives the project name when the action records one. Thread titles, prompts, paths, error text and detail stay local. Shared actions older than 30 days are hidden, and later uploads from the same computer delete them.
 
 **Computers → Actions** lists them newest first for one computer or all of them. The same reader serves `GET /api/workspaces/<id>/actions`, the `everyplace.actions` operation for the signed-in CLI and Console MCP, and `get_actions` on the hosted connector, which needs the workspace's usage grant. Pass the returned `nextCursor` as `before` for older pages.
 

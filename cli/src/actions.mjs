@@ -23,14 +23,12 @@ function open(dir, { create = true } = {}) {
   const fresh = !existsSync(file)
   if (!create && fresh) return null
   if (create) mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(file, create ? {} : { readOnly: true })
+  const db = new DatabaseSync(file, { readOnly: !create, timeout: 5000 })
   if (!create) return db
   if (fresh) chmodSync(file, 0o600)
-  // Several processes write here: the supervisor, webhooks, rotation and sync.
+  // Several processes write here: the supervisor, webhooks, rotation and sync. The rollback journal stays on because
+  // switching a new file to WAL ignores the timeout and fails when two of them start together.
   db.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
     CREATE TABLE IF NOT EXISTS actions (
       id TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL,
       subject_kind TEXT NOT NULL, subject TEXT NOT NULL, cause TEXT, outcome TEXT NOT NULL,

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { Worker } from "node:worker_threads"
 import { actionCursor, listActions, markUploaded, pendingUpload, recordAction, resetUploaded, updateAction } from "../cli/src/actions.mjs"
 
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
@@ -81,3 +82,27 @@ test("enabling sharing again sends everything once more", () => withDir((dir) =>
   resetUploaded(dir)
   assert.equal(pendingUpload(dir, { since: 0 }).length, 1)
 }))
+
+test("writers that start together all record and read without a lock error", async (t) => {
+  const module = JSON.stringify(new URL("../cli/src/actions.mjs", import.meta.url).href)
+  for (let round = 0; round < 5; round++) {
+    const dir = mkdtempSync(join(tmpdir(), "actions-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const gate = new Int32Array(new SharedArrayBuffer(4))
+    await Promise.all(Array.from({ length: 6 }, () => new Promise((resolve, reject) => {
+      const worker = new Worker(`
+        const { workerData: { dir, gate, base } } = require("node:worker_threads")
+        import(${module}).then(({ recordAction, listActions }) => {
+          if (Atomics.add(gate, 0, 1) === 5) Atomics.notify(gate, 0)
+          for (let n; (n = Atomics.load(gate, 0)) < 6;) Atomics.wait(gate, 0, n, 50)
+          for (let i = 0; i < 5; i++) {
+            recordAction(dir, base)
+            listActions(dir)
+          }
+        })`, { eval: true, workerData: { dir, gate, base } })
+      worker.on("error", reject)
+      worker.on("exit", resolve)
+    })))
+    assert.equal(listActions(dir).length, 30)
+  }
+})

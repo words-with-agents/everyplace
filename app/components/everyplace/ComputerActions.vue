@@ -34,10 +34,13 @@ const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.
 
 watch(data, () => { older.value = []; cursor.value = null })
 async function loadOlder() {
+  const newest = data.value
   loadingOlder.value = true
   olderError.value = false
   try {
     const page = await $fetch<ActionPage>(`/api/workspaces/${props.workspace.id}/actions`, { query: { machineId: props.machineId, before: more.value } })
+    // A poll or another computer replaced the list this page continues.
+    if (data.value !== newest) return
     older.value.push(...page.actions)
     cursor.value = page.nextCursor
   } catch {

@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { sql } from "drizzle-orm"
 import { safeParse } from "valibot"
 import { saveActions, workspaceActions } from "../server/utils/actions.ts"
-import { claimPairing, createPairing, createWorkspace, removeMachine } from "../server/utils/everyplace.ts"
+import { claimPairing, createPairing, createWorkspace, removeMachine, updateMachine } from "../server/utils/everyplace.ts"
 import { ActionsBody, ActionLogSearch } from "../server/utils/everyplace-schemas.ts"
 import { testDb } from "./helpers.ts"
 
@@ -42,6 +42,13 @@ test("actions are saved once per id, change outcome on repeat, and read back new
   assert.equal(actions[0]!.machineId, machineId)
   assert.deepEqual((await workspaceActions(db, "owner", other, {}, now)).actions, [])
   await assert.rejects(workspaceActions(db, "stranger", id, {}, now), { status: 404 })
+})
+
+test("a skills-only computer that shares actions has them saved", async () => {
+  const { db, id, machineId } = await paired()
+  await updateMachine(db, "owner", id, machineId, { skillsOnly: true })
+  await saveActions(db, machineId, { epoch: 0, actions: [action(1)] }, now)
+  assert.deepEqual((await workspaceActions(db, "owner", id, {}, now)).actions.map(row => row.id), [uuid(1)])
 })
 
 test("pages with a cursor, filters by kind and time, and hides actions older than 30 days", async () => {
