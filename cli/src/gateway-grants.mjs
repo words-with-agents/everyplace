@@ -14,12 +14,17 @@ export const grantsFile = data => join(data, "gateway", "grants.json")
 export const isToolPath = path => typeof path === "string" && PATH.test(path) && !containsSecret(path)
 export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
 
-/** Throws unless `grant` is an HTTPS endpoint with a non-empty match, as the gateway enforces for --writes-from. */
+/**
+ * Throws unless `grant` is an HTTPS endpoint with the fields the input must match, or "any" for every input.
+ * Only `destructive: true` opens a tool that does not declare itself non-destructive.
+ */
 export function checkWriteGrant(grant) {
-  const url = typeof grant?.endpoint === "string" && URL.parse(grant.endpoint)
+  const { endpoint, match, destructive, ...unknown } = isRecord(grant) ? grant : {}
+  const url = typeof endpoint === "string" && URL.parse(endpoint)
   if (url?.protocol !== "https:" || url.username || url.password || url.hash
-      || !isRecord(grant.match) || !Object.keys(grant.match).length || Object.keys(grant).length !== 2)
-    throw new Error("Each write grant needs an HTTPS endpoint and a non-empty match object.")
+      || (match !== "any" && !(isRecord(match) && Object.keys(match).length))
+      || ![undefined, true].includes(destructive) || Object.keys(unknown).length)
+    throw new Error('Each write grant needs an HTTPS endpoint and a match that is a non-empty object or "any". Its only other field is "destructive": true.')
   if (containsSecret(JSON.stringify(grant))) throw new Error("A write grant cannot hold a secret.")
 }
 
@@ -90,11 +95,11 @@ function saveGrants(file, grants) {
   writeFile(file, JSON.stringify({ ...grants, reads: sorted(grants.reads), prompts: sorted(grants.prompts) }, null, 2) + "\n")
 }
 
-/** Every granted path, for listing: [kind, path, match?]. */
+/** Every granted path, for listing: [kind, path, match?, destructive?]. */
 export function grantRows(grants) {
   return [
     ...grants.reads.map(path => ["read", path]),
     ...grants.prompts.map(path => ["prompt", path]),
-    ...Object.entries(grants.writes).map(([path, { match }]) => ["write", path, match]),
+    ...Object.entries(grants.writes).map(([path, { match, destructive }]) => ["write", path, match, destructive]),
   ]
 }
