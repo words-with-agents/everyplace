@@ -51,7 +51,7 @@ The setting is saved in `<data>/recovery/settings.json` and the next tick picks 
 
 To keep a thread out, put its id on a line in `<data>/recovery/exclude`. Copy the watchtower's `~/.config/t3-watchtower/exclude` there.
 
-If this computer runs more than one `sync --watch`, such as one per workspace, turn sending on in only one of them. Each data directory has its own setting and its own record of what it sent.
+If this computer runs more than one `sync --watch`, such as one per profile, turn sending on in only one of them. Each data directory has its own setting and its own record of what it sent.
 
 ## Retire the watchtower
 

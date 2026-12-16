@@ -108,7 +108,7 @@ test("the read preference covers verified apps on one computer and profile only"
   const text = readPreference(apps, "Personal", "mc_laptop")!
   assert.match(text, /before Executor: Notes, Mail Ignore this\./)
   assert.doesNotMatch(text, /GitHub|Docs|Calendar/)
-  assert.match(text, /Import profile: "Personal"/)
+  assert.match(text, /Executor profile: "Personal"/)
   assert.match(text, /Stop and report, without retrying/)
   assert.match(text, /Never request, grant or widen access/)
   assert.match(text, /Say which reason applies/)

@@ -54,7 +54,7 @@ async function save() {
     open.value = false
   } catch (error: unknown) {
     failure.value = (error as { statusCode?: number }).statusCode === 409
-      ? "This workspace or instruction changed. Close this and try again."
+      ? "This profile or instruction changed. Close this and try again."
       : "Couldn’t save the read preference. Try again in a moment."
   } finally {
     busy.value = false
@@ -74,7 +74,7 @@ async function save() {
       <div class="flex flex-col gap-4 text-sm">
         <p v-if="verified.length">Verified apps · <strong>{{ verified.map(app => app.name).join(", ") }}</strong></p>
         <p v-else>No apps have a current verified read. This preference won’t sync until it covers a verified app.</p>
-        <p class="text-muted">Import profile · <strong class="text-default">{{ workspace.importProfile }}</strong></p>
+        <p class="text-muted">Executor profile · <strong class="text-default">{{ workspace.importProfile }}</strong></p>
         <template v-if="existing">
           <p v-if="machine?.skillsOnly">{{ machine.name }} syncs skills only. This preference is paused.</p>
           <p v-else-if="machine">Computer · <strong>{{ machine.name }}</strong>. Updating refreshes the app list without changing agent settings.</p>
@@ -93,7 +93,7 @@ async function save() {
           <p class="text-xs text-muted">The preference applies only on the chosen computer.</p>
         </div>
         <template v-if="body">
-          <p class="text-muted">Agents stop and report instead of falling back when Everyplace denies a read, uses another account or profile, or cannot tell which. A fallback to Executor names its reason.</p>
+          <p class="text-muted">Agents stop and report instead of falling back when Everyplace denies a read, uses another account or Executor profile, or cannot tell which. A fallback to Executor names its reason.</p>
           <pre class="max-h-60 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">{{ body }}</pre>
         </template>
       </div>

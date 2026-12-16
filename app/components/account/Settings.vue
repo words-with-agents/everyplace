@@ -8,9 +8,9 @@ const $auth = useAuthClient()
 const toast = useToast()
 const colorMode = useColorMode()
 const sections = [
-  { title: "Profile", icon: "i-mingcute-user-3-line" },
-  { title: "Account", icon: "i-lucide-key-round" },
-  { title: "Appearance", icon: "i-mingcute-palette-line" },
+  { title: "Profile", label: "Account", icon: "i-mingcute-user-3-line" },
+  { title: "Account", label: "Sign-in", icon: "i-lucide-key-round" },
+  { title: "Appearance", label: "Appearance", icon: "i-mingcute-palette-line" },
 ]
 const section = ref("Account")
 const themes = [
@@ -103,7 +103,7 @@ const added = (date?: string | Date | null) =>
 </script>
 
 <template>
-  <UiModal v-model:open="open" title="Settings" description="Your account and appearance." hide-description>
+  <UiModal v-model:open="open" title="Settings" description="Your account, sign-in and appearance." hide-description>
     <template #navigation>
       <nav aria-label="Settings" class="flex flex-wrap gap-1 px-3 pb-3 md:flex-col">
         <button
@@ -111,12 +111,12 @@ const added = (date?: string | Date | null) =>
           class="everyplace-nav max-md:!w-auto max-md:!px-2" :aria-current="section === item.title ? 'page' : undefined"
           @click="section = item.title"
         >
-          <UiIcon :name="item.icon" class="max-md:hidden" /> {{ item.title }}
+          <UiIcon :name="item.icon" class="max-md:hidden" /> {{ item.label }}
         </button>
       </nav>
     </template>
     <template #body>
-      <h2 class="mb-6 text-lg font-semibold text-highlighted">{{ section }}</h2>
+      <h2 class="mb-6 text-lg font-semibold text-highlighted">{{ sections.find(item => item.title === section)?.label }}</h2>
       <AccountProfile v-if="open" v-show="section === 'Profile'" :user="user" />
       <div v-if="section === 'Appearance'" class="flex flex-wrap items-center justify-between gap-4">
         <div class="text-sm">

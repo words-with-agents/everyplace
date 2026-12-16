@@ -67,7 +67,7 @@ test("decisions count stages once per round and match delayed responses by recei
   assert.deepEqual(await report(), { ...expected, resolved: 2, awaitingAnswer: 0, awaitingResumption: 0 })
 })
 
-test("only explicit local reads in the paired workspace see counts and never receive IDs or input", async t => {
+test("only explicit local reads in the paired profile see counts and never receive IDs or input", async t => {
   const { pair, server, report, append, file, mcp } = fixture(t)
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected request"))
   await assert.rejects(report(), /pair/i)

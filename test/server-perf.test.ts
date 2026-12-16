@@ -12,6 +12,7 @@ import {
   machineFromToken, requestDoctor, saveItem, setPrimary, setSkillTarget, teleproxyServer, type Db,
 } from "../server/utils/everyplace.ts"
 import { answerQuestion, deviceAnswerFromToken, saveActivity, workspaceActivity } from "../server/utils/computer-activity.ts"
+import { saveActions, workspaceActions } from "../server/utils/actions.ts"
 import { saveJobs, workspaceJobs } from "../server/utils/jobs.ts"
 import { saveUsage, setAgentUsageAccess, workspaceUsage } from "../server/utils/usage.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
@@ -60,6 +61,10 @@ test("new D1 indexes eliminate full table scans on hot server queries", () => {
     ["skill_exclusions_item_idx", "SELECT * FROM skill_exclusions WHERE item_id = ?", ["it_1"]],
     ["loadout_workspaces_primary_machine_idx", "SELECT id FROM loadout_workspaces WHERE primary_machine_id = ?", ["mc_1"]],
     ["direct_limitations_contributed_at_idx", "SELECT * FROM direct_limitations WHERE contributed = 1 AND at BETWEEN ? AND ?", [100, 200]],
+    ["computer_actions_machine_at_idx",
+      "SELECT * FROM computer_actions JOIN loadout_machines ON loadout_machines.id = computer_actions.machine_id WHERE loadout_machines.workspace_id = ? AND computer_actions.at >= ? ORDER BY computer_actions.at DESC",
+      ["ws_1", 1000]],
+    ["computer_actions_machine_at_idx", "SELECT rowid FROM computer_actions WHERE machine_id = ? AND at < ? LIMIT 100", ["mc_1", 1000]],
     ["teleproxy_actions_machine_idx", "SELECT * FROM teleproxy_actions WHERE machine_id = ?", ["mc_1"]],
   ]
   for (const [indexName, sql, params] of cases) {
@@ -322,6 +327,8 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   const now = Date.parse("2026-12-15T12:00:00Z")
   await saveJobs(d1Like, machineId, { epoch: true }, now)
   await saveJobs(d1Like, machineId, { epoch: 0, report: { reportedAt: now, jobs: [] } }, now)
+  await saveActions(d1Like, machineId, { epoch: true }, now)
+  await saveActions(d1Like, machineId, { epoch: 0, actions: [{ id: "00000000-0000-4000-8000-000000000001", at: now, kind: "revive", actor: "recovery", subjectKind: "thread", subject: "0".repeat(64), outcome: "ok" }] }, now)
   await deviceQuota(d1Like, machineId, {
     action: "report", snapshot: "snap-1",
     accounts: [{ id: "acc-1", provider: "codex", state: "ready", eligible: true, credits: true, checkedAt: now }],
@@ -348,6 +355,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   for (const [name, fn, strangerFn] of [
     ["workspaceActivity", () => workspaceActivity(d1Like, "owner", ws.id, now), () => workspaceActivity(d1Like, "stranger", ws.id, now)],
     ["workspaceJobs", () => workspaceJobs(d1Like, "owner", ws.id, now), () => workspaceJobs(d1Like, "stranger", ws.id, now)],
+    ["workspaceActions", () => workspaceActions(d1Like, "owner", ws.id, {}, now), () => workspaceActions(d1Like, "stranger", ws.id, {}, now)],
     ["workspaceUsage", () => workspaceUsage(d1Like, "owner", ws.id, now), () => workspaceUsage(d1Like, "stranger", ws.id, now)],
     ["workspaceLimitations", () => workspaceLimitations(d1Like, "owner", { id: ws.id, days: 7, includeDetails: false }, now), () => workspaceLimitations(d1Like, "stranger", { id: ws.id, days: 7, includeDetails: false }, now)],
     ["getWorkspaceSummary", () => getWorkspaceSummary(d1Like, "owner", ws.id), () => getWorkspaceSummary(d1Like, "stranger", ws.id)],
@@ -449,7 +457,7 @@ test("D1 batchQueries consolidation, folded workspace/teleproxy reads, org insta
   assert.match(roBody.result.content[0]!.text, /Read and publish/)
   const missingBody = await (await mcpCall("set_computer_icon", { id: "ws_missing", machineId, icon: "server" })).json() as { result: { isError: boolean; content: { text: string }[] } }
   assert.equal(missingBody.result.isError, true)
-  assert.match(missingBody.result.content[0]!.text, /No workspace/)
+  assert.match(missingBody.result.content[0]!.text, /No profile/)
 })
 
 test("ETag / If-None-Match 304 Not Modified with zero staleness on skill catalog, skill releases, and Teleproxy summary", async () => {

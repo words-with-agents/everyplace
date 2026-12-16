@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// One computer's state in words: online or when it was last seen, and whether it runs the workspace's latest revision.
+// One computer's state in words: online or when it was last seen, and whether it runs the profile's latest revision.
 import { online, syncStatus } from "../../utils/computer"
 import { useTimeAgo } from "@vueuse/core"
 import type { Machine } from "../Workspace.vue"

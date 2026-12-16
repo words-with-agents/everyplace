@@ -72,7 +72,7 @@ function submit(body: string, action: "publish" | "propose") {
     :icon="item.shared ? 'i-lucide-history' : 'i-lucide-user-plus'" :label="item.shared ? 'Versions' : 'Share'"
     @click="open = true"
   />
-  <UiModal v-model:open="open" :title="item.name" :description="item.shared ? 'Choose a version for this workspace.' : 'Share this skill without giving access to the rest of the workspace.'">
+  <UiModal v-model:open="open" :title="item.name" :description="item.shared ? 'Choose a version for this profile.' : 'Share this skill without giving access to the rest of the profile.'">
     <template #body>
       <p v-if="!detail && pending" role="status" class="text-sm text-muted">Loading…</p>
       <fieldset v-if="detail" class="min-w-0 space-y-5 text-sm wrap-anywhere" :disabled="!!pending">
@@ -177,7 +177,7 @@ function submit(body: string, action: "publish" | "propose") {
           </section>
           <section v-if="detail.grantId && !editing" class="space-y-2 border-t border-default pt-4">
             <template v-if="confirm === 'leave'">
-              <p>This removes the skill from your workspace and synced computers. {{ item.source.startsWith('org:') ? 'Switch to the organization to install it again.' : 'You’ll need another invitation to get it back.' }}</p>
+              <p>This removes the skill from your profile and synced computers. {{ item.source.startsWith('org:') ? 'Switch to the organization to install it again.' : 'You’ll need another invitation to get it back.' }}</p>
               <UiButton label="Cancel" variant="ghost" @click="confirm = ''" />
               <UiButton label="Confirm leaving" color="error" @click="leave(detail.grantId)" />
             </template>

@@ -87,7 +87,7 @@ const inventory = v.strictObject({
 
 export function reviewInventory(input: unknown, workspaceName: string, items: LibraryItem[]) {
   const report = v.parse(inventory, input)
-  if (report.profile !== workspaceName) throw new ImportProfileError("Choose the inventory for this workspace.")
+  if (report.profile !== workspaceName) throw new ImportProfileError("Choose the inventory for this profile.")
   if (new Set(report.apps.map(app => app.slug)).size !== report.apps.length) throw new Error("Duplicate app")
   const apps = report.apps.map(app => {
     const body = directServers.get(app.slug)
@@ -102,10 +102,10 @@ export function reviewImport(input: unknown, origin = "", workspaceName?: string
   const values = v.parse(v.pipe(v.array(v.unknown()), v.minLength(1), v.maxLength(200)), input)
   const destinations = new Set(values.map(value =>
     value && typeof value === "object" && "profile" in value ? value.profile : undefined))
-  if (destinations.size > 1) throw new ImportProfileError("This file mixes destinations. Export one workspace at a time.")
+  if (destinations.size > 1) throw new ImportProfileError("This file mixes destinations. Export one profile at a time.")
   const [destination] = destinations
   const profile = v.parse(v.optional(ImportProfile), destination)
-  if (profile && profile !== workspaceName) throw new ImportProfileError(`Open the workspace with Executor profile ${profile} and choose this file again.`)
+  if (profile && profile !== workspaceName) throw new ImportProfileError(`Open the profile with Executor profile ${profile} and choose this file again.`)
   const skipped: number[] = []
   const rows = []
   let selfHosted = false
