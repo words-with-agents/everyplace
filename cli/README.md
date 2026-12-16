@@ -52,7 +52,9 @@ The gateway serves reads by default. To let a gateway save drafts, pass `--write
 }
 ```
 
-Each key names one tool on an authenticated HTTPS connection. The gateway checks the full endpoint and requires the tool to declare both `readOnlyHint: false` and `destructiveHint: false`. Use a tool that enforces its own permissions. The gateway compares each top-level field in `match` exactly and forwards the remaining fields to the tool. Keep secrets out of the file because `search` returns the matching fields.
+Each key names one tool on an authenticated HTTPS connection. The gateway checks the full endpoint and requires the tool to declare both `readOnlyHint: false` and `destructiveHint: false`. Use a tool that enforces its own permissions. The gateway compares each top-level field in `match` exactly and forwards the remaining fields to the tool. Set `"match": "any"` to accept every input. Keep secrets out of the file because `search` returns the matching fields.
+
+Some tools can overwrite or delete, and declare `destructiveHint: true` or no hint at all. To allow one of them, add `"destructive": true` to its grant. `search` then marks the entry `destructive: true`, and the gateway's `write` tool declares `destructiveHint: true`.
 
 Use `search` to find paths marked with `method: "write"`, and read the schema and required values in the same entry. Call `write` with that path and one input. Scripts and prompts cannot invoke the write. If the result is uncertain, read back the current state before retrying.
 
