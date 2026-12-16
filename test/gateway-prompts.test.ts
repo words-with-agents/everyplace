@@ -6,6 +6,7 @@ import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+import { one } from "./gateway-script.ts"
 
 // Synthetic Codex app server. Each profile's servers come from servers.json in its CODEX_HOME,
 // and every tool call is logged to that profile's own `calls` file.
@@ -85,7 +86,7 @@ test("a --prompt grant serves one read-only tool as a tool-backed prompt and gra
     { method: "initialize", params: {} }, { method: "prompts/list" }, get("notes.brief", { topic: "tides" }),
     get("notes.brief", { topic: "tides", mode: "two" }),
     { method: "tools/call", params: { name: "search", arguments: {} } },
-    { method: "tools/call", params: { name: "call", arguments: { path: "notes.brief", input: { topic: "tides" } } } },
+    { method: "tools/call", params: { name: "execute", arguments: one("notes.brief", { topic: "tides" }) } },
   ])
   assert.deepEqual(init.result.capabilities, { tools: {}, prompts: {} })
   assert.deepEqual(list.result.prompts, [{ name: "notes.brief", description: "Write a topic brief", arguments: [
