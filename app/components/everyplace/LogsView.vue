@@ -70,7 +70,7 @@ const teleproxyRows = computed<LogRow[]>(() => (teleproxy.data.value?.report?.ac
       key: `${account.id}:${bucket.time}`,
       title: account.name,
       detail: `${total.toLocaleString("en")} ${total === 1 ? "request" : "requests"}`,
-      outcome: bucket.failed ? `${bucket.failed.toLocaleString("en")} failed` : "",
+      outcome: bucket.failed ? `${bucket.failed.toLocaleString("en")} failed` : "OK",
       time: bucket.time,
       strong: bucket.failed > 0,
     }
