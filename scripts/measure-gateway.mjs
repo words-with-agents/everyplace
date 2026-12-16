@@ -121,7 +121,7 @@ function runOnce(task, run, config) {
       const counted = count(stdout.split("\n").filter(line => line.startsWith("{")))
       const right = !timedOut && matches(task.answer, counted.answer)
       const failure = timedOut ? "timeout" : code ? `exit ${code}: ${stderr.trim().slice(-300)}` : right ? undefined : "wrong answer"
-      done({ task: task.id, run, wallMs: Math.round(performance.now() - started), ...counted, right, failure, transcript: join(dir, "transcript.jsonl") })
+      done({ task: task.id, run, wallMs: Math.round(performance.now() - started), ...counted, right, failure })
     })
   })
 }
@@ -132,11 +132,12 @@ async function measure() {
   const cli = resolve(values.cli)
   const config = { tasks, cli, scratch: mkdtempSync(join(resolve(values.scratch), `measure-${values.label}-`)) }
   const selected = tasks.tasks.filter(task => !values.task || values.task.includes(task.id))
+  console.log(`Transcripts go to ${config.scratch}`)
   const jobs = Array.from({ length: Number(values.runs) }, (_, run) => selected.map(task => ({ task, run }))).flat()
-  const git = args => execFileSync("git", ["-C", dirname(cli), ...args], { encoding: "utf8" }).trim()
+  const git = args => execFileSync("git", ["-C", dirname(dirname(cli)), ...args], { encoding: "utf8" }).trim()
   const output = {
     label: values.label,
-    cli: { commit: git(["rev-parse", "HEAD"]), dirty: git(["status", "--porcelain", "--", "."]) !== "" },
+    cli: { head: git(["rev-parse", "HEAD"]), commit: git(["log", "-1", "--format=%H", "--", "."]), dirty: git(["status", "--porcelain", "--", "."]) !== "" },
     claude: execFileSync("claude", ["--version"], { encoding: "utf8" }).trim(),
     tasksSha256: createHash("sha256").update(raw).digest("hex"),
     startedAt: new Date().toISOString(),
@@ -167,7 +168,7 @@ function compare(files) {
   const arms = files.map(file => JSON.parse(readFileSync(file, "utf8")))
   const metrics = {
     "gateway requests": run => run.totalRequests,
-    "characters returned": run => run.characters,
+    "characters returned to the agent": run => run.characters,
     "input tokens (incl. cache)": run => run.inputTokens + run.cacheCreationTokens + run.cacheReadTokens,
     "output tokens": run => run.outputTokens,
     "wall time (s)": run => run.wallMs / 1000,
