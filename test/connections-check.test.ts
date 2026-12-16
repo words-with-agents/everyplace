@@ -213,7 +213,7 @@ test("flags hosted, self-hosted and local Executor by transport and hides sensit
 })
 
 test("uses fixed errors for invalid input, Codex errors and missing programs", async t => {
-  await assert.rejects(fixture(t, [{ name: "private", url: "private" }], [], [])(), /^Error: Cannot read connections.json\. Sync this workspace first\.$/)
+  await assert.rejects(fixture(t, [{ name: "private", url: "private" }], [], [])(), /^Error: Cannot read connections.json\. Sync this profile first\.$/)
   await assert.rejects(fixture(t, [], [], [])(), /^Error: Cannot check MCP servers\. Check Codex and the selected CODEX_HOME\.$/)
   await assert.rejects(fixture(t, [], [], [])("--watch"), /Run everyplace connections check/)
   const root = mkdtempSync(join(tmpdir(), "everyplace-missing-"))

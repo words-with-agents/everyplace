@@ -123,7 +123,7 @@ test("manual and scheduled refreshes wait for the same report", async t => {
   assert.equal((await reader.refresh()).status, "ready")
 })
 
-test("local reports stay offline, recover from bad data and never replace a saved workspace", async t => {
+test("local reports stay offline, recover from bad data and never replace a saved profile", async t => {
   const { reader, restart, calls, file } = await setup(t)
   const local = join(dirname(file), "local-summary.json")
   writeFileSync(local, JSON.stringify(report))

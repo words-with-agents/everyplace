@@ -18,7 +18,7 @@ async function save() {
     emit("saved")
   } catch (e) {
     error.value = (e as { statusCode?: number }).statusCode === 409
-      ? "You already have a workspace with that name." : "Couldn't save changes. Try again."
+      ? "You already have a profile with that name." : "Couldn't save changes. Try again."
   } finally {
     busy.value = false
   }

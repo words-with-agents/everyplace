@@ -18,7 +18,7 @@ const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|AUTH/i
 
 function readProfiles(file, profile) {
   const text = withoutBom(readText(file) ?? "")
-  const invalid = "Expected a JSON object with unique profile names in --profiles."
+  const invalid = "Expected a JSON object with unique Executor profile names in --profiles."
   let root
   try {
     root = JSON.parse(text)
@@ -32,14 +32,14 @@ function readProfiles(file, profile) {
   const owners = new Map()
   for (const [owner, names] of Object.entries(root)) {
     if (!owner.trim() || owner.trim() !== owner || owner.length > 60 || !isStringList(names) || names.some(name => name.length > 64 || !SKILL_NAME.test(name))) {
-      throw new Error("Use workspace names of 1–60 characters and lists of skill names in --profiles.")
+      throw new Error("Use Executor profile names of 1–60 characters and lists of skill names in --profiles.")
     }
     for (const name of names) {
       if (owners.has(name)) throw new Error(`${name} is listed more than once in --profiles.`)
       owners.set(name, owner)
     }
   }
-  if (!Object.hasOwn(root, profile)) throw new Error(`Unknown profile ${profile} in --profiles.`)
+  if (!Object.hasOwn(root, profile)) throw new Error(`Unknown Executor profile ${profile} in --profiles.`)
   return owners
 }
 
@@ -87,8 +87,8 @@ export function inventory({ home, store, env = {}, withSidecars = false, profile
     if (new Set(locations.map(at => attachmentDigest(at.sidecars))).size > 1) problems.add("local file lists differ between agents")
     skill.sensitive = [...new Set(locations.flatMap((at) => at.sensitive))]
     if (skill.sidecars.length && !withSidecars) problems.add("has sidecar files; see docs/skill-sidecars.md before importing")
-    if (owners && !owners.has(name)) problems.add("not assigned to a profile")
-    else if (owners && owners.get(name) !== profile) problems.add("assigned to another profile")
+    if (owners && !owners.has(name)) problems.add("not assigned to an Executor profile")
+    else if (owners && owners.get(name) !== profile) problems.add("assigned to another Executor profile")
     skill.problems = [...problems]
     // The body never reaches the report, only a bundle the user asked for.
     Object.defineProperty(skill, "body", { value: locations[0].body, enumerable: false })
@@ -316,7 +316,7 @@ export function describeInventory(report) {
   }
   for (const problem of report.problems) lines.push(problem)
   lines.push(report.profile
-    ? `Nothing was changed. To bundle ready skills for ${report.profile}, repeat this command with --skill <name> --out <file>.`
+    ? `Nothing was changed. To bundle ready skills for the Executor profile ${report.profile}, repeat this command with --skill <name> --out <file>.`
     : "Nothing was changed. Bundle ready skills with: everyplace migrate --skill <name> --out <file>")
   return lines
 }

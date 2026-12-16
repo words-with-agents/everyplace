@@ -27,7 +27,7 @@ Keep your skills, instructions and app connections in one place. Take them with 
 > **Visual:** Work and Personal show different computers and connections.
 
 <!-- Hero diagram detail: centered jade Rutas hub, with no checkmarks or checkboxes on any item and no client sublabels. Keep the access explanation below the diagram.
-Switch between Work and Personal. Show the selected workspace’s computers and apps.
+Switch between Work and Personal. Show the selected profile’s computers and apps.
 Left (3 groups):
 - Skills: GitHub, npm, SKILL.md, Web
 - Computers: MacBook Pro and Mac Studio, or MacBook Air and iMac
@@ -91,7 +91,7 @@ Ask ChatGPT to turn the review into a checklist. Keep the checks for double clic
 
 Paste the checklist into a new skill. Add your project’s test command to Instructions and save Linear under Connections.
 
-> **Visual:** The Work workspace with a Checkout review skill, the pnpm test instruction and a Linear connection. (file: visuals/everyplace.svg)
+> **Visual:** The Work profile with a Checkout review skill, the pnpm test instruction and a Linear connection. (file: visuals/everyplace.svg)
 
 ### Review in Claude Code
 
@@ -110,11 +110,11 @@ Write a skill in Markdown or import a `SKILL.md` from GitHub, npm, a local file 
 
 > **Visual:** Import SKILL.md from GitHub, npm, files or web.
 
-### Personal and Work workspaces
+### Personal and Work profiles
 
 Switch between Work and Personal in the sidebar. Keep separate libraries, agent permissions and paired computers on one account.
 
-> **Visual:** Sidebar switching between Work and Personal workspaces.
+> **Visual:** Sidebar switching between Work and Personal profiles.
 
 ### See which revision each computer has
 
@@ -139,19 +139,19 @@ Run `everyplace sync` on a paired computer to fetch published updates now, or `e
 
 ### What can Claude, ChatGPT and Microsoft Copilot see?
 
-Only what you paste or authorize. Microsoft Copilot is manual copy and paste only, so it sees a one-time text snapshot. Claude, ChatGPT and other compatible MCP clients can read your current library live only after you authorize the Everyplace connector. Each authorized connector gets access to every workspace where you turn agent access on, including workspaces you enable later. Connections share app names only.
+Only what you paste or authorize. Microsoft Copilot is manual copy and paste only, so it sees a one-time text snapshot. Claude, ChatGPT and other compatible MCP clients can read your current library live only after you authorize the Everyplace connector. Each authorized connector gets access to every profile where you turn agent access on, including profiles you enable later. Connections share app names only.
 
 ### Can an authorized agent edit my skills?
 
-Not by default. Workspace agent access starts off. Use Read only when an agent just needs to read your library, and turn on Read and publish only when you want it to create or replace skills. Changes published that way can reach paired computers running the watcher.
+Not by default. Profile agent access starts off. Use Read only when an agent just needs to read your library, and turn on Read and publish only when you want it to create or replace skills. Changes published that way can reach paired computers running the watcher.
 
 ### Do I still sign in to each app separately?
 
-Yes. Everyplace stores each app’s MCP server address so it travels with your workspace. Each agent still needs its own sign-in and permissions for that service. Keep credentials and API tokens out of your skills, instructions and URLs.
+Yes. Everyplace stores each app’s MCP server address so it travels with your profile. Each agent still needs its own sign-in and permissions for that service. Keep credentials and API tokens out of your skills, instructions and URLs.
 
-### Can I share skills or a workspace with teammates?
+### Can I share skills or a profile with teammates?
 
-Not yet. Today, each workspace belongs to one account for your own agents and computers. Direct skill sharing with coworkers is still planned.
+Not yet. Today, each profile belongs to one account for your own agents and computers. Direct skill sharing with coworkers is still planned.
 
 ## 15. Final CTA
 <!-- Layout: banner -->

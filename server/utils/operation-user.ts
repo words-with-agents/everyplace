@@ -24,6 +24,6 @@ export async function operationUser(db: Db, context: OperationContext) {
   ] as const)
   if (direct[0]) return direct[0]
   if (linked.length !== 1)
-    throw new HTTPError({ status: 403, message: "Use the same verified email or link ViteHub Console in Account." })
+    throw new HTTPError({ status: 403, message: "Use the same verified email or link ViteHub Console in Settings, under Sign-in." })
   return linked[0]!
 }

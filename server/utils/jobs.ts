@@ -35,7 +35,7 @@ export async function workspaceJobs(db: Db, userId: string, workspaceId: string,
       .innerJoin(everyplaceMachines, eq(everyplaceMachines.id, jobs.machineId))
       .where(and(eq(everyplaceMachines.workspaceId, workspaceId), gt(jobs.reportedAt, now - 7 * 86_400_000))),
   ] as const)
-  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return rows.flatMap(({ jobs: { machineId, reportedAt, report } }) =>
     report && reportedAt ? [{ machineId, reportedAt, ...report }] : [])
 }

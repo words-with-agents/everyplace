@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The one search of the signed-in app: pages, computers, library items and catalog apps of the current workspace.
+// The one search of the signed-in app: pages, computers, library items and catalog apps of the current profile.
 import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList, createCommandController } from "@ui-sdk/vue/command"
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/vue/dialog"
 import { Empty } from "vite-hub/ui"
@@ -184,7 +184,7 @@ async function restoreFocusAndSelect() {
         <LoadError
           v-if="searchingApps && catalogStatus === 'error'"
           title="App catalog unavailable"
-          :description="groups.length ? 'You can still use the workspace results below.' : 'You can still search your workspace.'"
+          :description="groups.length ? 'You can still use the profile results below.' : 'You can still search your profile.'"
           label="Retry apps"
           @retry="retryCatalog"
         />

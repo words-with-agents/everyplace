@@ -83,7 +83,7 @@ function refreshSkill({ store, prefix, desired, previous, previousModes, report 
   for (const path of removals) pruneSkillDirs(store, path)
 }
 
-/** The files and links a workspace's items become, relative to the store. Unsafe names are skipped. */
+/** The files and links a profile’s items become, relative to the store. Unsafe names are skipped. */
 export function plan(items, enabled = () => true) {
   const files = new Map()
   const skills = []
