@@ -10,6 +10,7 @@ import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
+import { waitingDeliveries } from "./webhooks.ts"
 import { computerJobs, connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
@@ -863,10 +864,10 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
       }),
     })
     .where(and(eq(everyplaceMachines.id, machine.id), sameRevision))
-    .returning({ id: everyplaceMachines.id })
+    .returning({ id: everyplaceMachines.id, hooks: waitingDeliveries(db, machine, now) })
   if (!recorded) return
   const response = {
-    revision, items, ...(skillsOnly && { skillsOnly }),
+    revision, items, ...(recorded.hooks && { hooks: true }), ...(skillsOnly && { skillsOnly }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
     ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
   }

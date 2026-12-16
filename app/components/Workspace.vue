@@ -42,6 +42,7 @@ import ComputerMenu from "./everyplace/ComputerMenu.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
 import UsageView from "./everyplace/UsageView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
+import WebhooksView from "./everyplace/WebhooksView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
@@ -197,6 +198,7 @@ const library = computed(() => [
   { view: "connections" as const, label: "Connections", icon: "i-mingcute-plugin-2-line", count: rows.value.length },
   { view: "models" as const, label: "Models", icon: "i-lucide-brain-circuit", count: workspace.value?.modelRules?.length ?? 0 },
   { view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 },
+  { view: "webhooks" as const, label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ].filter(permitted))
@@ -586,6 +588,7 @@ const accountMenu = computed(() => [
           />
           <ModelsView v-else-if="view === 'models'" :key="workspace.id" :workspace="workspace" :refresh="refresh" />
           <TeleproxyView v-else-if="view === 'teleproxy'" v-model:activity="teleproxyActivity" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
+          <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <FeedbackView v-else :workspace="workspace" />

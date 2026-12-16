@@ -1,0 +1,218 @@
+import assert from "node:assert/strict"
+import { createHmac } from "node:crypto"
+import { test } from "node:test"
+import { eq } from "drizzle-orm"
+import { webhookDeliveries, teleproxyReports, everyplaceWorkspaces } from "../server/databases/default/everyplace.ts"
+import { claimPairing, createPairing, deviceSync, machineFromToken, setPrimary } from "../server/utils/everyplace.ts"
+import {
+  claimDeliveries, createWebhook, deleteWebhook, listWebhooks, providerHasQuota, readLimited, receiveWebhook,
+  reportDelivery, rotateWebhookToken, setWebhookEnabled, WebhookBody,
+} from "../server/utils/webhooks.ts"
+import * as v from "valibot"
+import { privateWorkspaces, testDb } from "./helpers.ts"
+
+const runners = { t3: true, claude: true, codex: true }
+const base = { name: "Pull requests", prompt: "Review the pull request.", provider: "claudeAgent", model: "claude-sonnet-5-5", project: "everyplace" }
+
+async function setup() {
+  const db = testDb()
+  const [ws] = await privateWorkspaces(db, "owner")
+  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, name)).token)
+  const create = async (extra: Record<string, unknown> = {}) => {
+    const input = v.parse(WebhookBody, { ...base, id: ws!.id, ...extra })
+    const made = await createWebhook(db, "owner", input)
+    const [, , , id, token] = new URL(made.url).pathname.split("/")
+    return { ...made, params: { id, token: token! } }
+  }
+  return { db, ws: ws!, pair, create }
+}
+
+const post = (body: unknown, headers: Record<string, string> = {}) =>
+  new Request("https://example.org/api/hooks/x", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) })
+
+test("the token is stored hashed, shown once and checked on every request", async () => {
+  const { db, ws, create } = await setup()
+  const hook = await create()
+  assert.match(hook.url, /\/api\/hooks\/wh_[a-z0-9]+\/whk_[A-Za-z0-9_-]{43}$/)
+  const listed = JSON.stringify(await listWebhooks(db, "owner", ws.id))
+  assert.ok(!listed.includes(hook.params.token) && !listed.includes("tokenHash"))
+  assert.equal((await receiveWebhook(db, hook.params, post({ a: 1 }))).status, 202)
+  await assert.rejects(receiveWebhook(db, { ...hook.params, token: "whk_" + "a".repeat(43) }, post({})), { status: 404 })
+  await assert.rejects(receiveWebhook(db, { id: "wh_nothing", token: hook.params.token }, post({})), { status: 404 })
+  assert.equal((await db.select().from(webhookDeliveries)).length, 1)
+
+  const rotated = await rotateWebhookToken(db, "owner", ws.id, hook.id)
+  await assert.rejects(receiveWebhook(db, hook.params, post({})), { status: 404 })
+  assert.equal((await receiveWebhook(db, { id: hook.id, token: new URL(rotated.url).pathname.split("/")[4]! }, post({}))).status, 202)
+  await assert.rejects(rotateWebhookToken(db, "stranger", ws.id, hook.id), { status: 404 })
+})
+
+test("a delivery has one outcome: accepted, duplicate, filtered, rate limited or disabled", async () => {
+  const { db, ws, create } = await setup()
+  const hook = await create({
+    filters: [{ path: "body.action", equals: ["opened", "synchronize"] }, { path: "body.draft", equals: true, not: true }],
+    replayKey: "{{header.x-github-delivery}}", maxPerHour: 3,
+  })
+  const send = (body: unknown, id?: string) => receiveWebhook(db, hook.params, post(body, id ? { "x-github-delivery": id } : {}))
+  assert.equal((await send({ action: "opened" }, "d1")).outcome, "accepted")
+  assert.equal((await send({ action: "opened" }, "d1")).outcome, "duplicate")
+  assert.equal((await send({ action: "closed" }, "d2")).outcome, "filtered")
+  assert.equal((await send({ action: "opened", draft: true }, "d3")).outcome, "filtered")
+  assert.equal((await send("not json", "d4")).outcome, "filtered")
+  assert.equal((await send({ action: "opened" }, "d5")).outcome, "accepted")
+  assert.equal((await send({ action: "opened" })).outcome, "accepted")
+  const limited = await send({ action: "opened" }, "d6")
+  assert.deepEqual([limited.outcome, limited.status], ["rate_limited", 429])
+
+  await setWebhookEnabled(db, "owner", { id: ws.id, webhookId: hook.id, enabled: false })
+  assert.deepEqual((await send({ action: "opened" }, "d7")).status, 410)
+  const outcomes = (await db.select().from(webhookDeliveries).orderBy(webhookDeliveries.at)).map(row => row.outcome)
+  assert.deepEqual(outcomes.toSorted(), ["accepted", "accepted", "accepted", "disabled", "duplicate", "filtered", "filtered", "filtered", "rate_limited"])
+  // Only accepted deliveries keep what the sender posted.
+  const rows = await db.select().from(webhookDeliveries)
+  assert.ok(rows.every(row => (row.outcome === "accepted") === (row.payload !== null)))
+})
+
+test("the signature is an HMAC of the raw body with a configurable header, encoding and prefix", async () => {
+  const { db, create } = await setup()
+  const github = await create({ signature: { header: "X-Hub-Signature-256", encoding: "hex", prefix: "sha256=", secret: "s".repeat(20) } })
+  const body = JSON.stringify({ action: "opened" })
+  const sign = (secret: string, encoding: "hex" | "base64", prefix: string, data = body) => prefix + createHmac("sha256", secret).update(data).digest(encoding)
+  const send = (params: typeof github.params, headers: Record<string, string>, data = body) => receiveWebhook(db, params, post(data, headers))
+  assert.equal((await send(github.params, { "x-hub-signature-256": sign("s".repeat(20), "hex", "sha256=") })).outcome, "accepted")
+  for (const headers of [{}, { "x-hub-signature-256": sign("wrong".repeat(5), "hex", "sha256=") }, { "x-hub-signature-256": sign("s".repeat(20), "hex", "") }, { "x-hub-signature-256": "sha256=zz" }])
+    assert.equal((await send(github.params, headers)).outcome, "rejected_signature")
+  assert.equal((await send(github.params, { "x-hub-signature-256": sign("s".repeat(20), "hex", "sha256=", body) }, body + " ")).outcome, "rejected_signature")
+
+  const generated = await create({ signature: { header: "x-signature", encoding: "base64", prefix: "" } })
+  assert.ok(generated.signingSecret && generated.signingSecret.length >= 16)
+  assert.equal((await send(generated.params, { "x-signature": sign(generated.signingSecret, "base64", "") })).outcome, "accepted")
+  const stored = await listWebhooks(db, "owner", (await db.select().from(everyplaceWorkspaces))[0]!.id)
+  assert.ok(!JSON.stringify(stored).includes(generated.signingSecret))
+})
+
+test("a body over 64 KiB is refused before it is stored", async () => {
+  const { db, create } = await setup()
+  const hook = await create()
+  await assert.rejects(receiveWebhook(db, hook.params, post("x".repeat(64 * 1024 + 1))), { status: 413 })
+  assert.equal((await receiveWebhook(db, hook.params, post(JSON.stringify({ pad: "x".repeat(64 * 1024 - 20) })))).status, 202)
+  // The declared length can lie: the stream is cut at the limit.
+  const stream = new Request("https://example.org/", { method: "POST", body: new Blob(["y".repeat(70_000)]), headers: { "content-length": "10" } })
+  assert.equal(await readLimited(stream), null)
+  assert.equal((await db.select().from(webhookDeliveries)).length, 1)
+})
+
+test("chosen fields become the data the agent sees, and the whole body otherwise", async () => {
+  const { db, create } = await setup()
+  const fields = await create({ fields: { title: "body.pull_request.title", event: "header.x-github-event", missing: "body.nothing.here" } })
+  await receiveWebhook(db, fields.params, post({ pull_request: { title: "Fix it", secret: "ignored" } }, { "x-github-event": "pull_request" }))
+  const whole = await create()
+  await receiveWebhook(db, whole.params, post({ hello: "world" }))
+  const payloads = (await db.select().from(webhookDeliveries)).map(row => row.payload)
+  assert.deepEqual(JSON.parse(payloads[0]!), { title: "Fix it", event: "pull_request", missing: null })
+  assert.equal(payloads[1], JSON.stringify({ hello: "world" }))
+})
+
+test("saved settings cannot be read as command options", async () => {
+  const { ws } = await setup()
+  for (const bad of [{ project: "--help" }, { model: "-x" }, { provider: "--provider" }, { worktreeBase: "-b" }, { options: { "-x": "1" } },
+    { filters: Array.from({ length: 17 }, () => ({ path: "body.a" })) }, { fields: { x: "env.HOME" } }])
+    assert.equal(v.safeParse(WebhookBody, { ...base, id: ws.id, ...bad }).success, false, JSON.stringify(bad))
+})
+
+test("a waiting delivery goes to one computer, and only one", async () => {
+  const { db, ws, pair, create } = await setup()
+  const [first, second] = [await pair("Laptop"), await pair("Office")]
+  const any = await create()
+  const only = await create({ machineId: second.id, provider: "codex" })
+  for (let i = 0; i < 3; i++) await receiveWebhook(db, any.params, post({ i }, {}))
+  await receiveWebhook(db, only.params, post({ for: "office" }))
+  assert.equal((await deviceSync(db, first, { since: -1, applied: -1 })).hooks, true)
+
+  const [a, b] = await Promise.all([claimDeliveries(db, first, runners), claimDeliveries(db, second, runners)])
+  const ids = [...a.deliveries, ...b.deliveries].map(d => d.id)
+  assert.equal(new Set(ids).size, ids.length)
+  assert.ok(a.deliveries.length <= 2 && b.deliveries.length <= 2)
+  assert.ok(a.deliveries.every(d => d.webhook.id === any.id), "the laptop never takes the office-only webhook")
+  const claimed = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.state, "claimed"))
+  assert.equal(claimed.length, ids.length)
+  const mine = a.deliveries[0]!
+  assert.deepEqual(mine, { ...mine, prompt: base.prompt, provider: "claudeAgent", project: "everyplace", options: {}, worktreeBase: null })
+
+  // Only the claiming computer reports on it.
+  assert.deepEqual(await reportDelivery(db, second, { action: "report", id: mine.id, status: "started" }), { recorded: false })
+  assert.deepEqual(await reportDelivery(db, first, { action: "report", id: mine.id, status: "started", runner: "t3", sessionId: "thread-1" }), { recorded: true })
+  assert.deepEqual(await reportDelivery(db, first, { action: "report", id: mine.id, status: "failed", detail: "t3 is not running" }), { recorded: true })
+  assert.deepEqual(await reportDelivery(db, first, { action: "report", id: mine.id, status: "finished" }), { recorded: false })
+  const [done] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, mine.id))
+  assert.deepEqual([done!.state, done!.runner, done!.sessionId, done!.payload], ["failed", "t3", "thread-1", null])
+  assert.equal((await listWebhooks(db, "owner", ws.id)).deliveries.find(d => d.id === mine.id)?.detail, "t3 is not running")
+})
+
+test("a computer that cannot run the provider leaves the delivery for another", async () => {
+  const { db, pair, create } = await setup()
+  const [bare, capable] = [await pair("Bare"), await pair("Capable")]
+  const hook = await create({ provider: "codex", model: "gpt-6.3" })
+  await receiveWebhook(db, hook.params, post({}))
+  assert.deepEqual((await claimDeliveries(db, bare, { t3: false, claude: true, codex: false })).deliveries, [])
+  assert.equal((await claimDeliveries(db, capable, { t3: false, claude: false, codex: true })).deliveries.length, 1)
+})
+
+test("a delivery waits while Teleproxy reports no quota, then runs once quota is back", async () => {
+  const { db, ws, pair, create } = await setup()
+  const laptop = await pair("Laptop")
+  await setPrimary(db, "owner", ws.id, laptop.id, null)
+  const account = (left: number, renews: number | null) => ({
+    id: "a".repeat(32), name: "Max", provider: "claude" as const, state: "ready" as const, checkedAt: 0, session: { left, renews }, week: { left: 90, renews: null },
+    models: [], plan: "max5" as const, credits: null, eligible: true, activity: [],
+  })
+  const report = (accounts: unknown[]) => db.insert(teleproxyReports).values({ machineId: laptop.id, snapshot: "s", updatedAt: Date.now(), accounts: accounts as never })
+    .onConflictDoUpdate({ target: teleproxyReports.machineId, set: { accounts: accounts as never } })
+  const now = Date.now()
+  await report([account(0, now + 3_600_000)])
+  const hook = await create({ maxAgeSeconds: 7200 })
+  await receiveWebhook(db, hook.params, post({}), now)
+  assert.deepEqual((await claimDeliveries(db, laptop, runners, now + 60_000)).deliveries, [])
+  assert.equal((await deviceSync(db, laptop, { since: -1, applied: -1 })).hooks, true, "it keeps waiting, so the computer keeps asking")
+  await report([account(40, now + 3_600_000)])
+  assert.equal((await claimDeliveries(db, laptop, runners, now + 120_000)).deliveries.length, 1)
+
+  // Other providers are not held back by it, and an exhausted window that has renewed counts as back.
+  assert.equal(providerHasQuota([account(0, now + 1000)] as never, "codex", now), true)
+  assert.equal(providerHasQuota([account(0, now - 1000)] as never, "claudeAgent", now), true)
+  assert.equal(providerHasQuota([account(0, now + 1000)] as never, "claudeAgent", now), false)
+  assert.equal(providerHasQuota([], "claudeAgent", now), true)
+})
+
+test("a delivery nobody picked up in time expires, and a lost claim goes back in the queue", async () => {
+  const { db, pair, create } = await setup()
+  const [first, second] = [await pair("Laptop"), await pair("Office")]
+  const hook = await create({ maxAgeSeconds: 60 })
+  const at = Date.now()
+  const old = await receiveWebhook(db, hook.params, post({ old: true }), at)
+  assert.deepEqual((await claimDeliveries(db, first, runners, at + 61_000)).deliveries, [])
+  const [expired] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, old.id))
+  assert.deepEqual([expired!.outcome, expired!.state, expired!.payload], ["expired", null, null])
+
+  const fresh = await receiveWebhook(db, hook.params, post({ fresh: true }), at + 70_000)
+  assert.equal((await claimDeliveries(db, first, runners, at + 71_000)).deliveries[0]?.id, fresh.id)
+  assert.deepEqual((await claimDeliveries(db, second, runners, at + 72_000)).deliveries, [])
+  // The computer died before it started the session: after the lease, the other one gets it.
+  const wide = await create({ maxAgeSeconds: 7200 })
+  const kept = await receiveWebhook(db, wide.params, post({}), at)
+  await claimDeliveries(db, first, runners, at + 1000)
+  assert.deepEqual((await claimDeliveries(db, second, runners, at + 5 * 60_000)).deliveries, [])
+  assert.equal((await claimDeliveries(db, second, runners, at + 11 * 60_000)).deliveries[0]?.id, kept.id)
+})
+
+test("a webhook belongs to its owner's workspace and goes away with its deliveries", async () => {
+  const { db, ws, create } = await setup()
+  const hook = await create()
+  await receiveWebhook(db, hook.params, post({}))
+  await assert.rejects(listWebhooks(db, "stranger", ws.id), { status: 404 })
+  await assert.rejects(setWebhookEnabled(db, "stranger", { id: ws.id, webhookId: hook.id, enabled: false }), { status: 404 })
+  await assert.rejects(deleteWebhook(db, "stranger", ws.id, hook.id), { status: 404 })
+  await assert.rejects(createWebhook(db, "owner", v.parse(WebhookBody, { ...base, id: ws.id, machineId: "mc_unknown" })), { status: 404 })
+  assert.deepEqual(await deleteWebhook(db, "owner", ws.id, hook.id), { id: hook.id, removed: true })
+  assert.deepEqual(await db.select().from(webhookDeliveries), [])
+})
