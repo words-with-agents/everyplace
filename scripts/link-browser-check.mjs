@@ -6,12 +6,19 @@
 //
 // The dev server must run with email sign-up (any `nuxt dev`) and list the admin account's id in
 // EVERYPLACE_PRODUCT_ADMINS; on the first run the script prints that id and stops.
+//
+// A second machine serves a public listener as `--tunnel quick` does, with a cloudflared that never
+// connects. Its pairing link names a quick-tunnel endpoint on that listener's loopback address, so a
+// browser pairs and talks to it through the envelope, as it would through Cloudflare.
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
+import { buildPairingLink, readPairingLink } from "fleetlink/pairing"
+import { ROUTE_IDS } from "fleetlink/routes"
+import { startLink } from "../cli/src/link.mjs"
 import { CLAUDE_ID, cli, fixtures, freePort, line, linkCommand } from "../test/link-fixtures.mjs"
 
 const { values } = parseArgs({ options: { site: { type: "string" }, screenshots: { type: "string" }, chrome: { type: "string" } } })
@@ -30,15 +37,38 @@ appendFileSync(process.env.FAKE_TRANSCRIPT, record("sent-" + process.pid, "user"
 appendFileSync(process.env.FAKE_TRANSCRIPT, record("reply-" + process.pid, "assistant", [{ type: "text", text: "pong" }]))
 `
 
+/** A cloudflared that starts and never connects, so the quick tunnel never comes up. */
+const IDLE_CLOUDFLARED = `#!/usr/bin/env node
+if (process.argv[2] === "--version") console.log("cloudflared version 2026.5.2")
+else setInterval(() => {}, 1000)
+`
+
 /** The shared link fixtures, a fake `t3` to send through, and transcript lines stamped now. */
 function setup(root) {
-  const { env, claude } = fixtures(root)
+  const { env, where, claude } = fixtures(root)
   const bin = join(root, "bin")
   mkdirSync(bin)
   writeFileSync(join(bin, "t3"), FAKE_T3, { mode: 0o755 })
   Object.assign(env, { PATH: `${bin}:${env.PATH}`, FAKE_TRANSCRIPT: claude, EVERYPLACE_SERVER: site })
   const append = (uuid, parentUuid, role, content) => appendFileSync(claude, line({ sessionId: CLAUDE_ID, cwd: "/work/demo", version: "2.0.0", type: role, uuid, parentUuid, timestamp: new Date().toISOString(), message: { role, content } }))
-  return { env, append }
+  return { env, where, append }
+}
+
+/** A second machine with a public listener on `publicPort`, and a link to it as a quick tunnel would publish it. */
+async function tunnelMachine(root) {
+  const { env, where } = setup(root)
+  const bin = join(root, "bin")
+  writeFileSync(join(bin, "cloudflared"), IDLE_CLOUDFLARED, { mode: 0o755 })
+  process.env.PATH = `${bin}:${process.env.PATH}`
+  const publicPort = await freePort()
+  const machine = await startLink({ where, env, siteOrigin: site, logger: { info() {}, warn() {} }, port: await freePort(), tailscale: false, tunnel: "quick", publicPort })
+  const pair = async (...flags) => {
+    const link = (await linkCommand(env, "pair", ...flags, "--page", `${site}/link`)).split("\n")[0]
+    const payload = readPairingLink(link)
+    const endpoint = { route: ROUTE_IDS.quickTunnel, httpUrl: `http://127.0.0.1:${publicPort}`, wsUrl: `ws://127.0.0.1:${publicPort}/fleetlink/ws`, needsEnvelope: true }
+    return { loopback: link, tunnel: buildPairingLink({ base: `${site}/link`, payload: { ...payload, endpoints: [endpoint] } }) }
+  }
+  return { machine, publicPort, pair }
 }
 
 async function serve(env, port) {
@@ -147,6 +177,8 @@ async function openTab(cdp, name, problems) {
   }
   async function signIn(account) {
     await go(site + "/docs")
+    // A new account fails the sign-in with a 401 before it signs up.
+    tab.tolerateNetwork = /\/api\/auth\/sign-in\/email/
     const status = await evaluate(`(async () => {
       const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
       let res = await post("/api/auth/sign-in/email", ${JSON.stringify({ email: account.email, password: account.password })})
@@ -154,6 +186,7 @@ async function openTab(cdp, name, problems) {
       const session = await (await fetch("/api/session")).json()
       return { status: res.status, id: session.user?.id, views: session.user?.views ?? [] }
     })()`)
+    tab.tolerateNetwork = null
     if (!status.id) throw new Error(`${name}: could not sign in ${account.email} (${status.status})`)
     return status
   }
@@ -170,6 +203,7 @@ const section = id => `document.querySelector('section[aria-labelledby="${id}"]'
 const problems = []
 const root = mkdtempSync(join(tmpdir(), "everyplace-link-check-"))
 let server
+let tunnel
 let cdp
 try {
   const { env, append } = setup(root)
@@ -271,6 +305,44 @@ try {
   await admin.waitFor(`${section("link-live")}.textContent.includes("This pairing can only read") && !${box}`, "the read-only note instead of the send box")
   step("after a reload the stored pairing reconnected; a read-only link opened in the same tab paired too, and its Live shows the --send note, not the box")
 
+  const second = await tunnelMachine(join(root, "tunnel"))
+  tunnel = second.machine
+  const watcher = await second.pair("--label", "Watching machine")
+  await admin.go(watcher.loopback)
+  await admin.waitFor(`${machineLines}.filter(t => t === "Connected").length === 3`, "the second machine to connect on loopback")
+  await admin.waitFor(`${section("link-sessions")}.textContent.includes("Demo thread")`, "the second machine's sessions")
+  await openDemo()
+  await admin.waitFor(`${section("link-live")}.textContent.includes("There are 3 files.")`, "the second machine's tail")
+
+  const phone = await openTab(cdp, "tunnel", problems)
+  await phone.signIn(ADMIN)
+  const { tunnel: tunnelLink } = await second.pair("--send", "--label", "Tunnel machine")
+  await phone.go(tunnelLink)
+  await phone.waitFor(`${machineLines}.some(t => t === "Connected")`, "the machine to connect through the public listener")
+  const steps = await phone.evaluate(text('section[aria-labelledby="link-machines"] li'))
+  if (!steps.some(t => t.includes("Cloudflare quick tunnel"))) throw new Error(`pairing did not go through the tunnel route: ${steps.join(" | ")}`)
+  const phoneTitles = await phone.waitFor(`(() => { const t = ${text('section[aria-labelledby="link-sessions"] li button > span:first-child')}; return t.length === 2 && t })()`, "two sessions over the tunnel")
+  await phone.evaluate(`[...${section("link-sessions")}.querySelectorAll("li button")].find(b => b.textContent.includes("Demo thread")).click()`)
+  await phone.waitFor(`${section("link-live")}.textContent.includes("There are 3 files.")`, "the tail over the tunnel")
+  step(`paired a second tab with --send through the public listener (${steps.find(t => t.includes("Cloudflare quick tunnel"))}), listed ${phoneTitles.length} sessions and opened the tail`)
+
+  const phoneBox = `${section("link-live")}.querySelector('textarea[aria-label="Message to the session"]')`
+  await phone.waitFor(`Boolean(${phoneBox})`, "the send box over the tunnel")
+  await phone.evaluate(`${phoneBox}.focus()`)
+  await phone.send("Input.insertText", { text: "Ping over the tunnel" })
+  await phone.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", modifiers: 0 })
+  await phone.waitFor(`${section("link-live")}.textContent.includes("pong") && !${section("link-live")}.querySelector("article[aria-busy]")`, "the send over the tunnel and its reply")
+  await phone.evaluate(`[...${section("link-trace")}.querySelectorAll("li button")].find(b => b.textContent.includes("session.send")).click()`)
+  const tunnelHops = await phone.waitFor(`(() => { const t = ${text('section[aria-labelledby="link-trace"] ol[aria-label="Hops"] li span.truncate')}; return ["page.send", "client.request", "machine.request", "send.adapter.t3"].every(name => t.includes(name)) && t })()`, "device and machine hops of the tunnel send")
+  step(`sent over the tunnel; the reply came and Trace shows ${tunnelHops.join(", ")}`)
+
+  const sentRow = `[...${section("link-live")}.querySelectorAll("article")].find(a => a.textContent.includes("Ping over the tunnel"))`
+  if (!await phone.evaluate(`Boolean(${sentRow}?.querySelector("header button"))`)) throw new Error("the sending tab shows no trace link on its own message")
+  await admin.waitFor(`${section("link-live")}.textContent.includes("Ping over the tunnel")`, "the other tab to see the tunnel send live")
+  if (await admin.evaluate(`Boolean(${sentRow}?.querySelector("header button"))`)) throw new Error("the watching tab links a trace it cannot read")
+  step("the watching tab saw the tunnel send live with no trace link; the sending tab links its own trace")
+  if (values.screenshots) await phone.screenshot(join(values.screenshots, "link-tunnel.png"))
+
   const member = await openTab(cdp, "member", problems)
   const memberSession = await member.signIn(MEMBER)
   if (memberSession.views.includes("link")) throw new Error("the member account was granted the link page")
@@ -290,5 +362,6 @@ try {
 } finally {
   cdp?.close()
   server?.kill()
+  await tunnel?.close()
   rmSync(root, { recursive: true, force: true })
 }
