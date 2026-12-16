@@ -470,6 +470,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const [{ createCli }, { registry }] = await Promise.all([import("whocalls/cli"), import("./operations.mjs")])
     const app = await operationApp(paths(env))
     // The dashboard and the docs write --profile; the operations take the id as workspace.
+    const flagged = name => args.filter(arg => arg === name || arg.startsWith(`${name}=`)).length
+    if (flagged("--profile") > 1 || (flagged("--profile") && flagged("--workspace"))) throw new Error("Use --profile <id> once, without --workspace.")
     const named = args.map(arg => arg === "--profile" ? "--workspace" : arg.startsWith("--profile=") ? `--workspace=${arg.slice(10)}` : arg)
     return createCli(registry, { context: () => ({ app }), io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } } }).run(named)
   }
