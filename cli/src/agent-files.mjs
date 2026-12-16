@@ -1,5 +1,5 @@
 // Each agent's global instruction file and its memory, at the paths @loadsheet/harnesses/locations
-// names. The workspace's instructions go into a marked block of the instruction file; the user's own
+// names. The profile’s instructions go into a marked block of the instruction file; the user's own
 // text around it is never touched. Memory is only read. Nothing here fails a sync: an agent whose
 // file can't be written, or that the user took back, is reported and left alone.
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"

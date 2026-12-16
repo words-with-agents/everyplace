@@ -8,7 +8,7 @@ const prompt = computed(() => props.action === "migrate-from-executor"
   ? migrationPrompt(origin, props.importProfile)
   : actionPrompt(props, origin, archive))
 const subjects = {
-  home: "workspace summary", "create-organization": "organization setup", pair: "pairing",
+  home: "profile summary", "create-organization": "organization setup", pair: "pairing",
   primary: "set primary", "clear-primary": "unset primary", unpair: "unpairing",
   tailscale: "Tailscale setup", disconnect: "stop discovery", skill: "skill", import: "skill import",
   refresh: "skill comparison", script: "script", instruction: "instructions", connection: "connection setup",

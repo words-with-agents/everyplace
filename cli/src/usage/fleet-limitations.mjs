@@ -8,7 +8,7 @@ const toolName = { type: "string", pattern: name.source }
 
 export const fleetTool = {
   name: "get_my_limitations",
-  description: "Read private limitation counts from computers in this pairing’s workspace. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
+  description: "Read private limitation counts from computers in this pairing’s profile. Only approved names are visible. Filter by exact server and bare tool name, minimum reports or groups with at least one matching outcome. Defaults to seven UTC days. Follow nextPage.",
   annotations: { readOnlyHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false,

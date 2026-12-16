@@ -27,7 +27,7 @@ test("registration checks fail closed before deciding whether identity can be re
   ] as const) assert.equal(checkRegistration({ stripe: { ...stripe, ...overrides } }, "stripe").kind, kind)
 })
 
-test("binding fields must be explicit and bindings cannot share a name or profile registration", () => {
+test("binding fields must be explicit and bindings cannot share a name or Codex home registration", () => {
   for (const change of [
     { profile: "relative" }, { connection: " " }, { registration: "stripe.other" }, { account: "org_Synthetic" }, { mode: "test" },
   ]) assert.equal(verifyIdentity({ ...binding, ...change }).kind, "missing-evidence")
@@ -36,7 +36,7 @@ test("binding fields must be explicit and bindings cannot share a name or profil
   }
 })
 
-test("CLI reads only the selected profile config, never launches Codex, and keeps raw TOML private", t => {
+test("CLI reads only the selected Codex home config, never launches Codex, and keeps raw TOML private", t => {
   const dir = mkdtempSync(join(tmpdir(), "stripe-access-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const profile = join(dir, "profile with spaces")

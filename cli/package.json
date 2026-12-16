@@ -9,9 +9,9 @@
   "bin": { "everyplace": "./bin/everyplace.mjs", "loadout": "./bin/everyplace.mjs" },
   "files": ["bin", "src", "MIGRATION.md"],
   "engines": { "node": ">=22.20.0" },
-  "dependencies": { "evlog": "2.37.1", "fleethosts": "0.4.0", "skillrc": "https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f", "smol-toml": "1.9.1", "whatfrees": "https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa", "yaml": "2.9.1" },
+  "dependencies": { "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0", "evlog": "2.37.1", "fleethosts": "0.4.0", "quickjs-emscripten-core": "0.32.0", "skillrc": "https://pkg.pr.new/words-with-agents/skillrc/skillrc@8f155a15605e708a90861d68265ef2a5fc76ad4f", "smol-toml": "1.9.1", "whatfrees": "https://pkg.pr.new/words-with-agents/whatfrees/whatfrees@f875ea2826898f7a47797aea79183ceeb1954faa", "yaml": "2.9.1" },
   "exports": {
     ".": { "types": "./src/sdk.d.mts", "import": "./src/sdk.mjs" }
   },
-  "scripts": { "test": "node --test ../test/antigravity.test.ts ../test/cli.test.ts ../test/skill-cli.test.ts ../test/organization-cli.test.ts ../test/skill-sdk.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts ../test/gateway.test.ts ../test/gateway-skills.test.ts ../test/gateway-plan.test.ts" }
+  "scripts": { "test": "node --test ../test/antigravity.test.ts ../test/cli.test.ts ../test/skill-cli.test.ts ../test/organization-cli.test.ts ../test/skill-sdk.test.ts ../test/pool.test.ts ../test/tailscale.test.ts ../test/migration.test.ts ../test/sidecars.test.ts ../test/connections-check.test.ts ../test/gateway.test.ts ../test/gateway-skills.test.ts ../test/gateway-plan.test.ts ../test/recovery.test.mjs" }
 }

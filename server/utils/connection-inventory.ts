@@ -10,13 +10,13 @@ export async function readInventory(db: Db, userId: string, workspaceId: string)
   const [row] = await db.select({ report: { version: table.version, apps: table.apps } }).from(spaces)
     .leftJoin(table, eq(table.workspaceId, spaces.id))
     .where(and(eq(spaces.id, workspaceId), eq(spaces.userId, userId)))
-  if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return row.report ?? { version: 0, apps: [] }
 }
 
 export async function saveInventory(db: Db, userId: string, workspaceId: string, input: InferOutput<typeof InventoryBody>) {
   const workspace = await ownWorkspace(db, userId, workspaceId)
-  const conflict = () => new HTTPError({ status: 409, message: "Check the workspace and refresh the account inventory." })
+  const conflict = () => new HTTPError({ status: 409, message: "Check the profile and refresh the account inventory." })
   if (input.profile !== workspace.importProfile) throw conflict()
   const { apps, version } = input
   if (apps.some(app => app.connection)) {

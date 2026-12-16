@@ -10,6 +10,7 @@ import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
+import { waitingDeliveries } from "./webhooks.ts"
 import { computerJobs, connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
 // Works on D1 and local SQLite alike: no interactive transactions, so every check-and-write is one
@@ -94,7 +95,7 @@ export type DeviceReport = InferOutput<typeof SyncBody>
 export const PAIRING_TTL_MS = 10 * 60 * 1000
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
-const notFound = () => new HTTPError({ status: 404, message: "No workspace with that id." })
+const notFound = () => new HTTPError({ status: 404, message: "No profile with that id." })
 
 export function newId(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12))
@@ -154,7 +155,7 @@ export async function createWorkspace(db: Db, userId: string, name: string) {
       .returning({ id: everyplaceWorkspaces.id })
     if (!created) await db.insert(everyplaceWorkspaces).values({ ...row, importProfile: row.id })
   } catch (error) {
-    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a profile with that name." })
     throw error
   }
   return { id: row.id, name: row.name }
@@ -169,7 +170,7 @@ export async function updateWorkspace(db: Db, userId: string, workspaceId: strin
     if (!updated) throw notFound()
     return updated
   } catch (error) {
-    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a workspace with that name." })
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: "You already have a profile with that name." })
     throw error
   }
 }
@@ -497,7 +498,7 @@ export async function saveModelRule(db: Db, userId: string, workspaceId: string,
   const workspace = await ownWorkspaceWithRules(db, userId, workspaceId)
   const { machineId, target, defaults, remove } = edit
   const { revision } = workspace
-  const stale = () => new HTTPError({ status: 409, message: "The workspace changed. Reload your settings and try again." })
+  const stale = () => new HTTPError({ status: 409, message: "The profile changed. Reload your settings and try again." })
   if (revision !== edit.revision) throw stale()
   const machines = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines).where(eq(everyplaceMachines.workspaceId, workspaceId))
   const paired = new Set(machines.map(m => m.id))
@@ -505,7 +506,7 @@ export async function saveModelRule(db: Db, userId: string, workspaceId: string,
   const rules = (workspace.modelRules ?? []).filter(rule =>
     (!rule.machineId || paired.has(rule.machineId)) && (rule.machineId !== machineId || rule.target !== target))
   if (!remove) rules.push({ machineId, target, defaults })
-  if (rules.length > 128) throw new HTTPError({ status: 400, message: "A workspace can have up to 128 model settings." })
+  if (rules.length > 128) throw new HTTPError({ status: 400, message: "A profile can have up to 128 model settings." })
   const [updated] = await db.update(everyplaceWorkspaces)
     .set({ modelRules: rules, revision: revision + 1 })
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId), eq(everyplaceWorkspaces.revision, revision)))
@@ -576,7 +577,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
   const needWorkspace = !owned || input.profile !== undefined || input.kind !== "skill"
   const workspace = needWorkspace ? await ownWorkspace(db, userId, workspaceId) : null
   if (input.profile !== undefined && input.profile !== workspace!.importProfile) {
-    throw new HTTPError({ status: 409, message: "This import targets a different workspace." })
+    throw new HTTPError({ status: 409, message: "This import targets a different profile." })
   }
   const now = Date.now()
   const source = input.source ?? ""
@@ -590,7 +591,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
       if (input.machineId) {
         const [machine] = await db.select({ id: everyplaceMachines.id }).from(everyplaceMachines)
           .where(and(eq(everyplaceMachines.workspaceId, workspaceId), eq(everyplaceMachines.id, input.machineId)))
-        if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this workspace." })
+        if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
       }
       const readPreference = needWorkspace ? await preferenceSelection(db, workspaceId, workspace!.importProfile, input) : undefined
       const [created] = await db.insert(everyplaceItems).values({ ...row, authorship: authorship(row.id), optIn: !!input.machineId, readPreference }).returning()
@@ -620,7 +621,7 @@ export async function saveItem(db: Db, userId: string, workspaceId: string, inpu
       saved = toItem(row)
     }
   } catch (error) {
-    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: `This workspace already has a ${input.kind} named ${input.name}.` })
+    if (isUniqueViolation(error)) throw new HTTPError({ status: 409, message: `This profile already has a ${input.kind} named ${input.name}.` })
     throw error
   }
   return saved
@@ -756,7 +757,7 @@ export async function teleproxyServer(db: Db, authorization: string | null, user
     .where(eq(everyplaceMachines.tokenHash, await deviceTokenHash(authorization)))
   if (!row) throw new HTTPError({ status: 401, message: "This computer was removed. Pair it again." })
   if (!canUseTeleproxy(row.userId, users))
-    throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this workspace." })
+    throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this profile." })
   if (row.primaryMachineId !== row.machineId)
     throw new HTTPError({ status: 403, message: "Run this command on the primary server selected in Teleproxy." })
   return { machineId: row.machineId }
@@ -789,7 +790,7 @@ export async function deviceSync(db: Db, machine: DeviceMachine, report: DeviceR
     const response = await readDeviceSync(db, machine, report)
     if (response) return response
   }
-  throw new HTTPError({ status: 503, message: "The workspace changed during sync. Try again." })
+  throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
 export async function deviceSyncFromToken(db: Db, authorization: string | null | undefined, report: DeviceReport) {
@@ -807,7 +808,7 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
     const response = await readDeviceSync(db, initial, report, attempt === 0 ? initial : undefined)
     if (response) return response
   }
-  throw new HTTPError({ status: 503, message: "The workspace changed during sync. Try again." })
+  throw new HTTPError({ status: 503, message: "The profile changed during sync. Try again." })
 }
 
 async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceReport, preloaded?: SyncState) {
@@ -863,10 +864,10 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
       }),
     })
     .where(and(eq(everyplaceMachines.id, machine.id), sameRevision))
-    .returning({ id: everyplaceMachines.id })
+    .returning({ id: everyplaceMachines.id, hooks: waitingDeliveries(db, machine, now) })
   if (!recorded) return
   const response = {
-    revision, items, ...(skillsOnly && { skillsOnly }),
+    revision, items, ...(recorded.hooks && { hooks: true }), ...(skillsOnly && { skillsOnly }),
     ...(machine.discoveryId && { discoveryId: machine.discoveryId }),
     ...(report.modelSettings && { modelRules: skillsOnly ? {} : deviceRules(workspace.modelRules ?? [], machine.id) }),
   }

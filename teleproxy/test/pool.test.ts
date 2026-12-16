@@ -332,7 +332,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   assert.equal(calls.length, 5)
 }
 
-test("an invalid Claude profile does not break quota reporting for other accounts", async t => {
+test("an invalid Claude account does not break quota reporting for other accounts", async t => {
   const pool = new Pool(fixture(t), {})
   const claude = join(pool.dir, "claude")
   mkdirSync(claude, { mode: 0o700 })

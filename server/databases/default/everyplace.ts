@@ -82,6 +82,7 @@ export const everyplaceMachines = sqliteTable(
     name: text("name").notNull(),
     icon: text("icon").$type<ComputerIcon>(),
     activityEpoch: integer("activity_epoch").notNull().default(0),
+    actionsEpoch: integer("actions_epoch").notNull().default(0),
     tokenHash: text("token_hash").notNull().unique(),
     lastSeen: integer("last_seen").notNull(),
     revision: integer("revision").notNull().default(-1),
@@ -125,6 +126,25 @@ export const computerJobs = sqliteTable("computer_jobs", {
   reportedAt: integer("reported_at"),
   report: text("report", { mode: "json" }).$type<Omit<InferOutput<typeof JobReport>, "reportedAt">>(),
 })
+
+/** One row per automatic action. `subject` is a hash made on the computer. Rows follow `loadout_machines.actions_epoch`: clearing sharing deletes them and bumps it. */
+export const computerActions = sqliteTable(
+  "computer_actions",
+  {
+    machineId: text("machine_id").notNull().references(() => everyplaceMachines.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    at: integer("at").notNull(),
+    kind: text("kind").notNull(),
+    actor: text("actor").notNull(),
+    subjectKind: text("subject_kind").notNull(),
+    subject: text("subject").notNull(),
+    cause: text("cause"),
+    outcome: text("outcome").notNull(),
+    parentId: text("parent_id"),
+    project: text("project"),
+  },
+  table => [primaryKey({ columns: [table.machineId, table.id] }), index("computer_actions_machine_at_idx").on(table.machineId, table.at)],
+)
 
 /** One-use pairing codes, stored as SHA-256. `usedAt` is set by the one request that claims it. */
 export const everyplacePairings = sqliteTable(
@@ -341,4 +361,56 @@ export const teleproxyActions = sqliteTable("teleproxy_actions", {
 }, table => [
   primaryKey({ columns: [table.workspaceId, table.repositoryId] }),
   index("teleproxy_actions_machine_idx").on(table.machineId),
+])
+
+export type WebhookSignature = { header: string; encoding: "hex" | "base64"; prefix: string; secret: string }
+export type WebhookFilter = { path: string; equals?: string | number | boolean | (string | number | boolean)[]; not?: boolean }
+export const webhookOutcomes = ["accepted", "duplicate", "filtered", "rejected_signature", "rate_limited", "disabled", "expired"] as const
+export const webhookStates = ["queued", "claimed", "started", "finished", "failed"] as const
+
+/** An incoming HTTP request starts an agent session. Only the SHA-256 of the URL token is stored. */
+export const webhooks = sqliteTable("webhooks", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  signature: text("signature", { mode: "json" }).$type<WebhookSignature>(),
+  prompt: text("prompt").notNull(),
+  fields: text("fields", { mode: "json" }).$type<Record<string, string>>(),
+  provider: text("provider").notNull(),
+  model: text("model").notNull(),
+  options: text("options", { mode: "json" }).$type<Record<string, string>>().notNull(),
+  project: text("project").notNull(),
+  worktreeBase: text("worktree_base"),
+  /** Null with `anyComputer` set means any paired computer. Null without it means the target computer was removed. */
+  machineId: text("machine_id").references(() => everyplaceMachines.id, { onDelete: "set null" }),
+  anyComputer: integer("any_computer", { mode: "boolean" }).notNull().default(false),
+  filters: text("filters", { mode: "json" }).$type<WebhookFilter[]>().notNull(),
+  replayKey: text("replay_key"),
+  maxPerHour: integer("max_per_hour").notNull(),
+  maxAgeSeconds: integer("max_age_seconds").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, t => [index("webhooks_workspace_idx").on(t.workspaceId), index("webhooks_machine_idx").on(t.machineId)])
+
+/** One row per request. `state` follows an accepted delivery from queued to the session the computer started. */
+export const webhookDeliveries = sqliteTable("webhook_deliveries", {
+  id: text("id").primaryKey(),
+  webhookId: text("webhook_id").notNull().references(() => webhooks.id, { onDelete: "cascade" }),
+  at: integer("at").notNull(),
+  outcome: text("outcome", { enum: webhookOutcomes }).notNull(),
+  replayKey: text("replay_key"),
+  /** What the agent gets as data: the chosen fields, or the whole body. Kept for accepted deliveries only. */
+  payload: text("payload"),
+  state: text("state", { enum: webhookStates }),
+  machineId: text("machine_id").references(() => everyplaceMachines.id, { onDelete: "set null" }),
+  claimedAt: integer("claimed_at"),
+  finishedAt: integer("finished_at"),
+  runner: text("runner", { enum: ["t3", "claude", "codex"] }),
+  sessionId: text("session_id"),
+  detail: text("detail"),
+}, t => [
+  index("webhook_deliveries_webhook_at_idx").on(t.webhookId, t.at),
+  uniqueIndex("webhook_deliveries_replay_idx").on(t.webhookId, t.replayKey).where(sql`${t.outcome} = 'accepted' AND ${t.replayKey} IS NOT NULL`),
+  index("webhook_deliveries_pending_idx").on(t.state, t.at).where(sql`${t.state} IN ('queued', 'claimed')`),
 ])

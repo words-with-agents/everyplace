@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import CopyPrompt from "./CopyPrompt.vue"
-// Edits one skill, instruction or script and publishes it to every computer in the workspace. Skills and instructions
+// Edits one skill, instruction or script and publishes it to every computer in the profile. Skills and instructions
 // open in the visual editor, with Markdown one click away; scripts are code. An item without an id is a new draft.
 import { useEventListener, useTimeAgo } from "@vueuse/core"
 import { InlineEdit } from "vite-hub/ui"
@@ -398,7 +398,7 @@ const kindLabel = computed(() => ({ skill: "skill", instruction: "instructions",
             />
           </div>
           <p v-if="upstreamState === 'changed'" class="mt-2 text-xs text-muted">
-            Opens the origin's version in Markdown as a draft. Your workspace keeps v{{ item.version }} until you publish.
+            Opens the origin's version in Markdown as a draft. Your profile keeps v{{ item.version }} until you publish.
           </p>
         </div>
       </div>

@@ -474,7 +474,7 @@ export async function checkConnections(store, env, log, json) {
     workspace = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
     if (!Array.isArray(workspace) || workspace.some(row => typeof row.name !== "string" || !row.name || !URL.canParse(row.url))) throw new Error()
   } catch {
-    throw new Error("Cannot read connections.json. Sync this workspace first.")
+    throw new Error("Cannot read connections.json. Sync this profile first.")
   }
   let report
   try {

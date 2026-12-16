@@ -64,7 +64,7 @@ const reports = computed(() => machines.value.map(machine => {
           <button class="everyplace-row gap-3 py-3" @click="editor = { rule, preset: false }">
             <span class="min-w-0 flex-1">
               <span class="sr-only">Edit settings for </span>
-              <span class="font-medium wrap-anywhere">{{ label(rule.target) }} · {{ rule.machineId ? names.get(rule.machineId) : 'Workspace' }}</span>
+              <span class="font-medium wrap-anywhere">{{ label(rule.target) }} · {{ rule.machineId ? names.get(rule.machineId) : 'Profile' }}</span>
               <span class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
                 <template v-if="rule.defaults">
                   <template v-for="[key, title] in fields" :key="key"><span v-if="rule.defaults[key]">{{ title }} {{ display(rule.defaults[key]) }}</span></template>

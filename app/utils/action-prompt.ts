@@ -18,7 +18,7 @@ const tasks = {
   connection: ["connections", "Help me connect an app without sharing credentials"],
   config: ["connections", "Prepare my agent’s MCP configuration without posting private URLs in chat"],
   edit: ["home", "Ask what to change in the published item and keep its source"],
-  remove: ["home", "Remove this item from the workspace and all paired computers"],
+  remove: ["home", "Remove this item from the profile and all paired computers"],
   usage: ["usage", "Summarize frequent skills, slow calls and errors by computer from shared usage"],
   doctor: ["doctor", "Review skill sources, model routes, instructions and MCP setup across paired computers, and suggest fixes without editing files"],
   feedback: ["feedback", "Help me draft feedback for Everyplace without personal data or secrets"],
@@ -69,7 +69,7 @@ export const tailscaleWatcherHandoff = "Before starting Tailscale sync, stop the
 
 export function syncCommand(kind: keyof typeof syncFlags, origin: string, workspaceId: string, archive?: string) {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-  return `${cliPrefix(origin, archive)} sync ${syncFlags[kind]} --workspace ${quote(workspaceId)} --server ${quote(origin)}`
+  return `${cliPrefix(origin, archive)} sync ${syncFlags[kind]} --profile ${quote(workspaceId)} --server ${quote(origin)}`
 }
 
 export function usageShareCommand(origin: string, workspaceId: string, archive?: string) {
@@ -102,7 +102,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
   if (appId) link.searchParams.set("appId", appId)
   const target = `${task} at ${link.href}`
   if (action === "pair") {
-    const sync = workspace ? ` After confirming the workspace with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
+    const sync = workspace ? ` After confirming the profile with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
     return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target and let me enter a fresh one-use code only at the terminal prompt.${sync}`
   }
   if (["home", "doctor", "usage", "feedback"].includes(action)) return target
@@ -117,5 +117,5 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
 export const migrationGuidePath = "/guides/migrate-from-executor/SKILL.md"
 
 export function migrationPrompt(origin: string, profile: string) {
-  return `Help me migrate from Executor to Everyplace with import profile ${JSON.stringify(profile)} using ${origin}${migrationGuidePath}`
+  return `Help me migrate from Executor to Everyplace with Executor profile ${JSON.stringify(profile)} using ${origin}${migrationGuidePath}`
 }

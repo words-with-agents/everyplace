@@ -131,7 +131,7 @@ async function readEvents(env, cwd, server, id, name, input, deps) {
         return { ok: true, project: { id: Number(id), name }, days, interval: query.interval, filterTestAccounts: query.filterTestAccounts, counts }
       })
   } catch {
-    return fail("Could not complete the checked PostHog read. Check Codex and the selected profile.")
+    return fail("Could not complete the checked PostHog read. Check Codex and the selected Codex home.")
   }
 }
 
@@ -142,7 +142,7 @@ async function checkIdentity(env, cwd, server, id, name, deps) {
   try {
     return await withPinnedRuntime(env, cwd, server, deps,
       refuse("unregistered", "Expected one enabled registration at the hosted PostHog MCP URL."), async ([live], problem, invoke) => {
-        if (problem === "signed-out") return refuse("signed-out", "This profile is not signed in to PostHog. Sign in from Codex in this profile, then check again.")
+        if (problem === "signed-out") return refuse("signed-out", "This Codex home is not signed in to PostHog. Sign in from Codex in this Codex home, then check again.")
         if (problem) return refuse("unsafe-runtime", "The selected runtime did not discover a direct PostHog OAuth connection with exec.")
         const active = jsonResult(await invoke(live, "exec", projectCheck))
         if (projectMatches(active, id, name)) return { ok: true, check: "identity", project: { id: Number(id), name } }
@@ -152,7 +152,7 @@ async function checkIdentity(env, cwd, server, id, name, deps) {
         return refuse("unverified", "PostHog did not return a recognizable active project.")
       })
   } catch {
-    return refuse("unavailable", "Could not complete the PostHog identity check. Check Codex and the selected profile.")
+    return refuse("unavailable", "Could not complete the PostHog identity check. Check Codex and the selected Codex home.")
   }
 }
 
@@ -165,7 +165,7 @@ export async function posthogEvents(argv, {
     if (extra.length || typeof server !== "string" || !/^[A-Za-z0-9_-]+$/.test(server) || !expectedProject(id, name)) {
       return fail("Run everyplace posthog-events [--check] <server> <project-id> <project-name>, with an exec input on stdin unless --check.")
     }
-    if (!isAbsolute(env.CODEX_HOME ?? "")) return fail("Set CODEX_HOME to the absolute path of the selected Codex profile.")
+    if (!isAbsolute(env.CODEX_HOME ?? "")) return fail("Set CODEX_HOME to the absolute path of the selected Codex home.")
     if (check) return checkIdentity(env, process.cwd(), server, id, name, { list, connect })
     let request
     try { request = JSON.parse(await new Response(input).text()) } catch { return fail("stdin is not JSON.") }
