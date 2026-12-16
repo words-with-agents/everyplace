@@ -184,10 +184,13 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           description: "Find skills by name and description, or instructions by name. Omit query to list them. Use get_skill with the result's id as itemId to read it. A query also finds skills that come with Everyplace, marked builtIn, such as design-sheet, which draws a design system as one page.",
           annotations: read, input: searchSkillsInput,
           async handler({ id, query }) {
-            const saved = await library.list(readWorkspace(id), "content", query)
+            const profile = readWorkspace(id)
+            const saved = await library.list(profile, "content", query)
             if (!query?.trim()) return saved
             const builtIn = searchSkills(builtInSkills.map(({ id, name, body }) => ({ id, kind: "skill", name, body, builtIn: true })), query)
-            return [...saved, ...builtIn.filter(({ name }) => !saved.some(item => item.name === name))]
+            if (!builtIn.length) return saved
+            const own = new Set((await library.list(profile, "content")).map(item => item.name))
+            return [...saved, ...builtIn.filter(({ name }) => !own.has(name))]
           },
         }),
         tool("get_skill", "Read a skill or instruction", {
@@ -303,7 +306,7 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             input: createSkillInput, handler: publish,
           }),
           tool("update_skill", "Update a published skill", {
-            description: "After explicit approval, replace a skill you own. Pass its current version from get_skill. Without files, only SKILL.md changes and a skill that already has files is rejected. With files, send the complete folder from get_skill: files you omit are removed, except a design-sheet.html that get_skill listed as omitted. For shared skills use propose_skill.",
+            description: "After explicit approval, replace a skill you own. Pass its current version from get_skill. Without files, only SKILL.md changes and a skill that already has files is rejected. With files, send the complete folder from get_skill: files you omit are removed, except a design-sheet.html that get_skill listed as omitted, which still counts toward the 64 files and 512 KiB. For shared skills use propose_skill.",
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
             input: editSkillInput, handler: publish,
           }),

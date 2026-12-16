@@ -13,7 +13,7 @@ Read every text file in the design's folder, and list the logo files. Skip an ex
 
 ## 2. Fill the template
 
-Copy [assets/template.html](assets/template.html) to `design-sheet.html` and fill each `SLOT`. Delete a slot's comment once you fill it. In the script, change only `CONFIG`, and copy each mode's selectors exactly as the stylesheet writes them. Build the page with a small script that reads the source files and the SVGs, so nothing is retyped.
+Copy [assets/template.html](assets/template.html) to `design-sheet.html` and fill each `SLOT`. Delete a slot's comment once you fill it. In the script, change only `CONFIG`, and copy each mode's selectors exactly as the stylesheet writes them. Build the page with a small script that reads the source files, so nothing is retyped.
 
 The template's script does these, so leave them to it:
 
@@ -24,7 +24,7 @@ The template's script does these, so leave them to it:
 
 You do these:
 
-1. **Paste each text file unchanged** into its own `source` script, and list in `design-values` every value the design file gives.
+1. **Paste each text file, SVGs included, unchanged** into its own `source` script. Write `</` as `<\/` and `<!--` as `<\!--` there, so a file cannot end its script early. Everyplace compares these copies with the files to tell when the sheet is out of date. List in `design-values` every value the design file gives.
 2. **Draw with the design's variables.** A value the stylesheet has no variable for gets one in `design-derived`. Never type a color into a specimen.
 3. **Draw each component** in its default, hover, focus and disabled state. Write `data-undefined` for a state the files give no value for.
 4. **Quote every rule** word for word and number them R1, R2 and so on in file order. A rule is an instruction to the builder, or a sentence with "always", "never", "only" or "no". Sentences from one paragraph or bullet about the same thing are one rule. Draw it followed and broken. If a picture cannot show it, give the reason in `data-not-drawn`.
@@ -44,4 +44,4 @@ Open it in a browser at 1440 and 390 pixels wide. It is done when `document.docu
 
 Give the person the page and its counts, then the failed lines in your own words. Say which file to correct for each one. After they correct the files, draw the sheet again from scratch and compare the two lists.
 
-If the design is a skill, save the page as `design-sheet.html` beside its `SKILL.md`. For a skill in Everyplace, publish the folder from disk with `everyplace skills publish <folder> <item id> --version <current version>`. That prints a preview. Show it and get approval before you run it again with `--yes`.
+If the design is a skill, save the page as `design-sheet.html` beside its `SKILL.md`. For a skill in Everyplace, publish the folder from disk with `everyplace skills publish <folder> <item id> --version <current version>`. That prints a preview. Show it and get approval before you run it again with `--yes`. Without the CLI, show the change and get approval, then call `update_skill` with the files `get_skill` returns plus `design-sheet.html`. For a shared skill, do the same with `get_skill_proposal_base` and `propose_skill`.

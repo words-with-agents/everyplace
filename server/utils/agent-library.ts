@@ -117,6 +117,8 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
         if (skill.grantId) throw new HTTPError({ status: 403, message: "Use propose_skill to edit a shared skill." })
         source = skill.source
         current = skill.files
+        // get_skill shows this skill without files, so an agent edits it without files.
+        if (current?.[DESIGN_SHEET] !== undefined && Object.keys(current).length === 1) files ??= {}
       }
       if (files) {
         const library = await skillLibrary(db, userId, id, preloaded?.user, writer(agent))

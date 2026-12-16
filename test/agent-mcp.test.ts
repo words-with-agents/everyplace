@@ -394,6 +394,12 @@ test("MCP names a design sheet, leaves its content out and keeps it through edit
   const redrawn = { ...files, "design-sheet.html": "<title>New</title>" }
   await call("update_skill", { id, itemId, version: 2, ...skill, files: redrawn })
   assert.deepEqual(await saved(), redrawn)
+
+  const { id: alone } = await call("create_skill", { id, name: "alone", body: skill.body.replace("name: checkout", "name: alone"), files: sheet })
+  const again = folder("two").body.replace("name: checkout", "name: alone")
+  await call("update_skill", { id, itemId: alone, version: 1, name: "alone", body: again })
+  const { release } = await library.show(alone)
+  assert.deepEqual([release.body, release.files], [again, sheet])
 })
 
 test("MCP finds and reads skills that come with Everyplace, after a profile's own", async () => {
@@ -413,6 +419,8 @@ test("MCP finds and reads skills that come with Everyplace, after a profile's ow
   // Saving a copy proves the shipped folder passes the checks every skill must pass.
   const { id: itemId } = await call("create_skill", { id, name: builtIn.name, body: builtIn.body, files: builtIn.files })
   assert.deepEqual((await call("search_skills", { id, query: "design system" })).map((item: { id: string }) => item.id), [itemId])
+  await call("update_skill", { id, itemId, version: 1, name: builtIn.name, body: "---\nname: design-sheet\ndescription: Our tokens\n---\nUse them", files: {} })
+  assert.deepEqual(await call("search_skills", { id, query: "design system" }), [])
 })
 
 test("sharing a body-only MCP skill preserves the writer and private session", async () => {

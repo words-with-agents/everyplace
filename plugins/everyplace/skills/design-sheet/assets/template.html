@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DESIGN NAME · design sheet</title>
-<!-- SLOT fonts: <link> tags for the families the design names. Nothing else may load from the network. -->
+<!-- SLOT fonts: <link> tags from fonts.googleapis.com or cdn.jsdelivr.net for the families the design names, or @font-face with a
+     data: URL. Everyplace blocks every other host, and nothing else may load from the network. -->
 
 <style>
   /* The sheet's own frame. Specimens never use these variables. */
@@ -85,8 +86,8 @@
        The script writes "Not defined" in it. -->
 
   <section id="logos"><h2>Logos</h2>
-    <!-- SLOT one per file. The script draws each on every background in every mode:
-    <template data-logo="assets/logo.svg"><svg …></svg></template> -->
+    <!-- The script draws each logo on every background in every mode. It takes an SVG from its source script below.
+         SLOT one per logo in another format: <template data-logo="assets/logo.png"><img alt="" src="data:…"></template> -->
   </section>
 
   <section id="colors"><h2>Colors</h2><!-- The script fills this from the stylesheet. Group names go in CONFIG.colorGroups. --></section>
@@ -123,7 +124,8 @@
          The script lists those names; pointing at one outlines the parts that use it. --></section>
 </div>
 
-<!-- SLOT one per text file read, pasted unchanged. The script reads values, rules and file names from these. -->
+<!-- SLOT one per text file in the folder, SVGs included, pasted unchanged except for two escapes SKILL.md gives, so a file
+     cannot end its script early. The script undoes them and reads values, rules, logos and file names from these. -->
 <script type="text/plain" class="source" data-file="DESIGN.md"></script>
 <script type="text/plain" class="source" data-file="theme.css"></script>
 
@@ -143,7 +145,7 @@ const CONFIG = {
   backgrounds: ["--background"],                      // every color the design uses as a background
   fonts: [],                                          // families the design file names; the script adds the stylesheet's
   logos: [],                                          // every logo file in the folder
-  files: ["DESIGN.md", "theme.css"],                  // every other file in the folder
+  files: ["DESIGN.md", "theme.css"],                  // every other text file in the folder
   library: "",                                        // the component library the design names, spelled as in the file
   colorGroups: {},                                    // { "Surfaces": ["--background", "--card"] }
 }
@@ -151,9 +153,9 @@ const CONFIG = {
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)]
 const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node }
 const modes = Object.keys(CONFIG.modes)
-const sources = $$("script.source").map(node => ({ file: node.dataset.file, text: node.textContent }))
+const sources = $$("script.source").map(node => ({ file: node.dataset.file, text: node.textContent.replace(/<\\([/!])/g, "<$1") }))
 const css = sources.filter(source => source.file.endsWith(".css"))
-const prose = sources.filter(source => !source.file.endsWith(".css"))
+const prose = sources.filter(source => !/\.(css|svg)$/.test(source.file))
 document.body.style.setProperty("--s-cols", modes.length)
 
 // 1. Give each mode a class that holds its values, so modes can sit side by side.
@@ -207,12 +209,25 @@ function contrast(mode, text, background) {
 }
 
 // 2. Draw.
-const copy = text => el("button", { type: "button", textContent: text, title: "Copy", onclick: event => navigator.clipboard?.writeText(text).then(() => { event.target.textContent = "Copied"; setTimeout(() => event.target.textContent = text, 900) }) })
+// Everyplace shows the sheet in a frame without clipboard access. There, only a copy command inside a click works.
+function copyText(text) {
+  const field = document.body.appendChild(el("textarea", { value: text, style: "position:fixed;opacity:0" }))
+  field.select()
+  const copied = document.execCommand("copy")
+  field.remove()
+  return copied
+}
+const copy = text => el("button", { type: "button", textContent: text, title: "Copy", onclick: event => { if (copyText(text)) { event.target.textContent = "Copied"; setTimeout(() => event.target.textContent = text, 900) } } })
 function stage(mode, content, background = CONFIG.page) {
   const node = el("div", { className: `s-stage mode-${mode}` }, content)
   node.style.background = `linear-gradient(var(${background}), var(${background})), var(${CONFIG.page})`
   node.style.color = `var(${CONFIG.text})`
   return node
+}
+for (const { file, text } of sources) if (CONFIG.logos.includes(file)) {
+  const template = el("template", { innerHTML: text })
+  template.dataset.logo = file
+  document.getElementById("logos").append(template)
 }
 for (const template of $$("template[data-logo]")) {
   for (const mode of modes) {
