@@ -719,7 +719,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, workflows, prepare, data: where.data, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    return serveGateway({ env, workflows, prepare, data: where.data, store: where.store, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {

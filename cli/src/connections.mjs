@@ -7,6 +7,7 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { parse as parseToml } from "smol-toml"
+import { missingStep, setupCommand } from "./connection-state.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { LANDINGFOLIO_MCP } from "./gateway-data.mjs"
 
@@ -417,19 +418,12 @@ export async function configuredMcpServers(env, cwd) {
 }
 
 const liveOf = new WeakMap()
-const SETUP_KEY = /^[a-z0-9_-]+$/
 
 // One read per product that needs the level it proves. Google answers tools/list without sign-in,
 // so a discovered server says nothing about whether this token may read.
 const READ_PROBES = {
   "calendarmcp.googleapis.com": { tool: "list_events", args: { calendarId: "primary", pageSize: 1 } },
   "gmailmcp.googleapis.com": { tool: "search_threads", args: { query: "newer_than:1d", pageSize: 1 } },
-}
-
-function nextStep(row) {
-  if (row.status === "missing") return SETUP_KEY.test(row.name) ? `everyplace connections add ${row.name}` : null
-  if (row.status === "login-required") return SETUP_KEY.test(row.server ?? "") ? `everyplace connections login ${row.server}` : null
-  return null
 }
 
 function describe(name, server, live, url) {
@@ -446,7 +440,8 @@ function describe(name, server, live, url) {
     auth: authStates.has(auth) ? auth : "unknown",
     tools, executor,
   }
-  const next = nextStep(row)
+  const missing = missingStep({ key: server?.name, live, authStatus: auth })
+  const next = missing && setupCommand(missing, server?.name ?? name)
   if (next) row.next = next
   liveOf.set(row, { live, host: url?.hostname })
   return row

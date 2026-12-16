@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs"
-import { isAbsolute } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
-import { createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { configuredMcpServers, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { codexHome, codexServers } from "./connection-commands.mjs"
+import { liveFault, setupStep } from "./connection-state.mjs"
 import { gatewayGrants } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
@@ -250,19 +252,14 @@ function serversByName(servers) {
 }
 
 // The cause class of a connector the catalog drops, from Codex's own status fields. The server's error text is never read.
-function connectorFault(server) {
-  if (!server || server.runtimeStatus === "disabled")
-    return { why: "is not enabled in the selected Codex home", next: "Enable it there, then retry." }
-  if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired")
-    return { why: "is not signed in", next: "Sign in to that server in the selected Codex home, then retry." }
-  if (server.runtimeStatus === "starting")
-    return { why: "was still starting when the startup wait ended", next: "Retry once." }
-  if (server.runtimeStatus !== "connected")
-    return { why: "did not start", next: "Check that the server starts in the selected Codex home, then retry." }
-  // Codex also fills toolsError when startup fails, so this only means a tools error once connected.
-  if (server.toolsError)
-    return { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex home." }
+const FAULTS = {
+  disabled: { why: "is not enabled in the selected Codex home", next: "Enable it there, then retry." },
+  "sign-in": { why: "is not signed in", next: "Sign in to that server in the selected Codex home, then retry." },
+  starting: { why: "was still starting when the startup wait ended", next: "Retry once." },
+  failed: { why: "did not start", next: "Check that the server starts in the selected Codex home, then retry." },
+  tools: { why: "answered an error when asked for its tools", next: "Retry once. If it repeats, check that server's connection in the selected Codex home." },
 }
+const connectorFault = server => FAULTS[liveFault(server)]
 
 // Only a granted alias can be named. A duplicated name or an executor connection stays anonymous.
 function connectorFaults(servers, aliases) {
@@ -397,11 +394,22 @@ async function readOne(invoke, target, input, step, subject) {
   return { result: read.result }
 }
 
+// The profile's saved connections, or none before the first sync.
+function savedConnections(store) {
+  let rows
+  try {
+    rows = JSON.parse(readFileSync(join(store, "connections.json"), "utf8"))
+  } catch {
+    return []
+  }
+  return Array.isArray(rows) ? rows.filter(row => typeof row?.name === "string" && typeof row.url === "string") : []
+}
+
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
 const invalidPath = path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path)
 
-export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], manifest, skillFiles = false, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   const flagWrites = writeGrants(writesFrom)
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
@@ -553,10 +561,27 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       }, name)
     }),
   } : undefined
-  const index = entries => ({ entries, expires: Date.now() + 30_000 })
+  const index = (entries, live = []) => ({ entries, live, expires: Date.now() + 30_000 })
   let searchIndex
   let firstRequest = true
-  function search(entries, query, steps, faults = new Map()) {
+  let listing
+  // The store's saved connections belong to the Codex home this data folder syncs, not to other profiles' homes.
+  const ownHome = store !== undefined && resolve(codexHome(env)) === resolve(home)
+  // Saved connections that still need a step on this computer. `codex mcp list` covers keys with no live status.
+  async function setupEntries(live) {
+    const saved = ownHome ? savedConnections(store) : []
+    if (!saved.length) return []
+    if (!(listing?.expires > Date.now()))
+      listing = { rows: configuredMcpServers(profile, home).catch(() => []), expires: Date.now() + 30_000 }
+    const sources = { servers: codexServers(home), listed: await listing.rows, live, granted: [...allowed, ...promptGrants] }
+    const steps = new Map()
+    for (const row of saved) {
+      const step = setupStep(row, sources)
+      if (step) steps.set(step.path, step)
+    }
+    return [...steps.values()]
+  }
+  function search(entries, query, steps, faults = new Map(), setup = []) {
     const ranked = rankEntries(entries, query ?? "")
     const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
     const matches = ranked.map(({ label, keywords, inputSchema, outputSchema }, position) => ({
@@ -564,10 +589,13 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       ...(writes.has(label) && { method: "write", match: writes.get(label).match }),
     }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
-    const reply = json(matches)
+    // Setup entries follow the tools, and a connector one of them names leaves the note below.
+    const missing = rankEntries(setup.map(entry => ({ label: entry.path, keywords: entry.description, entry })), query ?? "").map(({ entry }) => entry)
+    for (const { path } of missing) faults.delete(path)
+    const reply = json([...matches, ...missing])
     const note = text => reply.result.content.push({ type: "text", text })
-    // With nothing loaded, the connector note below is the whole answer.
-    if (!matches.length && (entries.length || !faults.size)) note(emptySearch(entries, writes))
+    // With nothing loaded, the connector note below is the whole answer, and a setup entry already names the next step.
+    if (!matches.length && !missing.length && (entries.length || !faults.size)) note(emptySearch(entries, writes))
     if (!faults.size) return reply
     const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
     note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
@@ -608,13 +636,13 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
       let calls
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
-        if (!allowed.length) return search([], args.query, steps)
+        if (!allowed.length) return search([], args.query, steps, undefined, await setupEntries([]))
         if (firstRequest) {
           firstRequest = false
           prepared = openIndex()
           if (prepared?.entries) searchIndex = index(prepared.entries)
         }
-        if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps)
+        if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps, undefined, await setupEntries(searchIndex.live))
       } else if (writing) {
         if (!validCall(args)) return invalid
         calls = [args]
@@ -647,7 +675,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
           }
           if (!calls) {
             const entries = searchEntries(available)
-            if (entries.length === allowedSet.size) searchIndex = index(entries)
+            if (entries.length === allowedSet.size) searchIndex = index(entries, servers)
             if (prepared) {
               try {
                 if (!saveSearch(available, publicSearch, entries)) prepared = undefined
@@ -655,7 +683,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
                 process.stderr.write("Could not refresh the local gateway search index. Run gateway prepare again.\n")
               }
             }
-            return search(entries, args.query, steps, connectorFaults(servers, allowedAliases))
+            return search(entries, args.query, steps, connectorFaults(servers, allowedAliases), await setupEntries(servers))
           }
           if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {

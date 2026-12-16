@@ -9,6 +9,8 @@ import { createCodexMcpSession, withCodexMcp } from "../cli/src/connections.mjs"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
+import { KEY, setupStep } from "../cli/src/connection-state.mjs"
+// @ts-expect-error plain JavaScript package
 import { serversIn } from "../cli/src/connection-commands.mjs"
 // @ts-expect-error plain JavaScript package
 import { offline, URL_LINE } from "../cli/src/connection-oauth.mjs"
@@ -364,6 +366,21 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     waitFor: "busy", startupWaitMs: 120,
   })
   assert.deepEqual(reply, { content: [{ type: "text", text: "pong:ping" }] })
+})
+
+test("one classifier names the setup step, and a key that could read as a flag gets no command", () => {
+  const url = "https://app.invalid/mcp"
+  assert.equal(KEY.test("-rf"), false)
+  assert.equal(setupStep({ name: "--help", url }, {}), undefined)
+  assert.equal(setupStep({ name: "app", url }, { servers: { "-x": { url } } }), undefined)
+  const live = (fields: object) => ({ name: "app", runtimeStatus: "connected", authStatus: "oAuth", ...fields })
+  const step = (sources: object) => setupStep({ name: "app", url }, { servers: { app: { url } }, granted: ["app.read"], ...sources })?.setup
+  assert.deepEqual(step({ live: [live({ authStatus: "notLoggedIn" })] }), { missing: "sign-in", command: "everyplace connections login app" })
+  assert.equal(step({ listed: [{ name: "app", auth_status: "not_logged_in" }] })?.missing, "sign-in")
+  assert.equal(step({ live: [live({ runtimeStatus: "failed" })] })?.missing, "connection")
+  assert.equal(step({ live: [live({ toolsError: "private" })] })?.missing, "connection")
+  assert.deepEqual(step({ live: [live({})], granted: [] }), { missing: "grant", command: "everyplace connections grant app --reads" })
+  assert.equal(step({ live: [live({})] }), undefined)
 })
 
 test("a malformed config.toml fails with a fixed message that never quotes the secret", async t => {

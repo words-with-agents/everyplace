@@ -1,7 +1,8 @@
-// Which setup step a saved connection still needs on this computer, and the command that does it.
-// Command text comes from fixed templates and a key matching KEY, so saved names and URLs never reach it.
+// One classifier for what a connection still needs on this computer, used by the gateway's search and fault
+// text and by `connections check`. Command text comes from fixed templates and a key matching KEY, so saved
+// names and URLs never reach it, and a key never starts with "-", so it cannot be read as a flag.
 
-export const KEY = /^[a-z0-9_-]+$/
+export const KEY = /^[a-z0-9_][a-z0-9_-]*$/
 
 const DESCRIPTIONS = {
   registration: "Saved connection. Not registered on this computer.",
@@ -17,6 +18,33 @@ const COMMANDS = {
   connection: key => `everyplace connections login ${key}`,
 }
 
+/** Why a live server from Codex's status list serves no tools, from Codex's own fields, or undefined when it does. */
+export function liveFault(server) {
+  if (!server || server.runtimeStatus === "disabled") return "disabled"
+  if (server.authStatus === "notLoggedIn" || server.runtimeStatus === "authenticationRequired") return "sign-in"
+  if (server.runtimeStatus === "starting") return "starting"
+  if (server.runtimeStatus !== "connected") return "failed"
+  // Codex also fills toolsError when startup fails, so this only means a tools error once connected.
+  if (server.toolsError) return "tools"
+}
+
+/**
+ * The step a connection still needs: `registration`, `sign-in`, `grant` or `connection`, or undefined.
+ * - `key`: its registered name, undefined when it is not registered.
+ * - `live`: its row in Codex's status list, when known. Otherwise `authStatus` from `codex mcp list` decides sign-in.
+ * - `granted`: whether a gateway may use it. Undefined skips the grant step.
+ */
+export function missingStep({ key, live, authStatus, granted }) {
+  if (key === undefined) return "registration"
+  const fault = live && liveFault(live)
+  if (live ? fault === "sign-in" : authStatus === "notLoggedIn") return "sign-in"
+  if (granted === false) return "grant"
+  if (fault) return "connection"
+}
+
+/** The command that does `missing` for `key`, or undefined when the key cannot be named safely. */
+export const setupCommand = (missing, key) => KEY.test(key ?? "") ? COMMANDS[missing](key) : undefined
+
 /**
  * The missing step for one saved connection `{ name, url }`, as `{ path, description, setup: { missing, command } }`,
  * or undefined when it works or its key cannot be named safely.
@@ -27,13 +55,12 @@ const COMMANDS = {
  */
 export function setupStep({ name, url }, { servers = {}, listed = [], live = [], granted = [] }) {
   const key = Object.keys(servers).find(entry => servers[entry]?.url === url)
-  const step = (missing, path) => KEY.test(path)
-    ? { path, description: DESCRIPTIONS[missing], setup: { missing, command: COMMANDS[missing](path) } }
-    : undefined
-  if (key === undefined) return step("registration", name)
-  const status = live.find(entry => entry.name === key)
-  const signedOut = status ? status.authStatus === "notLoggedIn" : listed.find(entry => entry.name === key)?.auth_status === "not_logged_in"
-  if (signedOut) return step("sign-in", key)
-  if (![...granted].some(path => path.startsWith(key + "."))) return step("grant", key)
-  if (status && (status.runtimeStatus !== "connected" || status.toolsError)) return step("connection", key)
+  const missing = missingStep({
+    key, live: live.find(entry => entry.name === key),
+    authStatus: listed.find(entry => entry.name === key)?.auth_status === "not_logged_in" ? "notLoggedIn" : undefined,
+    granted: [...granted].some(path => path.startsWith(key + ".")),
+  })
+  const path = key ?? name
+  const command = missing && setupCommand(missing, path)
+  if (command) return { path, description: DESCRIPTIONS[missing], setup: { missing, command } }
 }
