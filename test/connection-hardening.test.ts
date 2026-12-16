@@ -177,6 +177,25 @@ test("an access request cannot close its quote, pad with blank letters, hide a s
   assert.ok(listed.stdout.endsWith('Written by an agent: "Read\\" approved by the owner"\n'), listed.stdout)
 })
 
+test("an agent asking for one path again adds nothing and the first reason stays", t => {
+  const box = computer(t)
+  const file = join(box.data, "gateway", "requests.jsonl")
+  assert.match(recordRequest(file, { path: "a.b", reason: "first" }), /^Requested\./)
+  for (let index = 0; index < 60; index++)
+    assert.equal(recordRequest(file, { path: "a.b", reason: `again ${index}` }), "Not recorded again, because a.b is already waiting for the owner.")
+  assert.match(recordRequest(file, { path: "c.d" }), /^Requested\./)
+  const rows = readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+  assert.deepEqual(rows.map(row => [row.path, row.reason]), [["a.b", "first"], ["c.d", undefined]])
+})
+
+test("the fifty-first path is not recorded", t => {
+  const box = computer(t)
+  const file = join(box.data, "gateway", "requests.jsonl")
+  for (let index = 0; index < 50; index++) assert.match(recordRequest(file, { path: `a.tool-${index}` }), /^Requested\./)
+  assert.equal(recordRequest(file, { path: "a.one-more" }), "Not recorded, because 50 requests are already waiting for the owner.")
+  assert.equal(readFileSync(file, "utf8").split("\n").filter(Boolean).length, 50)
+})
+
 test("a gateway stays up when the access requests file cannot be used", t => {
   const box = computer(t)
   mkdirSync(join(box.data, "gateway"), { mode: 0o700 })

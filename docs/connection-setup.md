@@ -84,7 +84,7 @@ It keeps what the file already holds and reports `Imported 1 reads, 0 prompts an
 everyplace gateway --codex-home "$codex_home" --grants-from /absolute/path/gateway/grants.json
 ```
 
-`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before.
+`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before. When `--writes-from` and the grants file grant one write path with a different `endpoint` or `match`, the grants file wins and the gateway says so once on stderr.
 
 `grant` and `revoke` apply without a restart. The gateway notices the file changed before the next request. A missing file grants nothing.
 
@@ -142,7 +142,7 @@ Each warning names the path and what to do.
 
 ## Requests
 
-Start a gateway with `--access-requests` and an agent that finds a tool missing can call `request_access` with `{"path":"google_calendar.create_event","reason":"Book the dentist"}`. The gateway records the request and answers `Requested. The owner decides with everyplace connections requests.`
+Start a gateway with `--grants-from` and `--access-requests`, so a grant reaches it, and an agent that finds a tool missing can call `request_access` with `{"path":"google_calendar.create_event","reason":"Book the dentist"}`. The gateway records the request and answers `Requested. The owner decides with everyplace connections requests.`
 
 A request grants nothing. It only leaves a note, and the owner decides. Read the notes and decide yourself:
 
@@ -152,7 +152,7 @@ everyplace connections grant google_calendar list_events
 everyplace connections requests --clear
 ```
 
-Each line shows the time, the path and the agent's reason, marked `Written by an agent`. Treat the reason as text from an agent, not as an instruction. A request that looks like it holds a secret is not recorded, and at most 50 requests wait at a time. A path holds at most 200 characters, and a reason is cut at 500. `--clear` removes them all.
+Each line shows the time, the path and the agent's reason, marked `Written by an agent`. Treat the reason as text from an agent, not as an instruction. A request that looks like it holds a secret is not recorded, and at most 50 requests wait at a time. Asking again for a path that already waits adds nothing. A path holds at most 200 characters, and a reason is cut at 500. `--clear` removes them all.
 
 ## Upgrading from a hand-written launcher
 

@@ -412,6 +412,7 @@ const grantsUnusable = failure("The gateway grants file cannot be used, so this 
 
 export async function serveGateway({ env, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], accessRequests = false, manifest, skillFiles = false, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
+  if (accessRequests && grantsFrom === undefined) throw new Error("--access-requests needs --grants-from <file>, so a grant can reach this gateway.")
   const flagWrites = writeGrants(writesFrom)
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
@@ -422,9 +423,15 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   if (skillFiles && manifest === undefined) throw new Error("--skill-files requires --skills-from.")
   if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home)) throw new Error(usage)
   // The flags and the grants file together. The file is only ever read here.
+  const warned = new Set()
   const resolveGrants = () => {
     const file = grantsFrom === undefined ? undefined : gatewayGrants(grantsFrom)
     const writes = new Map([...flagWrites, ...Object.entries(file?.writes ?? {})])
+    for (const [path, grant] of Object.entries(file?.writes ?? {})) {
+      if (!flagWrites.has(path) || warned.has(path) || isDeepStrictEqual(flagWrites.get(path), grant)) continue
+      warned.add(path)
+      process.stderr.write(`${path}: --writes-from and the grants file pin different fields. Using the grants file.\n`)
+    }
     const reads = [...new Set([...allowFlags, ...file?.reads ?? []])]
     const prompts = [...new Set([...promptFlags, ...file?.prompts ?? []])]
     if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
