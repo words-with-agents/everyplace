@@ -189,7 +189,7 @@ test("a single-server read does not wait for an unrelated connection to refresh"
 
 const publicDocs = "https://vitehub.dev/mcp"
 
-test("a cold search skips OAuth discovery for public docs, then reads with the profile settings", async t => {
+test("a cold search skips OAuth discovery for public docs, then reads with the Codex home settings", async t => {
   const { home, env, run, setEndpoint, calls } = fixture(t)
   setEndpoint(publicDocs)
   writeFileSync(join(home, "config.toml"), 'mcp_oauth_credentials_store = "auto"\n')
@@ -465,7 +465,7 @@ test("endpoint checks use the live tool target and stop before sending inputs", 
   assert.deepEqual(calls(), ["hello"])
 })
 
-test("gateway advertises four MCP tools and filters the selected profile before search and describe", async t => {
+test("gateway advertises four MCP tools and filters the selected Codex home before search and describe", async t => {
   const { run, calls } = fixture(t)
   const [init, list, search, describe, empty] = await run([
     { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "tools/list" },
@@ -778,9 +778,9 @@ test("an upstream error stops the batch and neither errors nor metadata leak", a
 
 test("codex failures name the cause class and next step and never echo the error text", () => {
   const failed = (code: string | undefined) => codexFailure(Object.assign(new Error("account a@b.example"), { code }), "Read 2 (docs.get)", true)
-  assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex profile.")
+  assert.equal(failed("CODEX_TIMEOUT"), "Read 2 (docs.get) timed out after 45 s. Nothing after it ran. Retry once. If it repeats, check that server's connection in the selected Codex home.")
   assert.match(failed("CODEX_TRANSPORT"), /lost the Codex app-server\. Nothing after it ran\./)
-  assert.match(failed("ENOENT"), /not on PATH or the profile directory is missing/)
+  assert.match(failed("ENOENT"), /not on PATH or the Codex home is missing/)
   assert.match(failed(undefined), /failed for a reason the gateway does not report\./)
   for (const code of ["CODEX_TIMEOUT", "CODEX_TRANSPORT", "CODEX_RPC", "ENOENT", undefined]) assert.doesNotMatch(failed(code), /a@b/)
 })
