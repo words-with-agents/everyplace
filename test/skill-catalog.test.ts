@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { gunzipSync } from "node:zlib"
+import { defineHandler } from "h3"
 import { user } from "../server/databases/default/auth.ts"
 import { publicSkills, skillReleases } from "../server/databases/default/everyplace.ts"
 import { createWorkspace } from "../server/utils/everyplace.ts"
-import { serveCatalog } from "../server/utils/skill-catalog.ts"
+import { releaseMcp, serveCatalog } from "../server/utils/skill-catalog.ts"
 import { skillLibrary } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
@@ -98,4 +99,24 @@ test("discovery ignores data left by an older worker that changes the public ver
     skills: [{ name: "notes", version: 1, description: "First", digest: first.skills[0].digest }],
   })
   assert.equal(await digestOf(await read("agent-skills/notes.tar.gz")), first.skills[0].digest)
+})
+
+test("a release serves its own files over MCP", async () => {
+  const handler = defineHandler(releaseMcp({ ...folder, version: 3, files: { ...folder.files, "nested/a.md": "Nested" } }))
+  async function rpc(method: string, params = {}) {
+    const response = await handler.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }))
+    return response.json()
+  }
+  const { result: info } = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })
+  assert.deepEqual([info.serverInfo.name, info.serverInfo.version], ["notes", "3"])
+  const { result: { resources } } = await rpc("resources/list")
+  assert.deepEqual(resources.map((file: { uri: string, size: number }) => [file.uri, file.size]), [
+    ["skill://notes/SKILL.md", folder.body.length], ["skill://notes/a.md", 1], ["skill://notes/nested/a.md", 6], ["skill://notes/z.md", 1],
+  ])
+  assert.equal((await rpc("resources/read", { uri: "skill://notes/nested/a.md" })).result.contents[0].text, "Nested")
+  assert.match((await rpc("resources/read", { uri: "skill://notes/missing.md" })).error.message, /Skill file unavailable/)
 })

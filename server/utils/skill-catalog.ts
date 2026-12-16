@@ -1,5 +1,6 @@
+import { createMcpHandler } from "@vite-hub/mcp/runtime"
 import { and, eq, isNotNull, not, sql } from "drizzle-orm"
-import { type Skill, serveSkills, skillArchive, skillDigest } from "vite-hub/skills"
+import { type Skill, serveSkills, skillArchive, skillDigest, skillsMcp } from "vite-hub/skills"
 import { HTTPError } from "h3"
 import { validateSkillFolder } from "../../cli/src/skill-folder.mjs"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
@@ -12,6 +13,24 @@ export function folderSkill(folder: SkillFolder) {
   } catch (cause) {
     throw new HTTPError({ status: 400, message: cause instanceof Error ? cause.message : "Invalid skill folder." })
   }
+}
+
+export function releaseMcp(release: SkillFolder & { version: number }) {
+  const skill = skillsMcp([folderSkill(release)])
+  return createMcpHandler({
+    name: release.name, route: "/mcp", serverInfo: { version: String(release.version) }, tools: {},
+    resources: {
+      files: {
+        uriTemplate: "skill://{+path}",
+        list: skill.resources,
+        async handler(uri) {
+          const [error, file] = await skill.read(uri)
+          if (error) throw new HTTPError({ status: 404, message: "Skill file unavailable." })
+          return file
+        },
+      },
+    },
+  })
 }
 
 async function discoveryMetadata(skill: Skill) {

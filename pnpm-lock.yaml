@@ -187,9 +187,6 @@ importers:
       h3:
         specifier: 2.0.8
         version: 2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)
-      h3-mcp:
-        specifier: 0.2.0
-        version: 0.2.0(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2))
       is-mcp-ok:
         specifier: 0.3.2
         version: 0.3.2(vue@3.5.46(typescript@6.0.3))
@@ -10568,6 +10565,7 @@ snapshots:
   h3-mcp@0.2.0(h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)):
     dependencies:
       h3: 2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)
+    optional: true
 
   h3@2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2):
     dependencies:
