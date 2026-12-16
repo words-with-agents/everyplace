@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads"
 
 export const MAX_SOURCE = 16_384
 export const MAX_READS = 30
-export const MAX_OUTPUT = 32_768
+export const MAX_OUTPUT = 65_536
 export const MAX_INPUT = 65_536
 const RUN_MS = 2000
 
