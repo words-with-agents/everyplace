@@ -47,7 +47,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
-  everyplace gateway --codex-home <dir> [--allow <server.tool> | --prompt <server.tool>]... [--writes-from <file>] [--skills-from <manifest> [--skill-files]] serve selected tools over stdio
+  everyplace gateway --codex-home <dir> [--allow <server.tool> | --prompt <server.tool>]... [--writes-from <file>] [--grants-from <file>] [--skills-from <manifest> [--skill-files]] serve selected tools over stdio
   everyplace unpair                                             disconnect and keep a local backup
   everyplace status                                            show the profile, this computer's id and where files go
   everyplace bundles --help                                    manage private skill folders on this computer
@@ -441,6 +441,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       file: { type: "string", multiple: true },
       allow: { type: "string", multiple: true },
       "writes-from": { type: "string" },
+      "grants-from": { type: "string" },
       prompt: { type: "string", multiple: true },
       "codex-home": { type: "string" },
       "netlify-team": { type: "string" },
@@ -585,8 +586,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     return login(positionals[2], command === "pool" ? poolKey : keyFile, output, command)
   }
 
-  if (command !== "gateway" && (values.allow || values.prompt || values["writes-from"] !== undefined || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
-    throw new Error("--allow, --prompt, --writes-from, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
+  if (command !== "gateway" && (values.allow || values.prompt || values["writes-from"] !== undefined || values["grants-from"] !== undefined || values["netlify-team"] !== undefined || values["codex-home"] !== undefined || values["skills-from"] !== undefined || values["skill-files"] !== undefined)) {
+    throw new Error("--allow, --prompt, --writes-from, --grants-from, --netlify-team, --codex-home, --skills-from and --skill-files apply only to everyplace gateway.")
   }
   const makePairingChecks = ({ manifestFile, pairingKey }) => {
     let manifestStamp
@@ -714,11 +715,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
   if (command === "gateway") {
     const prepare = positionals.length === 2 && positionals[1] === "prepare"
-    if ((!prepare && positionals.length !== 1) || Object.keys(values).some(key => !["allow", "prompt", "writes-from", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations"].includes(key))) {
+    if ((!prepare && positionals.length !== 1) || Object.keys(values).some(key => !["allow", "prompt", "writes-from", "grants-from", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
-    return serveGateway({ env, workflows, prepare, data: where.data, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
+    return serveGateway({ env, workflows, prepare, data: where.data, netlifyTeam: values["netlify-team"], home: values["codex-home"], allowed: values.allow, writesFrom: values["writes-from"], grantsFrom: values["grants-from"], promptGrants: values.prompt, manifest: values["skills-from"], skillFiles: values["skill-files"], input, output })
   }
 
   if (command === "github") {

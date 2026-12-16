@@ -10,7 +10,7 @@ import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
-const { authServer, CALENDAR_READ_PATHS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, sha256, snapshot, text } = harness as any
+const { authServer, CALENDAR_READ_PATHS, CALENDAR_TOOLS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, sha256, snapshot, text } = harness as any
 
 const repo = fileURLToPath(new URL("..", import.meta.url))
 const DRIVE_URL = "https://drivemcp.googleapis.com/mcp/v1"
@@ -25,6 +25,9 @@ const succeeded = (result: Result, what: string) => assert.equal(result.code, 0,
 function refused(result: Result, what: string) {
   assert.equal(typeof result.code, "number", `${what} must exit by itself`)
   assert.notEqual(result.code, 0, `${what} must be refused`)
+}
+const noUrls = (lines: string[]) => {
+  for (const line of lines) assert.doesNotMatch(line, /https?:/, "gateway replies never carry URLs")
 }
 const isError = (reply: any) => reply.error !== undefined || reply.result?.isError === true
 
@@ -56,6 +59,8 @@ function calendarBox(t: TestContext) {
 }
 const loginArgv = (box: any) => box.argvs().filter((argv: string[]) => argv[0] === "mcp" && argv[1] === "login")
 const scopesOf = (argv: string[]) => argv[argv.indexOf("--scopes") + 1]
+const searchPaths = (entries: any[]) => entries.map(entry => entry.path)
+const scriptJson = (reply: any) => JSON.parse(text(reply))
 
 // ---------------------------------------------------------------------------------------------
 // Harness self-tests, green today.
@@ -423,6 +428,69 @@ test("setup C2+C3+C4: real codex writes the same table and signs in against the 
 
 // ---------------------------------------------------------------------------------------------
 // C4: the gateway reads grants from the file, reloads them, and names missing setup steps in search.
+
+test("setup C4: --grants-from unions with --allow and reloads on grant and revoke", { timeout: 40_000 }, async t => {
+  const box = calendarBox(t)
+  succeeded(await box.cli(["connections", "grant", "google_calendar", "list_events"]), "grant list_events")
+  const gw = box.gateway(["--grants-from", box.grantsFile, "--allow", "google_calendar.get_event"])
+  const tools = (await gw.tools()).map((tool: any) => tool.name)
+  assert.ok(tools.includes("search") && tools.includes("execute"))
+  const paths = async () => searchPaths(await gw.search({})).filter((path: string) => path.includes(".")).sort()
+  assert.deepEqual(await paths(), ["google_calendar.get_event", "google_calendar.list_events"])
+  const read = await gw.script('return await call("google_calendar.list_events", { calendarId: "primary" })')
+  assert.equal(isError(read), false, text(read))
+  assert.equal(scriptJson(read).structuredContent.marker, "UPSTREAM-RESULT")
+
+  await delay(20)
+  succeeded(await box.cli(["connections", "grant", "google_calendar", "list_calendars"]), "grant list_calendars")
+  assert.deepEqual(await paths(), ["google_calendar.get_event", "google_calendar.list_calendars", "google_calendar.list_events"])
+  await delay(20)
+  succeeded(await box.cli(["connections", "revoke", "google_calendar", "list_events"]), "revoke list_events")
+  assert.deepEqual(await paths(), ["google_calendar.get_event", "google_calendar.list_calendars"])
+  const calls = box.toolCalls().length
+  const revoked = await gw.script('return await call("google_calendar.list_events", { calendarId: "primary" })')
+  assert.ok(isError(revoked), "a revoked read is refused")
+  assert.equal(box.toolCalls().length, calls)
+  assert.deepEqual(box.toolCalls().map((entry: any) => [entry.path, entry.arguments]), [["google_calendar.list_events", { calendarId: "primary" }]])
+  noUrls(gw.lines)
+  await gw.close()
+})
+
+test("setup C4: a granted write goes through write with its match, never through a script", { timeout: 40_000 }, async t => {
+  const box = calendarBox(t)
+  succeeded(await box.cli(["connections", "grant", "google_calendar", "list_events"]), "grant a read")
+  succeeded(await box.cli(["connections", "grant", "google_calendar.create_event", "--write", "--match", '{"calendarId":"primary"}']), "grant a write")
+  const gw = box.gateway(["--grants-from", box.grantsFile])
+  assert.ok((await gw.tools()).some((tool: any) => tool.name === "write"))
+  const entry = (await gw.search({ query: "create" })).find((item: any) => item.path === "google_calendar.create_event")
+  assert.equal(entry?.method, "write")
+  assert.deepEqual(entry?.match, { calendarId: "primary" })
+  assert.deepEqual(entry?.inputSchema, CALENDAR_TOOLS.create_event.inputSchema)
+
+  const wrong = await gw.call("write", { path: "google_calendar.create_event", input: { calendarId: "other", summary: "Dentist" } })
+  assert.equal(text(wrong), "The input does not match the write grant. No change was attempted.")
+  const scripted = await gw.script('return await call("google_calendar.create_event", { calendarId: "primary" })')
+  assert.ok(isError(scripted), "a script cannot write")
+  assert.equal(box.toolCalls().length, 0)
+  const written = await gw.call("write", { path: "google_calendar.create_event", input: { calendarId: "primary", summary: "Dentist" } })
+  assert.equal(isError(written), false, text(written))
+  assert.deepEqual(box.toolCalls().map((call: any) => [call.path, call.arguments]), [["google_calendar.create_event", { calendarId: "primary", summary: "Dentist" }]])
+  noUrls(gw.lines)
+  await gw.close()
+})
+
+test("setup C4: search adds no setup entries without connections.json", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  box.register("google_gmail", GMAIL_URL)
+  box.signIn("google_calendar")
+  const gw = box.gateway(["--allow", "google_calendar.list_events"])
+  const entries = await gw.search({})
+  assert.deepEqual(searchPaths(entries), ["google_calendar.list_events"])
+  assert.equal(entries.some((entry: any) => "setup" in entry), false)
+  noUrls(gw.lines)
+  await gw.close()
+})
 
 // ---------------------------------------------------------------------------------------------
 // C5: agents may request access, never grant it.

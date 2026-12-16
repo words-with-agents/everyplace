@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
-import { createCodexMcpSession, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
+import { gatewayGrants } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
@@ -396,31 +397,72 @@ async function readOne(invoke, target, input, step, subject) {
   return { result: read.result }
 }
 
-export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
-  const writes = writeGrants(writesFrom)
-  if (writes.size) {
-    if (prepare || [...allowed, ...promptGrants].some(path => writes.has(path)))
-      throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
-    allowed = [...allowed, ...writes.keys()]
-  }
+const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
+const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
+const invalidPath = path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path)
+
+export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], manifest, skillFiles = false, input, output }) {
+  if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
+  const flagWrites = writeGrants(writesFrom)
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
-    if (allowed.length || promptGrants.length || manifest !== undefined) throw new Error("Use --netlify-team without other grants.")
-    allowed = [...lists.keys()]
+    if (allowFlags.length || promptFlags.length || manifest !== undefined || grantsFrom !== undefined) throw new Error("Use --netlify-team without other grants.")
+    allowFlags = [...lists.keys()]
   }
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
   if (skillFiles && manifest === undefined) throw new Error("--skill-files requires --skills-from.")
-  if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home) || (!allowed.length && !promptGrants.length) ||
-      [...allowed, ...promptGrants].some(path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path))) {
-    throw new Error("Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only.")
+  if (env.EVERYPLACE_GATEWAY || !home || !isAbsolute(home)) throw new Error(usage)
+  // The flags and the grants file together. The file is only ever read here.
+  const resolveGrants = () => {
+    const file = grantsFrom === undefined ? undefined : gatewayGrants(grantsFrom)
+    const writes = new Map([...flagWrites, ...Object.entries(file?.writes ?? {})])
+    const reads = [...new Set([...allowFlags, ...file?.reads ?? []])]
+    const prompts = [...new Set([...promptFlags, ...file?.prompts ?? []])]
+    if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
+      throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
+    if ([...reads, ...prompts, ...writes.keys()].some(invalidPath)) throw new Error(usage)
+    return { writes, allowed: [...reads, ...writes.keys()], promptGrants: prompts }
   }
+  let grantsStamp = grantsFrom === undefined ? undefined : fileStamp(grantsFrom)
+  let grants = resolveGrants()
+  if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
+  let grantsBroken = false
   const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
-  const allowedSet = new Set(allowed)
-  const watchAllowed = allowed.filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
-  const watchAllowedSet = new Set(watchAllowed)
-  const promptGrantSet = new Set(promptGrants)
-  // A script may read only granted tools whose path it spells out, so each is checked before it starts.
-  const readable = allowed.filter(path => !writes.has(path))
+  let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable
+  let promptListPaths, allowedAliases, promptAliases, docsAliases, session
+  const retired = []
+  function useGrants() {
+    ;({ writes, allowed, promptGrants } = grants)
+    allowedSet = new Set(allowed)
+    watchAllowed = allowed.filter(path => !writes.has(path) && path.endsWith(".get_watch_prompt"))
+    watchAllowedSet = new Set(watchAllowed)
+    promptGrantSet = new Set(promptGrants)
+    // A script may read only granted tools whose path it spells out, so each is checked before it starts.
+    readable = allowed.filter(path => !writes.has(path))
+    promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
+    allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
+    promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
+    docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
+    if (session) retired.push(session.close())
+    session = createCodexMcpSession(profile, home, { docsAliases })
+  }
+  useGrants()
+  // `connections grant` and `revoke` replace the file, so a changed stamp applies them before the next request.
+  function reloadGrants() {
+    if (grantsFrom === undefined || fileStamp(grantsFrom) === grantsStamp) return
+    grantsStamp = fileStamp(grantsFrom)
+    try {
+      grants = resolveGrants()
+    } catch {
+      grantsBroken = true
+      return
+    }
+    grantsBroken = false
+    useGrants()
+    searchIndex = undefined
+    prepared = undefined
+    firstRequest = true
+  }
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
     // Quoted, so naming my-docs.get-page does not also name docs.get-page.
@@ -428,11 +470,6 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     if (Object.entries(endpoints).some(([path, endpoint]) => !named.includes(path) || !validEndpoint(endpoint))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }
-  const promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
-  const allowedAliases = new Set(allowed.map(path => path.slice(0, path.indexOf("."))))
-  const promptAliases = new Set(promptListPaths.map(path => path.slice(0, path.indexOf("."))))
-  const docsAliases = allowed.some(path => /\.(get-page|list-pages)$/.test(path)) ? allowedAliases : undefined
-  const session = createCodexMcpSession(profile, home, { docsAliases })
   const openIndex = () => data && docsAliases && !writes.size && !promptListPaths.length
     ? preparedSearch(data, home, [...allowedSet], allowedAliases, prepare) : undefined
   let prepared
@@ -488,9 +525,15 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     }
     return reply
   }
-  const prompts = promptListPaths.length ? {
-    list: () => prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } })),
+  const brokenPrompts = promptFailure("The gateway grants file cannot be used, so this gateway serves nothing.")
+  const prompts = promptListPaths.length || grantsFrom !== undefined ? {
+    list: () => {
+      reloadGrants()
+      return grantsBroken ? brokenPrompts : prompted(listed => ({ result: { prompts: Array.from(listed.values(), ({ prompt }) => prompt) } }))
+    },
     get: observe((steps, name, args) => {
+      reloadGrants()
+      if (grantsBroken) return brokenPrompts
       if (!watchAllowedSet.has(name) && !promptGrantSet.has(name))
         return promptError("Prompt unavailable. List this gateway's prompts.")
       if (Object.values(args).some(value => value.length > MAX_ARGUMENT))
@@ -534,9 +577,11 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     steps.push({ server: "everyplace", tool: name, status: "skipped" })
     return removed
   })
-  const offered = tools(writes.size)
+  // Grants from a file can gain a write without a restart, so such a gateway always offers write.
+  const writable = writes.size > 0 || grantsFrom !== undefined
+  const offered = tools(writable)
   if (manifest !== undefined) offered.push(skills(skillFiles))
-  if (writes.size) {
+  if (writable) {
     offered.push({
       name: "write", description: "Make one explicitly granted change. Find the path with search: its entry has the input schema and the exact match fields. Verify the result before retrying.",
       inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -557,6 +602,8 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
         const { profileSkills } = await import("./gateway-skills.mjs")
         return profileSkills(manifest, args, { attachments: skillFiles })
       }
+      reloadGrants()
+      if (grantsBroken) return grantsUnusable
       const writing = name === "write"
       let calls
       if (name === "search") {
@@ -654,7 +701,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
-    await session.close()
+    await Promise.all([session.close(), ...retired])
   }
   return 0
 }
