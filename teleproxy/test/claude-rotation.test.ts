@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
 import { claudeProfiles } from "../src/claude.ts"
-import { claudeIdle, closeClaudeRotation, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
+import { claudeIdle, closeClaudeRotation, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
 import { Router } from "../src/routing.ts"
 import { recordUsage } from "../src/usage.ts"
 
@@ -396,4 +396,43 @@ test("failed rotation store initialization does not schedule a dangling idle tim
   const scheduled = t.mock.method(globalThis, "setTimeout")
   assert.throws(() => selectClaude(dir, new Router(), { model: "sonnet" }))
   assert.equal(scheduled.mock.callCount(), 0)
+})
+
+test("a limited session is recoverable only while another profile can take its transcript", async t => {
+  const { dir, root } = claudeFixture(t)
+  const router = new Router()
+  const sessionId = randomUUID()
+  const [alpha, beta] = claudeProfiles(dir).map(p => p.registration)
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  const ready = () => recoverClaude({ sessionId, model: "claude-fable-5-2" }, input => selectClaudeAsync(dir, router, input))
+  assert.equal(await ready(), false)
+  selectClaude(dir, router, { event: "started", registration: alpha, key: hash("session", sessionId), directory: hash("cwd:all", "/tmp/project") })
+  const project = join(root, "alpha", "projects", "project")
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, sessionId + ".jsonl"), "{}\n")
+  assert.equal(await ready(), false)
+  selectClaude(dir, router, { event: "limited", registration: alpha, reset })
+  assert.equal(await ready(), true)
+  selectClaude(dir, router, { event: "limited", registration: beta, reset })
+  assert.equal(await ready(), false)
+})
+
+test("a session that already moved is recoverable only once its current profile is limited", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta", "gamma"])
+  const router = new Router()
+  const sessionId = randomUUID()
+  const key = hash("session", sessionId)
+  const profiles = claudeProfiles(dir).map(p => p.registration)
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  const ready = () => recoverClaude({ sessionId, model: "claude-fable-5-2" }, input => selectClaudeAsync(dir, router, input))
+  selectClaude(dir, router, { event: "started", registration: profiles[0], key, directory: hash("cwd:all", "/tmp/project") })
+  const project = join(root, "alpha", "projects", "project")
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, sessionId + ".jsonl"), "{}\n")
+  selectClaude(dir, router, { event: "limited", registration: profiles[0], reset })
+  const moved = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true })
+  assert.notEqual(moved.registration, profiles[0])
+  assert.equal(await ready(), false)
+  selectClaude(dir, router, { event: "limited", registration: moved.registration, reset })
+  assert.equal(await ready(), true)
 })

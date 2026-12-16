@@ -322,6 +322,22 @@ function catalog(servers, paths, writes) {
 
 const searchEntries = available => Array.from(available, ([label, { description }]) => ({ label, keywords: description }))
 
+const counted = (count, word) => count ? [`${count} ${word}${count === 1 ? "" : "s"}`] : []
+
+// What the gateway holds, said when a search finds nothing, so a tool it does not grant is not taken for one that failed to load.
+function emptySearch(entries, writes) {
+  if (!entries.length) return "This gateway has no tools to search."
+  const servers = new Map()
+  for (const { label } of entries) {
+    const alias = label.slice(0, label.indexOf("."))
+    const tally = servers.get(alias) ?? { reads: 0, writes: 0 }
+    tally[writes.has(label) ? "writes" : "reads"]++
+    servers.set(alias, tally)
+  }
+  const held = Array.from(servers, ([alias, tally]) => `${alias} (${[...counted(tally.reads, "read"), ...counted(tally.writes, "write")].join(", ")})`)
+  return `No tool here has every word of the query. This gateway offers only: ${held.join(", ")}. Search with fewer words to list them. Any other server or tool, such as a change with no write grant, is not available through this gateway.`
+}
+
 const waitTarget = aliases => aliases.size === 1 ? { waitFor: [...aliases][0] } : { waitForSet: aliases }
 
 // Netlify groups lists with operations that expose environment variables and forms.
@@ -507,10 +523,13 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       .map(({ label, keywords }) => ({ path: label, description: keywords, ...(writes.has(label) && { method: "write" }) }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
     const reply = json(matches)
+    const note = text => reply.result.content.push({ type: "text", text })
+    // With nothing loaded, the connector note below is the whole answer.
+    if (!matches.length && (entries.length || !faults.size)) note(emptySearch(entries, writes))
     if (!faults.size) return reply
     const names = Array.from(faults, ([alias, { why }]) => `${alias} (${why})`).join(", ")
-    const note = `Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`
-    return { result: { content: [...reply.result.content, { type: "text", text: note }] } }
+    note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
+    return reply
   }
   const offered = gatewayTools(writes.size, code)
   if (manifest !== undefined) offered.push(skills(skillFiles))
