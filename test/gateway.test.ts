@@ -310,6 +310,17 @@ function preparedIndex(t: TestContext) {
   return { file: index(), entries, readIndex: () => open(false) }
 }
 
+test("a search index holds sixty tools with 8 KB schemas", t => {
+  const { env, home } = publicProfile(t)
+  const entries = Array.from({ length: 60 }, (_, i) => ({
+    label: `local.tool-${i}`, keywords: "Read a document", inputSchema: { type: "object", description: "x".repeat(8 * 1024) },
+  }))
+  const paths = entries.map(({ label }) => label)
+  const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, paths, ["my-docs"], prepare)
+  open(true).save(entries)
+  assert.deepEqual(open(false)?.entries, entries)
+})
+
 test("a search index accepts the current millisecond and rejects future timestamps", t => {
   const { file, entries, readIndex } = preparedIndex(t)
   const now = Date.UTC(2026, 0, 1)
