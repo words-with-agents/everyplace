@@ -447,18 +447,26 @@ function describe(name, server, live, url) {
   return row
 }
 
+/** Adds `access` to each row with a read to try, "unknown" when nothing was proven. Returns whether a tool was called. */
 async function probe(rows, call) {
+  let called = false
   for (const row of rows) {
     const { live, host } = liveOf.get(row)
     const read = READ_PROBES[host]
     if (row.status !== "discovered" || !read) continue
+    row.access = "unknown"
+    const { readOnlyHint, destructiveHint } = live.tools?.[read.tool]?.annotations ?? {}
+    if (readOnlyHint !== true || destructiveHint) continue
+    called = true
     try {
       const result = await call(live, read.tool, read.args)
-      row.access = result?.isError ? "none" : "read"
+      if (result?.isError) row.access = "none"
+      else if (Array.isArray(result?.content)) row.access = "read"
     } catch {
-      row.access = "none"
+      // A timeout, a lost app-server or an error from Codex itself says nothing about the token.
     }
   }
+  return called
 }
 
 function compare(workspace, configured, runtime) {
@@ -512,10 +520,7 @@ export async function checkConnections(store, env, log, json, probing = false) {
     configuredServers.catch(() => {})
     report = await withCodexMcp(env, cwd, async (runtime, call) => {
       const found = compare(workspace, await configuredServers, runtime)
-      if (probing) {
-        await probe(found.connections, call)
-        found.toolsCalled = found.connections.some(row => row.access)
-      }
+      if (probing) found.toolsCalled = await probe(found.connections, call)
       return found
     })
   } catch {
@@ -530,5 +535,5 @@ export async function checkConnections(store, env, log, json, probing = false) {
     }
     if (!report.toolsCalled) log("No tools were called. Verify access with check --probe or a read in Codex.")
   }
-  return report.executor || report.connections.some(row => row.status !== "discovered" || row.access === "none") ? 2 : 0
+  return report.executor || report.connections.some(row => row.status !== "discovered" || (row.access && row.access !== "read")) ? 2 : 0
 }

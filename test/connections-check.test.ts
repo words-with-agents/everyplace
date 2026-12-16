@@ -429,3 +429,20 @@ test("a server key with capitals can still be granted and revoked", async t => {
   assert.deepEqual(reads(), [])
   await assert.rejects(run("login", "Linear"), /Linear is not registered/)
 })
+
+test("grant refuses what would make the gateway refuse the whole grants file", async t => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-grants-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const env = { PATH: root, EVERYPLACE_HOME: root, CODEX_HOME: root }
+  writeFileSync(join(root, "config.toml"), '[mcp_servers.docs]\nurl = "https://docs.invalid/mcp"\n')
+  const grant = (...args: string[]) => main(["connections", "grant", ...args], { env, log: () => {} })
+  const file = join(root, "gateway", "grants.json")
+  assert.equal(await grant("docs", "list"), 0)
+  const before = readFileSync(file, "utf8")
+  await assert.rejects(grant("docs", "pages.list"), /Run everyplace connections/)
+  await assert.rejects(grant("executor", "run"), /Run everyplace connections/)
+  await assert.rejects(grant("docs.list", "--write", "--match", '{"id":1}'), /Keep write grants separate/)
+  assert.equal(readFileSync(file, "utf8"), before)
+  assert.equal(await grant("docs.save", "--write", "--match", '{"id":1}'), 0)
+  await assert.rejects(grant("docs", "save"), /Keep write grants separate/)
+})

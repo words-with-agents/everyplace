@@ -5,7 +5,7 @@ import { isRecord } from "skillrc/io"
 import { configuredMcpServers, createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { codexHome, codexServers } from "./connection-commands.mjs"
 import { liveFault, setupStep } from "./connection-state.mjs"
-import { gatewayGrants } from "./gateway-grants.mjs"
+import { gatewayGrants, isToolPath } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
@@ -34,7 +34,7 @@ const script = tool("execute", "Read with a script", "Run a short JavaScript scr
     },
   }, required: ["code"], additionalProperties: false,
 })
-const tools = writable => [
+export const gatewayTools = writable => [
   tool("search", "Find tools", writable
     ? "Find tools by words in the path and description. Use write only for paths marked with method write."
     : "Find available read-only tools by words in the path and description. Omit query to list all.", {
@@ -52,6 +52,7 @@ const watchAlone = failure("Read the Drop watch prompt in a script of its own. N
 // Clients built for the removed tools get this in place of a JSON-RPC error, so the agent learns the new way to read.
 const removed = failure("describe, call and execute with calls were removed. search returns each tool's input schema. "
   + "Read with execute and a script, for example: return await call(\"server.tool\", {}). No calls were made.")
+const wrongTool = failure("Use write for a granted change and execute for reads.")
 const netlifyOnly = "Only the configured Netlify lists are available."
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 const skills = attachments => {
@@ -407,14 +408,13 @@ function savedConnections(store) {
 
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
-const invalidPath = path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path)
 
-export async function serveGateway({ env, workflows, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, operations, prepare, data, store, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], manifest, skillFiles = false, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   const flagWrites = writeGrants(writesFrom)
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
-    if (allowFlags.length || promptFlags.length || manifest !== undefined || grantsFrom !== undefined) throw new Error("Use --netlify-team without other grants.")
+    if (allowFlags.length || promptFlags.length || manifest !== undefined || writesFrom !== undefined || grantsFrom !== undefined) throw new Error("Use --netlify-team without other grants.")
     allowFlags = [...lists.keys()]
   }
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
@@ -428,10 +428,19 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
     const prompts = [...new Set([...promptFlags, ...file?.prompts ?? []])]
     if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
       throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
-    if ([...reads, ...prompts, ...writes.keys()].some(invalidPath)) throw new Error(usage)
+    if (![...reads, ...prompts, ...writes.keys()].every(isToolPath)) throw new Error(usage)
     return { writes, allowed: [...reads, ...writes.keys()], promptGrants: prompts }
   }
-  let grantsStamp = grantsFrom === undefined ? undefined : fileStamp(grantsFrom)
+  // A path that cannot be checked, such as a symlink loop, is left for the strict reader to refuse.
+  const stampGrants = () => {
+    if (grantsFrom === undefined) return
+    try {
+      return fileStamp(grantsFrom)
+    } catch {
+      return "unreadable"
+    }
+  }
+  let grantsStamp = stampGrants()
   let grants = resolveGrants()
   if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
@@ -457,8 +466,9 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
   useGrants()
   // `connections grant` and `revoke` replace the file, so a changed stamp applies them before the next request.
   function reloadGrants() {
-    if (grantsFrom === undefined || fileStamp(grantsFrom) === grantsStamp) return
-    grantsStamp = fileStamp(grantsFrom)
+    const stamp = stampGrants()
+    if (stamp === grantsStamp) return
+    grantsStamp = stamp
     try {
       grants = resolveGrants()
     } catch {
@@ -471,10 +481,11 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
     prepared = undefined
     firstRequest = true
   }
+  // Quoted, so naming my-docs.get-page does not also name docs.get-page.
+  const quoted = (source, paths) => paths.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
-    // Quoted, so naming my-docs.get-page does not also name docs.get-page.
-    const named = readable.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
+    const named = quoted(source, [...new Set(readable)])
     if (Object.entries(endpoints).some(([path, endpoint]) => !named.includes(path) || !validEndpoint(endpoint))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }
@@ -614,7 +625,7 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
   })
   // Grants from a file can gain a write without a restart, so such a gateway always offers write.
   const writable = writes.size > 0 || grantsFrom !== undefined
-  const offered = tools(writable)
+  const offered = gatewayTools(writable)
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writable) {
     offered.push({
@@ -622,7 +633,6 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
       inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     })
   }
-  if (workflows?.tools) offered.push(...workflows.tools)
   const onSignal = signal => {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
@@ -632,7 +642,6 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
   process.on("SIGTERM", onSignal)
   try {
     await serveTools(input, output, "everyplace-gateway", offered, observe(async (steps, { name }, args) => {
-      if (workflows?.tools?.some(tool => tool.name === name)) return workflows.call(name, args)
       if (name === "skills") {
         const { profileSkills } = await import("./gateway-skills.mjs")
         return profileSkills(manifest, args, { attachments: skillFiles })
@@ -656,13 +665,14 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
       } else {
         calls = scriptCalls(args)
         if (!calls) return invalid
+        if (!calls.length && quoted(args.code, [...writes.keys()]).length) return wrongTool
         if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
         if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
       }
 
       firstRequest = false
       searchIndex = undefined
-      if (writing && !writes.has(args.path)) return failure("Use write for a granted change and execute for reads.")
+      if (writing && !writes.has(args.path)) return wrongTool
       const paths = calls ? calls.map(call => call.path) : allowed
       const wait = calls
         ? waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
@@ -712,6 +722,7 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
           }
           const run = await runScript(args.code, (path, input, position) => {
             const target = available.get(path)
+            if (writes.has(path)) return { reply: wrongTool }
             if (!target) return { reply: failure(`Read ${position} used a path that is not an allowed read written as a quoted string. No further calls were made.`) }
             if (lists && !isDeepStrictEqual(input, lists.get(path))) return { reply: failure(netlifyOnly) }
             subject = `Read ${position} (${path})`
@@ -729,7 +740,7 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
         return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
       }
     }), {
-      prompts, instructions: workflows?.instructions,
+      prompts, instructions: operations?.instructions, operations: operations?.operations,
       refuse: (name, args) => name === "describe" || name === "call" || (name === "execute" && isRecord(args) && Object.hasOwn(args, "calls"))
         ? refuse(name) : undefined,
     })

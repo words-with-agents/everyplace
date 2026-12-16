@@ -15,8 +15,14 @@ function paired(t: TestContext) {
   t.after(() => rmSync(data, { force: true, recursive: true }))
   writeFileSync(join(data, "config.json"), JSON.stringify({ server, workspaceId: "studio", machineId: "test", token: "fake" }))
   const env = { EVERYPLACE_TEST_HOME: data, EVERYPLACE_HOME: data }
-  const run = (...args: string[]) => main(["decisions", ...args], { env, log() {} })
-  return { data, env, run }
+  const run = (...args: string[]) => main(["limitations", ...args], { env, log() {} })
+  // A command built from an operation prints its failure and returns a code.
+  const decisions = async (...args: string[]) => {
+    const lines: string[] = []
+    const code = await main(["decisions", ...args], { env, log: (line: string) => lines.push(line) })
+    return { code, why: JSON.parse(lines[0]!).failure?.why }
+  }
+  return { data, env, run, decisions }
 }
 
 test("--profile names the paired profile and --workspace still works", async t => {
@@ -31,6 +37,16 @@ test("--profile and --workspace together, or --profile twice, fail", async t => 
   const { run } = paired(t)
   await assert.rejects(run("--profile", "studio", "--workspace", "studio", "--server", server), /without --workspace/)
   await assert.rejects(run("--profile", "studio", "--profile", "studio", "--server", server), /once/)
+})
+
+test("commands built from operations take --profile the same way", async t => {
+  const { decisions } = paired(t)
+  assert.equal((await decisions("--profile", "studio", "--server", server)).code, 0)
+  assert.equal((await decisions("--workspace", "studio", "--server", server)).code, 0)
+  assert.match((await decisions("--profile", "other", "--server", server)).why, /does not match this profile/)
+  assert.match((await decisions("--profile", "studio")).why, /Use both --profile and --server/)
+  await assert.rejects(decisions("--profile", "studio", "--workspace", "studio", "--server", server), /without --workspace/)
+  await assert.rejects(decisions("--profile=studio", "--profile", "studio", "--server", server), /once/)
 })
 
 test("skills take --profile or --workspace, not both", async () => {
