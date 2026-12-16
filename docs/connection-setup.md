@@ -84,7 +84,7 @@ It keeps what the file already holds and reports `Imported 1 reads, 0 prompts an
 everyplace gateway --codex-home "$codex_home" --grants-from /absolute/path/gateway/grants.json
 ```
 
-`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before.
+`--grants-from` needs an absolute path. Its grants add to any `--allow`, `--prompt` and `--writes-from` on the same command. Write grants stay separate from reads and prompts, as before. When `--writes-from` and the grants file grant one write path with different `match` fields, the grants file wins and the gateway says so once on stderr.
 
 `grant` and `revoke` apply without a restart. The gateway notices the file changed before the next request. A missing file grants nothing.
 

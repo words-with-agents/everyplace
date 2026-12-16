@@ -1268,6 +1268,21 @@ test("a gateway reads grants from a private file, applies changes before the nex
   assert.deepEqual(calls(), ["first"])
 })
 
+test("a gateway says once when --writes-from and the grants file pin different fields for one write", async t => {
+  const { home, run } = fixture(t)
+  const flagsFile = join(home, "writes.json")
+  const file = join(home, "grants.json")
+  const grant = (match: object) => ({ endpoint: mobbinEndpoint, match })
+  const flags = ["--codex-home", home, "--writes-from", flagsFile, "--grants-from", file]
+  writeFileSync(flagsFile, JSON.stringify({ "my-docs.save": grant({ project: "demo" }), "my-docs.same": grant({ project: "demo" }) }))
+  writeFileSync(file, JSON.stringify({ version: 1, reads: [], prompts: [], writes: { "my-docs.save": grant({ project: "other" }), "my-docs.same": grant({ project: "demo" }) } }), { mode: 0o600 })
+  const lines: string[] = []
+  const write = t.mock.method(process.stderr, "write", (chunk: string) => (lines.push(String(chunk)), true))
+  await run([{ method: "tools/list" }, { method: "tools/list" }], flags)
+  write.mock.restore()
+  assert.deepEqual(lines, ["my-docs.save: --writes-from and the grants file pin different fields. Using the grants file.\n"])
+})
+
 test("a gateway refuses access requests without a grants file", async t => {
   const { home, run } = fixture(t)
   await assert.rejects(run([], ["--codex-home", home, "--allow", read.path, "--access-requests"]), /--access-requests needs --grants-from <file>, so a grant can reach this gateway\./)
