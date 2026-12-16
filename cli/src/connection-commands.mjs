@@ -165,7 +165,7 @@ export async function connectionCommand(argv, { where, env, input, output, log }
   }
   if (command === "requests" && !args.length) {
     const { shown, hidden } = listedRequests(requestsFile(where.data))
-    for (const { at, path, reason } of shown) log(reason === undefined ? `${at} ${path}` : `${at} ${path}  Written by an agent: "${reason}"`)
+    for (const { at, path, reason } of shown) log(reason === undefined ? `${at} ${path}` : `${at} ${path}  Written by an agent: ${JSON.stringify(reason)}`)
     if (hidden) log(`${hidden} more requests are not shown. Clear them with everyplace connections requests --clear.`)
     if (!shown.length) log("No access requests. Gateways started with --access-requests record them.")
     return 0

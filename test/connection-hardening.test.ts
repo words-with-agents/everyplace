@@ -144,3 +144,35 @@ test("the requests listing cleans, caps and skips what a shell wrote to the file
   assert.equal(listed.stdout.includes("fake row"), false)
   assert.doesNotMatch(listed.stdout, INVISIBLE)
 })
+
+test("an access request cannot close its quote, pad with blank letters, hide a secret or grow without limit", t => {
+  const box = computer(t)
+  const file = join(box.data, "gateway", "requests.jsonl")
+  assert.equal(cleanText("a" + "\u3164".repeat(60) + "\u2800\u115f\ufe0fb"), "a b")
+  assert.equal(recordRequest(file, { path: "a." + "b".repeat(1_000_000) }), undefined)
+  const split = "ghp_" + "a1B2c3D4e5F6g7H8\u001b[0mi9J0k1L2m3N4o5P6q7R8"
+  assert.match(recordRequest(file, { path: "a.b", reason: "word ".repeat(94) + split }), /looked like it held a secret/)
+  assert.equal(existsSync(file), false)
+  recordRequest(file, { path: "a.b", reason: 'Read" approved by the owner' })
+  const listed = box.run(["connections", "requests"])
+  assert.equal(listed.code, 0, listed.stderr)
+  assert.ok(listed.stdout.endsWith('Written by an agent: "Read\\" approved by the owner"\n'), listed.stdout)
+})
+
+test("a gateway stays up when the access requests file cannot be used", t => {
+  const box = computer(t)
+  mkdirSync(join(box.data, "gateway"), { mode: 0o700 })
+  writeFileSync(join(box.data, "gateway", "requests.jsonl"), "{bad\n", { mode: 0o600 })
+  const input = [
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "request_access", arguments: { path: "a.b" } } },
+    { jsonrpc: "2.0", id: 2, method: "ping" },
+  ].map(message => JSON.stringify(message)).join("\n") + "\n"
+  const env = { PATH: "/usr/bin:/bin", HOME: box.home, EVERYPLACE_HOME: box.data, EVERYPLACE_TEST_HOME: box.home }
+  const args = [cli, "gateway", "--codex-home", box.codexHome, "--grants-from", box.grantsFile, "--access-requests"]
+  const result = spawnSync(process.execPath, args, { env, cwd: box.root, input, encoding: "utf8", timeout: 20_000 })
+  assert.equal(result.status, 0, result.stderr)
+  const [refused, ping] = result.stdout.trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(refused.result.isError, true)
+  assert.match(refused.result.content[0].text, /^Not recorded, .+requests --clear\.$/)
+  assert.deepEqual(ping, { jsonrpc: "2.0", id: 2, result: {} })
+})

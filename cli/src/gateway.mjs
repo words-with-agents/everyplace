@@ -644,7 +644,12 @@ export async function serveGateway({ env, workflows, prepare, data, store, home,
         return profileSkills(manifest, args, { attachments: skillFiles })
       }
       if (accessRequests && name === "request_access") {
-        const reply = recordRequest(requestsFile(data), args)
+        let reply
+        try {
+          reply = recordRequest(requestsFile(data), args)
+        } catch {
+          return failure("Not recorded, because the access requests file cannot be used. Ask the owner to clear it with everyplace connections requests --clear.")
+        }
         if (reply === undefined) return invalid
         return reply.startsWith("Requested.") ? { result: { content: [{ type: "text", text: reply }] } } : failure(reply)
       }
