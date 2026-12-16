@@ -13,7 +13,7 @@ export default defineHandler(async (event) => {
     user: user ? {
       id: user.id, name: user.name, email: user.email, image: user.image ?? null,
       emailVerified: user.emailVerified,
-      views: dashboardRole(user.id, env.everyplace.teleproxyUsers.unseal()).statements.dashboard,
+      views: dashboardRole(user.id, env.everyplace.teleproxyUsers.unseal(), env.everyplace.productAdmins.unseal()).statements.dashboard,
     } : null,
     providers: authProviders(env),
   }

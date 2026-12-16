@@ -46,6 +46,7 @@ import WebhooksView from "./everyplace/WebhooksView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
+const LinkView = defineAsyncComponent(() => import("./everyplace/LinkView.vue"))
 const props = defineProps<{ user: SessionUser; providers: AuthProviders | null }>()
 const emit = defineEmits<{ account: [section?: "Profile"]; logout: [] }>()
 const skillsView = ref<InstanceType<typeof SkillsView>>()
@@ -591,6 +592,7 @@ const accountMenu = computed(() => [
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
+          <ClientOnly v-else-if="view === 'link'"><LinkView /></ClientOnly>
           <FeedbackView v-else :workspace="workspace" />
         </template>
       </div>

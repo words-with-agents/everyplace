@@ -1,4 +1,4 @@
-export const workspaceViews = ["home", "skills", "add-skill", "connections", "models", "teleproxy", "webhooks", "scripts", "instructions", "computers", "usage", "doctor", "feedback"] as const
+export const workspaceViews = ["home", "skills", "add-skill", "connections", "models", "teleproxy", "webhooks", "scripts", "instructions", "computers", "usage", "doctor", "feedback", "link"] as const
 export type View = typeof workspaceViews[number]
 
 export function viewPath(view: View) {

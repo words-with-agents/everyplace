@@ -19,13 +19,18 @@ const member = access.newRole({
   dashboard: ["home", "computers", "skills", "add-skill", "connections", "models", "webhooks", "scripts", "instructions", "usage", "doctor", "feedback"],
 })
 const operator = access.newRole({ dashboard: [...member.statements.dashboard, "teleproxy"] })
+// The `/link` playground is for product administrators (`EVERYPLACE_PRODUCT_ADMINS`) only.
+const admin = access.newRole({ dashboard: [...member.statements.dashboard, "link"] })
+const adminOperator = access.newRole({ dashboard: [...operator.statements.dashboard, "link"] })
 
 export function isListedUser(userId: string, users: string) {
   return !!userId && users.split(",").some(id => id.trim() === userId)
 }
 
-export function dashboardRole(userId: string, teleproxyUsers: string) {
-  return isListedUser(userId, teleproxyUsers) ? operator : member
+export function dashboardRole(userId: string, teleproxyUsers: string, productAdmins = "") {
+  const teleproxy = isListedUser(userId, teleproxyUsers)
+  if (isListedUser(userId, productAdmins)) return teleproxy ? adminOperator : admin
+  return teleproxy ? operator : member
 }
 
 export function canUseTeleproxy(userId: string, users: string) {
