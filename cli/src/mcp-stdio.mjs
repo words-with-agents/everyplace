@@ -40,7 +40,8 @@ function writeReply(output, message) {
 }
 
 // `prompts` is optional: { list(), get(name, args) }. Without it the server advertises tools only.
-export async function serveTools(input, output, name, tools, call, { prompts, instructions }) {
+// `refuse(name, args)` may answer a tools/call itself, before the tool and its arguments are checked.
+export async function serveTools(input, output, name, tools, call, { prompts, instructions, refuse }) {
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
@@ -58,8 +59,10 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
       return prompts.get(params.name, args)
     }
     if (method !== "tools/call") return error(-32601, "Method not found")
-    const tool = tools.find(t => t.name === params?.name)
     const args = params?.arguments === undefined ? {} : params.arguments
+    const refused = refuse?.(params?.name, args)
+    if (refused) return refused
+    const tool = tools.find(t => t.name === params?.name)
     if (!tool || !args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).some(k => !Object.hasOwn(tool.inputSchema.properties, k)))
       return error(-32602, "Unknown tool or invalid arguments")
     return call(tool, args)

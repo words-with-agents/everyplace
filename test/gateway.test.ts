@@ -197,7 +197,7 @@ test("a connector that did not load is named with its cause while the others sti
     "Not loaded, so their tools are missing from this list although they may exist: offline (did not start), malformed (did not start), broken (answered an error when asked for its tools), logged-out (is not signed in), gone (is not enabled in the selected Codex home). Retry once. If it repeats, sign in to or check that server in the selected Codex home.")
   assert.match(direct.result.content[0].text, unavailable("logged-out", "is not signed in"))
   assert.match(script.result.content[0].text, unavailable("broken", "answered an error when asked for its tools"))
-  assert.equal(ungranted.result.content[0].text, "Write at least one allowed read path as a quoted string in the script. No reads were made.")
+  assert.equal(ungranted.result.content[0].text, "No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
   for (const reply of [executor, duplicate]) {
     assert.equal(reply.result.isError, true)
     assert.equal(reply.result.content[0].text, "Tool unavailable. Search this gateway for allowed tools.")
@@ -1041,7 +1041,7 @@ test("a script that names only ungranted reads short-circuits without starting C
   ], flags)
   for (const reply of replies) {
     assert.equal(reply.result?.isError, true)
-    assert.match(reply.result.content[0].text, /^Write at least one allowed read path as a quoted string in the script\. No reads were made\.$/)
+    assert.match(reply.result.content[0].text, /^No allowed read path is written as a quoted string in the script\. Find paths with search\. No reads were made\.$/)
   }
   assert.equal(existsSync(join(home, "starts")), false)
 })
