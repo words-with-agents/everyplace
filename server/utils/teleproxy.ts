@@ -27,7 +27,7 @@ export async function readTeleproxy(db: Db, userId: string, workspaceId: string,
   }).from(everyplaceWorkspaces)
     .leftJoin(reports, eq(reports.machineId, everyplaceWorkspaces.primaryMachineId))
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-  if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
   if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
   return row.report ?? null
 }
@@ -41,7 +41,7 @@ export async function readTeleproxyWithReader(db: Db, userId: string, workspaceI
     .leftJoin(reports, eq(reports.machineId, everyplaceWorkspaces.primaryMachineId))
     .leftJoin(teleproxyReaders, eq(teleproxyReaders.workspaceId, everyplaceWorkspaces.id))
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-  if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
   if (!canUseTeleproxy(userId, users)) throw new HTTPError({ status: 403, message: "Teleproxy is disabled." })
   return { report: row.report ?? null, hasReader: Boolean(row.readerWorkspaceId) }
 }

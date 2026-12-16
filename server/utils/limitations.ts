@@ -22,7 +22,7 @@ export async function fleetCounts(db: Db, id: string, query: Filters, now = Date
   const snapshots = await workspaceDays(db, everyplaceLimitations, id, from, to)
   const computers = new Map(snapshots.map(s => [s.machineId, { id: s.machineId, name: s.machineName, reporting: s.complete }]))
   const { machineId } = query
-  if (machineId && !computers.has(machineId)) throw new HTTPError({ status: 400, message: "Choose a computer with full access to this workspace." })
+  if (machineId && !computers.has(machineId)) throw new HTTPError({ status: 400, message: "Choose a computer with full access to this profile." })
   const selected = machineId ? snapshots.filter(s => s.machineId === machineId) : snapshots
   const { coverage, rows, praise, nextPage } = limitationReport(selected, [], query, machineId ? 1 : computers.size, now)
   return { machines: [...computers.values()], coverage, rows, praise, nextPage }
@@ -59,7 +59,7 @@ export async function workspaceLimitations(db: Db, userId: string, query: InferO
       report: includeDetails ? reports.report : sql`json_remove(${reports.report}, '$.summary', '$.details')`.mapWith(reports.report),
     }).from(reports).where(and(eq(reports.workspaceId, id), between(reports.at, Date.parse(from), now))),
   ] as const)
-  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   const snapshots = rawSnapshots.map(s => ({ ...s, complete: s.day !== null }))
   const workflows = rawWorkflows.map(s => ({ ...s, complete: s.day !== null }))
   const expected = new Set(snapshots.map(s => s.machineId)).size
@@ -81,7 +81,7 @@ export async function reportLimitation(db: Db, userId: string, id: string, repor
   } catch {
     throw new HTTPError({ status: 500, message: "Could not save the report." })
   }
-  if (!stored.length) throw new HTTPError({ status: 404, message: "Select a workspace with publish and usage access." })
+  if (!stored.length) throw new HTTPError({ status: 404, message: "Select a profile with publish and usage access." })
   return { stored: true }
 }
 

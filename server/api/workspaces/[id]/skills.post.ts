@@ -14,7 +14,7 @@ export default defineValidatedHandler({
     if (event.req.headers.has("authorization")) {
       const token = await authorizedSkillToken(db, event)
       if (token.itemId || token.workspaceId !== id || input.action === "token" || input.action === "revoke-token")
-        throw new HTTPError({ status: 403, message: "Use a workspace management token. Manage tokens on the website." })
+        throw new HTTPError({ status: 403, message: "Use a profile management token. Manage tokens on the website." })
       return skillRequest(db, token.userId, id, input, { email: token.email, emailVerified: token.emailVerified })
     }
     const user = await requireUser(event)

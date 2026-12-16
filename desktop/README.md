@@ -4,20 +4,20 @@ Click the quota totals in the macOS menu bar or the Everyplace icon in the Windo
 
 Hover over a countdown or choose **Show local times** below the accounts to see exact dates and times. Choose **Show countdowns** to switch back.
 
-Upgrade the workspace server and all desktop readers before the reporting CLI. Older versions reject the full report or summary when the CLI includes a Claude reset type.
+Upgrade the profile server and all desktop readers before the reporting CLI. Older versions reject the full report or summary when the CLI includes a Claude reset type.
 
-## Connect a workspace
+## Connect a profile
 
 1. On the primary server, [share Teleproxy reports](../docs/reference.md#teleproxy) with `everyplace teleproxy share --watch`.
-2. In the app, select **Open Teleproxy**. If you self-host Everyplace, enter your own HTTPS origin first. Only use an address you trust with this workspace’s key.
-3. Sign in through the browser, choose the workspace and open **Teleproxy settings → Read-only API**. Create a key and copy it while it’s visible. If the workspace already has a key, use your saved copy. Revoking a key also disconnects other readers.
-4. Paste the read key into the app and select **Connect**. To switch workspaces, open **Settings → Disconnect**, confirm **Disconnect this device** and connect with the other workspace’s key.
+2. In the app, select **Open Teleproxy**. If you self-host Everyplace, enter your own HTTPS origin first. Only use an address you trust with this profile’s key.
+3. Sign in through the browser, choose the profile and open **Teleproxy settings → Read-only API**. Create a key and copy it while it’s visible. If the profile already has a key, use your saved copy. Revoking a key also disconnects other readers.
+4. Paste the read key into the app and select **Connect**. To switch profiles, open **Settings → Disconnect**, confirm **Disconnect this device** and connect with the other profile’s key.
 
-The app reads [the workspace summary](../docs/reference.md#read-only-teleproxy-api). Its key can read aliases, limits and activity. It cannot redeem a ticket. Electron encrypts the connection locally using macOS Keychain or Windows DPAPI. Disconnect removes that local copy. To revoke access on a lost computer, revoke the key in Everyplace.
+The app reads [the profile summary](../docs/reference.md#read-only-teleproxy-api). Its key can read aliases, limits and activity. It cannot redeem a ticket. Electron encrypts the connection locally using macOS Keychain or Windows DPAPI. Disconnect removes that local copy. To revoke access on a lost computer, revoke the key in Everyplace.
 
 ### Use a local collector
 
-If you already collect quotas privately, write the same JSON as the [summary endpoint](../docs/reference.md#read-only-teleproxy-api) to `local-summary.json` in the app’s user data directory (`~/Library/Application Support/@everyplace/desktop` on macOS, `%APPDATA%\@everyplace\desktop` on Windows). Replace it atomically, restrict access to your user and keep credentials out of the report. With no saved workspace, the app reads this file on launch and refreshes it locally. A saved workspace takes precedence.
+If you already collect quotas privately, write the same JSON as the [summary endpoint](../docs/reference.md#read-only-teleproxy-api) to `local-summary.json` in the app’s user data directory (`~/Library/Application Support/@everyplace/desktop` on macOS, `%APPDATA%\@everyplace\desktop` on Windows). Replace it atomically, restrict access to your user and keep credentials out of the report. With no saved profile, the app reads this file on launch and refreshes it locally. A saved profile takes precedence.
 
 ### Identify accounts and subscriptions
 
