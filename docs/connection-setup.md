@@ -1,8 +1,8 @@
 # Set up a connection on a computer with no browser
 
-A connection saved in a profile is only an address. To use it on a computer, register it in that computer's Codex home, sign in, grant the tools you trust and serve them through the [local gateway](local-gateway.md). Every step below is an `everyplace connections` command, so it works over SSH on a computer with no browser.
+A connection saved in a profile is only an address. To use it on a computer, register it in that computer's Codex home, sign in, grant the tools you trust and serve them through the [local gateway](local-gateway.md). Every step below is an `everyplace` command, so it works over SSH on a computer with no browser.
 
-Run these commands in your own terminal. They refuse to run inside a gateway (`Set up connections outside the gateway, in your own terminal.`). That refusal covers the tools a gateway starts. An agent with a shell on the same account can run the same commands and edit the grants file itself. Run such an agent where it cannot reach the Everyplace data folder, such as under another account or in a sandbox. Everyplace cannot enforce that for you. The examples use `google_calendar`. Sync the profile first, so `connections.json` lists the saved connection. The Codex home is `CODEX_HOME` if set, and `~/.codex` otherwise. Keep it outside any git checkout.
+Run these commands in your own terminal. They refuse to run inside a gateway (`Set up connections outside the gateway, in your own terminal.`). That refusal catches mistakes and is not a security boundary: it reads `EVERYPLACE_GATEWAY=1`, which the gateway sets for Codex, and Codex 0.177.4 does not pass that variable to the MCP servers it starts. Those servers run as you, so register only servers you trust. An agent with a shell on the same account can run the same commands and edit the grants file itself. Run such an agent where it cannot reach the Everyplace data folder, such as under another account or in a sandbox. Everyplace cannot enforce that for you. The examples use `google_calendar`. Sync the profile first, so `connections.json` lists the saved connection. The Everyplace data folder is `EVERYPLACE_HOME` if set, and `~/.local/share/everyplace` [by default](reference.md). The Codex home is `CODEX_HOME` if set, and `~/.codex` otherwise. Keep it outside any git checkout.
 
 ## Register the connection
 
@@ -14,11 +14,11 @@ This writes the connection into the `config.toml` of the Codex home. It keeps th
 
 Google's hosted servers have no automatic client registration, so they need an OAuth client. Without one, `add` stops with `This service needs an OAuth client. Pass --client-id <id> --client-secret-file <file>, or --client-from <key>.`
 
-- `--client-secret-file <file>` reads the secret from a regular file you own with mode 0600. Without it, `add` asks for the secret with the input hidden. A secret in an argument such as `--client-secret` is refused.
+- `--client-secret-file <file>` reads the secret from a regular file you own with mode 0600. Without it, `add` asks for the secret with the input hidden. A secret in an argument such as `--client-secret` is refused. `add` leaves the file in place, so delete it once the connection is registered.
 - `--client-from <key>` reuses the OAuth client of a connection already registered in this Codex home. Use it alone. It works only between connections of the same service: the same host, or two of Google's hosted servers. It suits Gmail and Calendar sharing one client. Anything else stops with `--client-from works only between connections of the same service.`
 - `--as <key>` picks the key when the saved name is not a valid key, or when the key is taken by another address.
 
-The client ID and secret stay in that `config.toml`, in one copy, with the file and its folder private to you. Everyplace never syncs them. Each computer has its own OAuth client settings, so the secret never leaves the computer where you typed it. `add` refuses a Codex home inside a git checkout, where the secret could be committed, and a `config.toml` that is a symlink.
+Everyplace keeps the client ID and secret only in that `config.toml`, with the file and its folder private to you. Everyplace never syncs them. Each computer has its own OAuth client settings, so the secret never leaves the computer where you typed it. `add` refuses a Codex home inside a git checkout, where the secret could be committed, and a `config.toml` that is a symlink.
 
 ## Sign in
 
@@ -88,7 +88,7 @@ everyplace gateway --codex-home "$codex_home" --grants-from /absolute/path/gatew
 
 `grant` and `revoke` apply without a restart. The gateway notices the file changed before the next request. A missing file grants nothing.
 
-If the file cannot be used, the gateway does not guess. At start it refuses to run when the file is not a regular file you own with mode 0600, is not JSON, is malformed, or has a version this release does not know (`Install the current Everyplace CLI.`). While running, if a later change leaves the file unusable, every request answers `The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.` A good file brings it back on the next request.
+If the file cannot be used, the gateway does not guess. At start it refuses to run when the file is not a regular file you own with mode 0600, is not JSON, is malformed, or has a version this release does not know (`Install the current Everyplace CLI.`). While running, if a later change leaves the file unusable, every search, read, write and prompt answers `The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.` A good file brings it back on the next request. The `skills` tool needs no grant and keeps answering.
 
 ## Check the setup
 
@@ -122,7 +122,7 @@ When `connections.json` is present, `search` lists a setup entry after the tools
 | `grant` | `everyplace connections grant <key> --reads` |
 | `connection` | `everyplace connections login <key>` |
 
-A working connection has no entry. Without `connections.json`, `search` adds none. The agent cannot run the command for the person. It reads the step and tells you.
+A working connection has no entry. Without `connections.json`, `search` adds none. It also adds none when `--codex-home` is not the Codex home in the gateway's own environment (`CODEX_HOME`, or `~/.codex`), because the saved connections belong to that one. The agent cannot run the command for the person. It reads the step and tells you.
 
 ## One launcher for every profile
 
@@ -130,7 +130,7 @@ A working connection has no entry. Without `connections.json`, `search` adds non
 everyplace gateway launcher
 ```
 
-This installs `bin/gateway` in the Everyplace data folder. Point each profile's MCP entry at it, with that profile's own `--codex-home` and grants. Every profile then runs the release installed at the time you ran the command, so profiles do not drift apart. The launcher runs fixed absolute paths and clears `NODE_OPTIONS`. Run the command again after you update Everyplace. It refuses to replace a `bin/gateway` it did not write.
+This installs `bin/gateway` in the Everyplace data folder. Point each profile's MCP entry at it, with that profile's own `--codex-home` and grants file. A read grant names a connection by its key, not its address or account, so two Codex homes that share a grants file and a key share that read. To keep a separate grants file, set a different `EVERYPLACE_HOME` for each profile when you run the `connections` commands. Every profile then runs the release installed at the time you ran the command, so profiles do not drift apart. The launcher runs fixed absolute paths and clears `NODE_OPTIONS`. Run the command again after you update Everyplace or Node. Do not run it through `npx`, whose cache can be cleared. It refuses to replace a `bin/gateway` it did not write.
 
 Install the launcher from an installed release, not from a git checkout. The launcher runs the files it pins, so whoever can change them can change what every profile runs. The command creates `bin` private to you. It still installs, but prints a warning line when:
 
