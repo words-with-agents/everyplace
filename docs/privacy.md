@@ -18,6 +18,8 @@ The local client stores the authorization on your computer and sends requests to
 
 We do not sell Google user data, use it for advertising or train general-purpose AI models with it. Our use and transfer of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.
 
+If you turn on action sharing, a paired computer sends a record of each automatic action Everyplace takes on it, such as a recovery or account switch. We store the kind, cause, outcome, times, a hashed thread or account identifier and the project name if there is one. Prompts, titles, paths and error text stay on your computer. Turning sharing off deletes the stored actions, and we delete them 30 days after they happen.
+
 ## Sharing and security
 
 Organization members can see content you share with their organization. Agents you authorize can read published content in workspaces where you enable access. If you grant publishing access, their changes can reach paired computers. Keep secrets out of shared content.
