@@ -428,7 +428,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     const file = grantsFrom === undefined ? undefined : gatewayGrants(grantsFrom)
     const writes = new Map([...flagWrites, ...Object.entries(file?.writes ?? {})])
     for (const [path, grant] of Object.entries(file?.writes ?? {})) {
-      if (!flagWrites.has(path) || warned.has(path) || isDeepStrictEqual(flagWrites.get(path).match, grant.match)) continue
+      if (!flagWrites.has(path) || warned.has(path) || isDeepStrictEqual(flagWrites.get(path), grant)) continue
       warned.add(path)
       process.stderr.write(`${path}: --writes-from and the grants file pin different fields. Using the grants file.\n`)
     }
