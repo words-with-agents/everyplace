@@ -6,6 +6,7 @@ import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { main } from "../cli/src/main.mjs"
+import { many, one, schema, value } from "./gateway-script.ts"
 
 type Schema = { type?: string; const?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean; anyOf?: Schema[] }
 // The grouped tools @netlify/mcp 1.23.0 registers (dist/netlify-mcp.js: bindTools, registerDomainTools,
@@ -110,21 +111,22 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
 const request = (name: string, args: object) => ({ method: "tools/call", params: { name, arguments: args } })
 const paths = (result: { content: { text: string }[] }) => JSON.parse(result.content[0]!.text).map((tool: { path: string }) => tool.path)
-const unavailable = /Tool unavailable/
+const unavailable = /^Write at least one allowed read path as a quoted string in the script\. No reads were made\.$/
+const body = (result: { content: { text: string }[] }) => JSON.parse(value(result).content[0]!.text)
 
 async function check(netlify: ReturnType<typeof profile>) {
   const [search, teamList, projectList, updater, identity] = await netlify.gateway([
     request("search", {}),
-    request("call", teamsCall),
-    request("call", projectsCall),
-    request("call", { path: "netlify-work.netlify-project-services-updater", input: { selectSchema: { operation: "update-project-name", params: { siteId: "site-1", name: "x" } } } }),
-    request("call", { path: "netlify-work.netlify-user-services-reader", input: { selectSchema: { operation: "get-user" } } }),
+    request("execute", one(teamsCall.path, teamsCall.input)),
+    request("execute", one(projectsCall.path, projectsCall.input)),
+    request("execute", one("netlify-work.netlify-project-services-updater", { selectSchema: { operation: "update-project-name", params: { siteId: "site-1", name: "x" } } })),
+    request("execute", one("netlify-work.netlify-user-services-reader", { selectSchema: { operation: "get-user" } })),
   ])
   return {
     connection: await netlify.connection(),
     paths: paths(search),
-    teams: teamList.isError ? null : JSON.parse(teamList.content[0].text).map((team: { id: string }) => team.id).sort(),
-    projects: projectList.isError ? null : JSON.parse(projectList.content[0].text).length,
+    teams: teamList.isError ? null : body(teamList).map((team: { id: string }) => team.id).sort(),
+    projects: projectList.isError ? null : body(projectList).length,
     denied: [updater, identity].map(result => result.isError === true && unavailable.test(result.content[0].text)),
   }
 }
@@ -137,11 +139,11 @@ test("the gateway limits both lists to the configured alias", async t => {
   const netlify = profile(t, alias)
   netlify.set(signedIn, responses)
   const [search, teamList, projectList, wrongAlias] = await netlify.gateway([
-    request("search", {}), ...calls.map(call => request("call", call)), request("call", teamsCall),
+    request("search", {}), ...calls.map(call => request("execute", one(call.path, call.input))), request("execute", one(teamsCall.path, teamsCall.input)),
   ])
   assert.deepEqual(paths(search), expectedPaths)
-  assert.deepEqual(JSON.parse(teamList.content[0].text), teams)
-  assert.deepEqual(JSON.parse(projectList.content[0].text), projects)
+  assert.deepEqual(body(teamList), teams)
+  assert.deepEqual(body(projectList), projects)
   assert.match(wrongAlias.content[0].text, unavailable)
 })
 
@@ -221,7 +223,7 @@ test("after renewal a changed boundary fails the check", async t => {
   }
 })
 
-test("scoped reads reject extra operations, other teams and mixed batches before calling Netlify", async t => {
+test("scoped reads reject extra operations, other teams and mixed scripts before calling Netlify", async t => {
   const netlify = profile(t)
   netlify.set(signedIn, responses)
   const blocked = [
@@ -233,15 +235,14 @@ test("scoped reads reject extra operations, other teams and mixed batches before
     { ...projectsCall, input: { ...projectsCall.input, extra: true } },
   ]
   const results = await netlify.gateway([
-    ...blocked.map(call => request("call", call)),
-    request("execute", { calls: [teamsCall, blocked[0]!] }),
-    request("execute", { calls: [teamsCall, { ...projectsCall, use: { extra: { from: 0, select: "/value" } } }] }),
+    ...blocked.map(call => request("execute", one(call.path, call.input))),
+    request("execute", many([blocked[0]!, teamsCall])),
   ])
-  assert.equal(results.length, blocked.length + 2)
+  assert.equal(results.length, blocked.length + 1)
   for (const result of results) assert.match(result.content[0].text, /Only the configured Netlify lists/)
   assert.throws(() => netlify.calls(), /ENOENT/)
-  const [description] = await netlify.gateway([request("describe", { path: granted[1] })])
-  assert.deepEqual(JSON.parse(description.content[0].text).inputSchema.const, projectsCall.input)
+  const [search] = await netlify.gateway([request("search", {})])
+  assert.deepEqual(schema({ result: search }, granted[1]).inputSchema.const, projectsCall.input)
 })
 
 test("scoped mode refuses broader grants, unsafe slugs and other servers", async t => {

@@ -16,6 +16,7 @@ import { codexFailure } from "../cli/src/gateway.mjs"
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
 import { serveTools } from "../cli/src/mcp-stdio.mjs"
+import { many, one, schema, value } from "./gateway-script.ts"
 
 const read = { path: "my-docs.get-page", input: { page: "hello" } }
 const request = (name: string, args: object = {}) => ({ method: "tools/call", params: { name, arguments: args } })
@@ -151,9 +152,9 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   const input = { ...match, page: "hello" }
   const grant = { endpoint: mobbinEndpoint, match }
   writeFileSync(file, JSON.stringify({ [path]: grant, "my-docs.remove": grant, "my-docs.write": grant, "offline.save": grant }))
-  const [tools, search, describe, saved, ...denied] = await run([
-    { method: "tools/list" }, request("search"), request("describe", { path }), request("write", { path, input }),
-    request("call", { path, input }), request("execute", { calls: [read, { path, input }] }), request("write", read),
+  const [tools, search, saved, ...denied] = await run([
+    { method: "tools/list" }, request("search"), request("write", { path, input }),
+    request("execute", one(path, input)), request("execute", many([{ path, input }, read])), request("write", read),
     request("write", { path, input: { ...input, project: "other" } }),
     request("write", { path, input: { ...input, operation: "publish" } }),
     request("write", { path, input: { page: "hello" } }),
@@ -166,8 +167,8 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   assert.equal(tools.result.tools.find((tool: { name: string }) => tool.name === "write").annotations.readOnlyHint, false)
   const results = JSON.parse(search.result.content[0].text)
   assert.deepEqual(results.map((entry: { path: string }) => entry.path).sort(), [read.path, path])
-  assert.equal(results.find((entry: { path: string }) => entry.path === path).method, "write")
-  assert.deepEqual(JSON.parse(describe.result.content[0].text).match, match)
+  assert.equal(schema(search, path).method, "write")
+  assert.deepEqual(schema(search, path).match, match)
   assert.equal(saved.result.structuredContent.page, "hello")
   assert.ok(denied.every(reply => reply.result.isError))
   assert.match(denied.at(-1).result.content[0].text, /^Connector offline did not start\. .* No calls were made\.$/)
@@ -184,19 +185,20 @@ test("a connector that did not load is named with its cause while the others sti
   const down = ["offline", "malformed", "broken", "logged-out", "gone", "masked", "repeated"]
   const flags = ["--codex-home", home, ...[read.path, ...down.map(alias => `${alias}.get-page`)].flatMap(path => ["--allow", path])]
   const unavailable = (alias: string, why: string) => new RegExp(`^Connector ${alias} ${why}\\. .* No calls were made\\.$`)
-  const [search, describe, call, batch, ungranted, executor, duplicate] = await run([
-    request("search"), request("describe", { path: "offline.get-page" }), request("call", { ...read, path: "logged-out.get-page" }),
-    request("execute", { calls: [read, { ...read, path: "broken.get-page" }] }), request("call", { path: "other.read", input: {} }),
-    request("call", { ...read, path: "masked.get-page" }), request("call", { ...read, path: "repeated.get-page" }),
+  const down1 = (alias: string) => one(`${alias}.get-page`, read.input)
+  const [search, direct, script, ungranted, executor, duplicate] = await run([
+    request("search"), request("execute", down1("logged-out")),
+    request("execute", many([read, { ...read, path: "broken.get-page" }])), request("execute", one("other.read")),
+    request("execute", down1("masked")), request("execute", down1("repeated")),
   ], flags)
   assert.equal(search.result.isError, undefined)
-  assert.deepEqual(JSON.parse(search.result.content[0].text).map((entry: { path: string }) => entry.path), [read.path])
+  assert.deepEqual(value(search.result).map((entry: { path: string }) => entry.path), [read.path])
   assert.equal(search.result.content[1].text,
     "Not loaded, so their tools are missing from this list although they may exist: offline (did not start), malformed (did not start), broken (answered an error when asked for its tools), logged-out (is not signed in), gone (is not enabled in the selected Codex home). Retry once. If it repeats, sign in to or check that server in the selected Codex home.")
-  assert.match(describe.result.content[0].text, unavailable("offline", "did not start"))
-  assert.match(call.result.content[0].text, unavailable("logged-out", "is not signed in"))
-  assert.match(batch.result.content[0].text, unavailable("broken", "answered an error when asked for its tools"))
-  for (const reply of [ungranted, executor, duplicate]) {
+  assert.match(direct.result.content[0].text, unavailable("logged-out", "is not signed in"))
+  assert.match(script.result.content[0].text, unavailable("broken", "answered an error when asked for its tools"))
+  assert.equal(ungranted.result.content[0].text, "Write at least one allowed read path as a quoted string in the script. No reads were made.")
+  for (const reply of [executor, duplicate]) {
     assert.equal(reply.result.isError, true)
     assert.equal(reply.result.content[0].text, "Tool unavailable. Search this gateway for allowed tools.")
   }
@@ -205,13 +207,12 @@ test("a connector that did not load is named with its cause while the others sti
 
 test("a single-server read does not wait for an unrelated connection to refresh", async t => {
   const { run, calls } = fixture(t, true)
-  const [describe, direct, batch] = await run([
-    request("describe", { path: read.path }), request("call", read), request("execute", { calls: [read, read] }),
+  const [search, direct, batch] = await run([
+    request("search"), request("execute", one(read.path, read.input)), request("execute", many([read, read])),
   ])
-  assert.equal(describe.result.isError, undefined)
-  assert.equal(JSON.parse(describe.result.content[0].text).path, read.path)
-  assert.deepEqual(direct.result.structuredContent, read.input)
-  assert.equal(JSON.parse(batch.result.content[0].text).length, 2)
+  assert.equal(schema(search, read.path).path, read.path)
+  assert.deepEqual(value(direct.result).structuredContent, read.input)
+  assert.equal(value(batch.result).length, 2)
   assert.deepEqual(calls(), ["hello", "hello", "hello"])
 })
 
@@ -228,17 +229,16 @@ test("a cold search skips OAuth discovery for public docs, then reads with the C
     disabled: { url: "https://example.test/mcp", enabled: false },
   } })
   const flags = ["--codex-home", home, "--allow", read.path, "--allow", "local.get-page", "--prompt", read.path]
-  const [search, describe, direct, batch, again, prompts] = await run([
-    request("search"), request("describe", { path: read.path }), request("call", read),
-    request("execute", { calls: [read] }), request("search"), { method: "prompts/list" },
+  const [search, direct, batch, again, prompts] = await run([
+    request("search"), request("execute", one(read.path, read.input)),
+    request("execute", many([read])), request("search"), { method: "prompts/list" },
   ], flags)
   assert.deepEqual(JSON.parse(search.result.content[0].text), [
     { path: read.path, description: "Read a document", inputSchema: { type: "object" } },
     { path: "local.get-page", description: "Read a document", inputSchema: { type: "object" } },
   ])
-  assert.equal(JSON.parse(describe.result.content[0].text).path, read.path)
-  assert.deepEqual(direct.result.structuredContent, read.input)
-  assert.deepEqual(JSON.parse(batch.result.content[0].text)[0].structuredContent, read.input)
+  assert.deepEqual(value(direct.result).structuredContent, read.input)
+  assert.deepEqual(value(batch.result)[0].structuredContent, read.input)
   assert.deepEqual(calls(), ["hello", "hello"])
   assert.deepEqual(again.result, search.result)
   assert.equal(prompts.result.prompts[0].name, read.path)
@@ -290,13 +290,12 @@ test("a prepared first search starts no Codex process and never authorizes a rea
   assert.equal(JSON.parse(all.result.content[0].text).length, 2)
   assert.equal(starts(), 1)
   setEndpoint(publicDocs + "/changed")
-  const [search, describe, call, batch, again] = await run([
-    request("search"), request("describe", { path: read.path, expectedEndpoint: publicDocs }),
-    request("call", { ...read, expectedEndpoint: publicDocs }),
-    request("execute", { calls: [{ ...read, expectedEndpoint: publicDocs }] }), request("search"),
+  const [search, direct, batch, again] = await run([
+    request("search"), request("execute", one(read.path, read.input, publicDocs)),
+    request("execute", many([read], { [read.path]: publicDocs })), request("search"),
   ], flags)
   assert.deepEqual(search.result, all.result)
-  for (const reply of [describe, call, batch, again]) assert.equal(reply.result.isError, true)
+  for (const reply of [direct, batch, again]) assert.equal(reply.result.isError, true)
   assert.deepEqual(calls(), [])
 })
 
@@ -422,10 +421,10 @@ test("private, mixed and explicitly authenticated profiles retain OAuth discover
   for (const store of ["file", "keyring"]) configs.push({ mcp_oauth_credentials_store: store, mcp_servers: { "my-docs": docs } })
   for (const config of configs) {
     env.PROFILE_CONFIG = JSON.stringify(config)
-    const [search, describe] = await run([request("search"), request("describe", { path: read.path })],
+    const [search, direct] = await run([request("search"), request("execute", one(read.path, read.input))],
       ["--codex-home", home, "--allow", read.path])
     assert.equal(search.result.isError, undefined)
-    assert.equal(describe.result.isError, undefined)
+    assert.equal(direct.result.isError, undefined)
   }
   assert.equal(readFileSync(join(home, "modes"), "utf8"), "profile\n".repeat(configs.length))
 })
@@ -464,7 +463,7 @@ process.stdin.on("end", () => {
   }, 10)
 })
 `, { flag: "a" })
-  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", id: 1, ...request("describe", { path: read.path }) }) + "\n"])
+  const input = Readable.from([JSON.stringify({ jsonrpc: "2.0", id: 1, ...request("search") }) + "\n"])
   const output = new PassThrough()
   output.once("data", () => writeFileSync(join(home, "received"), "yes"))
   assert.equal(await main(["gateway", "--codex-home", home, "--allow", read.path], { env, input, output }), 0)
@@ -482,43 +481,36 @@ test("a named prompt remains available when another connection cannot refresh", 
 
 test("endpoint checks use the live tool target and stop before sending inputs", async t => {
   const { run, calls, setEndpoint } = fixture(t)
-  const guard = { path: read.path, expectedEndpoint: mobbinEndpoint }
-  const guardedRead = { ...read, ...guard }
+  const pinned = { [read.path]: mobbinEndpoint }
   setEndpoint(mobbinEndpoint)
-  const [describe, direct] = await run([request("describe", guard), request("call", guardedRead)])
-  assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
-  assert.deepEqual(direct.result.structuredContent, read.input)
+  const [search, direct] = await run([request("search"), request("execute", one(read.path, read.input, mobbinEndpoint))])
+  assert.deepEqual(schema(search, read.path).inputSchema, { type: "object" })
+  assert.deepEqual(value(direct.result).structuredContent, read.input)
 
   for (const endpoint of [`${mobbinEndpoint}/other`, `${mobbinEndpoint}?other=1`, "https://other.example/mcp", ""]) {
     setEndpoint(endpoint)
-    const replies = await run([
-      request("describe", guard), request("call", guardedRead), request("execute", { calls: [read, guardedRead] }),
-    ])
+    const replies = await run([request("execute", one(read.path, read.input, mobbinEndpoint)), request("execute", many([read, read], pinned))])
     for (const { result } of replies) {
       assert.equal(result.isError, true)
       assert.match(result.content[0].text, /endpoint/)
     }
   }
-  const [malformed] = await run([request("call", { ...guardedRead, expectedEndpoint: null })])
+  const [malformed] = await run([request("execute", { ...one(read.path, read.input), endpoints: { [read.path]: null } })])
   assert.equal(malformed.error.code, -32602)
   assert.deepEqual(calls(), ["hello"])
 })
 
-test("gateway advertises four MCP tools and filters the selected Codex home before search and describe", async t => {
+test("gateway advertises search and execute and filters the selected Codex home before search", async t => {
   const { run, calls } = fixture(t)
-  const [init, list, search, describe, empty] = await run([
+  const [init, list, search, empty] = await run([
     { method: "initialize", params: { protocolVersion: "2025-06-18" } }, { method: "tools/list" },
-    request("search", { query: "DOCUMENT" }), request("describe", { path: read.path }), request("search", { query: "other" }),
+    request("search", { query: "DOCUMENT" }), request("search", { query: "other" }),
   ])
   assert.equal(init.result.protocolVersion, "2025-06-18")
-  assert.deepEqual(list.result.tools.map((tool: {name: string}) => tool.name), ["search", "describe", "call", "execute"])
-  const execute = list.result.tools.find((tool: {name: string}) => tool.name === "execute")
-  const use = execute.inputSchema.properties.calls.items.properties.use
-  assert.equal(use.minProperties, 1)
-  assert.equal(use.maxProperties, 8)
-  assert.equal(use.additionalProperties.properties.select.maxLength, 256)
+  const names = list.result.tools.map((tool: {name: string}) => tool.name)
+  assert.ok(["search", "execute"].every(name => names.includes(name)))
+  assert.ok(Object.hasOwn(list.result.tools.find((tool: {name: string}) => tool.name === "execute").inputSchema.properties, "code"))
   assert.deepEqual(JSON.parse(search.result.content[0].text), [{ path: read.path, description: "Read a document", inputSchema: { type: "object" } }])
-  assert.deepEqual(JSON.parse(describe.result.content[0].text).inputSchema, { type: "object" })
   assert.deepEqual(JSON.parse(empty.result.content[0].text), [])
   assert.deepEqual(calls(), [])
 })
@@ -596,7 +588,7 @@ test("search reuses a complete list briefly, but a read checks the live endpoint
   assert.equal(starts(), 1)
   assert.equal(checks(), 2)
   setEndpoint(mobbinEndpoint + "/other")
-  assert.equal((await send("call", { ...read, expectedEndpoint: mobbinEndpoint })).isError, true)
+  assert.equal((await send("execute", one(read.path, read.input, mobbinEndpoint))).isError, true)
   assert.equal(starts(), 1)
   assert.equal(checks(), 3)
   await send("search", {})
@@ -626,7 +618,7 @@ test("profiles with the same server alias keep separate grants and calls", async
   const other = { ...read, path: "my-docs.read_drop" }
   for (const [profile, granted, denied] of [[work, read, other], [personal, other, read]] as const) {
     const [search, blocked, allowed] = await profile.run([
-      request("search"), request("call", denied), request("call", granted),
+      request("search"), request("execute", one(denied.path, denied.input)), request("execute", one(granted.path, granted.input)),
     ], ["--codex-home", profile.home, "--allow", granted.path])
     assert.deepEqual(JSON.parse(search.result.content[0].text).map((tool: { path: string }) => tool.path), [granted.path])
     assert.equal(blocked.result.isError, true)
@@ -640,8 +632,8 @@ test("gateway withholds sensitive JSON text without structured content", async t
   const { run, calls } = fixture(t)
   const sensitive = { ...read, input: { page: "json-text" } }
   const replies = await run([
-    request("call", sensitive),
-    request("execute", { calls: [read, sensitive, read] }),
+    request("execute", one(sensitive.path, sensitive.input)),
+    request("execute", many([read, sensitive, read])),
   ])
   for (const { result } of replies) assert.deepEqual(result, {
     isError: true, content: [{ type: "text", text: "Stopped before returning potentially sensitive data." }],
@@ -676,46 +668,15 @@ test("skills are opt-in and limited to intact profile instructions", async t => 
   assert.ok((await run([request("skills")], flags))[0].result.isError)
 })
 
-test("direct calls preserve MCP results and execute runs a prechecked batch in order", async t => {
+test("a script read preserves MCP results and a script makes its reads in order", async t => {
   const { run, calls } = fixture(t)
   const [direct, batch] = await run([
-    request("call", read), request("execute", { calls: [{ ...read, input: { page: "two" } }, read] }),
+    request("execute", one(read.path, read.input)), request("execute", many([{ ...read, input: { page: "two" } }, read])),
   ])
-  assert.deepEqual(direct.result.structuredContent, read.input)
-  assert.equal(direct.result.content[0].text, "hello")
-  assert.deepEqual(JSON.parse(batch.result.content[0].text).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "hello"])
+  assert.deepEqual(value(direct.result).structuredContent, read.input)
+  assert.equal(value(direct.result).content[0].text, "hello")
+  assert.deepEqual(value(batch.result).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "hello"])
   assert.deepEqual(calls(), ["hello", "two", "hello"])
-})
-
-test("execute passes a selected value from an earlier result to a later read", async t => {
-  const { run, calls } = fixture(t)
-  const next = { path: read.path, use: { page: { from: 0, select: "/structuredContent/page" } } }
-  const [batch, missing, whole] = await run([
-    request("execute", { calls: [{ ...read, input: { page: "two" } }, next] }),
-    request("execute", { calls: [read, { ...next, use: { page: { from: 0, select: "/structuredContent/cursor" } } }, read] }),
-    request("execute", { calls: [read, { ...next, use: { page: { from: 0, select: "/structuredContent" } } }] }),
-  ])
-  assert.deepEqual(JSON.parse(batch.result.content[0].text).map((r: { content: {text: string}[] }) => r.content[0]!.text), ["two", "two"])
-  for (const reply of [missing, whole]) assert.deepEqual(reply.result, {
-    isError: true, content: [{ type: "text", text: "Read 2 could not use the selected value. No further calls were made." }],
-  })
-  assert.deepEqual(calls(), ["two", "two", "hello", "hello"])
-})
-
-test("dependent plans are checked before any read and never reach call or the watch prompt", async t => {
-  const { run, home, calls } = fixture(t)
-  const use = { page: { from: 0, select: "/structuredContent/page" } }
-  const replies = await run([
-    request("call", { ...read, use }),
-    request("execute", { calls: [{ ...read, use }] }),
-    request("execute", { calls: [read, { ...read, use: { page: { from: 1, select: "/structuredContent/page" } } }] }),
-    request("execute", { calls: [read, { ...read, use: { page: { from: 0, select: "/structuredContent/page", code: "run()" } } }] }),
-    request("execute", { calls: [read, { ...read, use: { page: { from: 0, select: "structuredContent.page" } } }] }),
-    request("execute", { calls: [read, { path: "my-docs.write", use }] }),
-    request("execute", { calls: [read, { path: watch.path, use: { drops: use.page } }] }),
-  ], ["--codex-home", home, "--allow", read.path, "--allow", watch.path], watchUrl)
-  assert.ok(replies.every(r => r.error?.code === -32602 || r.result?.isError))
-  assert.deepEqual(calls(), [])
 })
 
 test("Drop reads omit watch data in both representations and still screen the document", async t => {
@@ -723,38 +684,39 @@ test("Drop reads omit watch data in both representations and still screen the do
   const path = "my-docs.read_drop"
   const doc = { path, input: { page: "hello" } }
   const [direct, batch, blocked] = await run([
-    request("call", doc), request("execute", { calls: [doc] }),
-    request("call", { path, input: { page: "token=private-document-value" } }),
+    request("execute", one(doc.path, doc.input)), request("execute", many([doc])),
+    request("execute", one(path, { page: "token=private-document-value" })),
   ], ["--codex-home", home, "--allow", path])
-  assert.deepEqual(direct.result.structuredContent, { content: "hello" })
-  assert.deepEqual(JSON.parse(direct.result.content[0].text), direct.result.structuredContent)
-  assert.deepEqual(JSON.parse(batch.result.content[0].text), [direct.result])
+  assert.deepEqual(value(direct.result).structuredContent, { content: "hello" })
+  assert.deepEqual(JSON.parse(value(direct.result).content[0].text), value(direct.result).structuredContent)
+  assert.deepEqual(value(batch.result), [value(direct.result)])
   assert.equal(blocked.result.isError, true)
 })
 
-test("the selected Drop watch prompt is discoverable and keeps the requested audience on a single call", async t => {
+test("the selected Drop watch prompt is discoverable and keeps the requested audience in a script of its own", async t => {
   const { run, home, calls } = fixture(t)
   const servers = ["reviews", "signed-out", "unknown", "insecure"]
   const flags = ["--codex-home", home, ...servers.flatMap(server => ["--allow", `${server}.get_watch_prompt`])]
-  const [search, describe, direct] = await run([
-    request("search", { query: "prompt" }), request("describe", { path: watch.path }), request("call", watch),
+  const [search, direct] = await run([
+    request("search", { query: "prompt" }), request("execute", one(watch.path, watch.input)),
   ], flags, watchUrl)
   assert.deepEqual(JSON.parse(search.result.content[0].text).map((item: {path: string}) => item.path), [watch.path])
-  assert.deepEqual(Object.keys(JSON.parse(describe.result.content[0].text).inputSchema.properties), ["drops", "folder", "events", "from", "harness"])
+  assert.deepEqual(Object.keys(schema(search, watch.path).inputSchema.properties), ["drops", "folder", "events", "from", "harness"])
   assert.ok(direct.result.content[0].text === `Watch URL for what you named: ${watchUrl}\nKeep safe.`)
   assert.deepEqual(calls(), ["prompt"])
 })
 
-test("watch access is separate from document reads and never runs in batches or forwards other secrets", async t => {
+test("watch access is separate from document reads and never runs with other reads or forwards other secrets", async t => {
   const { run, home, calls } = fixture(t)
   const flags = ["--codex-home", home, "--allow", "my-docs.read_drop", "--allow", read.path]
-  const [denied] = await run([request("call", watch)], flags)
+  const [denied] = await run([request("execute", one(watch.path, watch.input))], flags)
   assert.equal(denied.result.isError, true)
   const replies = await run([
-    request("execute", { calls: [read, watch] }),
-    ...["foreign", "secret", "duplicate", "fail"].map(harness => request("call", { ...watch, input: { ...watch.input, harness } })),
+    request("execute", many([read, watch])),
+    ...["foreign", "secret", "duplicate", "fail"].map(harness => request("execute", one(watch.path, { ...watch.input, harness }))),
   ], [...flags, "--allow", watch.path])
   assert.ok(replies.every(reply => reply.result.isError))
+  assert.equal(replies[0]!.result.content[0].text, "Read the Drop watch prompt in a script of its own. No reads were made.")
   assert.deepEqual(calls(), Array(4).fill("prompt"))
 })
 
@@ -805,7 +767,7 @@ test("watch prompt arguments are validated and unsafe replies become errors", as
   assert.deepEqual(calls(), Array(4).fill("prompt"))
 })
 
-test("bad profile selection, hidden tools, code and invalid batches never dispatch", async t => {
+test("bad profile selection, hidden tools and invalid scripts never dispatch", async t => {
   const { run, home, calls } = fixture(t)
   for (const flags of [[], ["--allow", read.path], ["--codex-home", home], ["--codex-home", "relative", "--allow", read.path],
     ...["executor.search", "my-docs.*", "a.b.c"].map(name => ["--codex-home", home, "--allow", name])]) {
@@ -813,31 +775,27 @@ test("bad profile selection, hidden tools, code and invalid batches never dispat
   }
   const hidden = ["my-docs.secret", "my-docs.write", "my-docs.missing", "my-docs.ambiguous", "masked.get-page", "offline.get-page", "logged-out.get-page", "repeated.get-page"]
   const replies = await run([
-    ...hidden.map(path => request("call", { ...read, path })), request("describe", { path: "my-docs.secret" }),
-    request("call", { ...read, profile: "Work" }), request("call", { ...read, input: [] }), request("execute", { code: "run()" }),
-    request("execute", { calls: [read, { ...read, path: "my-docs.write" }] }), request("execute", { calls: Array(11).fill(read) }),
-    request("execute", { calls: [read, { ...read, home }] }),
+    ...hidden.map(path => request("execute", one(path, read.input))),
+    request("execute", { ...one(read.path, read.input), profile: "Work" }), request("execute", one(read.path, [])), request("execute", { code: "run()" }),
+    request("execute", many([read, { ...read, path: "my-docs.write" }])),
   ])
   assert.ok(replies.every(r => r.error?.code === -32602 || r.result?.isError))
   assert.deepEqual(calls(), [])
 })
 
-test("an upstream error stops the batch and neither errors nor metadata leak", async t => {
+test("an upstream error stops the script and neither errors nor metadata leak", async t => {
   const { run, calls } = fixture(t)
   const replies = await run([
-    request("execute", { calls: [read, { ...read, input: { page: "fail" } }, read] }),
-    request("call", { ...read, input: { page: "down" } }),
-    request("call", { ...read, input: { page: "exit" } }),
-    request("call", { ...read, input: { page: "fail" } }),
+    request("execute", many([read, { ...read, input: { page: "fail" } }, read])),
+    ...["down", "exit", "fail"].map(page => request("execute", one(read.path, { page }))),
   ])
   const text = replies.map(r => r.result.content[0].text)
   assert.ok(replies.every(r => r.result.isError))
   assert.deepEqual(calls(), ["hello", "fail", "down", "exit", "fail"])
   assert.match(text[0]!, /^Read 2 \(my-docs\.get-page\) returned an error\. Nothing after it ran\. The tool's own message is withheld\./)
-  assert.match(text[1]!, /^Read of my-docs\.get-page was refused by Codex.* sign-in/)
-  assert.match(text[2]!, /^Read of my-docs\.get-page lost the Codex app-server\. Retry once\./)
-  assert.match(text[3]!, /^Read of my-docs\.get-page returned an error\. The tool's own message is withheld\./)
-  assert.doesNotMatch(text[3]!, /Nothing after/)
+  assert.match(text[1]!, /^Read 1 \(my-docs\.get-page\) was refused by Codex.* sign-in/)
+  assert.match(text[2]!, /^Read 1 \(my-docs\.get-page\) lost the Codex app-server\. Nothing after it ran\. Retry once\./)
+  assert.match(text[3]!, /^Read 1 \(my-docs\.get-page\) returned an error\. Nothing after it ran\. The tool's own message is withheld\./)
 })
 
 test("codex failures name the cause class and next step and never echo the error text", () => {
@@ -873,8 +831,8 @@ test("opt-in workflow reads count only dispatched attempts and leave request con
   const probe = request("get_workflows")
   const [unavailable, batch, precheck] = await run([
     probe,
-    request("execute", { calls: [read, { ...read, input: { page: "fail" } }, read] }),
-    request("execute", { calls: [read, { path: "private-name.read" }] }),
+    request("execute", many([read, { ...read, input: { page: "fail" } }, read])),
+    request("execute", many([{ path: "private-name.read" }, read])),
     request("search", { query: "page" }),
     request("search", { query: "private-query" }),
   ], flags)
@@ -887,7 +845,7 @@ test("opt-in workflow reads count only dispatched attempts and leave request con
   const tool = rows.filter((row: any) => row.tool === "get-page")
   const sum = (field: string) => tool.reduce((n: number, row: any) => n + row[field], 0)
   assert.equal(sum("attempts"), 2)
-  assert.equal(sum("skipped"), 2)
+  assert.equal(sum("skipped"), 0)
   assert.equal(sum("failures"), 1)
   assert.equal(rows.find((row: any) => row.tool === "search").emptySearches, 1)
   assert.deepEqual(calls(), ["hello", "fail"])
@@ -900,7 +858,7 @@ test("gateway reports stay local and show observed failures without counting the
   const [denied] = await run([report], flags)
   assert.equal(denied.error.code, -32602)
   const [failed, saved, summary] = await run([
-    request("call", { ...read, input: { page: "fail" } }), report, request("get_limitations"),
+    request("execute", one(read.path, { page: "fail" })), report, request("get_limitations"),
   ], [...flags, "--report-limitations"])
   assert.ok(failed.result.isError)
   assert.ok(!saved.result.isError)
@@ -941,9 +899,8 @@ rl.on("close", () => {
 `, { mode: 0o700 })
   const requests = [
     request("search", { query: "page" }),
-    request("describe", { path: "docs.get-page" }),
-    request("call", { path: "docs.get-page", input: { page: "one" } }),
-    request("execute", { calls: [{ path: "docs.get-page", input: { page: "two" } }, { path: "docs.get-page", input: { page: "three" } }] }),
+    request("execute", one("docs.get-page", { page: "one" })),
+    request("execute", many([{ path: "docs.get-page", input: { page: "two" } }, { path: "docs.get-page", input: { page: "three" } }])),
   ]
   const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
   const output = new PassThrough()
@@ -951,7 +908,7 @@ rl.on("close", () => {
   output.on("data", chunk => text += chunk)
   assert.equal(await main(["gateway", "--codex-home", home, "--allow", "docs.get-page"], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
   const replies = text.trim().split("\n").map(line => JSON.parse(line))
-  assert.equal(replies.length, 4)
+  assert.equal(replies.length, requests.length)
   assert.ok(replies.every(reply => !reply.error && !reply.result?.isError))
   assert.equal(readFileSync(spawns, "utf8").trim().split("\n").length, 1)
   assert.equal(readFileSync(exits, "utf8").trim().split("\n").length, 1)
@@ -987,7 +944,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 `, { mode: 0o700 })
   const requests = [
     request("search", {}),
-    request("execute", { calls: [{ path: "alpha.get-page", input: {} }, { path: "beta.get-page", input: {} }] }),
+    request("execute", many([{ path: "alpha.get-page" }, { path: "beta.get-page" }])),
   ]
   const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
   const output = new PassThrough()
@@ -997,7 +954,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.equal(await main(["gateway", ...flags], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
   const [search, batch] = text.trim().split("\n").map(line => JSON.parse(line))
   assert.deepEqual(JSON.parse(search.result.content[0].text).map((item: { path: string }) => item.path), ["alpha.get-page", "beta.get-page"])
-  assert.deepEqual(JSON.parse(batch.result.content[0].text).map((item: { structuredContent: { server: string } }) => item.structuredContent.server), ["alpha", "beta"])
+  assert.deepEqual(value(batch.result).map((item: { structuredContent: { server: string } }) => item.structuredContent.server), ["alpha", "beta"])
 })
 
 test("stdio server awaits parse-error writes in order under backpressure", async () => {
@@ -1086,18 +1043,16 @@ test("containsSecret matches every secret pattern and preserves case sensitivity
   }
 })
 
-test("ungranted call, describe and execute short-circuit without starting Codex", async t => {
+test("a script that names only ungranted reads short-circuits without starting Codex", async t => {
   const { home, run } = fixture(t)
   const flags = ["--codex-home", home, "--allow", read.path]
   const replies = await run([
-    request("call", { path: "other.read", input: {} }),
-    request("describe", { path: "other.read" }),
-    request("execute", { calls: [{ path: "other.read", input: {} }] }),
-    request("execute", { calls: [read, { path: "other.read", input: {} }] }),
+    request("execute", one("other.read")),
+    request("execute", many([{ path: "other.read" }, { path: "another.read" }])),
   ], flags)
   for (const reply of replies) {
     assert.equal(reply.result?.isError, true)
-    assert.match(reply.result.content[0].text, /Tool unavailable/)
+    assert.match(reply.result.content[0].text, /^Write at least one allowed read path as a quoted string in the script\. No reads were made\.$/)
   }
   assert.equal(existsSync(join(home, "starts")), false)
 })
@@ -1153,11 +1108,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 `, { mode: 0o700 })
   const requests = [
     request("search", {}),
-    request("call", { path: "alpha.get", input: {} }),
-    request("call", { path: "beta.get", input: {} }),
-    request("call", { path: "alpha.get", input: {} }),
-    request("call", { path: "beta.get", input: {} }),
-    request("call", { path: "gamma.get", input: {} }),
+    ...["alpha", "beta", "alpha", "beta", "gamma"].map(server => request("execute", one(`${server}.get`))),
   ]
   const input = Readable.from(requests.map((r, id) => JSON.stringify({ jsonrpc: "2.0", id, ...r }) + "\n"))
   const output = new PassThrough()
@@ -1166,7 +1117,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const flags = ["--codex-home", home, "--allow", "alpha.get", "--allow", "beta.get", "--allow", "gamma.get"]
   assert.equal(await main(["gateway", ...flags], { env: { PATH: home, CODEX_HOME: home }, input, output }), 0)
   const replies = text.trim().split("\n").map(line => JSON.parse(line))
-  assert.deepEqual(replies.slice(1).map(r => r.result.content[0].text), ["alpha", "beta", "alpha", "beta", "gamma"])
+  assert.deepEqual(replies.slice(1).map(r => value(r.result).content[0].text), ["alpha", "beta", "alpha", "beta", "gamma"])
   // 1 warm spawn serves search + alpha + beta + alpha + beta; gamma (oAuth) triggers 1 fresh spawn.
   assert.equal(readFileSync(join(home, "starts"), "utf8").trim().split("\n").length, 2)
 })
@@ -1174,25 +1125,21 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 const script = (code: string, endpoints?: object) => request("execute", { code, ...endpoints && { endpoints } })
 const page = (name: string) => `(await call("my-docs.get-page", { page: "${name}" })).structuredContent.page`
 
-test("with --code, execute runs a script that pages and filters reads and returns only its value", async t => {
+test("execute runs a script that pages and filters reads and returns only its value", async t => {
   const { run, home, calls } = fixture(t)
-  const flags = ["--codex-home", home, "--allow", read.path, "--code"]
-  const [list, paged, parallel, empty, batch] = await run([
+  const flags = ["--codex-home", home, "--allow", read.path]
+  const [list, paged, parallel, empty] = await run([
     { method: "tools/list" },
     script(`const pages = []\nfor (const name of ["one", "two", "three"]) pages.push(${page("\" + name + \"")})\nreturn pages.filter(name => name !== "two")`),
     script(`return (await Promise.all(["a", "b"].map(page => call("my-docs.get-page", { page })))).map(read => read.content[0].text)`),
-    script(`await call("my-docs.get-page", { page: "kept" })`), request("execute", { calls: [read] }),
+    script(`await call("my-docs.get-page", { page: "kept" })`),
   ], flags)
   const execute = list.result.tools.find((tool: { name: string }) => tool.name === "execute")
-  assert.deepEqual(Object.keys(execute.inputSchema.properties), ["code", "endpoints"])
   assert.equal(execute.annotations.readOnlyHint, true)
   assert.equal(paged.result.content[0].text, '["one","three"]')
   assert.equal(parallel.result.content[0].text, '["a","b"]')
   assert.equal(empty.result.content[0].text, "null")
-  assert.equal(batch.error.code, -32602)
   assert.deepEqual(calls(), ["one", "two", "three", "a", "b", "kept"])
-  await assert.rejects(run([], ["--codex-home", home, "--netlify-team", "netlify-work:team", "--code"]), /netlify-team/)
-  await assert.rejects(main(["status", "--code"], { env: {}, log: () => {} }), /apply only/)
 })
 
 test("a script has no way out of the sandbox except call", async t => {
@@ -1201,7 +1148,7 @@ test("a script has no way out of the sandbox except call", async t => {
     script(`// "my-docs.get-page"\nreturn [typeof process, typeof require, typeof fetch, typeof setTimeout, typeof WebAssembly, typeof console]`),
     script(`// "my-docs.get-page"\nreturn typeof await import("node:fs")`),
     script(`// "my-docs.get-page"\nreturn this.constructor.constructor("return typeof process")()`),
-  ], ["--codex-home", home, "--allow", read.path, "--code"])
+  ], ["--codex-home", home, "--allow", read.path])
   assert.deepEqual(JSON.parse(globals.result.content[0].text), Array(6).fill("undefined"))
   assert.equal(imported.result.isError, true)
   assert.equal(escaped.result.content[0].text, '"undefined"')
@@ -1213,7 +1160,7 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   const drop = "my-docs.read_drop"
   const file = join(home, "writes.json")
   setEndpoint(mobbinEndpoint)
-  const flags = ["--codex-home", home, "--allow", read.path, "--allow", drop, "--allow", watch.path, "--code"]
+  const flags = ["--codex-home", home, "--allow", read.path, "--allow", drop, "--allow", watch.path]
   const swallow = (name: string) => script(`try { ${page(name)} } catch {}\nreturn ${page("after-" + name)}`)
   const replies = await run([
     swallow("json-text"), swallow("fail"), swallow("down"),
@@ -1224,7 +1171,6 @@ test("a script cannot catch a refused read, reach other tools or return a secret
     script(`// my-docs.read_drop\nawait call("my-docs.get-page", { page: "first" })\nreturn await call("my-docs." + "read_drop", { page: "computed" })`),
     script(`// "my-docs.get-page"\nreturn await call("${watch.path}", ${JSON.stringify(watch.input)})`),
     script(`return await call("my-docs.write", { page: "ungranted" })`),
-    script(`return await call("${watch.path}", ${JSON.stringify(watch.input)})`),
     script(`return await call("my-docs.get-page", ["list"])`),
     script(`return ${page("pinned")}`, { [read.path]: "https://other.example/mcp" }),
     script(`return ${page("pinned")}`, { [drop]: mobbinEndpoint }),
@@ -1235,9 +1181,9 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   ], flags)
   assert.ok(replies.every(reply => reply.error?.code === -32602 || reply.result.isError))
   assert.doesNotMatch(replies[5].result.content[0].text, /Script error/)
-  assert.match(replies[14].result.content[0].text, /^Script error at line 3: TypeError/)
-  assert.match(replies[15].result.content[0].text, /not JSON/)
-  assert.match(replies[16].result.content[0].text, /at most 65536 characters/)
+  assert.match(replies[13].result.content[0].text, /^Script error at line 3: TypeError/)
+  assert.match(replies[14].result.content[0].text, /not JSON/)
+  assert.match(replies[15].result.content[0].text, /at most 65536 characters/)
   assert.deepEqual(calls(), ["json-text", "fail", "down", "assembled", "escaped8", "thrown", "first"])
   const [offline] = await run([script(`await call("my-docs.get-page", { page: "never" })\nreturn await call("offline.get-page")`)],
     [...flags, "--allow", "offline.get-page"])
@@ -1252,9 +1198,24 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   writeFileSync(file, JSON.stringify({ "my-docs.save": grant }))
   const save = `return await call("my-docs.save", { project: "demo", page: "written" })`
   const written = await run([script(save), script(`// "my-docs.get-page"\n${save}`)],
-    ["--codex-home", home, "--writes-from", file, "--allow", read.path, "--code"])
+    ["--codex-home", home, "--writes-from", file, "--allow", read.path])
   assert.ok(written.every(reply => reply.result.isError))
   assert.deepEqual(calls().slice(7), ["doc", "pinned"])
+})
+
+// The repeated grant is one path, not another read beside the prompt.
+test("a script whose only read is the Drop watch prompt gets the prompt, and a script with other reads is refused", async t => {
+  const { run, home, calls } = fixture(t)
+  const flags = ["--codex-home", home, "--allow", read.path, "--allow", watch.path, "--allow", watch.path]
+  const [prompt, mixed, alone] = await run([
+    request("execute", one(watch.path, watch.input)), request("execute", many([read, watch])),
+    script(`return await call("${watch.path}", ${JSON.stringify(watch.input)})\n// "${read.path}"`),
+  ], flags, watchUrl)
+  assert.equal(prompt.result.content[0].text, `Watch URL for what you named: ${watchUrl}\nKeep safe.`)
+  for (const reply of [mixed, alone]) assert.deepEqual(reply.result, {
+    isError: true, content: [{ type: "text", text: "Read the Drop watch prompt in a script of its own. No reads were made." }],
+  })
+  assert.deepEqual(calls(), ["prompt"])
 })
 
 test("a script stops at its limits for time, memory, reads and output", async t => {
@@ -1272,7 +1233,7 @@ test("a script stops at its limits for time, memory, reads and output", async t 
     script(`for (let count = 0; count < 10_000; count++) call("my-docs.get-page", { page: "flood" })`),
     script(`for (let count = 0; count < 40; count++) ${page("n")}\nreturn "done"`),
     script(`return ${page("x")}.repeat(65_535)`), script(`return ${page("after")}`),
-  ], ["--codex-home", home, "--allow", read.path, "--code"])
+  ], ["--codex-home", home, "--allow", read.path])
   for (const reply of [spin, native, getter]) assert.match(reply.result.content[0].text, /more than 2 seconds/)
   assert.match(memory.result.content[0].text, /out of memory/)
   assert.ok([deep, nested].every(reply => reply.result.isError))
@@ -1286,7 +1247,7 @@ test("a script stops at its limits for time, memory, reads and output", async t 
 
 test("with --collect-workflows, a script's reads are counted and its code is not kept", async t => {
   const { run, home, env } = fixture(t)
-  const flags = ["--codex-home", home, "--allow", read.path, "--code"]
+  const flags = ["--codex-home", home, "--allow", read.path]
   await run([script(`const marker = "private-marker"\nreturn [${page("one")}, ${page("fail")}, marker]`)], [...flags, "--collect-workflows"])
   const [report] = await run([request("get_workflows")], [...flags, "--workflows"])
   const rows = JSON.parse(report.result.content[0].text).rows.filter((row: any) => row.tool === "get-page")
