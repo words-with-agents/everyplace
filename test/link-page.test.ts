@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Span } from "fleetlink/trace"
 import type { StreamMessage } from "fleetlink/stream"
-import { describeStatus, mixedContentNote, routeName, sendRefusal } from "../app/utils/link-status.ts"
+import { describeStatus, mixedContentNote, networkAccessNote, routeName, sendRefusal } from "../app/utils/link-status.ts"
 import { formatMs, mergeSpans, rootSpan, slowestHop, slowestLine, timeline, traceKind } from "../app/utils/link-trace.ts"
 import { applyStream, clip, emptyTranscript, toolSummary, transcriptRows, unsettled, type LinkMessage } from "../app/utils/link-transcript.ts"
 
@@ -101,6 +101,13 @@ test("connection states read in plain words", () => {
   assert.match(mixedContentNote("https:", loopback, null) ?? "", /Safari blocks it/)
   assert.match(mixedContentNote("https:", loopback, "no_route") ?? "", /blocked/)
   assert.equal(mixedContentNote("https:", { ...loopback, route: "tailscale", httpUrl: "https://box.example.ts.net" }, null), null)
+})
+
+test("the page says what to do about the browser's local network permission", () => {
+  assert.match(networkAccessNote("prompt") ?? "", /Choose Allow/)
+  assert.match(networkAccessNote("denied") ?? "", /site's settings/)
+  assert.equal(networkAccessNote("granted"), null)
+  assert.equal(networkAccessNote(null), null)
 })
 
 test("span times keep a decimal under ten milliseconds", () => {

@@ -195,6 +195,8 @@ While serve runs, these commands manage devices:
 - `everyplace link list` shows paired devices with their permissions and when each was last seen, and links that are not used yet.
 - `everyplace link revoke <id>` takes a device or a pending link back. A connected device is cut off at once.
 
+Chrome asks once whether `everyplace.dev` may reach devices on your local network. Choose **Allow**, because loopback and Tailscale addresses count as local. A tunnel doesn't need it.
+
 A paired device stays paired for 30 days. Its key never leaves the device, so a copied token is useless on its own.
 
 A Claude Code session that is open in a terminal still takes a message from a device, but that terminal doesn't show it. The page warns about this before you send.
