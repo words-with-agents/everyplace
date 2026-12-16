@@ -21,6 +21,7 @@
     "db:generate": "vitehub database generate"
   },
   "dependencies": {
+    "@agntn/sessions": "0.2.0",
     "@better-auth/oauth-provider": "1.7.30",
     "@better-auth/passkey": "1.7.30",
     "@comark/html": "0.10.0",
