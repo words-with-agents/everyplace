@@ -56,7 +56,7 @@ function inspect({ home, store, agentEnv }, env) {
     flag("unknown-route", "Check the configured URLs locally before switching clients.")
   const auth = [claude?.env, env].some(source => source?.ANTHROPIC_AUTH_TOKEN || source?.ANTHROPIC_API_KEY)
   if ((claude && routes.claude !== "default") || auth)
-    flag("claude-gateway", "Check Claude Code in a separate signed-in profile. Inventory HTTP Messages clients separately.")
+    flag("claude-gateway", "Check Claude Code in a separate signed-in Claude config directory. Inventory HTTP Messages clients separately.")
   if (routes.codex === "default" && selected?.custom)
     flag("custom-provider", "Confirm the selected provider endpoint in Codex before changing it.")
   if (legacy(routes.codex)) flag("codex-provider", "Test the selected Codex provider against the new Responses endpoint.")

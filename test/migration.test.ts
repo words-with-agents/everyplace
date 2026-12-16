@@ -327,7 +327,7 @@ test("migrate --all bundles only ready skills assigned to the selected profile",
   for (const [profile, expected] of [["Work", "team-review"], ["Travel", "plain-notes"]] as const) {
     const out = join(home, profile + ".json")
     const { text } = await run(env, "migrate", "--profiles", profiles, "--profile", profile, "--all", "--out", out)
-    assert.match(text, /Choose the destination workspace in Everyplace/)
+    assert.match(text, /Choose the destination profile in Everyplace/)
     const bundle = JSON.parse(readFileSync(out, "utf8"))
     assert.equal(bundle[0].profile, profile)
     const rows = executorImport(bundle, "", profile)
@@ -352,10 +352,10 @@ test("migrate explains exclusions and refuses a mixed bundle even with local fil
   const report = JSON.parse(text)
   assert.equal(report.profile, "Personal")
   assert.deepEqual(leaks(text), [])
-  assert.match((await run(env, ...args)).text, /ready skills for Personal/)
+  assert.match((await run(env, ...args)).text, /ready skills for the Executor profile Personal/)
 
   const out = join(home, "skills.json")
-  for (const [name, reason] of [["with-script", /assigned to another profile/], ["linked-out", /not assigned/]] as const) {
+  for (const [name, reason] of [["with-script", /assigned to another Executor profile/], ["linked-out", /not assigned to an Executor profile/]] as const) {
     const row = report.skills.find((skill: { name: string }) => skill.name === name)
     assert.match(row.problems.join(), reason)
     await assert.rejects(run(env, ...args, "--skill", "plain-notes", "--skill", name, "--with-sidecars", "--out", out), reason)
