@@ -23,6 +23,7 @@ export interface ClaudeSelectionResult {
   name?: string
   registration?: string
   transcript?: string
+  limited?: boolean
   error?: string
   message?: string
 }
@@ -356,6 +357,7 @@ type SelectionPlan =
     sourceHome?: string
     session?: string
     selected: { name: string, registration: string }
+    limited: boolean
     probe: boolean
   }
 
@@ -421,7 +423,7 @@ function planSelection(
   const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
   if (!selected) return { done: owner ? { error: "session_limited" } : { error: "no_capacity", message: noCapacity(candidates, model, now) } }
   const needsTranscript = Boolean(session && source && (!preferred || active))
-  return { needsTranscript, sourceHome: source?.home, session: session || undefined, selected, probe: Boolean(probe) }
+  return { needsTranscript, sourceHome: source?.home, session: session || undefined, selected, limited: !preferred, probe: Boolean(probe) }
 }
 
 function writeSelection(
@@ -431,7 +433,7 @@ function writeSelection(
   transcript: string | undefined,
 ): ClaudeSelectionResult {
   if (plan.needsTranscript && !transcript) return { error: "session_limited" }
-  if (plan.probe) return { registration: plan.selected.registration, transcript }
+  if (plan.probe) return { registration: plan.selected.registration, transcript, limited: plan.limited }
   if (plan.needsTranscript) store.recordHandoff.run(plan.session!, plan.selected.registration)
   store.recordSelection.run(plan.selected.registration, now)
   if (plan.session) store.bind.run(plan.session, plan.selected.registration)
@@ -493,4 +495,19 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
   } finally {
     if (ephemeral) closeStoreInstance(ephemeral)
   }
+}
+
+// The next launch moves the session itself. This only asks whether its profile
+// is out of quota and another one can take the saved transcript.
+export async function recoverClaude(
+  { sessionId, model }: { sessionId?: unknown, model?: unknown },
+  select: (input: ClaudeSelection) => Promise<ClaudeSelectionResult>,
+) {
+  if (typeof sessionId !== "string" || !sessionId || typeof model !== "string" || !model) return false
+  const selection = { key: hash("session", sessionId), model, resume: true, probe: true }
+  if ((await select(selection)).error !== "session_limited") return false
+  const next = await select({ ...selection, handoff: true })
+  // A session that already moved always needs a handoff to resume, even while its current profile has quota.
+  // A pool service from before this field leaves it out.
+  return Boolean(next.transcript) && next.limited !== false
 }
