@@ -15,7 +15,7 @@ This writes the connection into the `config.toml` of the Codex home. It keeps th
 Google's hosted servers have no automatic client registration, so they need an OAuth client. Without one, `add` stops with `This service needs an OAuth client. Pass --client-id <id> --client-secret-file <file>, or --client-from <key>.`
 
 - `--client-secret-file <file>` reads the secret from a regular file you own with mode 0600. Without it, `add` asks for the secret with the input hidden. A secret in an argument such as `--client-secret` is refused. `add` leaves the file in place, so delete it once the connection is registered.
-- `--client-from <key>` reuses the OAuth client of a connection already registered in this Codex home. Use it alone. It works only between connections of the same service: the same host, or two of Google's hosted servers. It suits Gmail and Calendar sharing one client. Anything else stops with `--client-from works only between connections of the same service.`
+- `--client-from <key>` reuses the OAuth client of a connection already registered in this Codex home. Use it alone. It works only between connections of the same service: the same origin, or two of Google's hosted servers at `https://<name>mcp.googleapis.com`. It suits Gmail and Calendar sharing one client. Anything else stops with `--client-from works only between connections of the same service.`
 - `--as <key>` picks the key when the saved name is not a valid key, or when the key is taken by another address.
 
 Everyplace keeps the client ID and secret only in that `config.toml`, with the file and its folder private to you. Everyplace never syncs them. Each computer has its own OAuth client settings, so the secret never leaves the computer where you typed it. `add` refuses a Codex home inside a git checkout, where the secret could be committed, and a `config.toml` that is a symlink.
@@ -99,7 +99,7 @@ everyplace connections check --probe
 
 `check` compares the profile's saved connections with the Codex home. Each line shows the status (`discovered`, `no-tools`, `login-required`, `failed`, `unavailable`, `disabled` or `missing`), the sign-in state and the tool count. A connection that needs a step also prints `next:` with the command. `check` calls no tools, and says so: `No tools were called. Verify access with check --probe or a read in Codex.`
 
-Google answers a tool list without a sign-in, so a listed server does not prove the token can read. `--probe` makes one read for Calendar (`list_events`) and Gmail (`search_threads`), discards the result, and adds `access read` when the read worked or `access none` when it failed. Add `--json` for the same report as JSON. The exit code is 2 when a connection is not `discovered`, a probe found `access none`, or Executor is in use.
+Google answers a tool list without a sign-in, so a listed server does not prove the token can read. `--probe` makes one read for Calendar (`list_events`) and Gmail (`search_threads`), discards the result, and adds `access read` when the read worked, `access none` when the service refused it, or `access unknown` when the probe could not tell, for example after a timeout. Add `--json` for the same report as JSON. The exit code is 2 when a connection is not `discovered`, a probe found anything but `access read`, or Executor is in use.
 
 ## What an agent sees
 
