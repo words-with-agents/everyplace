@@ -46,6 +46,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace mcp [--share-usage] [--workflows] [--decisions] [--actions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
+  everyplace gateway launcher                                  install one gateway launcher in the data folder for every profile
   everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
   everyplace gateway --codex-home <dir> [--allow <server.tool> | --prompt <server.tool>]... [--writes-from <file>] [--grants-from <file>] [--skills-from <manifest> [--skill-files]] serve selected tools over stdio
   everyplace unpair                                             disconnect and keep a local backup
@@ -407,6 +408,11 @@ export async function main(argv, { env = process.env, log = console.log, input =
   if (argv[0] === "recovery") {
     const { recovery } = await import("./recovery.mjs")
     return recovery(argv.slice(1), paths(env), { log })
+  }
+  if (argv[0] === "gateway" && argv[1] === "launcher") {
+    if (argv.length !== 2) throw new Error("Run everyplace gateway launcher.")
+    const { installLauncher } = await import("./gateway-launcher.mjs")
+    return installLauncher(paths(env).data, log)
   }
   if (argv[0] === "connections" && argv[1] !== "check") {
     const { connectionCommand } = await import("./connection-commands.mjs")

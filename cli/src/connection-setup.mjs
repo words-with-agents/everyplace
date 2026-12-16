@@ -45,7 +45,7 @@ function savedConnection(store, name) {
   return saved
 }
 
-function insideCheckout(dir) {
+export function insideCheckout(dir) {
   for (let at = existsSync(dir) ? realpathSync(dir) : resolve(dir); ; at = dirname(at)) {
     if (existsSync(join(at, ".git"))) return true
     if (dirname(at) === at) return false

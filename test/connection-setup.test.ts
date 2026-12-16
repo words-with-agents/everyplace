@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
-const { authServer, CALENDAR_READ_PATHS, CALENDAR_TOOLS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, sha256, snapshot, text } = harness as any
+const {
+  authServer, CALENDAR_READ_PATHS, CALENDAR_TOOLS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, gateway, GMAIL_URL,
+  mode, realCodex, sandbox, sentinel, sha256, snapshot, text,
+} = harness as any
 
 const repo = fileURLToPath(new URL("..", import.meta.url))
 const DRIVE_URL = "https://drivemcp.googleapis.com/mcp/v1"
@@ -587,6 +590,56 @@ test("setup C6+C4: check names the next setup command", { timeout: 30_000 }, asy
 
 // ---------------------------------------------------------------------------------------------
 // C7: one launcher for every profile, and a gateway that refuses grants it cannot read.
+
+test("setup C7: gateway launcher installs one shared launcher that serves two profiles", { timeout: 40_000 }, async t => {
+  const box = calendarBox(t)
+  const launcher = join(box.data, "bin", "gateway")
+  succeeded(await box.cli(["gateway", "launcher"]), "gateway launcher")
+  assert.ok(mode(launcher) & 0o100, "executable")
+  const first = sha256(readFileSync(launcher))
+  succeeded(await box.cli(["gateway", "launcher"]), "gateway launcher again")
+  assert.equal(sha256(readFileSync(launcher)), first, "idempotent")
+
+  const work = join(box.home, ".codex-work")
+  mkdirSync(work, { mode: 0o700 })
+  writeFileSync(join(work, "config.toml"), `mcp_oauth_credentials_store = "file"\n\n[mcp_servers.google_gmail]\nurl = "${GMAIL_URL}"\n`, { mode: 0o600 })
+  writeFileSync(join(work, "fake-credentials.json"), JSON.stringify({ google_gmail: { access_token: "at-fixture" } }), { mode: 0o600 })
+  const profiles: [string, string][] = [[box.codexHome, "google_calendar.list_events"], [work, "google_gmail.search_threads"]]
+  for (const [home, path] of profiles) {
+    const gw = gateway(t, box.env, ["--codex-home", home, "--allow", path], box.root, launcher)
+    assert.deepEqual(searchPaths(await gw.search({})), [path])
+    noUrls(gw.lines)
+    await gw.close()
+  }
+})
+
+test("setup C7: gateway launcher refuses a file it did not write and never touches bin/launch", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  const bin = join(box.data, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, "gateway"), "#!/bin/sh\necho mine\n", { mode: 0o755 })
+  writeFileSync(join(bin, "launch"), "#!/bin/sh\n# the owner's launcher\n", { mode: 0o755 })
+  const launch = snapshot(bin)
+  refused(await box.cli(["gateway", "launcher"]), "launcher over a foreign file")
+  assert.deepEqual(snapshot(bin), launch)
+  rmSync(join(bin, "gateway"))
+  succeeded(await box.cli(["gateway", "launcher"]), "launcher once the foreign file is gone")
+  assert.deepEqual(snapshot(bin).launch, launch.launch)
+})
+
+test("setup C7: a gateway refuses a grants version it does not know", { timeout: 30_000 }, async t => {
+  const box = calendarBox(t)
+  succeeded(await box.cli(["connections", "grant", "google_calendar", "list_events"]), "grant a read")
+  const known = box.gateway(["--grants-from", box.grantsFile])
+  assert.ok((await known.tools()).some((tool: any) => tool.name === "search"))
+  await known.close()
+  const future = join(box.root, "grants-future.json")
+  writeFileSync(future, JSON.stringify({ ...box.grants(), version: 999 }), { mode: 0o600 })
+  const unknown = box.gateway(["--grants-from", future])
+  const result = await unknown.handle.result(10_000)
+  refused(result, "a gateway with grants version 999")
+  assert.equal(box.toolCalls().length, 0)
+})
 
 // ---------------------------------------------------------------------------------------------
 // C8: the skill message and the restored skill.

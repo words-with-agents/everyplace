@@ -1,7 +1,7 @@
 // Refusals found in the security review of connection setup: each case runs the CLI in a temporary computer.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, statSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -88,4 +88,19 @@ test("grants import refuses a path that is both a read and a write and prints th
   assert.deepEqual(rows(imported.stdout), [
     "read google_calendar.list_events", "prompt google_calendar.list_calendars", `write google_calendar.create_event ${JSON.stringify(write.match)}`,
   ])
+})
+
+test("gateway launcher makes a private bin folder and warns about a checkout and a loose folder", t => {
+  const box = computer(t)
+  const bin = join(box.data, "bin")
+  const result = box.run(["gateway", "launcher"])
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(statSync(bin).mode & 0o777, 0o700)
+  assert.match(result.stdout, /^Warning: \S+everyplace\.mjs is inside a git checkout, .+ Run this command from an installed release\.$/m)
+  assert.doesNotMatch(result.stdout, new RegExp(`Warning: ${bin} `))
+
+  chmodSync(bin, 0o777)
+  const loose = box.run(["gateway", "launcher"])
+  assert.equal(loose.code, 0, loose.stderr)
+  assert.ok(loose.stdout.includes(`Warning: ${bin} can be changed by other users.`))
 })
