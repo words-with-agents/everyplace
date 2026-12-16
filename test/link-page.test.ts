@@ -30,6 +30,8 @@ test("the slowest hop counts a span's own time, not its children's", () => {
   assert.equal(slowestLine(merged), "Most of the 100 ms went to handler.sessions.list on the machine (70 ms).")
   const failed = mergeSpans([span("a", null, "client.request", 0, 40, { code: "timeout" })], [])
   assert.equal(slowestLine(failed), "Most of the 40 ms went to client.request in this browser (40 ms). client.request failed with timeout.")
+  const tried = mergeSpans([span("a", null, "client.pair", 0, 40), span("b", "a", "route.probe", 0, 10, { code: "probe_failed" }), span("c", "a", "route.probe", 0, 20)], [])
+  assert.equal(slowestLine(tried), "Most of the 40 ms went to client.pair in this browser (20 ms).", "one route that does not answer is not a failed pairing")
 })
 
 test("a trace is named by the span that started it", () => {

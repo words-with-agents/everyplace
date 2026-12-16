@@ -1,6 +1,6 @@
 import { createSpanRecorder, TRACE_GET_METHOD, type Span, type SpanRecorder } from "fleetlink/trace"
 import type { Connection } from "fleetlink/stream"
-import { mergeSpans, rootSpan, traceKind, type TraceKind } from "../utils/link-trace"
+import { failedRoot, mergeSpans, rootSpan, traceKind, type TraceKind } from "../utils/link-trace"
 
 export interface TraceItem {
   id: string
@@ -37,7 +37,7 @@ function record(span: Span, machineId: string | null) {
     label: label(root),
     machineId: found?.machineId ?? machineId,
     startMs: Math.min(...spans.map(s => s.startMs)),
-    error: spans.find(s => s.code !== "ok")?.code ?? null,
+    error: failedRoot(spans)?.code ?? null,
     spans,
   }
   items.value = [item, ...list.filter(other => other.id !== span.traceId)].toSorted((a, b) => b.startMs - a.startMs).slice(0, LIMIT)

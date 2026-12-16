@@ -79,7 +79,7 @@ export function slowestLine(spans: readonly SidedSpan[]) {
   if (!slowest) return ""
   const { total } = timeline(spans)
   const where = slowest.span.side === "device" ? "in this browser" : "on the machine"
-  const failed = spans.find(span => span.code !== "ok")
+  const failed = failedRoot(spans)
   const lead = `Most of the ${formatMs(total)} went to ${slowest.span.name} ${where} (${formatMs(slowest.ms)}).`
   return failed ? `${lead} ${failed.name} failed with ${failed.code}.` : lead
 }
@@ -96,3 +96,9 @@ export function traceKind(root: Pick<Span, "name" | "attributes">): TraceKind {
 
 /** The span whose parent is not in the trace: the one that started it. */
 export const rootSpan = (spans: readonly Span[]) => spans.find(span => !span.parentId || !spans.some(other => other.spanId === span.parentId))
+
+/** The span that started a trace, when it failed. A route that did not answer a probe leaves the rest of its trace fine. */
+export function failedRoot(spans: readonly Span[]) {
+  const root = rootSpan(spans)
+  return root && root.code !== "ok" ? root : null
+}
