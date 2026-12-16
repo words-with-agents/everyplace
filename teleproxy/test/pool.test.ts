@@ -736,6 +736,38 @@ test("the native listener observes quota in WebSocket handshakes and first frame
   }
 })
 
+test("a WebSocket upgrade gets 429 with Retry-After when every subscription is out of quota", { timeout: 5000 }, async t => {
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async () => assert.fail("must not reach the provider"))
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const proxy = createTeleproxy(config, () => {})
+  proxy.listen(0, "127.0.0.1")
+  await once(proxy, "listening")
+  t.after(() => { proxy.close() })
+  const url = new URL(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1/responses`)
+  const upgrade = () => new Promise<{ status: number, retry?: string, body: string }>((resolve, reject) => {
+    request(url, { headers: { "x-api-key": config.clientToken, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", response => {
+        const chunks: Buffer[] = []
+        response.on("data", chunk => chunks.push(chunk))
+        response.once("end", () => resolve({ status: response.statusCode!, retry: response.headers["retry-after"], body: Buffer.concat(chunks).toString() }))
+      })
+      .once("upgrade", () => reject(new Error("must not upgrade"))).once("error", reject).end()
+  })
+  const now = Date.now()
+  const [first, second] = pool.accounts
+  first.week = { left: 0, renews: now + 5 * 86400_000 }
+  second.week = { left: 0, renews: now + 3 * 86400_000 }
+  const limited = await upgrade()
+  assert.equal(limited.status, 429)
+  assert.equal(JSON.parse(limited.body).error.resets_at, Math.floor((now + 3 * 86400_000) / 1000))
+  assert.ok(Math.abs(Number(limited.retry) - 3 * 86400) < 5)
+  second.needsLogin = true
+  assert.deepEqual(await upgrade(), { status: 503, retry: undefined, body: "" })
+})
+
 test("other sessions pinned to a depleted subscription also get an actionable quota failure", async t => {
   const pool = new Pool(fixture(t), {}, async () => assert.fail("must not send a blocked continuation"))
   const model = "gpt-6.3-astra"
