@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
+import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
@@ -1327,4 +1328,19 @@ test("a script that finishes while the gateway is busy still returns its value",
     const { text, stopped } = await running
     assert.match(text ?? stopped, /^42$|^Script error at line 1: SyntaxError/)
   }
+})
+
+test("the gateway launcher runs the release that wrote it whatever PATH and NODE_OPTIONS say", async t => {
+  const data = mkdtempSync(join(tmpdir(), "gateway-launcher-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const logs: string[] = []
+  assert.equal(await main(["gateway", "launcher"], { env: { EVERYPLACE_HOME: data, EVERYPLACE_TEST_HOME: data }, log: (line: string) => logs.push(line) }), 0)
+  const launcher = join(data, "bin", "gateway")
+  assert.equal(statSync(launcher).mode & 0o777, 0o700)
+  writeFileSync(join(data, "node"), "#!/bin/sh\necho impostor\n", { mode: 0o755 })
+  const run = spawnSync(launcher, ["--help"], { encoding: "utf8", env: { PATH: data, NODE_OPTIONS: `--require=${join(data, "missing.cjs")}`, HOME: data } })
+  assert.equal(run.status, 0, run.stderr)
+  assert.match(run.stdout, /everyplace gateway --codex-home/)
+  assert.doesNotMatch(run.stdout + run.stderr, /impostor/)
+  await assert.rejects(main(["gateway", "launcher", "--force"], { env: { EVERYPLACE_HOME: data }, log: () => {} }), /Run everyplace gateway launcher\./)
 })
