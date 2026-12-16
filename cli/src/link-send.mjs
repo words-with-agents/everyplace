@@ -13,13 +13,13 @@ export const MAX_TEXT_BYTES = 32 * 1024
 const QUIET_MS = 10 * 60_000
 const STOP_GRACE_MS = 5000
 
-// fleetlink's error codes are a closed list, so the reason leads the message: `<reason>: <words>`.
-const refuse = (code, reason, words) => new FleetlinkError(code, `${reason}: ${words}`)
+// A refusal of our own travels as a host code, `host:<reason>`, so the page can name the reason.
+const refuse = (reason, words) => new FleetlinkError(`host:${reason}`, words)
 
 function checkText(text) {
-  if (typeof text !== "string" || text.trim() === "") throw refuse("invalid_request", "text_empty", "Send some text.")
-  if (text.includes("\0")) throw refuse("invalid_request", "text_nul", "The text holds a NUL character.")
-  if (Buffer.byteLength(text) > MAX_TEXT_BYTES) throw refuse("invalid_request", "text_too_long", `The text is longer than ${MAX_TEXT_BYTES} bytes.`)
+  if (typeof text !== "string" || text.trim() === "") throw refuse("text_empty", "Send some text.")
+  if (text.includes("\0")) throw refuse("text_nul", "The text holds a NUL character.")
+  if (Buffer.byteLength(text) > MAX_TEXT_BYTES) throw refuse("text_too_long", `The text is longer than ${MAX_TEXT_BYTES} bytes.`)
 }
 
 /** The Claude Code config folder a transcript sits in: `<config>/projects/<project>/<id>.jsonl`. */
@@ -167,15 +167,17 @@ export function createSender({ env, home, t3Dir, recorder, logger, quietMs = QUI
     const session = sessions.entry(String(id))
     const how = describe(session)
     if (!how) {
-      choose.end(session ? "invalid_request" : "not_found")
-      throw session
-        ? refuse("invalid_request", "send_unsupported", "This session cannot take messages.")
-        : refuse("not_found", "session_unknown", "There is no session with that id.")
+      const refusal = session
+        ? refuse("send_unsupported", "This session cannot take messages.")
+        : refuse("session_unknown", "There is no session with that id.")
+      choose.end(refusal.code)
+      throw refusal
     }
     choose.annotate({ via: how.via, ...(how.caveat && { caveat: how.caveat }) })
     if (how.via !== "t3" && busy.has(session.id)) {
-      choose.end("rate_limited")
-      throw refuse("rate_limited", "session_busy", "A message to this session is still running.")
+      const refusal = refuse("session_busy", "A message to this session is still running.")
+      choose.end(refusal.code)
+      throw refusal
     }
     choose.end()
     if (how.via !== "t3") busy.add(session.id)
@@ -187,7 +189,7 @@ export function createSender({ env, home, t3Dir, recorder, logger, quietMs = QUI
       if (how.via === "t3") {
         const code = await runT3(session.t3.threadId, text, ctx.signal)
         call.annotate({ exitCode: code ?? -1 })
-        if (code !== 0) throw refuse("handler_error", "adapter_failed", "T3 Code did not take the message.")
+        if (code !== 0) throw refuse("adapter_failed", "T3 Code did not take the message.")
         call.end()
         return { accepted: true, via: "t3", threadId: session.t3.threadId }
       }
@@ -208,7 +210,7 @@ export function createSender({ env, home, t3Dir, recorder, logger, quietMs = QUI
       })
       return { accepted: true, via: how.via }
     } catch (error) {
-      const failure = error instanceof FleetlinkError ? error : refuse("handler_error", "adapter_failed", `${how.via} could not start.`)
+      const failure = error instanceof FleetlinkError ? error : refuse("adapter_failed", `${how.via} could not start.`)
       if (how.via !== "t3") busy.delete(session.id)
       call.end(failure.code)
       turn.finish(failure.code)

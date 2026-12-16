@@ -5,6 +5,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { isHostError } from "fleetlink"
 import { newTrace } from "fleetlink/trace"
 import { startLink } from "../cli/src/link.mjs"
 import { CLAUDE_ID, CODEX_ID, SITE, at, cli, fixtures, freePort, line, pairDevice, until } from "./link-fixtures.mjs"
@@ -103,9 +104,9 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
 
   await assert.rejects(reader.request("session.send", { id: `claude:${PLAIN_ID}`, text: "hi" }), { code: "insufficient_scope" })
   for (const [text, reason] of [["", "text_empty"], [" \n\t", "text_empty"], ["a\0b", "text_nul"], ["x".repeat(32 * 1024 + 1), "text_too_long"], [42, "text_empty"]])
-    await assert.rejects(writer.request("session.send", { id: `claude:${PLAIN_ID}`, text }), { code: "invalid_request", message: new RegExp(`^${reason}: `) })
-  await assert.rejects(writer.request("session.send", { id: `claude:${SIGNED_OUT_ID}`, text: "hi" }), { code: "invalid_request", message: /^send_unsupported: / })
-  await assert.rejects(writer.request("session.send", { id: "claude:nope", text: "hi" }), { code: "not_found", message: /^session_unknown: / })
+    await assert.rejects(writer.request("session.send", { id: `claude:${PLAIN_ID}`, text }), { code: `host:${reason}` })
+  await assert.rejects(writer.request("session.send", { id: `claude:${SIGNED_OUT_ID}`, text: "hi" }), { code: "host:send_unsupported" })
+  await assert.rejects(writer.request("session.send", { id: "claude:nope", text: "hi" }), { code: "host:session_unknown" })
   assert.equal(calls().length, 0)
 
   const cases = [
@@ -154,7 +155,7 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
   writeFileSync(env.FAKE_HOLD, "")
   const plain = { id: `claude:${PLAIN_ID}`, text: "first" }
   assert.deepEqual(await writer.request("session.send", plain), { accepted: true, via: "claude" })
-  await assert.rejects(writer.request("session.send", { ...plain, text: "second" }), { code: "rate_limited", message: /^session_busy: / })
+  await assert.rejects(writer.request("session.send", { ...plain, text: "second" }), error => isHostError(error, "host:session_busy"))
   const both = await Promise.all([1, 2].map(n => writer.request("session.send", { id: `claude:${CLAUDE_ID}`, text: `queued ${n}` })))
   assert.deepEqual(both.map(result => result.via), ["t3", "t3"])
   unlinkSync(env.FAKE_HOLD)

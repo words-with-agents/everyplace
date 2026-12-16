@@ -3,15 +3,14 @@ import { spawn } from "node:child_process"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { createServer } from "node:http"
+import { createServer, request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { createKeyPair } from "fleetlink/identity"
 import { redeemPairing } from "fleetlink/pairing"
-import { ROUTE_IDS } from "fleetlink/routes"
+import { probeEndpoint, ROUTE_IDS, tunnelRoute } from "fleetlink/routes"
 import { connect } from "fleetlink/stream"
-import { quickTunnelRoute } from "fleetlink/tunnels"
 import { startLink } from "../cli/src/link.mjs"
 import { SITE, cli, fixtures, freePort, linkCommand, pairDevice, run, until } from "./link-fixtures.mjs"
 
@@ -116,9 +115,8 @@ function tunnelDevice(publicPort) {
       super.send(data)
     }
   }
-  const { probe } = quickTunnelRoute({ cloudflared: "" })
-  const routes = [ROUTE_IDS.quickTunnel, ROUTE_IDS.managedTunnel].map(id => ({ id, needsEnvelope: true, probe }))
-  return { sent, routes, fetch: viaTunnel, WebSocket: TunnelSocket, probe: (endpoint, options) => probe(endpoint, { ...options, fetch: viaTunnel }) }
+  const routes = [tunnelRoute(ROUTE_IDS.quickTunnel), tunnelRoute(ROUTE_IDS.managedTunnel)]
+  return { sent, routes, fetch: viaTunnel, WebSocket: TunnelSocket, probe: (endpoint, options) => probeEndpoint(endpoint, { ...options, fetch: viaTunnel }) }
 }
 
 const filesUnder = dir => readdirSync(dir, { recursive: true }).map(name => join(dir, name)).filter(path => statSync(path).isFile())
@@ -232,4 +230,22 @@ test("serve refuses a managed tunnel without its variables and a Tailscale port 
     { message: "tailscale serve already uses port 8443. Pick another with --tailscale-port." },
   )
   assert.equal(existsSync(join(where.data, "link", "control.sock")), false)
+})
+
+test("the private listener answers its published Tailscale name and refuses any other", async (t) => {
+  const { env, where } = fixtures(join(root, "tailscale"))
+  const port = await freePort()
+  const host = "box.tailnet.example:8443"
+  const status = (code, name) => new Promise((resolve, reject) => {
+    request({ host: "127.0.0.1", port, path: "/.well-known/fleetlink", headers: { host: name } }, res => {
+      res.resume()
+      resolve(res.statusCode)
+    }).on("error", reject).end()
+  }).then(answer => assert.equal(answer, code, name))
+  writeFileSync(tailscaleStatus, JSON.stringify({ BackendState: "Running", Self: { DNSName: "box.tailnet.example." } }))
+  const served = await startLink({ where, env, siteOrigin: SITE, logger: { info: () => {} }, port, tailscalePort: 8443 })
+  t.after(() => served.close())
+  assert.deepEqual(served.endpoints().map(endpoint => endpoint.httpUrl), [`http://127.0.0.1:${port}`, `https://${host}`])
+  await status(200, host)
+  await status(403, "rebound.example")
 })
