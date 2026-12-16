@@ -261,7 +261,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
     if (turn) assert.equal(turn, calls.length === 2 ? "socket-turn" : "http-turn")
     calls.push(headers.get("authorization"))
     if (!turn) return new Response(null, { status: 429 })
-    return new Response("ok", { headers: { "x-codex-turn-state": "http-turn", "set-cookie": "private" } })
+    return new Response("ok", { headers: { "x-codex-turn-state": "http-turn", "x-reasoning-included": "true", "set-cookie": "private" } })
   })
   const provider = createServer()
   provider.on("upgrade", (req, socket) => {
@@ -269,7 +269,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
     if (calls.length === 1) return socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
     socket.on("end", () => socket.destroy())
     const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")
-    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n${metadata ? "" : "x-codex-turn-state: socket-turn\r\n"}Set-Cookie: private\r\n\r\n`
+    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n${metadata ? "" : "x-codex-turn-state: socket-turn\r\n"}X-Reasoning-Included: true\r\nSet-Cookie: private\r\n\r\n`
     socket.write(Buffer.concat([Buffer.from(handshake), frames.subarray(0, metadata ? 1 : 0)]), () => {
       if (metadata) socket.write(frames.subarray(1))
     })
@@ -311,6 +311,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   const upgraded = await connect()
   assert.equal(upgraded.statusCode, 101)
   assert.equal(upgraded.headers["x-codex-turn-state"], metadata ? undefined : "socket-turn")
+  assert.equal(upgraded.headers["x-reasoning-included"], "true")
   assert.equal(upgraded.headers["set-cookie"], undefined)
   const other = pool.accounts.find(account => "Bearer " + account.credentials.access_token !== calls[1])!
   other.week = { left: 100, renews: Date.now() + 60_000 }
@@ -322,6 +323,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   assert.equal(await http.text(), "ok")
   assert.equal(http.headers.get("set-cookie"), null)
   assert.equal(http.headers.get("x-codex-turn-state"), "http-turn")
+  assert.equal(http.headers.get("x-reasoning-included"), "true")
   assert.equal(await (await fallback(http.headers.get("x-codex-turn-state")!)).text(), "ok")
   assert.deepEqual(calls.slice(2), [calls[1], calls[1]])
   assert.equal((await fallback()).status, 429)
@@ -762,6 +764,57 @@ test("the native listener observes quota in WebSocket handshakes and first frame
     assert.ok(owner.blockedUntil > Date.now() + 3500_000)
     assert.equal(pool.recoverCodex({ sessionId, failedAt: new Date().toISOString(), model: "test" }), true)
   }
+})
+
+test("Codex requests and WebSockets reach the provider with the headers Codex sent", { timeout: 5000 }, async t => {
+  const sent = {
+    originator: "codex_exec", "user-agent": "codex_exec/0.177.4", "session-id": "thread-a", "thread-id": "thread-a",
+    "x-client-request-id": "thread-a", "x-codex-window-id": "thread-a:0", "x-codex-beta-features": "remote_compaction_v2",
+    "x-codex-exclude": "tools,usage.attribution", "x-openai-internal-codex-responses-lite": "true",
+  }
+  const received: Headers[] = []
+  const dir = fixture(t)
+  const pool = new Pool(dir, {}, async (_, init) => {
+    received.push(new Headers(init?.headers))
+    return Response.json({ id: "resp_1" })
+  })
+  const config = loadConfig({ TELEPROXY_CLIENT_TOKEN: "client".repeat(8), TELEPROXY_POOL_DIR: dir })
+  config.pool = pool
+  const provider = createServer()
+  const proxy = createTeleproxy(config, () => {})
+  for (const server of [provider, proxy]) {
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    t.after(() => { server.close() })
+  }
+  const url = (server: typeof provider) => `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/responses`
+  const upstream = pool.upstream.bind(pool)
+  provider.on("upgrade", (req, socket) => {
+    received.push(new Headers(req.headers as Record<string, string>))
+    socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+  })
+  const token = { "x-api-key": config.clientToken, cookie: "local=1" }
+  const post = (headers: Record<string, string>) => fetch(url(proxy), {
+    method: "POST", headers: { ...token, ...headers, "content-type": "application/json" }, body: JSON.stringify({ model: "test", input: [] }),
+  }).then(response => response.text())
+
+  await post(sent)
+  pool.upstream = (...args) => ({ ...upstream(...args), target: new URL(url(provider)) })
+  await new Promise<void>((resolve, reject) => {
+    request(url(proxy), { headers: { ...token, ...sent, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } })
+      .once("response", response => { response.resume(); resolve() }).once("error", reject).end()
+  })
+  assert.equal(received.length, 2)
+  for (const headers of received) {
+    for (const [name, value] of Object.entries(sent)) assert.equal(headers.get(name), value, name)
+    assert.equal(headers.get("cookie"), null)
+    assert.equal(headers.get("x-api-key"), null)
+  }
+
+  pool.upstream = upstream
+  await post({ "user-agent": "other-client" })
+  assert.notEqual(received[2].get("user-agent"), "other-client")
 })
 
 test("a WebSocket upgrade gets 429 with Retry-After when every subscription is out of quota", { timeout: 5000 }, async t => {
