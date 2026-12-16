@@ -261,7 +261,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
     if (turn) assert.equal(turn, calls.length === 2 ? "socket-turn" : "http-turn")
     calls.push(headers.get("authorization"))
     if (!turn) return new Response(null, { status: 429 })
-    return new Response("ok", { headers: { "x-codex-turn-state": "http-turn", "set-cookie": "private" } })
+    return new Response("ok", { headers: { "x-codex-turn-state": "http-turn", "x-reasoning-included": "true", "set-cookie": "private" } })
   })
   const provider = createServer()
   provider.on("upgrade", (req, socket) => {
@@ -269,7 +269,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
     if (calls.length === 1) return socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
     socket.on("end", () => socket.destroy())
     const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")
-    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n${metadata ? "" : "x-codex-turn-state: socket-turn\r\n"}Set-Cookie: private\r\n\r\n`
+    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n${metadata ? "" : "x-codex-turn-state: socket-turn\r\n"}X-Reasoning-Included: true\r\nSet-Cookie: private\r\n\r\n`
     socket.write(Buffer.concat([Buffer.from(handshake), frames.subarray(0, metadata ? 1 : 0)]), () => {
       if (metadata) socket.write(frames.subarray(1))
     })
@@ -311,6 +311,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   const upgraded = await connect()
   assert.equal(upgraded.statusCode, 101)
   assert.equal(upgraded.headers["x-codex-turn-state"], metadata ? undefined : "socket-turn")
+  assert.equal(upgraded.headers["x-reasoning-included"], "true")
   assert.equal(upgraded.headers["set-cookie"], undefined)
   const other = pool.accounts.find(account => "Bearer " + account.credentials.access_token !== calls[1])!
   other.week = { left: 100, renews: Date.now() + 60_000 }
@@ -322,6 +323,7 @@ async function websocketFallback(t: TestContext, metadata: boolean) {
   assert.equal(await http.text(), "ok")
   assert.equal(http.headers.get("set-cookie"), null)
   assert.equal(http.headers.get("x-codex-turn-state"), "http-turn")
+  assert.equal(http.headers.get("x-reasoning-included"), "true")
   assert.equal(await (await fallback(http.headers.get("x-codex-turn-state")!)).text(), "ok")
   assert.deepEqual(calls.slice(2), [calls[1], calls[1]])
   assert.equal((await fallback()).status, 429)

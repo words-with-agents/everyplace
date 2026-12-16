@@ -10,7 +10,7 @@ import { translateRequest, translateResponse, translateStream, UnsupportedFeatur
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type RequestBody } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
-import { turnStateHeader } from "./continuations.ts"
+import { codexResponseHeaders, turnStateHeader } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
 import { createUpstreamRouter } from "./upstream.ts"
 
@@ -303,7 +303,7 @@ async function passthrough(
 ): Promise<void> {
   const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body)
   body = undefined
-  const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
+  const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
