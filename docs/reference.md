@@ -15,7 +15,7 @@ Sign in to [Everyplace](https://everyplace.dev/dashboard) with GitHub, Google or
 
 Open the switcher at the top of the sidebar to [create an organization](organization-skills.md), accept an invitation or switch libraries. Organizations share skills. Each member chooses which releases to install and keeps their own computers, connections and usage private.
 
-Open your account menu at the bottom for Settings, Documentation, Doctor, Feedback, What's new and the theme switch. Above it, open **Usage**, **Sessions** across all computers, or **Skill activity** to sort skills by calls. Press ⌘K (Ctrl+K on Windows and Linux) or choose **Search** in the sidebar to find a page, computer, skill, connection, script or instruction in the current profile. Search also lets you switch profiles, add a computer or start a new library item. In **Settings → Appearance**, choose **System** to follow your device.
+Open your account menu at the bottom for Settings, Documentation, Doctor, Feedback, What's new and the theme switch. Above it, open **Usage**, or **Logs** for shared sessions, skill changes and each computer's sync state. Accounts with Teleproxy also see its recent request counts there. Press ⌘K (Ctrl+K on Windows and Linux) or choose **Search** in the sidebar to find a page, computer, skill, connection, script or instruction in the current profile. Search also lets you switch profiles, add a computer or start a new library item. In **Settings → Appearance**, choose **System** to follow your device.
 
 ## Share a skill with your team
 

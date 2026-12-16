@@ -9,7 +9,7 @@ import { saveWorkflows } from "../server/utils/workflows.ts"
 import { saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
 import { agentMcp } from "../server/utils/agent-mcp.ts"
 import { getWorkspace, listWorkspaces, claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
-import { skillLibrary } from "../server/utils/skill-library.ts"
+import { skillLibrary, skillLog } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner", productAdmins = "") {
@@ -450,6 +450,12 @@ test("MCP updates shared skills only through proposals, even with a publish gran
   assert.equal(approval.event.agent, undefined)
   const accepted = rows.find(({ event }) => event.action === "skill.proposed" && event.subject === approval.event.subject)
   assert.equal(accepted?.event.principal.id, "guest")
+  const { events } = await skillLog(db, "owner", id)
+  assert.deepEqual(events.map(event => [event.action, event.name, event.version]), [
+    ["skill.approved", "checkout", 2], ["skill.proposed", "checkout", 1], ["skill.proposed", "checkout", 1], ["skill.created", "checkout", 1],
+  ])
+  assert.doesNotMatch(JSON.stringify(events), /t3-thread|principal/)
+  await assert.rejects(skillLog(db, "guest", id), { status: 404 })
   const shared = await guest.show(installed, 2, true)
   assert.doesNotMatch(JSON.stringify(shared.history), /owner@example.org|t3-thread/)
   assert.equal(shared.from, "owner@example.org")
