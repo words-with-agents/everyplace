@@ -154,6 +154,11 @@ test("reports OAuth, errors and unavailable runtimes even when a tool catalog is
   assert.deepEqual(report(text).connections.map(row => row.status), [
     "login-required", "login-required", "failed", "failed", "no-tools", "unavailable", "disabled", "login-required",
   ])
+  // A sign-in has a next command. A server that failed has none, because this command is that check.
+  assert.deepEqual(report(text).connections.map(row => row.next), [
+    "everyplace connections login oauth", "everyplace connections login auth", undefined, undefined, undefined, undefined, undefined,
+    "everyplace connections login signed-out",
+  ])
 })
 
 test("refreshes the whole inventory when a server is still starting with cached tools", async t => {
@@ -377,7 +382,7 @@ test("one classifier names the setup step, and a key that could read as a flag g
   const step = (sources: object) => setupStep({ name: "app", url }, { servers: { app: { url } }, granted: ["app.read"], ...sources })?.setup
   assert.deepEqual(step({ live: [live({ authStatus: "notLoggedIn" })] }), { missing: "sign-in", command: "everyplace connections login app" })
   assert.equal(step({ listed: [{ name: "app", auth_status: "not_logged_in" }] })?.missing, "sign-in")
-  assert.equal(step({ live: [live({ runtimeStatus: "failed" })] })?.missing, "connection")
+  assert.deepEqual(step({ live: [live({ runtimeStatus: "failed" })] }), { missing: "connection", command: "everyplace connections check" })
   assert.equal(step({ live: [live({ toolsError: "private" })] })?.missing, "connection")
   assert.deepEqual(step({ live: [live({})], granted: [] }), { missing: "grant", command: "everyplace connections grant app --reads" })
   assert.equal(step({ live: [live({})] }), undefined)

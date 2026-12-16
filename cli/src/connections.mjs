@@ -441,7 +441,8 @@ function describe(name, server, live, url) {
     tools, executor,
   }
   const missing = missingStep({ key: server?.name, live, authStatus: auth, enabled: server?.enabled })
-  const next = missing && setupCommand(missing, server?.name ?? name)
+  // The step `connection` points at this command, so it has no next one here.
+  const next = missing && missing !== "connection" && setupCommand(missing, server?.name ?? name)
   if (next) row.next = next
   liveOf.set(row, { live, host: url?.hostname })
   return row

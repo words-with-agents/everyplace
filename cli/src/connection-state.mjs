@@ -17,7 +17,7 @@ const COMMANDS = {
   registration: key => `everyplace connections add ${key}`,
   "sign-in": key => `everyplace connections login ${key}`,
   grant: key => `everyplace connections grant ${key} --reads`,
-  connection: key => `everyplace connections login ${key}`,
+  connection: () => "everyplace connections check",
 }
 
 /** Why a live server from Codex's status list serves no tools, from Codex's own fields, or undefined when it does. */
