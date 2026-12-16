@@ -28,7 +28,7 @@ An unlisted tool means a missing grant: run `everyplace connections grants` to s
 
 ## Write
 
-Writes go through the `write` tool with the grant's named endpoint and its match; reading a grant never allows a write. Ask the owner to add one with `everyplace connections grant google_calendar.create_event --write --match '<json>'`.
+Writes go through the `write` tool with the grant's named endpoint and its match; reading a grant never allows a write. The read sign-in does not cover a write, so ask the owner to sign in again with `everyplace connections login google_calendar --write create_event`, then add the grant with `everyplace connections grant google_calendar.create_event --write --match '<json>'`.
 
 ## What `check --probe` proves
 
