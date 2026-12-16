@@ -228,7 +228,7 @@ export function profileSkills(manifest, args, { attachments = false } = {}) {
     }
 
     const record = data.skills.get(name)
-    if (!record) return unavailable
+    if (!record) return failure(`No skill named ${name} in this gateway.`)
     const needSkillText = !attachments || file === undefined || file === "SKILL.md"
     const skillChecked = check(name, "SKILL.md", record.skillMdDigest, { needText: needSkillText })
     if (!skillChecked) return unavailable
