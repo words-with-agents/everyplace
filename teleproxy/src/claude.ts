@@ -178,8 +178,8 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
   const home = privateDirectory(join(root, name))
   const executable = join(home, "launch.mjs")
   const registered = lstatSync(executable, { throwIfNoEntry: false })
-  if (action === "login" && registered) throw new Error("Use an unused profile name or sign out first")
-  if (action !== "login" && !registered?.isFile()) throw new Error("Sign in to this Claude profile first")
+  if (action === "login" && registered) throw new Error("Use an unused Claude account name or sign out first")
+  if (action !== "login" && !registered?.isFile()) throw new Error("Sign in to this Claude account first")
   if (run) return runClaude(home, args.slice(2), env)
   const settings = join(home, "settings.json")
   if (action === "login" && !existsSync(settings)) {
@@ -197,7 +197,7 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
   else {
     copyFileSync(new URL("./claude-launch.mjs", import.meta.url), executable, constants.COPYFILE_EXCL)
     chmodSync(executable, 0o700)
-    console.log(`Automatic rotation: ${autoLauncher(root)}\nThis profile: ${executable}`)
+    console.log(`Automatic rotation: ${autoLauncher(root)}\nThis Claude account: ${executable}`)
   }
   return 0
 }

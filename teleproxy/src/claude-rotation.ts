@@ -365,12 +365,12 @@ function validateInput(input: ClaudeSelection) {
   }
 }
 
-// The launcher prints this as is, so it says why no profile can take the launch and when the first one is back.
+// The launcher prints this as is, so it says why no Claude account can take the launch and when the first one is back.
 function noCapacity(candidates: Array<{ blockedUntil: number } & Parameters<typeof remaining>[0]>, model: string, now: number) {
-  if (!candidates.length) return "No Claude profile is registered. Run `everyplace teleproxy login claude <name>` to add one."
+  if (!candidates.length) return "No Claude account is registered. Run `everyplace teleproxy login claude <name>` to add one."
   const back = Math.min(...candidates.map(c => Math.max(c.blockedUntil, remaining(c, now, model).refill)))
   const only = candidates.length === 1
-  const wait = `${only ? "The only Claude profile is" : `All ${candidates.length} Claude profiles are`} out of quota${model ? ` for ${model}` : ""} or cooling down.`
+  const wait = `${only ? "The only Claude account is" : `All ${candidates.length} Claude accounts are`} out of quota${model ? ` for ${model}` : ""} or cooling down.`
   return wait + (back > now && Number.isFinite(back) ? ` ${only ? "It is" : "The first one is"} back ${backAt(back, now)}.` : "")
 }
 
@@ -383,7 +383,7 @@ function planSelection(
 ): SelectionPlan {
   const { key, resume, probe, registration, directory, interactiveDirectory, event } = input
   if (event) {
-    if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown profile")
+    if (!registration || !profiles.some(p => p.registration === registration)) throw new Error("Unknown Claude account")
     if (event === "limited") {
       const reset = typeof input.reset === "number" ? input.reset * 1000 : 0
       const known = Number.isSafeInteger(reset) && reset > now

@@ -483,7 +483,7 @@ test("triage follows the selected Codex profile and keeps the guide available of
   assert.equal(existsSync(env.TELEPROXY_POOL_DIR), false)
 })
 
-test("Doctor counts Executor only in the selected Claude profile", (t) => {
+test("Doctor counts Executor only in the selected Claude account", (t) => {
   const home = mkdtempSync(join(tmpdir(), "everyplace-doctor-"))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const profile = join(home, "profile")

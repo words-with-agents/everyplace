@@ -70,7 +70,7 @@ export async function workspaceActivity(db: Db, userId: string, workspaceId: str
       .where(and(eq(everyplaceMachines.workspaceId, workspaceId), currentEpoch, gte(sessions.updatedAt, now - RETENTION)))
       .orderBy(desc(sessions.updatedAt)),
   ] as const)
-  if (!owned[0]) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return {
     sessions: rows.map(({ session: { machineId, id, updatedAt, details, answer } }): ComputerSession => {
       const { question, status, ...metadata } = details

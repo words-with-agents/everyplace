@@ -36,7 +36,7 @@ export async function skillLibrary(db: Db, userId: string, workspaceId: string, 
   }).from(everyplaceWorkspaces)
     .leftJoin(user, eq(user.id, everyplaceWorkspaces.userId))
     .where(and(eq(everyplaceWorkspaces.id, workspaceId), eq(everyplaceWorkspaces.userId, userId)))
-  if (!row) throw new HTTPError({ status: 404, message: "No workspace with that id." })
+  if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
   if (row.email === null || row.emailVerified === null) throw forbidden()
   return buildLibrary(db, userId, workspaceId, { email: row.email, emailVerified: row.emailVerified }, "owner", writer)
 }
