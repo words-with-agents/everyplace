@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "skillrc/io"
 import { createCodexMcpSession, fileStamp, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
-import { gatewayGrants } from "./gateway-grants.mjs"
+import { gatewayGrants, isServable } from "./gateway-grants.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
@@ -399,14 +399,13 @@ async function readOne(invoke, target, input, step, subject) {
 
 const usage = "Run gateway --codex-home <absolute Codex home> --allow <server.tool> or --prompt <server.tool> for direct tools only."
 const grantsUnusable = failure("The gateway grants file cannot be used, so this gateway serves nothing. Fix it with everyplace connections grants. No calls were made.")
-const invalidPath = path => !/^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) || /^executor\./i.test(path) || containsSecret(path)
 
 export async function serveGateway({ env, workflows, prepare, data, home, netlifyTeam, allowed: allowFlags = [], writesFrom, grantsFrom, promptGrants: promptFlags = [], manifest, skillFiles = false, input, output }) {
   if (grantsFrom !== undefined && !isAbsolute(grantsFrom)) throw new Error("--grants-from requires an absolute path.")
   const flagWrites = writeGrants(writesFrom)
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
-    if (allowFlags.length || promptFlags.length || manifest !== undefined || grantsFrom !== undefined) throw new Error("Use --netlify-team without other grants.")
+    if (allowFlags.length || promptFlags.length || manifest !== undefined || writesFrom !== undefined || grantsFrom !== undefined) throw new Error("Use --netlify-team without other grants.")
     allowFlags = [...lists.keys()]
   }
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
@@ -420,10 +419,19 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
     const prompts = [...new Set([...promptFlags, ...file?.prompts ?? []])]
     if (writes.size && (prepare || [...reads, ...prompts].some(path => writes.has(path))))
       throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
-    if ([...reads, ...prompts, ...writes.keys()].some(invalidPath)) throw new Error(usage)
+    if (![...reads, ...prompts, ...writes.keys()].every(isServable)) throw new Error(usage)
     return { writes, allowed: [...reads, ...writes.keys()], promptGrants: prompts }
   }
-  let grantsStamp = grantsFrom === undefined ? undefined : fileStamp(grantsFrom)
+  // A path that cannot be checked, such as a symlink loop, is left for the strict reader to refuse.
+  const stampGrants = () => {
+    if (grantsFrom === undefined) return
+    try {
+      return fileStamp(grantsFrom)
+    } catch {
+      return "unreadable"
+    }
+  }
+  let grantsStamp = stampGrants()
   let grants = resolveGrants()
   if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
@@ -449,8 +457,9 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   useGrants()
   // `connections grant` and `revoke` replace the file, so a changed stamp applies them before the next request.
   function reloadGrants() {
-    if (grantsFrom === undefined || fileStamp(grantsFrom) === grantsStamp) return
-    grantsStamp = fileStamp(grantsFrom)
+    const stamp = stampGrants()
+    if (stamp === grantsStamp) return
+    grantsStamp = stamp
     try {
       grants = resolveGrants()
     } catch {

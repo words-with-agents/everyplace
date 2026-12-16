@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
 import { test, type TestContext } from "node:test"
 // @ts-expect-error plain JavaScript package
@@ -251,6 +251,10 @@ test("scoped mode refuses broader grants, unsafe slugs and other servers", async
   for (const flag of ["--allow", "--prompt", "--skills-from"]) {
     await assert.rejects(netlify.gateway(search, ["--netlify-team", "netlify-work:example-team", flag, "netlify-work.netlify-user-services-reader"]), /without other grants/)
   }
+  const writes = join(mkdtempSync(join(tmpdir(), "netlify-writes-")), "writes.json")
+  t.after(() => rmSync(dirname(writes), { recursive: true, force: true }))
+  writeFileSync(writes, JSON.stringify({ "netlify-work.netlify-project-services-updater": { endpoint: NETLIFY_URL, match: { siteId: "site-1" } } }))
+  await assert.rejects(netlify.gateway(search, ["--netlify-team", "netlify-work:example-team", "--writes-from", writes]), /without other grants/)
   await assert.rejects(netlify.gateway(search, ["--netlify-team", "netlify-work:../other"]), /team slug/)
   netlify.set(signedIn)
   assert.deepEqual(paths((await netlify.gateway(search, ["--netlify-team", "netlify-personal:example-team"]))[0]), [])

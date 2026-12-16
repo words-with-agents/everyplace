@@ -11,6 +11,8 @@ const PATH = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$/
 
 export const grantsFile = data => join(data, "gateway", "grants.json")
 export const isToolPath = path => typeof path === "string" && PATH.test(path)
+/** Whether a gateway can serve `path`: one tool of one server, never Executor, never a secret. */
+export const isServable = path => /^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(path) && !/^executor\./i.test(path) && !containsSecret(path)
 export const emptyGrants = () => ({ version: GRANTS_VERSION, reads: [], prompts: [], writes: {} })
 
 /** Throws unless `grant` is an HTTPS endpoint with a non-empty match, as the gateway enforces for --writes-from. */
@@ -62,6 +64,14 @@ function parseGrants(text) {
     checkWriteGrant(grant)
   }
   return { ...grants, reads, prompts, writes }
+}
+
+/** Throws for grants that would make every gateway reading them refuse the whole file. */
+export function checkGrants({ reads, prompts, writes }) {
+  if (![...reads, ...prompts, ...Object.keys(writes)].every(isServable))
+    throw new Error("A gateway cannot serve that grant. Executor tools and tool names with a dot are not supported.")
+  if ([...reads, ...prompts].some(path => path in writes))
+    throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
 }
 
 export function saveGrants(file, grants) {

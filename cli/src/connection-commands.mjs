@@ -5,7 +5,7 @@ import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { isRecord } from "skillrc/io"
 import { parse as parseToml } from "smol-toml"
-import { checkWriteGrant, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath, saveGrants } from "./gateway-grants.mjs"
+import { checkGrants, checkWriteGrant, gatewayGrants as readGrants, grantRows, grantsFile, isServable, isToolPath, saveGrants } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, or grants [import -- <gateway flags>]."
 const SERVER = /^[A-Za-z0-9_-]+$/
@@ -42,6 +42,7 @@ async function readTools(key, env) {
   const reads = Object.values(live.tools ?? {})
     .filter(tool => tool.annotations?.readOnlyHint === true && !tool.annotations.destructiveHint)
     .map(tool => `${key}.${tool.name}`)
+    .filter(isServable)
   if (!reads.length) throw new Error(`${key} lists no read-only tools.`)
   return reads
 }
@@ -70,6 +71,7 @@ async function changeGrants(command, args, { file, env, log }) {
       const grant = { endpoint, match }
       checkWriteGrant(grant)
       grants.writes[target] = grant
+      checkGrants(grants)
     }
     saveGrants(file, grants)
     log(`${command === "grant" ? "Granted" : "Revoked"} the write ${target}.`)
@@ -80,6 +82,7 @@ async function changeGrants(command, args, { file, env, log }) {
   if (!paths.every(isToolPath)) throw new Error(USAGE)
   if (command === "grant") {
     grants.reads.push(...values.reads ? await readTools(target, env) : paths)
+    checkGrants(grants)
   } else {
     const drop = path => values.reads ? path.startsWith(target + ".") : paths.includes(path)
     grants.reads = grants.reads.filter(path => !drop(path))
@@ -120,8 +123,7 @@ function importGrants(args, { file, log }) {
   grants.reads.push(...reads)
   grants.prompts.push(...prompts)
   Object.assign(grants.writes, writes)
-  if ([...grants.reads, ...grants.prompts].some(path => path in grants.writes))
-    throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
+  checkGrants(grants)
   saveGrants(file, grants)
   log(`Imported ${reads.length} reads, ${prompts.length} prompts and ${Object.keys(writes).length} writes:`)
   listGrants(readGrants(file), log)
