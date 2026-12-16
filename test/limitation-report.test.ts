@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 // @ts-expect-error plain ESM without types
-import { distinctLimitationRows, limitationReport, parseFeedback, reportTool, summarizeLimitations, validLimitationRow } from "../cli/src/usage/limitations.mjs"
+import { distinctLimitationRows, limitationReport, parseFeedback, summarizeLimitations, validLimitationRow } from "../cli/src/usage/limitations.mjs"
+// @ts-expect-error plain ESM without types
+import { reportTool } from "../cli/src/operations.mjs"
 
 const report = { tool_name: "drop.publish", feedback_type: "issue", summary: "Preview failed", details: "Retried" }
 

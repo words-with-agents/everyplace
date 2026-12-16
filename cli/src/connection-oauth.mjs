@@ -34,6 +34,7 @@ function matches(pasted, redirect, state) {
 export async function signIn(key, serverUrl, { access, writes = [], scopes }, { env, input, output }) {
   if (scopes !== undefined && (access !== undefined || writes.length)) throw new Error("Use --scopes alone, or --access and --write.")
   const chosen = scopes !== undefined ? scopes.split(",").filter(Boolean) : presetScopes(serverUrl, access, writes)
+  if (scopes !== undefined && !chosen.length) throw new Error("--scopes needs at least one scope.")
   if (!chosen && (access !== undefined || writes.length)) throw new Error("This service has no scope preset. Name its scopes with --scopes <a,b>.")
 
   const codex = spawn("codex", ["mcp", "login", key, "--no-browser", ...chosen?.length ? ["--scopes", chosen.join(",")] : []], { env, stdio: "pipe" })
