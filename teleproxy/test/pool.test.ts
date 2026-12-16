@@ -1238,6 +1238,7 @@ test("the 503 says why no subscription can take the request and when one is back
   assert.match(await message(new Headers({ "x-codex-turn-state": "unknown" })), /no longer knows .* Start a new conversation/)
   first.blockedUntil = Date.now() + 90 * 60_000
   second.week = { left: 0, renews: Date.now() + 3 * 86400_000 }
+  second.session = { left: 50, renews: Date.now() + 60 * 60_000 }
   assert.match(await message(), /^All 2 Codex subscriptions are out of quota or cooling down\. The first one is back in 1 h 30 min \(\w{3},? \d\d:\d\d\)\.$/)
   first.needsLogin = true
   assert.match(await message(), /back in (3 d 0 h|2 d 23 h) .*1 of them needs a new sign-in\. Run `everyplace teleproxy login codex <name>`/)

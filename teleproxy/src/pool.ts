@@ -733,10 +733,7 @@ export class Pool {
     const now = Date.now()
     const signedIn = accounts.filter(a => !a.needsLogin)
     const signin = accounts.length - signedIn.length
-    const back = Math.min(...signedIn.map(a => {
-      const quota = remaining(a, now, payload.model)
-      return Math.max(a.blockedUntil, quota.left > 0 ? 0 : quota.reset)
-    }))
+    const back = Math.min(...signedIn.map(a => Math.max(a.blockedUntil, remaining(a, now, payload.model).refill)))
     const subject = owner ? "The Codex subscription this conversation is pinned to"
       : accounts.length === 1 ? "The only Codex subscription" : `All ${accounts.length} Codex subscriptions`
     const login = "Run `everyplace teleproxy login codex <name>` to sign in again."
