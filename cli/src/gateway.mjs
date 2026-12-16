@@ -35,10 +35,11 @@ const script = tool("execute", "Read with a script", "Run a short JavaScript scr
     },
   }, required: ["code"], additionalProperties: false,
 })
+const SHORTENED = "Every match is listed, but only the first ones are complete. Search for an exact path to get its full description and schemas."
 export const gatewayTools = writable => [
   tool("search", "Find tools", writable
-    ? "Find tools by words in the path and description. Use write only for paths marked with method write."
-    : "Find available read-only tools by words in the path and description. Omit query to list all.", {
+    ? `Find tools by words in the path and description. ${SHORTENED} Use write only for paths marked with method write.`
+    : `Find available read-only tools by words in the path and description. Omit query to list all. ${SHORTENED}`, {
     type: "object", properties: { query: { type: "string" } }, additionalProperties: false,
   }),
   script,
@@ -316,6 +317,32 @@ const searchEntries = available => Array.from(available, ([label, { description,
   ({ label, keywords: description, inputSchema, ...(outputSchema && { outputSchema }) }))
 // Schemas go on the first matches of a query, or on a whole list that is this short.
 const SCHEMAS = 8
+// Characters of JSON those complete entries may take together, and how many entries get a description at all.
+const COMPLETE_SIZE = 24_000
+const DESCRIBED = 50
+
+// Keeps a reply small without dropping a match: complete entries, then one line of description, then the path alone.
+// The first match is complete at any size, so searching for an exact path always returns the whole entry.
+function shorten(ranked, schemas) {
+  let room = COMPLETE_SIZE
+  return ranked.map(({ label: path, keywords: description, inputSchema, outputSchema }, position) => {
+    if (position < schemas) {
+      const entry = { path, description, inputSchema, ...(outputSchema && { outputSchema }) }
+      const size = JSON.stringify(entry).length
+      if (!position || size <= room) {
+        room -= size
+        return entry
+      }
+    }
+    return position < DESCRIBED ? { path, description: oneLine(description) } : { path }
+  })
+}
+
+function oneLine(description) {
+  const text = description.trim()
+  const [line] = /^.{0,160}/u.exec(text)
+  return line === text ? line : `${line}…`
+}
 
 const counted = (count, word) => count ? [`${count} ${word}${count === 1 ? "" : "s"}`] : []
 
@@ -610,8 +637,8 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   function search(entries, query, steps, faults = new Map(), setup = []) {
     const ranked = rankEntries(entries, query ?? "")
     const schemas = query?.trim() ? SCHEMAS : ranked.length <= SCHEMAS ? ranked.length : 0
-    const matches = ranked.map(({ label, keywords, inputSchema, outputSchema }, position) => ({
-      path: label, description: keywords, ...(position < schemas && { inputSchema, ...(outputSchema && { outputSchema }) }),
+    const matches = shorten(ranked, schemas).map(({ path: label, ...entry }) => ({
+      path: label, ...entry,
       ...(writes.has(label) && { method: "write", match: writes.get(label).match }),
     }))
     steps.push({ server: "everyplace", tool: "search", status: matches.length ? "success" : "empty" })
