@@ -38,7 +38,7 @@ const assert = require("node:assert/strict")
 assert.deepEqual(process.argv.slice(2), ["app-server", "--stdio"])
 assert.equal(process.env.CODEX_HOME, ${JSON.stringify(home)})
 assert.equal(process.cwd(), require("node:fs").realpathSync(process.env.CODEX_HOME))
-const tool = {name:"get-page",inputSchema:{type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
+const tool = {name:"get-page",inputSchema:process.env.SCHEMA_BYTES ? {type:"object",description:"x".repeat(+process.env.SCHEMA_BYTES)} : {type:"object"},annotations:{readOnlyHint:true},description:"Read a document",_meta:"private"}
 const prompt = {...tool,name:"get_watch_prompt",description:"Get the Drop watch prompt",inputSchema:{
   type:"object",properties:Object.fromEntries(["drops","folder","events","from","harness"].map(field=>[field,{type:"string"}]))
 }}
@@ -300,6 +300,19 @@ test("a prepared first search starts no Codex process and never authorizes a rea
   assert.deepEqual(search.result, all.result)
   for (const reply of [direct, batch, again]) assert.equal(reply.result.isError, true)
   assert.deepEqual(calls(), [])
+})
+
+test("a gateway prepares, loads and searches an index larger than 256 KiB", async t => {
+  const { prepare, run, flags, index, starts, env } = publicProfile(t)
+  env.SCHEMA_BYTES = String(600 * 1024)
+  assert.equal(await prepare(), 0)
+  assert.ok(statSync(index()).size > 1024 * 1024)
+  const [match, all] = await run([request("search", { query: "local document" }), request("search")], flags)
+  const found = JSON.parse(match.result.content[0].text)
+  assert.deepEqual(found.map((entry: { path: string }) => entry.path), ["local.get-page"])
+  assert.equal(found[0].inputSchema.description.length, 600 * 1024)
+  assert.equal(JSON.parse(all.result.content[0].text).length, 2)
+  assert.equal(starts(), 1)
 })
 
 function preparedIndex(t: TestContext) {
