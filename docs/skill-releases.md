@@ -2,13 +2,13 @@
 
 Use the CLI to publish a folder, invite a colleague and choose which version a computer receives. A publication keeps `SKILL.md` together with its text files. You can also publish to GitHub or import from GitHub and npm. To leave all attachments on each machine, use [local skill files](skill-sidecars.md).
 
-For a library owned by your team, [create an organization](organization-skills.md). Members can propose edits, and each workspace can pin its own versions.
+For a library owned by your team, [create an organization](organization-skills.md). Members can propose edits, and each profile can pin its own versions.
 
-## Choose a workspace
+## Choose a profile
 
-Open **Skills → Invitations and CLI** in the workspace. Select **Manage all skills**, create a token and store it in your password manager. Inject it into the shell as `EVERYPLACE_SKILLS_TOKEN`. Anyone with this token can publish and share your skills. Keep it out of command arguments, configuration files and chat. Revoke it under **Active tokens** when you finish. Pairing a computer only grants sync access.
+Open **Skills → Invitations and CLI** in the profile. Select **Manage all skills**, create a token and store it in your password manager. Inject it into the shell as `EVERYPLACE_SKILLS_TOKEN`. Anyone with this token can publish and share your skills. Keep it out of command arguments, configuration files and chat. Revoke it under **Active tokens** when you finish. Pairing a computer only grants sync access.
 
-Use the CLI command and workspace ID shown with the token. These examples use the installed `everyplace` binary. If you use `npx`, replace `everyplace` with the full package command shown by your server.
+Use the CLI command and profile ID shown with the token. These examples use the installed `everyplace` binary. If you use `npx`, replace `everyplace` with the full package command shown by your server.
 
 ```sh
 export EVERYPLACE_SERVER=https://everyplace.dev
@@ -17,11 +17,11 @@ everyplace skills list
 everyplace skills --help
 ```
 
-You can also pass `--workspace` and `--server`. Use the HTTPS origin that issued your token. Add `--json` for machine-readable output. Omit `--yes` to preview a write locally, including the contents of files to upload. Keep previews out of shared terminal logs.
+You can also pass `--profile` and `--server`. Use the HTTPS origin that issued your token. Add `--json` for machine-readable output. Omit `--yes` to preview a write locally, including the contents of files to upload. Keep previews out of shared terminal logs.
 
 ## Import a downloaded collection
 
-Check the license and unpack the download into a separate directory. Point the command at the directory whose immediate children are skill folders. Review the offline preview first. Publishing sends the instructions and every accepted text file to your workspace.
+Check the license and unpack the download into a separate directory. Point the command at the directory whose immediate children are skill folders. Review the offline preview first. Publishing sends the instructions and every accepted text file to your profile.
 
 ```sh
 everyplace skills import ./skills
@@ -30,7 +30,7 @@ everyplace skills import ./skills --yes
 
 The second command checks existing names before publishing anything. It skips identical releases and stops if a skill differs. Move that folder out of the import directory to keep your version, or review the differences and publish an explicit update. If the connection drops during publication, repeat the import. Each skill has its own revision.
 
-For a single folder use `everyplace skills publish ./skills/review`. To keep attachments on your own computers or preserve executable files and images, use [local skill files](skill-sidecars.md). Both options publish `SKILL.md`. Only use them for instructions you can store in that workspace.
+For a single folder use `everyplace skills publish ./skills/review`. To keep attachments on your own computers or preserve executable files and images, use [local skill files](skill-sidecars.md). Both options publish `SKILL.md`. Only use them for instructions you can store in that profile.
 
 ## Publish to GitHub
 
@@ -49,7 +49,7 @@ Choose how to publish before adding `--yes`.
 
 The CLI writes `skills/review/SKILL.md` and its attachments in one commit. The repository needs an initial commit. Files absent from the local folder stay in GitHub. If a local file would replace a directory, or vice versa, publishing stops without writing.
 
-To keep a copy in Everyplace as well, publish the same folder to your workspace separately. Neither destination tracks later edits to the other.
+To keep a copy in Everyplace as well, publish the same folder to your profile separately. Neither destination tracks later edits to the other.
 
 ## Publish and invite
 
@@ -67,7 +67,7 @@ The folder can contain up to 64 UTF-8 files totaling 512 KiB, including up to 25
 
 ## Receive and install
 
-In the recipient’s own workspace, use `list` to find the invitation ID and the paired computer. Accepting creates a new local item ID. Choose each destination explicitly.
+In the recipient’s own profile, use `list` to find the invitation ID and the paired computer. Accepting creates a new local item ID. Choose each destination explicitly.
 
 ```sh
 everyplace skills list
@@ -109,15 +109,15 @@ To publish directly, use `everyplace skills publish ./review it_example --versio
 ## Review in the web app
 
 1. Open a skill and choose **Share**. Enter the verified email address of the recipient, choose a role and select **Invite**. Both accounts need verified email addresses. Invitations appear inside Everyplace.
-2. In the receiving workspace, open **Skills → Invitations and CLI → Review files**. Check the sender, version, instructions and all attachments. Accept the version or choose **Decline**.
+2. In the receiving profile, open **Skills → Invitations and CLI → Review files**. Check the sender, version, instructions and all attachments. Accept the version or choose **Decline**.
 3. Choose **Computers** and enable each agent that should receive the skill. New computers also start with both destinations off.
 4. Open **Versions** to inspect changes before pinning another release or following future updates. Proposers can edit the instructions here. Use the CLI for changes to other files.
 5. The owner can open **Share → Proposals** to review changes and **Share → Access → Revoke** to withdraw access. Recipients can leave a skill from **Versions**.
 
 ## Connect an agent to a release
 
-Choose **Read only** for one skill when creating a token. Copy the release URL from Everyplace. A bot can read `GET /api/skills/{itemId}/releases/{version}` with the token in the Bearer authorization header. The response includes the local item ID, name, version, `SKILL.md` body, other files, creation time and digest. Verify the requested item and version before using them. A read token can read releases of that skill only. It cannot change a workspace.
+Choose **Read only** for one skill when creating a token. Copy the release URL from Everyplace. A bot can read `GET /api/skills/{itemId}/releases/{version}` with the token in the Bearer authorization header. The response includes the local item ID, name, version, `SKILL.md` body, other files, creation time and digest. Verify the requested item and version before using them. A read token can read releases of that skill only. It cannot change a profile.
 
-For an MCP client, add `/mcp` to the release URL and use the same token. List and read `skill://` resources to get the files for that version. The separate workspace OAuth connector can submit `propose_skill` with **Read and publish** access and the appropriate skill role. First call `get_skill_proposal_base` with the local `itemId` to get the latest upstream `version`, `body`, and `files` together. You can omit the workspace `id` for this read when only one workspace is enabled. Always pass the workspace `id` to `propose_skill`. Use that version and preserve unchanged files in the proposal. This does not change the installation: `get_skill` still returns the installed revision. If the owner publishes again before submission, read the new proposal base and review your changes again. Use the CLI to approve changes.
+For an MCP client, add `/mcp` to the release URL and use the same token. List and read `skill://` resources to get the files for that version. The separate profile OAuth connector can submit `propose_skill` with **Read and publish** access and the appropriate skill role. First call `get_skill_proposal_base` with the local `itemId` to get the latest upstream `version`, `body`, and `files` together. You can omit the profile `id` for this read when only one profile is enabled. Always pass the profile `id` to `propose_skill`. Use that version and preserve unchanged files in the proposal. This does not change the installation: `get_skill` still returns the installed revision. If the owner publishes again before submission, read the new proposal base and review your changes again. Use the CLI to approve changes.
 
 Public releases appear in `/.well-known/agent-skills/index.json` and `/.well-known/skills/index.json`. Both indexes and their downloads work without a token. Making a listing private stops future downloads from Everyplace. It cannot recall copies already downloaded.

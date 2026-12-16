@@ -17,13 +17,13 @@ Everyplace keeps your skills, instructions and MCP connections together. Try a s
 
 3. Choose **Use in Claude** or **Use in ChatGPT**. Review the prompt, choose **Copy & open**, then paste it into the chat with a sample transcript.
 
-The chat gets a copy. To let an agent fetch later edits, [connect it to your workspace](https://everyplace.dev/docs#connect-an-agent).
+The chat gets a copy. To let an agent fetch later edits, [connect it to your profile](https://everyplace.dev/docs#connect-an-agent).
 
 ## Sync with Codex or Claude Code
 
 Install Node.js 22.20 or newer. Open **Computers → Add computer** and choose **Manual** to pair this computer. The hosted app defaults to [Tailscale](docs/reference.md#pair-a-computer) for pairing another computer over SSH.
 
-For a personal laptop, choose **Skills only** to exclude workspace MCP connections, instructions, scripts and model settings. Choose **Create pairing code** and copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted.
+For a personal laptop, choose **Skills only** to exclude profile MCP connections, instructions, scripts and model settings. Choose **Create pairing code** and copy both commands before the dialog closes. Run the first command and enter the one-time code when prompted.
 
 To replace skill links another manager made, run `everyplace sync --adopt-links-from <folder>`. `everyplace unpair` puts them back. See [Pair a computer](docs/reference.md#pair-a-computer).
 
@@ -41,7 +41,7 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 - Choose **Personal → New organization** and [invite teammates](docs/organization-skills.md). Preview a team library with `everyplace skills import ./skills --org quiver`. Review the preview before adding `--yes` to publish.
 - [Share a skill with your team](docs/skill-releases.md)
 - [Set up project instructions and MCP connections](https://everyplace.dev/docs#computers)
-- [Manage a workspace](docs/reference.md) and [review agent usage](docs/reference.md#review-agent-usage)
+- [Manage a profile](docs/reference.md) and [review agent usage](docs/reference.md#review-agent-usage)
 - [Run locally](docs/reference.md#develop) or [self-host with Docker](docs/reference.md#self-host)
 
 ## License
