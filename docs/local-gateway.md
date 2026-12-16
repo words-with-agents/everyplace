@@ -56,7 +56,15 @@ The gateway also offers `write` when you start it with `--writes-from` or `--gra
 
 `search` matches each word in the path or description, in any order. For example, `docs get page` finds `docs.get-page`. Tools with all the words in their path come first. Use `{}` to list all available tools in grant order.
 
-Each entry is `{"path","description","inputSchema"}`. It also has an `outputSchema` when the server declares one, `method: "write"` for a write and `match` with the exact fields that write requires. The first 8 matches of a query carry their schemas. Later matches carry the path and description only, so search again with a narrower query. `{}` carries schemas on every entry when the gateway has 8 tools or fewer, and on none otherwise. Write entries always carry `method` and `match`.
+A complete entry is `{"path","description","inputSchema"}`. It also has an `outputSchema` when the server declares one, `method: "write"` for a write and `match` with the exact fields that write requires.
+
+A reply lists every match, best first, but only the first ones are complete:
+
+- Up to 8 matches of a query are complete while they fit in 24,000 characters together. The first match is always complete.
+- Other entries up to the 50th have the first line of the description, up to 160 characters. It ends in `…` when there is more.
+- Later entries have only the path.
+
+Search for an exact path, such as `{"query":"docs.get-page"}`, to get its complete entry first. `{}` lists every tool. Its entries are complete only when the gateway has 8 tools or fewer and they fit the same limit. Write entries always carry `method` and `match`.
 
 ### Read with a script
 
@@ -122,7 +130,7 @@ describe, call and execute with calls were removed. search returns each tool's i
 If your agent instructions name the old tools, replace the sentence with this paragraph:
 
 ```text
-Use `search` to find tools. Each entry carries the tool's input schema, so you do not need another call to read it. Read with `execute` and a short JavaScript script that calls `await call("server.tool", input)` for each read, and return only the values you need. Write the full tool path in the script as a quoted string.
+Use `search` to find tools. The first matches carry the input schema. If an entry has none, search for its exact path. Read with `execute` and a short JavaScript script that calls `await call("server.tool", input)` for each read, and return only the values you need. Write the full tool path in the script as a quoted string.
 ```
 
 ### What happens on the first search
