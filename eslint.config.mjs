@@ -8,7 +8,7 @@ const folders = ["app", "desktop", "server", "shared", "teleproxy/src"]
 const sources = folder => `${folder}/**/*.{ts,mts,mjs,js,vue}`
 
 export default [
-  { ignores: ["**/node_modules/**", "**/dist/**", "**/.nuxt/**", "**/.output/**"] },
+  { ignores: ["**/node_modules/**", "**/dist/**", "**/.nuxt/**", "**/.output/**", "desktop/bundle/**", "desktop/release/**"] },
   { files: ["**/*.{ts,mts,mjs,js}"], languageOptions: { parser: tsParser } },
   { files: ["**/*.vue"], languageOptions: { parser: vueParser, parserOptions: { parser: tsParser } } },
   ...glosslint({ files: folders.map(sources) }),
