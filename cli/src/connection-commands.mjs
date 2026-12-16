@@ -2,13 +2,14 @@
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import { parseArgs } from "node:util"
+import { isDeepStrictEqual, parseArgs } from "node:util"
 import { isRecord } from "skillrc/io"
 import { parse as parseToml } from "smol-toml"
-import { KEY } from "./connection-state.mjs"
-import { checkWriteGrant, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath, saveGrants } from "./gateway-grants.mjs"
+import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath } from "./gateway-grants.mjs"
 
 const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, or grants [import -- <gateway flags>]."
+// Wider than the keys `add` makes, so a name registered by hand can still be signed in, granted and revoked.
+const SERVER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 
 export const codexHome = env => env.CODEX_HOME || join(env.HOME || homedir(), ".codex")
 
@@ -42,6 +43,7 @@ async function readTools(key, env) {
   const reads = Object.values(live.tools ?? {})
     .filter(tool => tool.annotations?.readOnlyHint === true && !tool.annotations.destructiveHint)
     .map(tool => `${key}.${tool.name}`)
+    .filter(isToolPath)
   if (!reads.length) throw new Error(`${key} lists no read-only tools.`)
   return reads
 }
@@ -51,12 +53,13 @@ async function changeGrants(command, args, { file, env, log }) {
     reads: { type: "boolean" }, write: { type: "boolean" }, ...command === "grant" && { match: { type: "string" } },
   } })
   const [target, ...tools] = positionals
-  const grants = readGrants(file)
   if (values.write) {
     if (!isToolPath(target) || tools.length || values.reads || (command === "grant") !== (values.match !== undefined)) throw new Error(USAGE)
     if (command === "revoke") {
-      if (!(target in grants.writes)) throw new Error(`${target} has no write grant.`)
-      delete grants.writes[target]
+      editGrants(file, grants => {
+        if (!(target in grants.writes)) throw new Error(`${target} has no write grant.`)
+        delete grants.writes[target]
+      })
     } else {
       let match
       try {
@@ -69,23 +72,34 @@ async function changeGrants(command, args, { file, env, log }) {
       if (!endpoint) throw new Error(`${key} is not registered on this computer. Run everyplace connections add first.`)
       const grant = { endpoint, match }
       checkWriteGrant(grant)
-      grants.writes[target] = grant
+      editGrants(file, grants => {
+        grants.writes[target] = grant
+        checkSeparate(grants)
+      })
     }
-    saveGrants(file, grants)
     log(`${command === "grant" ? "Granted" : "Revoked"} the write ${target}.`)
     return 0
   }
-  if (!KEY.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined) throw new Error(USAGE)
+  if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined) throw new Error(USAGE)
   const paths = tools.map(tool => `${target}.${tool}`)
   if (!paths.every(isToolPath)) throw new Error(USAGE)
   if (command === "grant") {
-    grants.reads.push(...values.reads ? await readTools(target, env) : paths)
+    const reads = values.reads ? await readTools(target, env) : paths
+    editGrants(file, grants => {
+      grants.reads.push(...reads)
+      checkSeparate(grants)
+    })
   } else {
-    const drop = path => values.reads ? path.startsWith(target + ".") : paths.includes(path)
-    grants.reads = grants.reads.filter(path => !drop(path))
-    grants.prompts = grants.prompts.filter(path => !drop(path))
+    editGrants(file, grants => {
+      const held = [...grants.reads, ...grants.prompts]
+      const missing = paths.find(path => !held.includes(path))
+      if (missing) throw new Error(`${missing} has no read grant. Nothing was revoked.`)
+      if (values.reads && !held.some(path => path.startsWith(target + "."))) throw new Error(`${target} has no read grants.`)
+      const keep = path => values.reads ? !path.startsWith(target + ".") : !paths.includes(path)
+      grants.reads = grants.reads.filter(keep)
+      grants.prompts = grants.prompts.filter(keep)
+    })
   }
-  saveGrants(file, grants)
   log(`${command === "grant" ? "Granted" : "Revoked"} ${values.reads ? `the reads of ${target}` : paths.join(", ")}.`)
   return 0
 }
@@ -116,13 +130,14 @@ function importGrants(args, { file, log }) {
     if (!isRecord(writes) || !Object.keys(writes).every(isToolPath)) throw new Error("The write grants must map <server>.<tool> paths to grants.")
     Object.values(writes).forEach(checkWriteGrant)
   }
-  const grants = readGrants(file)
-  grants.reads.push(...reads)
-  grants.prompts.push(...prompts)
-  Object.assign(grants.writes, writes)
-  if ([...grants.reads, ...grants.prompts].some(path => path in grants.writes))
-    throw new Error("Keep write grants separate from prepared searches, reads and prompts.")
-  saveGrants(file, grants)
+  editGrants(file, grants => {
+    const changed = Object.keys(writes).find(path => path in grants.writes && !isDeepStrictEqual(grants.writes[path], writes[path]))
+    if (changed) throw new Error(`${changed} already has another write grant. Revoke it first. Nothing was imported.`)
+    grants.reads.push(...reads)
+    grants.prompts.push(...prompts)
+    Object.assign(grants.writes, writes)
+    checkSeparate(grants)
+  })
   log(`Imported ${reads.length} reads, ${prompts.length} prompts and ${Object.keys(writes).length} writes:`)
   listGrants(readGrants(file), log)
   return 0
@@ -146,7 +161,7 @@ async function login(args, { env, input, output, log }) {
     access: { type: "string" }, write: { type: "string", multiple: true }, scopes: { type: "string" },
   } })
   const [key] = positionals
-  if (positionals.length !== 1 || !KEY.test(key)) throw new Error(USAGE)
+  if (positionals.length !== 1 || !SERVER.test(key)) throw new Error(USAGE)
   const url = codexServers(codexHome(env))[key]?.url
   if (typeof url !== "string") throw new Error(`${key} is not registered in this Codex home. Run everyplace connections add first.`)
   const { signIn } = await import("./connection-oauth.mjs")
