@@ -72,6 +72,20 @@ test("grant refuses a path a gateway would not serve", { timeout: 30_000 }, asyn
   assert.notEqual((await box.cli(write)).code, 0, "a write that is already a read")
 })
 
+test("grant --write takes any input or a destructive tool only when told to", { timeout: 30_000 }, async t => {
+  const box = sandbox(t)
+  box.register("google_calendar", CALENDAR_URL)
+  const path = "google_calendar.delete_event"
+  const write = ["connections", "grant", path, "--write"]
+  for (const wrong of [write, [...write, "--destructive"], [...write, "--match", "{}"], ["connections", "grant", "google_calendar", "delete_event", "--destructive"]])
+    assert.notEqual((await box.cli(wrong)).code, 0, wrong.join(" "))
+  assert.equal((await box.cli([...write, "--match", "any"])).code, 0)
+  assert.deepEqual(box.grants().writes[path], { endpoint: CALENDAR_URL, match: "any" })
+  assert.equal((await box.cli([...write, "--match", "any", "--destructive"])).code, 0)
+  assert.deepEqual(box.grants().writes[path], { endpoint: CALENDAR_URL, match: "any", destructive: true })
+  assert.match((await box.cli(["connections", "grants"])).stdout, /^write google_calendar\.delete_event "any" destructive$/m)
+})
+
 test("grant --reads skips a listed tool whose name a gateway would not serve", { timeout: 30_000 }, async t => {
   const box = sandbox(t)
   box.register("google_calendar", CALENDAR_URL)

@@ -8,7 +8,7 @@ import { parse as parseToml } from "smol-toml"
 import { listedRequests, requestsFile } from "./access-requests.mjs"
 import { checkSeparate, checkWriteGrant, editGrants, gatewayGrants as readGrants, grantRows, grantsFile, isToolPath } from "./gateway-grants.mjs"
 
-const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match '<json>', revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
+const USAGE = "Run everyplace connections add <name> [--as <key>] [--client-id <id> [--client-secret-file <file>] | --client-from <key>], login <key> [--access metadata|read] [--write <tool>]... [--scopes <a,b>], grant|revoke <key> (<tool>... | --reads), grant <key>.<tool> --write --match ('<json>' | any) [--destructive], revoke <key>.<tool> --write, grants [import -- <gateway flags>], or requests [--clear]."
 // Wider than the keys `add` makes, so a name registered by hand can still be signed in, granted and revoked.
 const SERVER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 
@@ -51,7 +51,7 @@ async function readTools(key, env) {
 
 async function changeGrants(command, args, { file, env, log }) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    reads: { type: "boolean" }, write: { type: "boolean" }, ...command === "grant" && { match: { type: "string" } },
+    reads: { type: "boolean" }, write: { type: "boolean" }, ...command === "grant" && { match: { type: "string" }, destructive: { type: "boolean" } },
   } })
   const [target, ...tools] = positionals
   if (values.write) {
@@ -64,14 +64,14 @@ async function changeGrants(command, args, { file, env, log }) {
     } else {
       let match
       try {
-        match = JSON.parse(values.match)
+        match = values.match === "any" ? "any" : JSON.parse(values.match)
       } catch {
-        throw new Error("--match must be a JSON object.")
+        throw new Error("--match must be a JSON object or any.")
       }
       const key = target.slice(0, target.indexOf("."))
       const endpoint = codexServers(codexHome(env))[key]?.url
       if (!endpoint) throw new Error(`${key} is not registered on this computer. Run everyplace connections add first.`)
-      const grant = { endpoint, match }
+      const grant = { endpoint, match, ...values.destructive && { destructive: true } }
       checkWriteGrant(grant)
       editGrants(file, grants => {
         grants.writes[target] = grant
@@ -81,7 +81,7 @@ async function changeGrants(command, args, { file, env, log }) {
     log(`${command === "grant" ? "Granted" : "Revoked"} the write ${target}.`)
     return 0
   }
-  if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined) throw new Error(USAGE)
+  if (!SERVER.test(target ?? "") || values.reads === Boolean(tools.length) || values.match !== undefined || values.destructive) throw new Error(USAGE)
   const paths = tools.map(tool => `${target}.${tool}`)
   if (!paths.every(isToolPath)) throw new Error(USAGE)
   if (command === "grant") {
@@ -108,7 +108,7 @@ async function changeGrants(command, args, { file, env, log }) {
 /** Logs one line per grant and returns how many there are. */
 function listGrants(grants, log) {
   const rows = grantRows(grants)
-  for (const [kind, path, match] of rows) log(match ? `${kind} ${path} ${JSON.stringify(match)}` : `${kind} ${path}`)
+  for (const [kind, path, match, destructive] of rows) log([kind, path, ...match ? [JSON.stringify(match)] : [], ...destructive ? ["destructive"] : []].join(" "))
   return rows.length
 }
 
