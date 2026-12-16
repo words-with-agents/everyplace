@@ -454,11 +454,12 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const old = argv.find(arg => Object.hasOwn(movedLimitations, arg))
     if (old) throw new Error(`everyplace limitations ${old} is now everyplace ${movedLimitations[old]}.`)
   }
-  if (argv[0] === "usage" || argv[0] === "decisions" || (argv[0] === "limitations" && ["fleet", "sharing"].includes(argv[1]))) {
+  const runOperation = async args => {
     const [{ createCli }, { registry }] = await Promise.all([import("whocalls/cli"), import("./operations.mjs")])
     const app = await operationApp(paths(env))
-    return createCli(registry, { context: () => ({ app }), io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } } }).run(argv)
+    return createCli(registry, { context: () => ({ app }), io: { env, stdin: input, stdout: { write: chunk => log(chunk.replace(/\n$/, "")), isTTY: output.isTTY } } }).run(args)
   }
+  if (argv[0] === "usage" || argv[0] === "decisions" || (argv[0] === "limitations" && ["fleet", "sharing"].includes(argv[1]))) return runOperation(argv)
   const poolDir = env.TELEPROXY_POOL_DIR
   const native = argv[0] === "teleproxy" && poolDir
   const runPool = async args => (await import("./teleproxy-commands.mjs")).poolCommand(args, env)
@@ -615,14 +616,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
   if (values.days !== undefined || values["limitation-server"] !== undefined || values["include-details"])
     throw new Error("Use --days, --limitation-server and --include-details with limitations.")
-  if (command === "decisions") {
-    if (positionals.length !== 1 || Object.keys(values).some(key => !["workspace", "server", "json"].includes(key)))
-      throw new Error("Run everyplace decisions [--workspace <id> --server <url>].")
-    const { decisionReport } = await import("./usage/decisions.mjs")
-    const config = readConfig(where.config)
-    checkDestination(config, values)
-    log(JSON.stringify(decisionReport(where.data, config?.workspaceId)))
-    return 0
+  if (command === "usage" || command === "decisions") {
+    // whocalls reads the command first, so flags typed before it move behind it.
+    const at = argv.indexOf(command)
+    return runOperation([...argv.slice(at), ...argv.slice(0, at)])
   }
   if (values.decisions && command !== "mcp" && command !== "gateway") throw new Error("Use --decisions with mcp or gateway.")
   if ((values.workflows || values["report-limitations"] || values["fleet-limitations"]) && command !== "mcp" && command !== "gateway")

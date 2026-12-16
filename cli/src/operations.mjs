@@ -60,10 +60,11 @@ const usage = operation({
     page: v.optional(page),
     sampleSkills: v.optional(v.pipe(v.boolean(), v.description("Return only the first of every three calls per skill with adjacent activity, an execution assessment and optional current skill checks. Completion does not establish task success. Up to 50 samples per page."))),
   })),
-  run: reading("get_local_usage", async (input, { app }) => {
+  run: reading("get_local_usage", async (input, { app, caller }) => {
     const first = app.usage.collectedAt === 0
     const skipCollect = !first && ((input.page ?? 1) > 1 || Date.now() - app.usage.collectedAt < 5_000)
-    const value = await localUsage(app.where, { page: 1, ...input, skipCollect })
+    // An agent gets pages that fit its context. A person who names no page gets every daily total.
+    const value = await localUsage(app.where, { ...(caller === "mcp" && { page: 1 }), ...input, skipCollect })
     if (!skipCollect) app.usage.collectedAt = Date.now()
     return value
   }),
@@ -193,7 +194,7 @@ const report = operation({
   run: guarded("report_limitation", async (input, { app }) => {
     await app.client({}).saveReport(await parseFeedback(input))
     return { saved: true }
-  }),
+  }, "no"),
   report: () => "Report saved locally.",
   mcp: { tool: "report_limitation", title: "Report a limitation" },
   exclude: { cli: "Agents file reports over MCP. Run everyplace limitations to read them on this computer." },
