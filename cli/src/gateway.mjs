@@ -440,7 +440,7 @@ export async function serveGateway({ env, workflows, prepare, data, home, netlif
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
     // Quoted, so naming my-docs.get-page does not also name docs.get-page.
-    const named = readable.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
+    const named = [...new Set(readable)].filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
     if (Object.keys(endpoints).some(path => !named.includes(path))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }

@@ -1192,9 +1192,10 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   assert.deepEqual(calls().slice(7), ["doc", "pinned"])
 })
 
+// The repeated grant is one path, not another read beside the prompt.
 test("a script whose only read is the Drop watch prompt gets the prompt, and a script with other reads is refused", async t => {
   const { run, home, calls } = fixture(t)
-  const flags = ["--codex-home", home, "--allow", read.path, "--allow", watch.path]
+  const flags = ["--codex-home", home, "--allow", read.path, "--allow", watch.path, "--allow", watch.path]
   const [prompt, mixed, alone] = await run([
     request("execute", one(watch.path, watch.input)), request("execute", many([read, watch])),
     script(`return await call("${watch.path}", ${JSON.stringify(watch.input)})\n// "${read.path}"`),
