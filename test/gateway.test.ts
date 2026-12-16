@@ -303,7 +303,7 @@ test("a prepared first search starts no Codex process and never authorizes a rea
 function preparedIndex(t: TestContext) {
   const { env, home, index } = publicProfile(t)
   const open = (prepare: boolean) => preparedSearch(env.EVERYPLACE_HOME, home, [read.path], ["my-docs"], prepare)
-  const entries = [{ label: read.path, keywords: "Read a document" }]
+  const entries = [{ label: read.path, keywords: "Read a document", inputSchema: { type: "object" } }]
   open(true).save(entries)
   return { file: index(), entries, readIndex: () => open(false) }
 }
@@ -316,6 +316,17 @@ test("a search index accepts the current millisecond and rejects future timestam
   assert.deepEqual(readIndex()?.entries, entries)
   utimesSync(file, 0, (now + 2) / 1000)
   assert.equal(readIndex(), undefined)
+})
+
+test("a search index saved without schemas is replaced by a live search", async t => {
+  const { run, flags, home, env, starts } = publicProfile(t)
+  const old = [read.path, "local.get-page"].map(label => ({ label, keywords: "Read a document" }))
+  preparedSearch(env.EVERYPLACE_HOME, home, old.map(({ label }) => label), ["my-docs", "local"], true).save(old)
+  for (let count = 0; count < 2; count++) {
+    const [search] = await run([request("search")], flags)
+    for (const entry of JSON.parse(search.result.content[0].text)) assert.deepEqual(entry.inputSchema, { type: "object" })
+  }
+  assert.equal(starts(), 1)
 })
 
 test("a running gateway does not restore a removed search index", t => {
