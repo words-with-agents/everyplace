@@ -28,7 +28,7 @@ We use HTTPS for the hosted service and check account and profile permissions. C
 
 We keep account and profile data while you use the service. Changes to a profile can leave earlier revisions. Removing access stops future requests but does not erase copies already synced to computers or shared with agents.
 
-To revoke Google access, remove the connection in [your Google Account](https://myaccount.google.com/connections). Set up another way to sign in first if Google is your only one. To disconnect an authorized Everyplace agent, open Account and choose Disconnect. Remove local credentials and copies separately on your computer.
+To revoke Google access, remove the connection in [your Google Account](https://myaccount.google.com/connections). Set up another way to sign in first if Google is your only one. To disconnect an authorized Everyplace agent, open Settings → Sign-in and choose Disconnect. Remove local credentials and copies separately on your computer.
 
 For access, corrections, account deletion or privacy questions, email [hello@everyplace.dev](mailto:hello@everyplace.dev). We verify requests before deleting associated personal data and retain records where required by law. Never send passwords or tokens.
 
