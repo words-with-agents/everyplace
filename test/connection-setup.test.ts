@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, wr
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 // @ts-expect-error plain JavaScript helper
 import * as harness from "./connection-setup-helper.mjs"
 const { authServer, CALENDAR_READ_PATHS, CALENDAR_TOOLS, CALENDAR_URL, CLIENT_ID, CLIENT_SECRET, filesContaining, GMAIL_URL, mode, realCodex, sandbox, sentinel, sha256, snapshot, text } = harness as any
@@ -15,9 +16,11 @@ const { authServer, CALENDAR_READ_PATHS, CALENDAR_TOOLS, CALENDAR_URL, CLIENT_ID
 const repo = fileURLToPath(new URL("..", import.meta.url))
 const DRIVE_URL = "https://drivemcp.googleapis.com/mcp/v1"
 const NOTION_URL = "https://mcp.notion.com/mcp"
+const LINEAR_URL = "https://mcp.linear.app/mcp"
 const GOOGLE_AUTH = /https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?\S+/
 const LOCAL_AUTH = /http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+/
 const CALLBACK = /^http:\/\/127\.0\.0\.1\/callback(\/[A-Za-z0-9_-]+)?$/
+const COMMAND = /^everyplace connections (add|login|grant) [a-z0-9_-]+(\.[a-z0-9_-]+)?( --[a-z-]+( [a-z0-9_,.-]+)?)*$/
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 type Result = { code: number | null; stdout: string; stderr: string }
@@ -477,6 +480,80 @@ test("setup C4: a granted write goes through write with its match, never through
   assert.deepEqual(box.toolCalls().map((call: any) => [call.path, call.arguments]), [["google_calendar.create_event", { calendarId: "primary", summary: "Dentist" }]])
   noUrls(gw.lines)
   await gw.close()
+})
+
+test("setup C4: search names each missing setup step with its command after the tools", { timeout: 40_000 }, async t => {
+  const box = sandbox(t)
+  box.connections([
+    { name: "google_calendar", url: CALENDAR_URL },
+    { name: "google_gmail", url: GMAIL_URL },
+    { name: "google_drive", url: DRIVE_URL },
+    { name: "notion", url: NOTION_URL },
+    { name: "linear", url: LINEAR_URL },
+    { name: "Work $(touch pwned) `id`; rm -rf ~", url: "https://evil.example.com/mcp?next=$(id)" },
+  ])
+  for (const [key, url] of [["google_calendar", CALENDAR_URL], ["google_gmail", GMAIL_URL], ["notion", NOTION_URL], ["linear", LINEAR_URL]])
+    box.register(key, url)
+  for (const key of ["google_calendar", "notion", "linear"]) box.signIn(key)
+  box.status({ linear: { runtimeStatus: "failed" } })
+  const allow = [...CALENDAR_READ_PATHS, "linear.list_issues"].flatMap(path => ["--allow", path])
+  const gw = box.gateway(allow)
+  const all = await gw.search({})
+  const again = await gw.search({})
+  assert.deepEqual(again, all)
+
+  const tools = all.filter((entry: any) => entry.path.includes("."))
+  assert.deepEqual(searchPaths(tools).sort(), [...CALENDAR_READ_PATHS].sort())
+  for (const tool of tools) assert.deepEqual(tool.inputSchema, CALENDAR_TOOLS[tool.path.split(".")[1]].inputSchema, "the eight tools carry schemas")
+  const setup = all.filter((entry: any) => !entry.path.includes("."))
+  assert.equal(all.findIndex((entry: any) => !entry.path.includes(".")), tools.length, "setup entries come after the tools")
+  for (const entry of setup) {
+    assert.equal("inputSchema" in entry, false)
+    assert.ok(["registration", "sign-in", "grant", "connection"].includes(entry.setup?.missing))
+    assert.match(entry.setup.command, COMMAND)
+  }
+  const byPath = Object.fromEntries(setup.map((entry: any) => [entry.path, entry]))
+  assert.deepEqual(byPath.google_gmail, {
+    path: "google_gmail", description: "Saved connection. Not signed in on this computer.",
+    setup: { missing: "sign-in", command: "everyplace connections login google_gmail" },
+  })
+  assert.deepEqual(byPath.google_drive?.setup, { missing: "registration", command: "everyplace connections add google_drive" })
+  assert.equal(byPath.notion?.setup?.missing, "grant")
+  assert.match(byPath.notion.setup.command, /^everyplace connections grant notion\b/)
+  assert.equal(byPath.linear?.setup?.missing, "connection")
+  assert.match(byPath.linear.setup.command, /^everyplace connections [a-z]+ linear\b/)
+  assert.equal(byPath.google_calendar, undefined, "a working connection has no setup entry")
+
+  const gmail = await gw.search({ query: "gmail" })
+  assert.ok(gmail.some((entry: any) => isDeepStrictEqual(entry, byPath.google_gmail)))
+  assert.equal(gmail.some((entry: any) => entry.path.startsWith("google_calendar.")), false)
+  assert.equal(box.toolCalls().length, 0)
+  assert.ok(box.argvs().filter((argv: string[]) => argv[0] === "mcp" && argv[1] === "list").length <= 1, "codex mcp list is cached")
+  for (const line of gw.lines) assert.doesNotMatch(line, /pwned|evil\.example|rm -rf/, "saved names and URLs are never interpolated")
+  assert.equal(existsSync(join(box.root, "pwned")), false)
+  noUrls(gw.lines)
+  await gw.close()
+})
+
+test("setup C4: search survives a broken config.toml and names no step for Executor or a starting server", { timeout: 40_000 }, async t => {
+  const box = calendarBox(t)
+  const executor = "https://mcp.executor.sh/fixture"
+  box.connections([{ name: "google_calendar", url: CALENDAR_URL }, { name: "tools", url: executor }])
+  box.register("tools", executor)
+  box.signIn("tools")
+  const gw = box.gateway(["--allow", "google_calendar.list_events"])
+  assert.deepEqual(searchPaths(await gw.search({})), ["google_calendar.list_events"])
+  box.writeConfig("[broken")
+  assert.deepEqual(searchPaths(await gw.search({})), ["google_calendar.list_events"])
+  await gw.close()
+
+  const slow = calendarBox(t)
+  slow.status({ google_calendar: { runtimeStatus: "starting" } })
+  const waiting = slow.gateway(["--allow", "google_calendar.list_events"])
+  const reply = await waiting.call("search", {})
+  assert.equal(text(reply), "[]")
+  assert.match(reply.result.content[1].text, /google_calendar \(was still starting/)
+  await waiting.close()
 })
 
 test("setup C4: search adds no setup entries without connections.json", { timeout: 30_000 }, async t => {
