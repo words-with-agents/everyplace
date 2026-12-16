@@ -39,7 +39,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
   everyplace workflows --share-limitations [--limitation-tool <server.tool>]   share limitation counts and selected tool names
   everyplace workflows --clear-limitations [--share-limitations]   clear private reports and optionally retract shared counts
-  everyplace mcp [--share-usage] [--workflows] [--decisions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
+  everyplace actions [--kind <kind>] [--subject <id>] [--after <ms>] [--before <cursor>] [--limit N] [--json]  list what Everyplace did automatically on this computer
+  everyplace mcp [--share-usage] [--workflows] [--decisions] [--actions] [--report-limitations] [--fleet-limitations]   serve local usage over stdio (read only by default)
   everyplace github --login <login> --repo <owner/name> [--file <path>]... serve read-only GitHub tools for one repo over MCP stdio, using gh
   everyplace gateway --codex-home <dir> --netlify-team <alias>:<slug>  list Netlify teams and projects for one team
   everyplace gateway prepare --codex-home <dir> --allow <server.tool>...  prepare a private search index for public docs and local Node servers
@@ -80,6 +81,9 @@ Use --profile <id> and --server <url> together to require a specific pairing for
 Add --jobs to share running fleetjobs project names with your profile.
 Run sync --share-jobs to share the fleetjobs queue, recent outcomes and seven days of project and timing
 summaries on future syncs. Run sync --no-share-jobs to stop and delete the shared report.
+Run sync --share-actions to share automatic actions (revives, rotations, warm-ups, webhook runs) with
+hashed subjects, times and outcomes on future syncs. Titles, paths and error text stay here. Run sync
+--no-share-actions to stop and delete the shared actions.
 Add --tailscale to sync to share peer names and availability when enabled in Computers.
 Sync writes your profile instructions into each agent's global instruction file, such as ~/.claude/CLAUDE.md,
 inside a marked block, and shares which instruction and memory files each agent has, with sizes only.
@@ -431,6 +435,14 @@ export async function main(argv, { env = process.env, log = console.log, input =
       jobs: { type: "boolean" },
       "share-jobs": { type: "boolean" },
       "no-share-jobs": { type: "boolean" },
+      "share-actions": { type: "boolean" },
+      "no-share-actions": { type: "boolean" },
+      actions: { type: "boolean" },
+      kind: { type: "string" },
+      subject: { type: "string" },
+      after: { type: "string" },
+      before: { type: "string" },
+      limit: { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
       page: { type: "string" },
@@ -510,6 +522,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
 
   if (command !== "sync" && (values["share-jobs"] || values["no-share-jobs"]))
     throw new Error("Job sharing is configured with everyplace sync.")
+  if (command !== "sync" && (values["share-actions"] || values["no-share-actions"]))
+    throw new Error("Action sharing is configured with everyplace sync.")
   if (command !== "sync" && (values["share-activity"] || values["no-share-activity"]))
     throw new Error("Activity sharing is configured with everyplace sync.")
   if (command !== "ask" && (values.choice || values.timeout !== undefined))
@@ -618,6 +632,22 @@ export async function main(argv, { env = process.env, log = console.log, input =
     log(JSON.stringify(decisionReport(where.data, config?.workspaceId)))
     return 0
   }
+  if (command === "actions") {
+    const allowed = ["kind", "subject", "after", "before", "limit", "json"]
+    if (positionals.length !== 1 || Object.keys(values).some(key => !allowed.includes(key)))
+      throw new Error("Run everyplace actions [--kind <kind>] [--subject <id>] [--after <ms>] [--before <cursor>] [--limit N] [--json].")
+    const { describeAction, localActions } = await import("./actions-local.mjs")
+    const result = localActions(where.data, { kind: values.kind, subject: values.subject, before: values.before,
+      after: values.after === undefined ? undefined : Number(values.after), limit: values.limit === undefined ? undefined : Number(values.limit) })
+    if (values.json) log(JSON.stringify(result))
+    else {
+      if (!result.actions.length) log("No automatic actions recorded on this computer.")
+      for (const row of result.actions) log(describeAction(row))
+      if (result.nextCursor) log(`Older actions: --before ${result.nextCursor}`)
+    }
+    return 0
+  }
+  if (values.actions && command !== "mcp") throw new Error("Use --actions with mcp.")
   if (values.decisions && command !== "mcp" && command !== "gateway") throw new Error("Use --decisions with mcp or gateway.")
   if ((values.workflows || values["report-limitations"] || values["fleet-limitations"]) && command !== "mcp" && command !== "gateway")
     throw new Error("Use --workflows, --report-limitations or --fleet-limitations with mcp or gateway.")
@@ -722,7 +752,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const { serveUsage } = await import("./usage/mcp.mjs")
     const config = values["share-usage"] ? readConfig(where.config) : null
     if (values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
-    await serveUsage(input, output, where, config ? () => uploadReports(where, config, 30) : undefined, values["teleproxy-usage"], workflows)
+    await serveUsage(input, output, where, config ? () => uploadReports(where, config, 30) : undefined, values["teleproxy-usage"], workflows, values.actions)
     return 0
   }
 
@@ -846,6 +876,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       log(`${agent[0].toUpperCase() + agent.slice(1)} skills: ${mine} from Everyplace, ${elsewhere} from elsewhere (${dir})`)
     log(`Job sharing: ${sharingClient(where, config, "jobs", files).enabled() ? "on" : "off"}`)
     log(`Activity sharing: ${sharingClient(where, config, "activity", files).enabled() ? "on" : "off"}`)
+    log(`Action sharing: ${sharingClient(where, config, "actions", files).enabled() ? "on" : "off"}`)
     return 0
   }
 
@@ -886,6 +917,9 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const shareJobs = values["share-jobs"]
     const clearJobs = values["no-share-jobs"]
     if (shareJobs && clearJobs) throw new Error("Choose whether to enable or disable job sharing.")
+    const shareActions = values["share-actions"]
+    const clearActions = values["no-share-actions"]
+    if (shareActions && clearActions) throw new Error("Choose whether to enable or disable action sharing.")
     const enable = values["share-activity"]
     const disable = values["no-share-activity"]
     if (enable && disable) throw new Error("Choose whether to enable or disable activity sharing.")
@@ -914,10 +948,18 @@ export async function main(argv, { env = process.env, log = console.log, input =
     isSkillsOnly ??= makePairingChecks(files).isSkillsOnly
     const activity = sharingClient(where, config, "activity", files)
     const jobs = sharingClient(where, config, "jobs", files)
-    const consentOnly = (enable || disable || shareJobs || clearJobs) && Object.keys(values).every(key =>
-      ["share-activity", "no-share-activity", "share-jobs", "no-share-jobs", "workspace", "server"].includes(key))
+    const actions = sharingClient(where, config, "actions", files)
+    const consentOnly = (enable || disable || shareJobs || clearJobs || shareActions || clearActions) && Object.keys(values).every(key =>
+      ["share-activity", "no-share-activity", "share-jobs", "no-share-jobs", "share-actions", "no-share-actions", "workspace", "server"].includes(key))
     if (shareJobs) await jobs.enable()
     if (clearJobs) await jobs.disable()
+    if (shareActions) {
+      await actions.enable()
+      // The server starts empty, so everything recorded so far goes up once.
+      const { resetUploaded } = await import("./actions.mjs")
+      resetUploaded(where.data)
+    }
+    if (clearActions) await actions.disable()
     if (enable) await activity.enable()
     if (disable) await activity.disable()
     let since = -1
@@ -958,6 +1000,16 @@ export async function main(argv, { env = process.env, log = console.log, input =
           } catch (error) {
             if (error instanceof ApiError && error.status === 401) throw error
             log("Couldn't share jobs. Check fj status and the connection to Everyplace.")
+            reportFailed = true
+          }
+        }
+        if ((!consentOnly || shareActions) && actions.enabled()) {
+          try {
+            const { shareActions: send } = await import("./share-actions.mjs")
+            await send(where.data, actions.reporter())
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 401) throw error
+            log("Couldn't share actions. Run the same command again to retry.")
             reportFailed = true
           }
         }

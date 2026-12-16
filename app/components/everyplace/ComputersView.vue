@@ -3,6 +3,7 @@ import { useDocumentVisibility, useIntervalFn, useTimeAgo } from "@vueuse/core"
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { TailscalePeer, WorkspaceDetail } from "../Workspace.vue"
 import { initialComputerId, online, syncStatus } from "../../utils/computer"
+import ComputerActions from "./ComputerActions.vue"
 import ComputerActivity from "./ComputerActivity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
 import ComputerEdit from "./ComputerEdit.vue"
@@ -25,10 +26,10 @@ const machine = computed(() => props.workspace.machines.find(m => m.id === selec
 const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
 const needsInput = ref(false)
-const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", sync: "Sync", settings: "Settings", capacity: "Capacity" }
+const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity" }
 const hasJobs = computed(() => machine.value?.sharesJobs ?? props.workspace.machines.some(m => m.sharesJobs))
 const tabs = computed<(keyof typeof labels)[]>(() => [
-  "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "sync", machine.value ? "settings" : "capacity",
+  "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "actions", "sync", machine.value ? "settings" : "capacity",
 ])
 const tab = ref<keyof typeof labels>("overview")
 const content = ref<HTMLElement>()
@@ -138,6 +139,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
             </div>
           </div>
           <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" :machine-id="machine?.id" />
+          <ComputerActions v-else-if="tab === 'actions'" :workspace="workspace" :machine-id="machine?.id" />
           <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings

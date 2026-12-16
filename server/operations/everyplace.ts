@@ -5,9 +5,10 @@ import * as v from "valibot"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
-import { Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
+import { ActionLogQuery, Contribution, DiscoveryBody, FeedbackBody, ItemBody, ItemParams, LimitationQuery, MachineParams, PrimaryBody, SyncScope, UsageQuery, WorkspaceParams } from "../utils/everyplace-schemas.ts"
 import { OrganizationBody } from "../utils/organization-actions.ts"
 import { createOrganization } from "../utils/organizations.ts"
+import { workspaceActions } from "../utils/actions.ts"
 import { clearLimitations, contributeLimitations, workspaceLimitations } from "../utils/limitations.ts"
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
@@ -87,6 +88,15 @@ export default [
     async run(query, context) {
       const { db, user } = await session(context)
       return usagePage(db, user.id, query, "console")
+    },
+  }),
+  defineOperation({
+    name: "everyplace.actions", section, kind: "read",
+    description: "List what Everyplace did automatically on this profile's computers, newest first: revives, parks, account rotations, quota warm-ups and webhook runs. Each action has a kind, actor, cause, outcome, time and a hashed subject. Titles and error text stay on the computer. Pass nextCursor as before for older actions.",
+    input: ActionLogQuery, cli: workspace,
+    async run({ id, ...query }, context) {
+      const { db, user } = await session(context)
+      return workspaceActions(db, user.id, id, query)
     },
   }),
   defineOperation({
