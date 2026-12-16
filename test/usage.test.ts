@@ -74,6 +74,7 @@ test("only the last 90 UTC days are accepted, shown in Usage and kept", async ()
     await assert.rejects(saveUsage(db, machine.id, body, now), { status: 422 })
   }
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows.map(r => r.day), ["2026-09-14"])
+  assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now, 7)).rows, [])
 
   assert.equal((await usagePage(db, "owner", { id: ws!.id }, "console", now)).snapshot, null)
 

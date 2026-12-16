@@ -101,7 +101,7 @@ async function applyReset() {
 
 <template>
   <div class="flex min-h-0 flex-1 text-sm tabular-nums">
-    <aside class="explorer-list min-h-0 w-full flex-col border-r border-default bg-muted md:flex md:w-64 md:shrink-0" :class="menu ? 'flex' : 'hidden'" aria-label="Teleproxy accounts" @keydown.esc="menu = false">
+    <aside class="explorer-list min-h-0 w-full flex-col border-r border-default bg-(--sidebar) md:flex md:w-64 md:shrink-0" :class="menu ? 'flex' : 'hidden'" aria-label="Teleproxy accounts" @keydown.esc="menu = false">
       <div class="explorer-bar shrink-0 px-4 font-semibold">
         <span class="truncate font-normal">{{ workspace.name }}</span>
         <span aria-hidden="true" class="font-normal text-dimmed">/</span> Teleproxy

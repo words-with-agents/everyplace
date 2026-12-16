@@ -49,6 +49,13 @@ export function limitingQuota(a: ProxyAccount) {
   return a.session.left <= a.week.left ? a.session : a.week
 }
 
+export function hasQuota(account: ProxyAccount, now: number) {
+  if (account.state === "metered" || account.state === "untracked") return true
+  if (account.state !== "ready") return false
+  const quota = limitingQuota(account)
+  return !quota || quota.left > 0 || (quota.renews !== null && quota.renews <= now)
+}
+
 export function remainingTime(renews: number | null, now: number) {
   if (renews === null) return "—"
   const minutes = Math.ceil((renews - now) / 60000)

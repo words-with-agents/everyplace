@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, exists, gt, inArray, lt, not, or, sql, type 
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
-import { limitingQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
+import { hasQuota, type ProxyAccount } from "../../shared/teleproxy.ts"
 import {
   everyplaceMachines, everyplaceWorkspaces, teleproxyReports, webhookDeliveries as deliveries, webhooks,
   type WebhookFilter, type WebhookSignature,
@@ -336,12 +336,7 @@ export function providerHasQuota(accounts: ProxyAccount[], provider: string, now
   const family = providerFamily(provider)
   const pool = accounts.filter(account => account.provider === family)
   if (!family || !pool.length) return true
-  return pool.some((account) => {
-    if (account.state === "metered" || account.state === "untracked") return true
-    if (account.state !== "ready") return false
-    const quota = limitingQuota(account)
-    return !quota || quota.left > 0 || (quota.renews !== null && quota.renews <= now)
-  })
+  return pool.some(account => hasQuota(account, now))
 }
 
 export const DeliveryClaim = v.strictObject({

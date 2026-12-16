@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import { deliveryFailed, type Delivery } from "../../utils/webhook"
 import PageHeader from "./PageHeader.vue"
 
 type Hook = {
@@ -8,7 +9,6 @@ type Hook = {
   machineId: string | null; anyComputer: boolean; maxPerHour: number
   signature: { header: string } | null
 }
-type Delivery = { id: string; webhookId: string; at: number; outcome: string; state: string | null; detail: string | null }
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = computed(() => `/api/workspaces/${props.workspace.id}/webhooks`)
@@ -28,7 +28,7 @@ function status(d: Delivery) {
   if (d.outcome !== "accepted") return outcomeLabel[d.outcome] ?? d.outcome
   return ({ queued: "Waiting for a computer", claimed: "Picked up", started: "Running", finished: "Finished", failed: "Failed" } as Record<string, string>)[d.state ?? ""] ?? "Accepted"
 }
-const tone = (d: Delivery) => d.state === "failed" || ["rejected_signature", "expired"].includes(d.outcome) ? "text-error" : "text-muted"
+const tone = (d: Delivery) => deliveryFailed(d) ? "text-error" : "text-muted"
 
 const creating = ref(false)
 const busy = ref("")
@@ -135,7 +135,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
     </div>
 
     <ul v-if="hooks.length" class="flex flex-col">
-      <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4 last:border-b">
+      <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="font-medium wrap-anywhere">{{ hook.name }}</h2>

@@ -17,21 +17,27 @@
   color-scheme: light;
   --canvas: #ffffff;
   --surface: #e8eeeb;
+  --line: #e8eeeb;
   --ink: #172b26;
   --quiet: #50635c;
   --accent-ink: #a43e20;
+  --sidebar: var(--surface);
+  --sidebar-active: var(--canvas);
 }
 
 .dark {
   color-scheme: dark;
-  --canvas: #131e1b;
-  --surface: #293833;
-  --ink: #f3f7f5;
-  --quiet: #b2c4bd;
+  --canvas: #0a0a0a;
+  --surface: #1c1c1c;
+  --line: #242424;
+  --ink: #fafafa;
+  --quiet: #ababab;
   --accent-ink: #ffab8b;
+  --sidebar: var(--canvas);
+  --sidebar-active: var(--surface);
 }
 
-/* Map the app and ViteHub component roles to the same five colors. */
+/* Map the app and ViteHub component roles to the same six colors. */
 :root, .light, .dark {
   --background: var(--canvas);
   --foreground: var(--ink);
@@ -39,7 +45,7 @@
   --muted-foreground: var(--quiet);
   --input: var(--quiet);
   --ring: var(--accent-ink);
-  --border: var(--surface);
+  --border: var(--line);
   --ui-bg: var(--canvas);
   --ui-bg-muted: var(--surface);
   --ui-bg-elevated: var(--surface);
@@ -49,7 +55,7 @@
   --ui-text-muted: var(--quiet);
   --ui-text-dimmed: var(--quiet);
   --ui-text-highlighted: var(--ink);
-  --ui-border: var(--surface);
+  --ui-border: var(--line);
   --ui-border-accented: var(--quiet);
   --ui-error: var(--accent-ink);
   --ui-warning: var(--accent-ink);
@@ -118,7 +124,7 @@ button:enabled { cursor: pointer; }
 
   :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
     @apply min-w-0 w-full rounded-md border bg-default px-3 text-sm placeholder:text-dimmed;
-    border-color: var(--ui-border-accented);
+    border-color: color-mix(in oklab, var(--line), var(--ink) 12%);
     &:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); outline: none; }
     &[aria-invalid="true"] { border-color: var(--ui-error); }
   }

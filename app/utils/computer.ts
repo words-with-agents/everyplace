@@ -1,3 +1,4 @@
+import type { ComputerIcon } from "../../shared/computer-activity"
 import type { Machine } from "../components/Workspace.vue"
 
 export function bytes(value: number | null) {
@@ -14,6 +15,14 @@ export function bytes(value: number | null) {
 
 export function online(machine: Machine, now: Date) {
   return now.getTime() - machine.lastSeen < 120_000
+}
+
+const hues: Record<string, number> = { tide: 238, forest: 172, dusk: 310, server: 292, mini: 238, tower: 172 }
+
+/** The color that stands for a computer in a chart, close to its picture. */
+export function computerColor(icon: ComputerIcon | null) {
+  const hue = hues[icon ?? ""] ?? 35
+  return `light-dark(oklch(0.55 0.13 ${hue}), oklch(0.74 0.12 ${hue}))`
 }
 
 export function syncStatus(machine: Machine, revision: number, now: Date) {
