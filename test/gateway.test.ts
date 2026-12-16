@@ -1224,7 +1224,7 @@ test("a script cannot catch a refused read, reach other tools or return a secret
   ], flags)
   assert.ok(replies.every(reply => reply.error?.code === -32602 || reply.result.isError))
   assert.doesNotMatch(replies[5].result.content[0].text, /Script error/)
-  assert.match(replies[14].result.content[0].text, /^Script error: TypeError/)
+  assert.match(replies[14].result.content[0].text, /^Script error at line 3: TypeError/)
   assert.match(replies[15].result.content[0].text, /not JSON/)
   assert.match(replies[16].result.content[0].text, /at most 65536 characters/)
   assert.deepEqual(calls(), ["json-text", "fail", "down", "assembled", "escaped8", "thrown", "first"])
@@ -1260,13 +1260,13 @@ test("a script stops at its limits for time, memory, reads and output", async t 
     script(`${named}return JSON.parse("[".repeat(200_000) + "]".repeat(200_000))`),
     script(`for (let count = 0; count < 10_000; count++) call("my-docs.get-page", { page: "flood" })`),
     script(`for (let count = 0; count < 40; count++) ${page("n")}\nreturn "done"`),
-    script(`return ${page("x")}.repeat(32_767)`), script(`return ${page("after")}`),
+    script(`return ${page("x")}.repeat(65_535)`), script(`return ${page("after")}`),
   ], ["--codex-home", home, "--allow", read.path, "--code"])
   for (const reply of [spin, native, getter]) assert.match(reply.result.content[0].text, /more than 2 seconds/)
   assert.match(memory.result.content[0].text, /out of memory/)
   assert.ok([deep, nested].every(reply => reply.result.isError))
   for (const reply of [flood, many]) assert.match(reply.result.content[0].text, /more than 30 reads/)
-  assert.match(large.result.content[0].text, /more than 32768 characters/)
+  assert.match(large.result.content[0].text, /returned 65537 characters; the limit is 65536/)
   assert.equal(after.result.content[0].text, '"after"')
   const made = calls()
   assert.ok(made.filter(name => name === "slow").length < 8)
@@ -1291,6 +1291,6 @@ test("a script that finishes while the gateway is busy still returns its value",
     const busy = performance.now() + 400
     while (performance.now() < busy);
     const { text, stopped } = await running
-    assert.match(text ?? stopped, /^42$|^Script error: SyntaxError/)
+    assert.match(text ?? stopped, /^42$|^Script error at line 1: SyntaxError/)
   }
 })

@@ -57,6 +57,7 @@
     "@vite-hub/ui": "0.14.0",
     "@vueuse/core": "^15.1.0",
     "@vueuse/nuxt": "^15.1.0",
+    "acorn": "8.19.0",
     "better-auth": "1.7.30",
     "comark": "0.10.0",
     "comark-ui": "0.15.3",
