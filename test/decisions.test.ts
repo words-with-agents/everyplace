@@ -31,9 +31,12 @@ function fixture(t: TestContext) {
   const append = (...records: object[]) => appendFileSync(file, records.map(r => JSON.stringify(r) + "\n").join(""))
   async function report(...args: string[]) {
     const lines: string[] = []
-    assert.equal(await main(["decisions", ...args], { env, log: (line: string) => lines.push(line) }), 0)
+    const code = await main(["decisions", ...args], { env, log: (line: string) => lines.push(line) })
     assert.equal(lines.length, 1)
-    return JSON.parse(lines[0]!)
+    const result = JSON.parse(lines[0]!)
+    if (!result.ok) throw new Error(result.failure.why)
+    assert.equal(code, 0)
+    return result.output
   }
   async function mcp(args: string[], params = {}) {
     const req = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_decisions", arguments: params } }
@@ -44,7 +47,7 @@ function fixture(t: TestContext) {
     await main(args, { env, input, output })
     assert.doesNotMatch(text, /private-|[a-f0-9]{64}/)
     const { error, result } = JSON.parse(text)
-    return error ?? JSON.parse(result.content[0].text)
+    return error ?? (result.isError ? result.structuredContent.failure : JSON.parse(result.content[0].text))
   }
   return { pair, server, report, mcp, append, file }
 }
@@ -68,7 +71,7 @@ test("decisions count stages once per round and match delayed responses by recei
 })
 
 test("only explicit local reads in the paired profile see counts and never receive IDs or input", async t => {
-  const { pair, server, report, append, file, mcp } = fixture(t)
+  const { pair, report, append, file, mcp, server } = fixture(t)
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected request"))
   await assert.rejects(report(), /pair/i)
   pair("studio")
@@ -77,10 +80,15 @@ test("only explicit local reads in the paired profile see counts and never recei
   appendFileSync(file, 'invalid private-json\n' + JSON.stringify(row(6, 6, "delivered")))
   const expected = { ...empty, delivered: 1, awaitingAnswer: 1 }
   assert.deepEqual(await report("--workspace", "studio", "--server", server), expected)
+  assert.deepEqual(await report("--profile", "studio", "--server", server), expected)
+  assert.deepEqual(await report("--profile=studio", "--server", server), expected)
   await assert.rejects(report("--share-usage"))
   await assert.rejects(report("--workspace", "other", "--server", server), /does not match/)
+  await assert.rejects(report("--workspace", "studio"), /both/)
+  assert.deepEqual(await mcp(["mcp", "--decisions"], { workspace: "studio", server }), expected)
+  assert.match((await mcp(["mcp", "--decisions"], { workspace: "other", server })).why, /does not match/)
   assert.equal((await mcp(["mcp", "--workflows"])).code, -32602)
-  assert.equal((await mcp(["mcp", "--decisions"], { path: file })).code, -32602)
+  assert.equal((await mcp(["mcp", "--decisions"], { path: file })).code, "WHOCALLS_INVALID_INPUT")
   assert.deepEqual(await mcp(["mcp", "--decisions"]), expected)
   appendFileSync(file, "\n")
   assert.equal((await report()).delivered, 2)
