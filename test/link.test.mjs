@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -132,4 +132,41 @@ test("link serves agent sessions to paired devices and survives a restart", asyn
   assert.ok(await portRefuses(port))
   assert.equal(existsSync(join(where.data, "link", "control.sock")), false)
   for (const pid of kids.split("\n").filter(Boolean)) assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" })
+})
+
+test("serve lets pages from an exact https origin in and refuses anything looser", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-origin-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env } = fixtures(root)
+  for (const origin of ["https://tailnet.example/", "https://tailnet.example/link", "https://*.example", "http://tailnet.example", "tailnet.example"])
+    await assert.rejects(linkCommand(env, "serve", "--no-tailscale", "--origin", origin), { stderr: /an exact https:\/\/ origin with no path/ })
+
+  const page = "https://box.tailnet.example:8443"
+  const port = await freePort()
+  const child = spawn(process.execPath, [cli, "link", "serve", "--no-tailscale", "--port", String(port), "--origin", page, "--origin", "http://localhost:3999"], { env, stdio: ["ignore", "pipe", "inherit"] })
+  t.after(() => child.exitCode === null && child.kill("SIGKILL"))
+  let stdout = ""
+  child.stdout.on("data", chunk => { stdout += chunk })
+  await until(() => stdout.includes("Serving agent sessions at"), "serve to start", 15_000)
+  const allowed = origin => fetch(`http://127.0.0.1:${port}/.well-known/fleetlink`, { headers: { origin } }).then(res => res.headers.get("access-control-allow-origin"))
+  assert.equal(await allowed(page), page)
+  assert.equal(await allowed("https://other.tailnet.example:8443"), null)
+  child.kill("SIGTERM")
+  await once(child, "exit")
+})
+
+test("serve refuses a machine key that others can read or that is a symlink", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-key-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const logger = { info() {}, warn() {} }
+  const start = () => startLink({ where, env, siteOrigin: SITE, logger, port: 0, tailscale: false })
+  await (await start()).close()
+  const key = join(where.data, "link", "machine-key.json")
+  chmodSync(key, 0o644)
+  await assert.rejects(start(), /chmod 600/)
+  chmodSync(key, 0o600)
+  renameSync(key, `${key}.real`)
+  symlinkSync(`${key}.real`, key)
+  await assert.rejects(start(), /not a symlink/)
 })

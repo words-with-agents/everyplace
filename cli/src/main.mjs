@@ -25,7 +25,7 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace settings enable <profile>|check|apply|disable       follow a settings profile from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
-  everyplace link serve [--port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin http://localhost:<port>]...
+  everyplace link serve [--port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin <origin>]...
                                                                let paired devices list, watch and message this computer's agent sessions
   everyplace link pair [--send] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
   everyplace link list|revoke <id>                             show paired devices and pending links, or revoke one
@@ -74,6 +74,10 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace posthog-events <server> <project-id> <project-name>  read bounded PostHog counts from a JSON query on stdin
   everyplace posthog-events --check <server> <project-id> <project-name>  check the active PostHog project without querying events
   everyplace stripe-access <bindings.json>  check local Stripe registration settings without connecting
+
+Link serve answers pages on the Everyplace site it is paired with. Each --origin also lets pages served from
+that exact origin, http://localhost:<port> or https://<host>[:<port>] with no path, pair with this computer and, once
+a person opens a pairing link there, read its agent sessions and send what the link allows.
 
 Gateway --skill-files shares eligible synced files with this local MCP client, including files installed
 via --sidecars-from or private SSH transfers (--private-from). Use it only with a client you trust.

@@ -17,6 +17,14 @@ const DEFAULT_PORT = 18477
 const TAILSCALE_DOWN = new Set(["tailscale_not_installed", "tailscale_logged_out", "tailscale_stopped"])
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/
 
+/** True for an origin a page may reach the machine from: http on a localhost port, or one exact https origin. */
+function pageOrigin(value) {
+  if (LOCAL_ORIGIN.test(value)) return true
+  if (!URL.canParse(value) || value.includes("*")) return false
+  const url = new URL(value)
+  return url.protocol === "https:" && url.origin === value
+}
+
 const linkDir = where => join(where.data, "link")
 const controlSocket = where => join(linkDir(where), "control.sock")
 
@@ -176,8 +184,8 @@ const when = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z")
 async function serve(values, { where, env, siteOrigin, log, logger }) {
   if (values.tunnel && !["quick", "managed"].includes(values.tunnel)) throw new Error("Use --tunnel quick or --tunnel managed.")
   const origins = values.origin ?? []
-  const bad = origins.find(origin => !LOCAL_ORIGIN.test(origin))
-  if (bad) throw new Error(`Use --origin http://localhost:<port>, not ${bad}.`)
+  const bad = origins.find(origin => !pageOrigin(origin))
+  if (bad) throw new Error(`Use --origin http://localhost:<port> or an exact https:// origin with no path, not ${bad}.`)
   const link = await startLink({
     where, env, siteOrigin, logger, origins,
     port: values.port ? Number(values.port) : DEFAULT_PORT,
