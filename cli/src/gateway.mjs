@@ -5,24 +5,20 @@ import { isRecord } from "skillrc/io"
 import { createCodexMcpSession, isExecutorUrl, REQUEST_TIMEOUT_MS } from "./connections.mjs"
 import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
-import { plannedInput, use, validUse } from "./gateway-plan.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
 const expectedEndpoint = { type: "string", format: "uri", description: "Require an exact match to the live connection's full HTTP(S) endpoint." }
-const selection = { path, expectedEndpoint }
 const operation = {
-  type: "object", properties: { ...selection, input: { type: "object" } }, required: ["path"], additionalProperties: false,
+  type: "object", properties: { path, expectedEndpoint, input: { type: "object" } }, required: ["path"], additionalProperties: false,
 }
-const step = { ...operation, properties: { ...operation.properties, use } }
-const limit = 10
 function tool(name, title, description, inputSchema) {
   return { name, description, inputSchema, annotations: { title, readOnlyHint: true, destructiveHint: false } }
 }
 const script = tool("execute", "Read with a script", "Run a short JavaScript script that reads with `await call(path, input)` and returns one value as JSON. "
-  + "Each call resolves to the call tool's result, `{content, structuredContent}`. Use it to page, filter or join reads so only the answer comes back. "
+  + "Each call resolves to the tool's result, `{content, structuredContent}`. Use it to page, filter or join reads so only the answer comes back. "
   + `Write every tool path as a quoted string. At most ${MAX_READS} reads, one at a time. A failed read stops the script. No writes, network or files.`, {
   type: "object", properties: {
     code: {
@@ -35,24 +31,13 @@ const script = tool("execute", "Read with a script", "Run a short JavaScript scr
     },
   }, required: ["code"], additionalProperties: false,
 })
-// Without --code, execute also takes the batch of calls in place of code until the batch is removed.
-const scriptOrCalls = {
-  ...script, description: script.description + " Or pass calls instead of code: up to ten reads in order, where a read can take a value from an earlier result with `use`.",
-  inputSchema: { type: "object", properties: { ...script.inputSchema.properties, calls: {
-    type: "array", description: "Between 1 and 10 reads.", items: step, minItems: 1, maxItems: limit,
-  } }, additionalProperties: false },
-}
-export const gatewayTools = (writable, code) => [
+export const gatewayTools = writable => [
   tool("search", "Find tools", writable
     ? "Find tools by words in the path and description. Use write only for paths marked with method write."
     : "Find available read-only tools by words in the path and description. Omit query to list all.", {
     type: "object", properties: { query: { type: "string" } }, additionalProperties: false,
   }),
-  tool("describe", "Tool details", "Get a tool's input schema before calling it.", {
-    type: "object", properties: selection, required: ["path"], additionalProperties: false,
-  }),
-  tool("call", "Read from one tool", "Call a single selected tool. Use its input schema.", operation),
-  code ? script : scriptOrCalls,
+  script,
 ]
 
 const invalid = { error: { code: -32602, message: "Invalid gateway arguments." } }
@@ -61,6 +46,10 @@ const endpointMismatch = failure("Could not verify the expected endpoint for the
 const unconfirmed = failure("Could not confirm the change. Verify the result before retrying.")
 const sensitive = failure("Stopped before returning potentially sensitive data.")
 const watchAlone = failure("Read the Drop watch prompt in a script of its own. No reads were made.")
+// Clients built for the removed tools get this in place of a JSON-RPC error, so the agent learns the new way to read.
+const removed = failure("describe, call and execute with calls were removed. search returns each tool's input schema. "
+  + "Read with execute and a script, for example: return await call(\"server.tool\", {}). No calls were made.")
+const wrongTool = failure("Use write for a granted change and execute for reads.")
 const netlifyOnly = "Only the configured Netlify lists are available."
 const json = value => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }] } })
 const skills = attachments => {
@@ -68,12 +57,9 @@ const skills = attachments => {
   return tool("skills", "Gateway skills", description, inputSchema)
 }
 
-function validCall(call, position, batch) {
-  const schema = batch ? step : operation
+function validCall(call) {
   return isRecord(call) && typeof call.path === "string" && (call.input === undefined || isRecord(call.input))
     && validEndpoint(call.expectedEndpoint)
-    && Object.keys(call).every(key => Object.hasOwn(schema.properties, key))
-    && (!batch || validUse(call.use, position, call.input))
 }
 
 function validEndpoint(endpoint) {
@@ -401,17 +387,17 @@ async function dispatch(invoke, target, input, step) {
   }
 }
 
-// One read as the client may see it: `{ result }`, or `{ reply }` when the batch or script has to stop.
-async function readOne(invoke, target, input, step, subject, stopped) {
+// One read as the script may see it: `{ result }`, or `{ reply }` when the script has to stop.
+async function readOne(invoke, target, input, step, subject) {
   const { content, structuredContent, isError } = await dispatch(invoke, target, input, step)
-  if (isError) return { reply: failure(toolFailure(subject, stopped)) }
+  if (isError) return { reply: failure(toolFailure(subject, true)) }
   if (target.watch) return { reply: watchResult(target.server.httpOrigin, content) }
   const read = readResult(target, input, content, structuredContent)
   if (!read || (!read.screened && resultContainsSecret(read.result))) return { reply: sensitive }
   return { result: read.result }
 }
 
-export async function serveGateway({ env, workflows, operations, prepare, data, home, netlifyTeam, code = false, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
+export async function serveGateway({ env, workflows, operations, prepare, data, home, netlifyTeam, allowed = [], writesFrom, promptGrants = [], manifest, skillFiles = false, input, output }) {
   const writes = writeGrants(writesFrom)
   if (writes.size) {
     if (prepare || [...allowed, ...promptGrants].some(path => writes.has(path)))
@@ -420,7 +406,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   }
   const lists = netlifyTeam === undefined ? null : netlifyLists(netlifyTeam)
   if (lists) {
-    if (allowed.length || promptGrants.length || manifest !== undefined || code) throw new Error("Use --netlify-team without other grants.")
+    if (allowed.length || promptGrants.length || manifest !== undefined) throw new Error("Use --netlify-team without other grants.")
     allowed = [...lists.keys()]
   }
   if (manifest !== undefined && !isAbsolute(manifest)) throw new Error("--skills-from requires an absolute manifest path.")
@@ -435,13 +421,13 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   const watchAllowedSet = new Set(watchAllowed)
   const promptGrantSet = new Set(promptGrants)
   // A script may read only granted tools whose path it spells out, so each is checked before it starts.
-  // --code keeps its old rule until it is removed: the Drop watch prompt is never read in a script.
-  const readable = allowed.filter(path => !writes.has(path) && !(code && watchAllowedSet.has(path)))
+  const readable = allowed.filter(path => !writes.has(path))
+  // Quoted, so naming my-docs.get-page does not also name docs.get-page.
+  const quoted = (source, paths) => paths.filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
   const scriptCalls = ({ code: source, endpoints = {} }) => {
     if (typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE || !isRecord(endpoints)) return
-    // Quoted, so naming my-docs.get-page does not also name docs.get-page.
-    const named = [...new Set(readable)].filter(path => [`"`, "'", "`"].some(quote => source.includes(quote + path + quote)))
-    if (Object.keys(endpoints).some(path => !named.includes(path))) return
+    const named = quoted(source, [...new Set(readable)])
+    if (Object.entries(endpoints).some(([path, endpoint]) => !named.includes(path) || !validEndpoint(endpoint))) return
     return named.map(path => ({ path, expectedEndpoint: endpoints[path] }))
   }
   const promptListPaths = [...new Set([...watchAllowed, ...promptGrants])]
@@ -546,11 +532,15 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
     note(`Not loaded, so their tools are missing from this list although they may exist: ${names}. Retry once. If it repeats, sign in to or check that server in the selected Codex home.`)
     return reply
   }
-  const offered = gatewayTools(writes.size, code)
+  const refuse = observe((steps, name) => {
+    steps.push({ server: "everyplace", tool: name, status: "skipped" })
+    return removed
+  })
+  const offered = gatewayTools(writes.size)
   if (manifest !== undefined) offered.push(skills(skillFiles))
   if (writes.size) {
     offered.push({
-      name: "write", description: "Make one explicitly granted change. Use describe first and include the exact match fields. Verify the result before retrying.",
+      name: "write", description: "Make one explicitly granted change. Find the path with search: its entry has the input schema and the exact match fields. Verify the result before retrying.",
       inputSchema: operation, annotations: { title: "Write through one tool", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     })
   }
@@ -567,12 +557,8 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
         const { profileSkills } = await import("./gateway-skills.mjs")
         return profileSkills(manifest, args, { attachments: skillFiles })
       }
-      const scripted = name === "execute" && (code || args.calls === undefined)
-      const batch = name === "execute" && !scripted
-      if (batch && (args.code !== undefined || args.endpoints !== undefined)) return invalid
-      const calls = scripted ? scriptCalls(args) : batch ? args.calls : [args]
-      if (scripted && calls?.length === 0) return failure("Write at least one allowed read path as a quoted string in the script. No reads were made.")
-      if (scripted && calls?.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
+      const writing = name === "write"
+      let calls
       if (name === "search") {
         if (args.query !== undefined && typeof args.query !== "string") return invalid
         if (!allowed.length) return search([], args.query, steps)
@@ -582,23 +568,25 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
           if (prepared?.entries) searchIndex = index(prepared.entries)
         }
         if (searchIndex?.expires > Date.now()) return search(searchIndex.entries, args.query, steps)
-      } else if (!Array.isArray(calls) || !calls.length || (!scripted && calls.length > limit) || !calls.every((call, position) => validCall(call, position, batch))) return invalid
+      } else if (writing) {
+        if (!validCall(args)) return invalid
+        calls = [args]
+      } else {
+        calls = scriptCalls(args)
+        if (!calls) return invalid
+        if (!calls.length && quoted(args.code, [...writes.keys()]).length) return wrongTool
+        if (!calls.length) return failure("No allowed read path is written as a quoted string in the script. Find paths with search. No reads were made.")
+        if (calls.length > 1 && calls.some(call => watchAllowedSet.has(call.path))) return watchAlone
+      }
 
       firstRequest = false
       searchIndex = undefined
-      const writing = name === "write"
-      if ((writing || name === "call" || batch) && calls.some(call => writes.has(call.path) !== writing))
-        return failure("Use write for a granted change and call or execute for reads.")
-      const paths = name === "search" ? allowed : calls.map(call => call.path).filter(callPath => allowedSet.has(callPath))
-      if (name !== "search" && paths.length < calls.length && (paths.length === 0 || !workflows?.record)) {
-        if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
-        else for (const _call of calls) steps.push(planned(undefined))
-        return failure("Tool unavailable. Search this gateway for allowed tools.")
-      }
-      const wait = name === "search"
-        ? { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
-        : waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
-      let subject = name === "call" || name === "execute" ? "Listing the connections" : `The ${name} request`
+      if (writing && !writes.has(args.path)) return wrongTool
+      const paths = calls ? calls.map(call => call.path) : allowed
+      const wait = calls
+        ? waitTarget(new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
+        : { ...waitTarget(allowedAliases), search: true, publicOnly: Boolean(prepared) }
+      let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       try {
         return await session.use(async (servers, invoke, publicSearch) => {
@@ -611,7 +599,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
               else target.inputSchema = { type: "object", const: lists.get(path) }
             }
           }
-          if (name === "search") {
+          if (!calls) {
             const entries = searchEntries(available)
             if (entries.length === allowedSet.size) searchIndex = index(entries)
             if (prepared) {
@@ -623,8 +611,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
             }
             return search(entries, args.query, steps, connectorFaults(servers, allowedAliases))
           }
-          if (name === "describe") steps.push({ server: "everyplace", tool: name, status: "skipped" })
-          else if (!scripted) for (const call of calls) steps.push(planned(available.get(call.path)))
+          if (writing) steps.push(planned(available.get(args.path)))
           if (!calls.every(call => available.has(call.path))) {
             const faults = connectorFaults(servers, new Set(paths.map(callPath => callPath.slice(0, callPath.indexOf(".")))))
             const named = Array.from(faults, ([alias, { why, next }]) => `Connector ${alias} ${why}. ${next}`)
@@ -632,11 +619,6 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
           }
           if (calls.some(call => call.expectedEndpoint !== undefined && call.expectedEndpoint !== available.get(call.path).server.httpUrl))
             return endpointMismatch
-          if (name === "describe") {
-            steps[0].status = "success"
-            const { description, inputSchema, grant } = available.get(args.path)
-            return json({ path: args.path, description, inputSchema, ...(grant && { method: "write", match: grant.match }) })
-          }
           if (writing) {
             const target = available.get(args.path)
             const input = args.input ?? {}
@@ -647,42 +629,30 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
             if (isError || resultContainsSecret({ content, structuredContent })) return unconfirmed
             return { result: { content, structuredContent } }
           }
-          if (lists && !scripted && calls.some(call => call.use !== undefined || !isDeepStrictEqual(call.input, lists.get(call.path))))
-            return failure(netlifyOnly + " No reads were made.")
-          if (batch && calls.some(call => available.get(call.path).watch))
-            return failure("Use call for the Drop watch prompt. No reads were made.")
-          if (scripted) {
-            const run = await runScript(args.code, (path, input, position) => {
-              const target = available.get(path)
-              if (!target) return { reply: failure(`Read ${position} used a path that is not an allowed read written as a quoted string. No further calls were made.`) }
-              if (lists && !isDeepStrictEqual(input, lists.get(path))) return { reply: failure(netlifyOnly) }
-              subject = `Read ${position} (${path})`
-              stopped = true
-              steps.push(planned(target))
-              return readOne(invoke, target, input, steps.at(-1), subject, stopped)
-            })
-            if (run.reply) return run.reply
-            // A script can join screened pieces into a secret, so its own words are screened again.
-            if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
-            if (run.stopped) return failure(run.stopped)
-            return { result: { content: [{ type: "text", text: run.text }] } }
-          }
-          const results = []
-          for (const call of calls) {
-            const input = plannedInput(call, results)
-            if (!input) return failure(`Read ${results.length + 1} could not use the selected value. No further calls were made.`)
-            subject = batch ? `Read ${results.length + 1} (${call.path})` : `Read of ${call.path}`
-            stopped = batch
-            const { reply, result } = await readOne(invoke, available.get(call.path), input, steps[results.length], subject, stopped)
-            if (reply) return reply
-            results.push(result)
-          }
-          return name === "call" ? { result: results[0] } : json(results)
+          const run = await runScript(args.code, (path, input, position) => {
+            const target = available.get(path)
+            if (writes.has(path)) return { reply: wrongTool }
+            if (!target) return { reply: failure(`Read ${position} used a path that is not an allowed read written as a quoted string. No further calls were made.`) }
+            if (lists && !isDeepStrictEqual(input, lists.get(path))) return { reply: failure(netlifyOnly) }
+            subject = `Read ${position} (${path})`
+            stopped = true
+            steps.push(planned(target))
+            return readOne(invoke, target, input, steps.at(-1), subject)
+          })
+          if (run.reply) return run.reply
+          // A script can join screened pieces into a secret, so its own words are screened again.
+          if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
+          if (run.stopped) return failure(run.stopped)
+          return { result: { content: [{ type: "text", text: run.text }] } }
         }, wait)
       } catch (error) {
         return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
       }
-    }), { prompts, instructions: operations?.instructions, operations: operations?.operations })
+    }), {
+      prompts, instructions: operations?.instructions, operations: operations?.operations,
+      refuse: (name, args) => name === "describe" || name === "call" || (name === "execute" && isRecord(args) && Object.hasOwn(args, "calls"))
+        ? refuse(name) : undefined,
+    })
   } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)

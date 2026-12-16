@@ -40,8 +40,9 @@ function writeReply(output, message) {
 }
 
 // `prompts` is optional: { list(), get(name, args) }. Without it the server advertises tools only.
+// `refuse(name, args)` may answer a tools/call itself, before the tool and its arguments are checked.
 // `operations` is a whocalls MCP server: it answers tools/list and tools/call for the registry's tools, beside `tools`.
-export async function serveTools(input, output, name, tools, call, { prompts, instructions, operations }) {
+export async function serveTools(input, output, name, tools, call, { prompts, instructions, operations, refuse }) {
   const ask = (method, params) => operations.handle({ jsonrpc: "2.0", id: 0, method, params }).then(reply => { delete reply.id; delete reply.jsonrpc; return reply })
   async function handle({ method, params }) {
     if (method === "initialize") return { result: {
@@ -61,8 +62,10 @@ export async function serveTools(input, output, name, tools, call, { prompts, in
     }
     if (method !== "tools/call") return error(-32601, "Method not found")
     if (operations && (await ask("tools/list")).result.tools.some(t => t.name === params?.name)) return ask(method, params)
-    const tool = tools.find(t => t.name === params?.name)
     const args = params?.arguments === undefined ? {} : params.arguments
+    const refused = refuse?.(params?.name, args)
+    if (refused) return refused
+    const tool = tools.find(t => t.name === params?.name)
     if (!tool || !args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).some(k => !Object.hasOwn(tool.inputSchema.properties, k)))
       return error(-32602, "Unknown tool or invalid arguments")
     return call(tool, args)

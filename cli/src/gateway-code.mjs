@@ -1,4 +1,4 @@
-// Runs one script for `execute` under gateway --code. Each script gets its own worker thread
+// Runs one script for the gateway's `execute`. Each script gets its own worker thread
 // (gateway-code-worker.mjs), so a script that never yields cannot hold the gateway, and whatever
 // memory it took goes back when the thread ends.
 import { Worker } from "node:worker_threads"

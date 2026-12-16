@@ -47,58 +47,81 @@ The result is `{"name","revision","file","content"}`. The revision changes when 
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `search` | `{"query":"docs get page"}` or `{}` | Available paths and descriptions |
-| `describe` | `{"path":"docs.get-page"}` | Description and input schema |
-| `call` | `{"path":"docs.get-page","input":{"path":"/docs/console/mcp"}}` | The tool’s MCP content and any structured result |
-| `execute` | `{"calls":[{"path":"docs.list-pages","input":{"query":"Queue"}},{"path":"docs.get-page","input":{"path":"/docs/queue"}}]}` | A JSON array of MCP results in request order |
+| `search` | `{"query":"docs get page"}` or `{}` | Available paths, descriptions and input schemas |
+| `execute` | `{"code":"return await call(\"docs.get-page\", {path: \"/docs/queue\"})"}` | The JSON value the script returns |
+
+The gateway also offers `write` when you start it with `--writes-from`, and `skills` when you start it with `--skills-from`.
 
 `search` matches each word in the path or description, in any order. For example, `docs get page` finds `docs.get-page`. Tools with all the words in their path come first. Use `{}` to list all available tools in grant order.
 
-The gateway checks all selected paths before starting a batch of 1–10 reads. It stops on the first failure and never retries. It evaluates code only when you start it with `--code`, described under [Read with a script](#read-with-a-script).
-
-To restrict `describe`, `call`, or an individual read in `execute` to a known endpoint, add `expectedEndpoint` alongside `path`. The gateway compares it to the full HTTP(S) URL of the connection resolved for that request, including the path and query string. A missing URL or mismatch stops the request before any reads. This field is not forwarded to the upstream tool.
-
-### Use a value from an earlier read
-
-To page through results or open an item you found, add `use` to a later read in `execute`. Each entry names an input field, the position of an earlier read in `from`, counting from 0, and a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into that result in `select`.
-
-This example uses a test fixture, not the ViteHub connection above. The fixture's `my-docs.get-page` read accepts a `page` string and returns it in `structuredContent.page`:
-
-```json
-{"calls":[
-  {"path":"my-docs.get-page","input":{"page":"two"}},
-  {"path":"my-docs.get-page","use":{"page":{"from":0,"select":"/structuredContent/page"}}}
-]}
-```
-
-Use `describe` to check the destination tool's input fields, and inspect an earlier result to choose a pointer. A pointer can select a text field as a whole, but it does not parse JSON encoded inside that field.
-
-The pointer must reach one non-empty string, a number or a boolean, such as a cursor or an ID. It applies to the result the client would receive, after watch data and sensitive results have been withheld. The gateway rejects the whole batch before any read when `from` does not point to an earlier read, the pointer is malformed or a field is also set in `input`. If the selected value is missing when the read is due, it stops there and makes no further calls. `call` accepts no `use`.
+Each entry is `{"path","description","inputSchema"}`. It also has an `outputSchema` when the server declares one, `method: "write"` for a write and `match` with the exact fields that write requires. The first 8 matches of a query carry their schemas. Later matches carry the path and description only, so search again with a narrower query. `{}` carries schemas on every entry when the gateway has 8 tools or fewer, and on none otherwise. Write entries always carry `method` and `match`.
 
 ### Read with a script
 
-A batch returns every result in full and cannot loop, filter or read JSON inside a text field. Add `--code` to the gateway command to replace the batch with a script. The client's model writes a short script, the reads happen inside the gateway, and only the script's value comes back.
+`execute` takes `code`, the body of an async JavaScript function. The script reads with `await call(path, input)`, which resolves to `{content, structuredContent}`, the tool's MCP result. It returns one value, and the gateway sends that value back as JSON. The reads happen inside the gateway, so a script can page, filter and join results and return only what it needs.
 
-```sh
-everyplace gateway --codex-home "$codex_home" --allow docs.list-pages --allow docs.get-page --code
-```
-
-With `--code`, `execute` takes `code` in place of `calls`. The code is the body of an async JavaScript function. It reads with `await call(path, input)`, which resolves to the same `{content, structuredContent}` the `call` tool returns, and it returns one value that the gateway sends back as JSON.
+A script with one read:
 
 ```json
-{"code":"const found = []\nfor (const path of [\"/docs/queue\", \"/docs/kv\"]) {\n  const page = await call(\"docs.get-page\", { path })\n  found.push(page.content[0].text.slice(0, 200))\n}\nreturn found"}
+{"code":"return await call(\"docs.get-page\", { path: \"/docs/queue\" })"}
 ```
 
-Each script runs in its own worker thread, in QuickJS compiled to WebAssembly. Both load when a script arrives, and the thread ends with the script. The script has no files, network, environment, timers or Node modules, and `call` is its only way out. The same rules as a batch apply to every read:
+A script that lists, reads and returns a small value. The code, written out:
+
+```js
+const list = await call("docs.list-pages", { query: "Queue" })
+const paths = JSON.parse(list.content[0].text).slice(0, 3)
+const found = []
+for (const path of paths) {
+  const page = await call("docs.get-page", { path })
+  found.push({ path, intro: page.content[0].text.slice(0, 200) })
+}
+return found
+```
+
+This sample assumes `docs.list-pages` returns a JSON array of paths in its text. Check the result's shape first, since each server differs.
+
+Each script runs in its own worker thread, in QuickJS compiled to WebAssembly. Both load when a script arrives, and the thread ends with the script. The script has no writes, network, files, environment, timers or modules, and `call` is its only way out.
 
 - A script reads only tools granted with `--allow` whose full path appears in the code as a quoted string, such as `"docs.get-page"`. The gateway checks those paths on the live connection before the script starts. A read of any other path, including one the script builds from pieces, stops the run.
-- Write grants, Drop's `get_watch_prompt` and `--netlify-team` gateways are never available to a script. `execute` stays a read-only tool.
+- Write grants never run in a script. Use `write` for them.
 - Each result is screened before the script sees it. A failed or withheld read ends the run, and the script cannot catch it or learn the reason. The gateway screens the returned value again, since a script can join harmless pieces into a secret.
-- To pin endpoints, pass `endpoints` beside `code` as a map from a path in the script to its full URL: `{"code":"…","endpoints":{"docs.get-page":"https://vitehub.dev/mcp"}}`. A mismatch stops the request before the script starts.
+- To pin the endpoint of a read, pass `endpoints` beside `code` as a map from a path in the script to its full URL: `{"code":"…","endpoints":{"docs.get-page":"https://vitehub.dev/mcp"}}`. The gateway compares each URL to the full HTTP(S) URL of the connection resolved for that path, including the path and query string. A mismatch stops the request before any read. `write` keeps `expectedEndpoint`, and `search` takes none.
+- A script that names Drop's `get_watch_prompt` may name no other path. Mixed with other reads, the reply is `Read the Drop watch prompt in a script of its own. No reads were made.` See [Get Drop’s watch prompt](#get-drops-watch-prompt).
+- A `--netlify-team` gateway serves only its two fixed lists. A script may read both. Any other read ends with `Only the configured Netlify lists are available.`
 
-A run stops after 30 reads, 2 seconds of the script's own running time, 64 MiB of memory or the 45-second deadline of the request. Time spent waiting for a read does not count toward the 2 seconds. The call stack is limited to 256 KiB. Reads run one at a time in the order the script asks for them, so `Promise.all` works but does not run them in parallel. The code may be up to 16,384 characters, the input of one read up to 65,536 as JSON and the returned JSON up to 32,768. A larger value is an error, so filter or summarize inside the script. A returned value that JSON cannot hold, such as a BigInt, is an error too. Script errors come back as the error's name and message without a line number.
+A run stops after 30 reads, 2 seconds of the script's own running time, 64 MiB of memory or the 45-second deadline of the request. Time spent waiting for a read does not count toward the 2 seconds. The call stack is limited to 256 KiB. Reads run one at a time in the order the script asks for them, so `Promise.all` works but does not run them in parallel. The code may be up to 16,384 characters and the input of one read up to 65,536 as JSON. The returned JSON may be up to 65,536 characters. A larger value is an error that states the size: `The script returned 81234 characters; the limit is 65536. Return a part, such as text.slice(0, 60000), or filter.` A returned value that JSON cannot hold, such as a BigInt, is an error too.
+
+Script errors name the line: `Script error at line 3: TypeError: …`. Line 1 is the first line of the code you sent. The line is the last statement that started. After a helper function returns, an error can name a line inside that helper.
 
 `--collect-workflows` counts each read a script makes. It never records the code or its inputs.
+
+## Upgrading
+
+An earlier release offered `search`, `describe`, `call` and `execute` with a `calls` batch, and ran scripts only with `--code`. A script is now the only way to read. The gateway no longer lists `describe` or `call`, and `execute` takes only `code` and `endpoints`.
+
+| Before | Now |
+| --- | --- |
+| `describe` | The `inputSchema` of the `search` entry |
+| `call` | A one-line script: `return await call("server.tool", {})` |
+| `execute` with `calls` | A script that makes the reads |
+| `use` in a batch | A variable in the script |
+| `expectedEndpoint` on a read | `endpoints` on `execute` |
+| `--code` | Remove the flag. Scripts are always on, and the gateway rejects the flag. |
+
+`call` passed a result through at any size and kept image and audio blocks as they were. A script returns JSON text of at most 65,536 characters, so an image arrives as base64 text, and a longer page has to be read in parts or filtered.
+
+A stale client that still sends `describe`, `call` or `execute` with `calls` gets an error result. It makes no reads:
+
+```text
+describe, call and execute with calls were removed. search returns each tool's input schema. Read with execute and a script, for example: return await call("server.tool", {}). No calls were made.
+```
+
+If your agent instructions name the old tools, replace the sentence with this paragraph:
+
+```text
+Use `search` to find tools. Each entry carries the tool's input schema, so you do not need another call to read it. Read with `execute` and a short JavaScript script that calls `await call("server.tool", input)` for each read, and return only the values you need. Write the full tool path in the script as a quoted string.
+```
 
 ### What happens on the first search
 
@@ -120,9 +143,9 @@ On Unix, the gateway saves only the complete list of approved paths with their d
 
 ### Checks before a read
 
-When all selected tools are available, a client can repeat a search for up to 30 seconds. Incomplete lists refresh on every search. A `describe`, `call` or `execute` request discards that in-memory list and checks the live connection before returning a schema or reading data.
+When all selected tools are available, a client can repeat a search for up to 30 seconds. Incomplete lists refresh on every search. An `execute` request discards that in-memory list and checks the live connection before reading data.
 
-Live checks inspect server status with a 45-second deadline. The gateway reuses an ephemeral Codex app-server thread for Codex homes with `mcp_oauth_credentials_store = "file"` and for known non-OAuth servers. When Codex may use the OS keyring, OAuth reads start a fresh process so account changes take effect on the next request. The gateway recycles warm threads after 60 seconds idle, on changes to `config.toml`, `auth.json` or `.credentials.json`, and on transport errors or timeouts. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected Codex home, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. A failed read names the tool, the kind of failure (timed out after 45 seconds, Codex unreachable or refusing the request, the tool returned an error) and one next step, and says when later reads in an `execute` did not run. When a connector the gateway grants cannot be used, `search` adds a second text block that names it and says why (not signed in, did not start, answered an error when asked for its tools, still starting, not enabled), and `describe`, `call` and `execute` answer with the same cause instead of `Tool unavailable`. A `search` that finds nothing adds a text block that lists each server the gateway holds with its number of reads and writes, so a tool the gateway does not grant is not mistaken for a connector that failed to load. The cause comes from Codex's per-server status, never from error text, and a connector the gateway does not grant is never named. These checks cannot identify all private content. A successful read can return private information to the client.
+Live checks inspect server status with a 45-second deadline. The gateway reuses an ephemeral Codex app-server thread for Codex homes with `mcp_oauth_credentials_store = "file"` and for known non-OAuth servers. When Codex may use the OS keyring, OAuth reads start a fresh process so account changes take effect on the next request. The gateway recycles warm threads after 60 seconds idle, on changes to `config.toml`, `auth.json` or `.credentials.json`, and on transport errors or timeouts. There is no model turn. Only connected, uniquely named servers and explicitly selected tools marked `readOnlyHint: true` without `destructiveHint: true` qualify. If a tool disappears, check the selected Codex home, the server's sign-in and its current annotations. Upstream error details and results matching the CLI's sensitive-data checks are withheld. A failed read names the tool, the kind of failure (timed out after 45 seconds, Codex unreachable or refusing the request, the tool returned an error) and one next step, and says when later reads in a script did not run. When a connector the gateway grants cannot be used, `search` adds a second text block that names it and says why (not signed in, did not start, answered an error when asked for its tools, still starting, not enabled), and `execute` answers with the same cause instead of `Tool unavailable`. A `search` that finds nothing adds a text block that lists each server the gateway holds with its number of reads and writes, so a tool the gateway does not grant is not mistaken for a connector that failed to load. The cause comes from Codex's per-server status, never from error text, and a connector the gateway does not grant is never named. These checks cannot identify all private content. A successful read can return private information to the client.
 
 This gateway requires a Codex CLI with `config/read`, `mcpServerStatus/list` and `mcpServer/tool/call` support. It was tested with version 0.177.4. Existing clients keep their current servers until you change their configuration.
 
@@ -131,17 +154,17 @@ This gateway requires a Codex CLI with `config/read`, `mcpServerStatus/list` and
 Codex 0.177.4 can call tools but has no `prompts/get` method in its app server. Drop exposes the same prompt as `get_watch_prompt`. The gateway still removes watch data from both the text and the structured result of `read_drop`.
 
 1. Use a direct HTTPS Drop connection signed in through the selected Codex home. Grant the client `--allow drop.get_watch_prompt`, replacing `drop` with that connection’s name. This grants access to private subscription URLs. Use a client that keeps calls and results out of logs.
-2. Search for `watch prompt` and pass the returned path to `describe`. If search is empty, check the Codex home’s connection and grant, then check whether the server lists `get_watch_prompt` in its tools.
-3. Use `call` with that path and an `input` object. The optional strings are `drops`, `folder`, `events`, `from` and `harness`. To include guest comments on one drop, set `drops` to its ID and `from` to `anyone`. Drop checks ownership and returns the instructions with a private URL. Keep it out of chat and shared artifacts.
+2. Search for `watch prompt`. The entry has the path and input schema. If search is empty, check the Codex home’s connection and grant, then check whether the server lists `get_watch_prompt` in its tools.
+3. Run a script of its own that reads that path, such as `return await call("drop.get_watch_prompt", {})`. The input is an object. The optional strings are `drops`, `folder`, `events`, `from` and `harness`. To include guest comments on one drop, set `drops` to its ID and `from` to `anyone`. Drop checks ownership and returns the instructions with a private URL. Keep it out of chat and shared artifacts.
 
-The gateway accepts one subscription URL from the connected Drop origin. It checks the rest of the response for secrets and rejects an `execute` batch containing this tool before any read starts.
+The gateway accepts one subscription URL from the connected Drop origin. It checks the rest of the response for secrets. The script's first read ends it and returns the screened prompt text, so the private URL never enters the script.
 
 ### Get the watch prompt through MCP
 
 When at least one `--allow` grant names `get_watch_prompt`, the gateway also advertises the MCP `prompts` capability. Clients that support prompts can use `prompts/list` and `prompts/get` instead of the tools above. The gateway still answers these through the Codex app server's tool call, so it works with app servers that have no `prompts/get`.
 
 - `prompts/list` returns one prompt per allowed connection that passes the checks in step 1, named by its `server.tool` path. Its arguments are the tool's string fields, and `_meta` carries `"everyplace/backing": "tool"`.
-- `prompts/get` takes that name and string arguments only. It returns one user message with the same screened text as `call`.
+- `prompts/get` takes that name and string arguments only. It returns one user message with the same screened text as a script that reads the tool.
 - An unknown name, an unlisted argument or a non-string value is refused before any read. A failed read, a URL from another origin or any other secret becomes an error without content.
 
 Without a `get_watch_prompt` grant or a `--prompt` grant, the gateway advertises tools only and answers prompt requests with `Method not found`.
@@ -158,7 +181,7 @@ everyplace gateway --codex-home "$codex_home" --prompt docs.get-page
 
 With the ViteHub docs connection configured above, look for `docs.get-page` in `prompts/list`. To read a page as a prompt, call `prompts/get` with `{"name":"docs.get-page","arguments":{"path":"/docs/console/mcp"}}`.
 
-- A `--prompt` grant serves the tool through `prompts/list` and `prompts/get` only. It does not add the tool to `search`, `describe`, `call` or `execute`; use `--allow` for that. A gateway may have only `--prompt` grants.
+- A `--prompt` grant serves the tool through `prompts/list` and `prompts/get` only. It does not add the tool to `search` or `execute`; use `--allow` for that. A gateway may have only `--prompt` grants.
 - The tool must pass the same checks as `--allow`: a uniquely named, connected server outside Executor, `readOnlyHint: true`, no `destructiveHint` and no likely secrets in its description or schema. A tool with a required field that isn't a string is not listed.
 - Arguments are the tool's string fields. Each value is a string of at most 4,096 characters. Unknown fields, missing required fields and other types are refused before any call.
 - The tool's result must be 1–8 text blocks with at most 32,768 characters in total and no likely secrets. Each block becomes one user message. The gateway omits structured data sent alongside the text. If the result has no text, includes images or resources, exceeds the limit or reports an error, the gateway returns a JSON-RPC error without content.

@@ -111,7 +111,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
 const request = (name: string, args: object) => ({ method: "tools/call", params: { name, arguments: args } })
 const paths = (result: { content: { text: string }[] }) => JSON.parse(result.content[0]!.text).map((tool: { path: string }) => tool.path)
-const unavailable = /^Write at least one allowed read path as a quoted string in the script\. No reads were made\.$/
+const unavailable = /^No allowed read path is written as a quoted string in the script\. Find paths with search\. No reads were made\.$/
 const body = (result: { content: { text: string }[] }) => JSON.parse(value(result).content[0]!.text)
 
 async function check(netlify: ReturnType<typeof profile>) {
