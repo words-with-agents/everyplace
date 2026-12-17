@@ -99,7 +99,8 @@ test("diagnoseMachines skips held instructions when workspace has no instruction
 
 test("agentCells marks each agent as in sync, behind, needing a look, missing or unreported", () => {
   const setup = { skills: { claude: { everyplace: 3, elsewhere: 0 }, codex: { everyplace: 3, elsewhere: 0 } }, routing: { claude: "default", codex: "default" } } as Machine["setup"]
-  const states = (machine: Machine, revision = 5) => Object.fromEntries(agentCells(machine, revision).map(cell => [cell.id, cell.word ?? cell.state]))
+  const instruction = makeItem({ id: "it_rules", kind: "instruction", name: "rules" })
+  const states = (machine: Machine, revision = 5, items = [instruction]) => Object.fromEntries(agentCells(machine, revision, items).map(cell => [cell.id, cell.word ?? cell.state]))
   assert.deepEqual(states(makeMachine({ setup })), { codex: "sync", claude: "sync", gemini: "none", antigravity: "none" })
   assert.deepEqual(states(makeMachine({ setup }), 7), { codex: "r5", claude: "r5", gemini: "none", antigravity: "none" })
   assert.deepEqual(states(makeMachine({})), { codex: "unknown", claude: "unknown", gemini: "unknown", antigravity: "unknown" })
@@ -110,4 +111,7 @@ test("agentCells marks each agent as in sync, behind, needing a look, missing or
     doctor: { id: "dc_1", requestedAt: now, result: { completedAt: now, changed: 0, mcp: { claude: null, codex: { configured: 1, executor: 0 }, antigravity: null } } },
   })
   assert.deepEqual(states(machine), { codex: "sync", claude: "MCP unreadable", gemini: "Kept local", antigravity: "MCP unreadable" })
+  // A file Everyplace left alone is no concern when the library has no instruction for that agent there.
+  assert.equal(states(machine, 5, []).gemini, "sync")
+  assert.equal(states({ ...machine, exclusions: [{ itemId: "it_rules", agent: "gemini" }] }).gemini, "sync")
 })

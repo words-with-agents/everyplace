@@ -31,7 +31,7 @@ const rows = computed(() => machines.value.map(machine => {
   return {
     machine,
     online: online(machine, now.value),
-    cells: agentCells(machine, props.workspace.revision),
+    cells: agentCells(machine, props.workspace.revision, items.value),
     agents: agentSetup(machine),
     result: machine.doctor?.result,
     findings,
@@ -133,7 +133,7 @@ async function run(machineId?: string) {
               Review
             </UiButton>
             <UiTooltip v-else v-slot="{ trigger }" :text="`Check ${row.machine.name} again`">
-              <UiButton v-bind="trigger" size="sm" variant="ghost" icon="i-lucide-refresh-cw" :aria-label="`Check ${row.machine.name} again`" :loading="sending === row.machine.id || !!waiting(row.machine)" @click="run(row.machine.id)" />
+              <UiButton v-bind="trigger" size="sm" variant="ghost" icon="i-lucide-refresh-cw" :aria-label="`Check ${row.machine.name} again`" :loading="sending === row.machine.id || (row.online && !!waiting(row.machine))" @click="run(row.machine.id)" />
             </UiTooltip>
           </td>
         </tr>
@@ -198,7 +198,7 @@ async function run(machineId?: string) {
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
-              <UiButton v-if="row.findings.length" size="sm" variant="outline" icon="i-lucide-refresh-cw" label="Check again" :loading="sending === row.machine.id || !!waiting(row.machine)" @click="run(row.machine.id)" />
+              <UiButton v-if="row.findings.length" size="sm" variant="outline" icon="i-lucide-refresh-cw" label="Check again" :loading="sending === row.machine.id || (row.online && !!waiting(row.machine))" @click="run(row.machine.id)" />
               <UiTooltip v-for="view in (['skills', 'connections', 'instructions'] as const)" :key="view" v-slot="{ trigger }" :text="view === 'connections' ? 'Routes and MCP entries show settings. Doctor doesn’t test connections.' : `Open ${view}`">
                 <button v-bind="trigger" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', view)">Review {{ view }}</button>
               </UiTooltip>

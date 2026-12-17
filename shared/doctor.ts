@@ -33,9 +33,14 @@ export function agentSetup(machine: Machine) {
 const heldReasons = new Set(["symlink", "not-a-file", "removed", "edited"])
 export type AgentCell = { id: Agent; name: string; state: "sync" | "behind" | "attention" | "none" | "unknown"; label: string; word?: string }
 
+/** A file Everyplace left alone matters only when the library has an instruction this agent should get on this computer. */
+const wantsInstructions = (machine: Machine, agent: string, instructions: Item[]) =>
+  instructions.some(item => !machine.exclusions.some(e => e.itemId === item.id && e.agent === agent))
+
 /** One mark per agent on a computer: in sync, behind, needs a look, not found, or not reported yet. */
-export function agentCells(machine: Machine, revision: number): AgentCell[] {
+export function agentCells(machine: Machine, revision: number, items: Item[]): AgentCell[] {
   const rows = new Map(agentSetup(machine).map(row => [row.id, row]))
+  const instructions = items.filter(item => item.kind === "instruction")
   const reported = machine.revision >= 0 && (machine.setup || machine.agentFiles)
   return agents.map(({ id, name }): AgentCell => {
     const row = rows.get(id)
@@ -43,7 +48,7 @@ export function agentCells(machine: Machine, revision: number): AgentCell[] {
     if (!row) return { id, name, state: "none", label: "Not installed" }
     if (row.mcp === null) return { id, name, state: "attention", word: "MCP unreadable", label: "Couldn't read its MCP settings" }
     if (row.instructions === "unreadable") return { id, name, state: "attention", word: "Unreadable", label: "Couldn't read its instructions" }
-    if (row.instructions && heldReasons.has(row.instructions)) return { id, name, state: "attention", word: "Kept local", label: `Everyplace leaves its instructions alone (${row.instructions})` }
+    if (row.instructions && heldReasons.has(row.instructions) && wantsInstructions(machine, id, instructions)) return { id, name, state: "attention", word: "Kept local", label: `Everyplace leaves its instructions alone (${row.instructions})` }
     if (machine.revision < revision) return { id, name, state: "behind", word: `r${machine.revision}`, label: `Has r${machine.revision}, the library is at r${revision}` }
     return { id, name, state: "sync", label: "In sync" }
   })
@@ -98,7 +103,6 @@ export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
     else if (result?.changed && !m.conflict)
       list.push({ level: "act", icon: "i-lucide-files", title: `${m.name} has changes on disk`, detail: `${result.changed} ${result.changed === 1 ? "file or link differs" : "files or links differ"} from the last sync. Back up your edits before syncing again.`, view: "computers", action: "Open computers" })
     if (m.agentFiles?.length) {
-      let exclusions: Set<string> | undefined
       const blockedAgents = new Set<string>()
       for (const file of m.agentFiles) {
         if (file.error) {
@@ -107,10 +111,7 @@ export function diagnoseMachines(workspace: Report, t = Date.now()): Finding[] {
         }
         if (!file.instructions?.held) continue
         instructions ??= workspace.items.filter(item => item.kind === "instruction")
-        if (!instructions.length) continue
-        exclusions ??= new Set(m.exclusions.map(e => `${e.itemId}\0${e.agent}`))
-        if (instructions.some(item => !exclusions!.has(`${item.id}\0${file.agent}`)))
-          blockedAgents.add(file.agent)
+        if (wantsInstructions(m, file.agent, instructions)) blockedAgents.add(file.agent)
       }
       const affected = blockedAgents.size ? agents.filter(({ id }) => blockedAgents.has(id)) : []
       if (affected.length)
