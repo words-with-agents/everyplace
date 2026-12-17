@@ -23,7 +23,7 @@ function safeReason(text) {
   if (containsSecret(text)) return ""
   // Mask quotes before links can consume their closing delimiter. A line break can cut a quote short.
   const reason = text.split(/[\r\n\u2028\u2029]/, 1)[0]
-    .replace(/"(?:\\(?:.|$)|[^"\\])*(?:"|$)|(?<!\w)'(?:\\(?:.|$)|[^'\\]|'(?=\w))*(?:'|$)|`[^`]*(?:`|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)/g, "[text]")
+    .replace(/"(?:\\(?:.|$)|[^"\\])*(?:"|$)|(?<!\w)'(?:\\(?:.|$)|[^'\\]|'(?=\w))*(?:'|$)|`[^`]*(?:`|$)|“[^”]*(?:”|$)|‘[^\r\n]*/g, "[text]")
     .replace(/https?:\/\/\S+/gi, "[link]")
     .replace(/[^\s@"'<>]+@[^\s@"'<>]+\.[^\s@"'<>]+/g, "[email]")
     .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27,}\b/gi, "[id]")
@@ -34,5 +34,5 @@ function safeReason(text) {
 
 export function rejectionMessage({ status, reason }) {
   return `The tool rejected the change (${status})${reason ? `: ${reason.replace(/[.\s]+$/, "")}` : ", and its reason was withheld because it may hold sensitive data"}. `
-    + "Nothing was changed. Fix the input and retry."
+    + "Fix the input, and verify the result before retrying, because the tool does not say whether anything was applied."
 }

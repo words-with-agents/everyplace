@@ -201,6 +201,8 @@ test("write rejection reasons mask quoted data before trimming and replacing lin
   assert.equal(refused('400 missing "private\ncomment"').reason, "missing [text]")
   assert.equal(refused('400: "private\\\ncontinued"').reason, "[text]")
   assert.equal(refused("missing target\rprivate", { status: 422 }).reason, "missing target")
+  assert.equal(refused("422 invalid ‘Alice’s private draft’").reason, "invalid [text]")
+  assert.equal(refused("400 items created, remaining items failed").reason, "items created, remaining items failed")
   assert.equal(refused("400"), null)
 })
 
@@ -221,9 +223,9 @@ test("a write the tool refuses says it was rejected and why, without private dat
   ], ["--codex-home", home, "--writes-from", file])
   const said = (r: { result: { content: { text: string }[] } }) => r.result.content[0].text
   assert.equal(orphan.result.isError, true)
-  assert.equal(said(orphan), "The tool rejected the change (400): Bad Request: reply needs the comment or the question it answers, for example comment: [text] in drop [id]. Nothing was changed. Fix the input and retry.")
+  assert.equal(said(orphan), "The tool rejected the change (400): Bad Request: reply needs the comment or the question it answers, for example comment: [text] in drop [id]. Fix the input, and verify the result before retrying, because the tool does not say whether anything was applied.")
   assert.ok(!/ana@|123456789012|Looks good/.test(said(orphan)))
-  assert.equal(said(secret), "The tool rejected the change (400), and its reason was withheld because it may hold sensitive data. Nothing was changed. Fix the input and retry.")
+  assert.equal(said(secret), "The tool rejected the change (400), and its reason was withheld because it may hold sensitive data. Fix the input, and verify the result before retrying, because the tool does not say whether anything was applied.")
   assert.match(said(limited), /^Could not confirm the change/)
   for (const unconfirmed of [auth, server]) assert.match(said(unconfirmed), /^Could not confirm the change/)
   assert.equal(sent.result.isError, undefined)
