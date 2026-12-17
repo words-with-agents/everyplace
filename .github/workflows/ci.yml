@@ -87,6 +87,8 @@ jobs:
         env:
           VITEHUB_PUBLIC_URL: https://everyplace.example.test
           VITEHUB_TRUST_PROXY: "1"
+          # The Docker Hub login that GitHub's runners carry can be refused, so pull the same image from Google's mirror.
+          VITEHUB_NODE_IMAGE: mirror.gcr.io/library/node:24-slim
         run: |
           pnpm build
           sh scripts/check-image.sh
