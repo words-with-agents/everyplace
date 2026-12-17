@@ -32,7 +32,7 @@ jobs:
       - run: pnpm --filter @everyplace/teleproxy archive
       - name: Run the pilot tests from the offline archive
         run: |
-          tar xzf teleproxy/teleproxy-pilot-offline.tgz -C "$RUNNER_TEMP"
+          tar xzf packages/teleproxy/teleproxy-pilot-offline.tgz -C "$RUNNER_TEMP"
           sh "$RUNNER_TEMP/teleproxy-pilot/run-smoke.sh"
 
   check:

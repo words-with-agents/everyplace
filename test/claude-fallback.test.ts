@@ -7,7 +7,7 @@ import { join } from "node:path"
 import test from "node:test"
 import operations from "../server/operations/everyplace.ts"
 import { claimPairing, createPairing, createWorkspace, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
-import { fallbackRules, maxFallbackRules, type ClaudeFallbackRule } from "../teleproxy/src/claude-fallback.ts"
+import { fallbackRules, maxFallbackRules, type ClaudeFallbackRule } from "../packages/teleproxy/src/claude-fallback.ts"
 import { testDb } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { shareQuotas } from "../cli/src/teleproxy.mjs"

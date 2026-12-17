@@ -1,8 +1,8 @@
 # Teleproxy
 
-Manage Claude Code accounts and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to local or remote upstreams. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](../packages/ai-protocols).
+Manage Claude Code accounts and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to local or remote upstreams. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](../ai-protocols).
 
-Moving from CLIProxyAPI? Follow the [migration guide](../cli/MIGRATION.md) to check existing clients and test a rollback before switching.
+Moving from CLIProxyAPI? Follow the [migration guide](../../cli/MIGRATION.md) to check existing clients and test a rollback before switching.
 
 ## Install
 
@@ -10,7 +10,7 @@ Use Node.js 24.15 or newer and pnpm 11. From the repository root, install depend
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
-cd teleproxy
+cd packages/teleproxy
 pnpm build
 ```
 
@@ -56,7 +56,7 @@ Run `everyplace teleproxy logout claude studio` to sign out and remove the launc
 
 ### Choose Claude fallback models
 
-Update the native service and Everyplace CLI, then run `everyplace teleproxy claude --launcher` to refresh the launcher. Keep `everyplace teleproxy share --watch` running and [configure the rules](../docs/reference.md#choose-claude-fallback-models) for this primary. The launcher ignores rules after 20 minutes without a refresh.
+Update the native service and Everyplace CLI, then run `everyplace teleproxy claude --launcher` to refresh the launcher. Keep `everyplace teleproxy share --watch` running and [configure the rules](../../docs/reference.md#choose-claude-fallback-models) for this primary. The launcher ignores rules after 20 minutes without a refresh.
 
 Each rule can cover Agent SDK clients such as T3 Code (streaming JSON in both directions), other Claude CLI launches, or both. Named accounts bypass these rules. Pass a model alias or ID with `--model`. For an SDK retry the launcher can also identify the model from Claude’s initialization event.
 
@@ -161,7 +161,7 @@ node dist/src/cli.js
 | `TELEPROXY_MAX_TOKENS` | `4096` | `max_tokens` for Responses requests routed to Messages without one. |
 | `TELEPROXY_TIMEOUT_MS` | `120000` | Time allowed for upstream response headers. Streams can run longer. |
 
-For [GitHub Actions](../docs/reference.md#github-actions-access-to-teleproxy), run a separate listener on a different port with both Actions variables. Leave the client token, token hashes and pool directory unset. This listener accepts short-lived job tokens only for model lists and Chat Completions. Its request logs include the repository and run IDs.
+For [GitHub Actions](../../docs/reference.md#github-actions-access-to-teleproxy), run a separate listener on a different port with both Actions variables. Leave the client token, token hashes and pool directory unset. This listener accepts short-lived job tokens only for model lists and Chat Completions. Its request logs include the repository and run IDs.
 
 For other clients, use the client token as the API key and choose the base URL for your SDK.
 

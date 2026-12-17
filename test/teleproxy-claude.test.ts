@@ -161,8 +161,8 @@ async function rotation(t: TestContext, prepare?: (dir: string) => void) {
   const installed = run("claude", "--launcher")
   assert.equal(installed.status, 0, installed.stderr)
   assert.equal(installed.stdout.trim(), launcher)
-  const { control } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
-  const { Router } = await import(new URL("../teleproxy/src/routing.ts", import.meta.url).href)
+  const { control } = await import(new URL("../packages/teleproxy/src/control.ts", import.meta.url).href)
+  const { Router } = await import(new URL("../packages/teleproxy/src/routing.ts", import.meta.url).href)
   const start = async () => {
     const server = control({ dir, env: {}, router: new Router() })
     await once(server, "listening")
@@ -583,8 +583,8 @@ test("a reset-less hook report cannot replace a known active reset", { skip: pro
   const db = new DatabaseSync(join(dir, "claude-rotation.db"), { readOnly: true })
   t.after(() => db.close())
   const registration = String(db.prepare("SELECT profile FROM selections").get()?.profile)
-  const { selectClaude } = await import(new URL("../teleproxy/src/claude-rotation.ts", import.meta.url).href)
-  const { Router } = await import(new URL("../teleproxy/src/routing.ts", import.meta.url).href)
+  const { selectClaude } = await import(new URL("../packages/teleproxy/src/claude-rotation.ts", import.meta.url).href)
+  const { Router } = await import(new URL("../packages/teleproxy/src/routing.ts", import.meta.url).href)
   const readCooldown = () => db.prepare("SELECT cooldown FROM cooldowns WHERE profile = ?").get(registration)?.cooldown
   assert.equal(readCooldown(), resetsAt * 1000)
   selectClaude(dir, new Router(), { event: "limited", registration })
@@ -688,7 +688,7 @@ test("partial Claude status-line updates retain active polled quota without refr
   mkdirSync(home, { recursive: true, mode: 0o700 })
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const launcher = join(home, "launch.mjs")
-  copyFileSync(new URL("../teleproxy/src/claude-launch.mjs", import.meta.url), launcher)
+  copyFileSync(new URL("../packages/teleproxy/src/claude-launch.mjs", import.meta.url), launcher)
   const file = join(home, "everyplace-quota.json")
   const input = join(home, "input.json")
   const now = Math.floor(Date.now() / 1000)
@@ -709,7 +709,7 @@ test("partial Claude status-line updates retain active polled quota without refr
     return { session, week, models }
   }
   const session = { left: 90, renews: (now + 3600) * 1000 }
-  const { manage } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
+  const { manage } = await import(new URL("../packages/teleproxy/src/control.ts", import.meta.url).href)
   const proxy = (action: string) => manage({ accounts: [], dir }, "/" + action, {})
   assert.deepEqual(record({ five_hour: { used_percentage: 10, resets_at: now + 3600 } }), { session, week, models })
   const partial = await quotaReport(proxy, "device", false)
@@ -751,7 +751,7 @@ test("the installed status line shares only current Claude limits and never call
     models: { opus, "private@example.test": opus, expired: { left: 40, renews: 1 } } }))
   const profiles = JSON.parse(run("status", "claude").stdout)
   assert.deepEqual(profiles.map((p: { name: string }) => p.name), ["next", "first", "full"])
-  const { manage } = await import(new URL("../teleproxy/src/control.ts", import.meta.url).href)
+  const { manage } = await import(new URL("../packages/teleproxy/src/control.ts", import.meta.url).href)
   const proxy = async (action: string) => {
     assert.equal(action, "auth-files")
     return manage({ accounts: [], dir }, "/" + action, {})

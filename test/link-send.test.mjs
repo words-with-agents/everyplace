@@ -41,7 +41,7 @@ function setup(root) {
   const { env, where, project, claude, codex } = base
   for (const folder of ["demo", "other"]) mkdirSync(join(work, folder), { recursive: true })
   const account = join(where.data, "accounts", "claude", "work")
-  copyFileSync(new URL("../teleproxy/src/claude-launch.mjs", import.meta.url), join(account, "launch.mjs"))
+  copyFileSync(new URL("../packages/teleproxy/src/claude-launch.mjs", import.meta.url), join(account, "launch.mjs"))
   chmodSync(join(account, "launch.mjs"), 0o700)
   const plain = join(project, `${PLAIN_ID}.jsonl`)
   const claudeRecord = (id, uuid, role, content) => line({ sessionId: id, cwd: join(work, "demo"), version: "2.0.0", type: role, uuid, parentUuid: null, timestamp: at(0), message: { role, content } })

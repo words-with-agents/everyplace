@@ -238,7 +238,7 @@ importers:
     devDependencies:
       '@everyplace/teleproxy':
         specifier: workspace:*
-        version: link:teleproxy
+        version: link:packages/teleproxy
       '@types/node':
         specifier: ^26.6.10
         version: 26.6.12
@@ -291,11 +291,11 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
-  teleproxy:
+  packages/teleproxy:
     dependencies:
       ai-protocols:
         specifier: workspace:*
-        version: link:../packages/ai-protocols
+        version: link:../ai-protocols
       jose:
         specifier: 6.3.1
         version: 6.3.1
