@@ -30,7 +30,7 @@ test("the page only goes to the Drop it showed, for that Drop's agent feed and n
 })
 
 test("a return from Drop is a code, a refusal or nothing", () => {
-  assert.deepEqual(readReturn("?code=c1&state=s1"), { kind: "code", state: "s1", code: "c1" })
+  assert.deepEqual(readReturn("?code=c1&state=s1&iss=https%3A%2F%2Fdrop.example"), { kind: "code", state: "s1", code: "c1", iss: "https://drop.example" })
   assert.deepEqual(readReturn("?error=access_denied&state=s1"), { kind: "denied", state: "s1" })
   assert.deepEqual(readReturn("?origin=https%3A%2F%2Fdrop.example"), { kind: "none" })
   assert.deepEqual(readReturn("?code=c1"), { kind: "none" }, "a code with no state is never used")

@@ -26,7 +26,7 @@ export function safeAuthorizeUrl(value: unknown, origin: string): string | null 
 }
 
 export type DropReturn =
-  | { kind: "code", state: string, code: string }
+  | { kind: "code", state: string, code: string, iss: string | null }
   | { kind: "denied", state: string }
   | { kind: "none" }
 
@@ -36,7 +36,7 @@ export function readReturn(search: string): DropReturn {
   const state = query.get("state")
   if (!state) return { kind: "none" }
   const code = query.get("code")
-  if (code) return { kind: "code", state, code }
+  if (code) return { kind: "code", state, code, iss: query.get("iss") }
   return query.has("error") ? { kind: "denied", state } : { kind: "none" }
 }
 

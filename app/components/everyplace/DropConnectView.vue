@@ -82,7 +82,7 @@ async function comeBack(back: Exclude<DropReturn, { kind: "none" }>) {
     await until(() => machines.value.find(machine => machine.id === pending.machineId)?.status.state)
       .toMatch(value => value === "open" || value === "blocked", { timeout: 30_000, throwOnTimeout: true })
     const { result: answer } = await request<{ status: "connected" | "refused", origin?: string, starts?: boolean }>(
-      pending.machineId, "drop.finish", back.kind === "code" ? { state: back.state, code: back.code } : { state: back.state, error: "access_denied" })
+      pending.machineId, "drop.finish", back.kind === "code" ? { state: back.state, code: back.code, iss: back.iss } : { state: back.state, error: "access_denied" })
     result.value = answer.status === "connected" ? { origin: answer.origin!, starts: Boolean(answer.starts) } : null
     phase.value = answer.status === "connected" ? "done" : "denied"
   } catch (error) {

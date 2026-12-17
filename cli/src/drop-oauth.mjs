@@ -61,7 +61,7 @@ async function discover(origin) {
   const server = await fetchJson(new URL(`/.well-known/oauth-authorization-server${issuer.pathname.replace(/\/$/, "")}`, issuer), `${origin} does not describe its sign-in`)
   if (!server.registration_endpoint) throw new Error(`${origin} does not let Everyplace register for sign-in.`)
   return {
-    ...server,
+    issuer: resource.authorization_servers[0],
     authorization_endpoint: endpoint(server.authorization_endpoint, origin, "sign-in address").href,
     token_endpoint: endpoint(server.token_endpoint, origin, "token address").href,
     registration_endpoint: endpoint(server.registration_endpoint, origin, "registration address").href,
@@ -122,11 +122,16 @@ export async function begin(origin, redirect) {
   const authorize = new URL(server.authorization_endpoint)
   const query = { response_type: "code", client_id: clientId, redirect_uri: redirect.href, scope: SCOPE, state, code_challenge: challenge, code_challenge_method: "S256", resource }
   for (const [name, value] of Object.entries(query)) authorize.searchParams.set(name, value)
-  return { authorize, pending: { origin, resource, clientId, tokenEndpoint: server.token_endpoint, redirect: redirect.href, verifier, state } }
+  return { authorize, pending: { origin, resource, clientId, issuer: server.issuer, tokenEndpoint: server.token_endpoint, redirect: redirect.href, verifier, state } }
 }
 
-/** Swaps the code for tokens and saves them. A failure saves nothing, so an earlier sign-in stays. */
-export async function finish(where, pending, code) {
+/**
+ * Swaps the code for tokens and saves them. A failure saves nothing, so an earlier sign-in stays.
+ * `iss` is who the redirect says issued the code (RFC 9207). Another site can pass the person on to the real
+ * Drop's consent page, and this keeps the code it returns from going to that site.
+ */
+export async function finish(where, pending, { code, iss }) {
+  if (iss !== pending.issuer) throw new Error("Another site answered the sign-in, so nothing was sent.")
   const started = Date.now()
   const body = await tokenRequest(pending.tokenEndpoint, {
     grant_type: "authorization_code", code, code_verifier: pending.verifier, redirect_uri: pending.redirect, client_id: pending.clientId, resource: pending.resource,
@@ -156,7 +161,7 @@ export async function connect({ origin, where, input, output }) {
     const reply = answer(back, redirect, pending.state)
     if (reply === "refused") throw new Error("The sign-in was refused, so nothing was saved.")
     if (reply !== "code") throw new Error("That address does not match this sign-in, so nothing was sent. Run everyplace drop connect again.")
-    await finish(where, pending, new URL(back).searchParams.get("code"))
+    await finish(where, pending, Object.fromEntries(new URL(back).searchParams))
   } finally {
     listener.closeAllConnections()
     listener.close()

@@ -42,7 +42,7 @@ export function dropMethods({ where, siteOrigin, logger, now = Date.now }) {
     return { authorizeUrl: signIn.authorize.href }
   }
 
-  async function end({ state, code, error } = {}) {
+  async function end({ state, code, iss, error } = {}) {
     if (!pending) throw refuse("drop_no_sign_in", "No sign-in is waiting. Start again.")
     if (now() > pending.expiresAt) {
       pending = undefined
@@ -56,7 +56,7 @@ export function dropMethods({ where, siteOrigin, logger, now = Date.now }) {
       return { status: "refused" }
     }
     try {
-      await finish(where, current, code)
+      await finish(where, current, { code, iss })
     } catch {
       logger.info({ dropConnect: { event: "exchange_failed" } })
       throw refuse("drop_exchange", "Drop did not accept the sign-in. Nothing changed. Start again.")

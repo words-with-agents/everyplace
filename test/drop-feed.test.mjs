@@ -419,6 +419,7 @@ async function signIn(t, finish) {
   const redirect = new URL(authorize.searchParams.get("redirect_uri"))
   redirect.searchParams.set("code", "code-1")
   redirect.searchParams.set("state", authorize.searchParams.get("state"))
+  redirect.searchParams.set("iss", `${auth.origin}/api/auth`)
   await finish(redirect, input)
   assert.equal(await done, 0)
   return { auth, where, authorize, printed: printed + lines.join("\n") }
