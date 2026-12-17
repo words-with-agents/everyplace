@@ -264,7 +264,7 @@ const setPrice = (model: string) => { selected.value = undefined; priceFocus.val
                   <span aria-hidden="true" class="col-span-full row-start-2 h-1 rounded-full bg-accented sm:col-span-1 sm:row-start-auto">
                     <span class="block h-full rounded-full" :class="!s.color && 'bg-inverted'" :style="{ width: slicesPeak ? `${(s.tokens / slicesPeak) * 100}%` : '0', background: s.color }" />
                   </span>
-                  <span class="text-right text-highlighted">{{ formatTokens(s.tokens) }}<span class="sr-only">tokens, {{ formatShare(slicesTotal ? s.tokens / slicesTotal : 0) }}</span></span>
+                  <span class="text-right text-highlighted">{{ formatTokens(s.tokens) }}<span class="sr-only"> tokens, {{ formatShare(slicesTotal ? s.tokens / slicesTotal : 0) }}</span></span>
                   <span class="text-right text-muted">{{ s.cost === null ? "Unpriced" : formatUsd(s.cost) }}</span>
                 </component>
               </li>

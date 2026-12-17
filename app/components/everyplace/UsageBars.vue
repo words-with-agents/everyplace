@@ -50,7 +50,7 @@ function move(event: KeyboardEvent) {
         <div v-for="line in ['top-0', 'top-1/2', 'bottom-0']" :key="line" class="absolute inset-x-0 border-t border-default" :class="line" />
         <div class="absolute inset-0 flex items-end gap-px sm:gap-[3px]" role="group" aria-label="Tokens per day" @keydown="move">
           <UiTooltip v-for="(bar, i) in bars" :key="bar.day.day" v-slot="{ trigger }" :text="bar.text">
-            <div v-bind="trigger" data-bar :tabindex="i === focused ? 0 : -1" :aria-label="bar.text" class="flex h-full min-w-0 flex-1 items-end rounded-xs outline-none hover:bg-elevated focus-visible:bg-elevated" @focus="focused = i">
+            <div v-bind="trigger" data-bar role="img" :tabindex="i === focused ? 0 : -1" :aria-label="bar.text" class="flex h-full min-w-0 flex-1 items-end rounded-xs outline-none hover:bg-elevated focus-visible:bg-elevated" @focus="focused = i">
               <div class="usage-bar w-full rounded-t-xs" :data-today="bar.today || undefined" :style="{ height: bar.height }" />
             </div>
           </UiTooltip>
