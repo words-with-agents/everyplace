@@ -44,6 +44,7 @@ import UsageView from "./everyplace/UsageView.vue"
 import LogsView from "./everyplace/LogsView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
 import WebhooksView from "./everyplace/WebhooksView.vue"
+import TasksView from "./everyplace/TasksView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
 
 const TeleproxyView = defineAsyncComponent(() => import("./everyplace/TeleproxyView.vue"))
@@ -201,6 +202,7 @@ const library = computed(() => [
   { view: "models" as const, label: "Models", icon: "i-lucide-brain-circuit", count: workspace.value?.modelRules?.length ?? 0 },
   { view: "teleproxy" as const, label: "Teleproxy", icon: "i-lucide-server", count: 0 },
   { view: "webhooks" as const, label: "Webhooks", icon: "i-lucide-webhook", count: 0 },
+  { view: "tasks" as const, label: "Tasks", icon: "i-lucide-calendar-clock", count: 0 },
   { view: "scripts" as const, label: "Scripts", icon: "i-mingcute-terminal-box-line", count: count("script") },
   { view: "instructions" as const, label: "Instructions", icon: "i-mingcute-document-line", count: count("instruction") },
 ].filter(permitted))
@@ -585,6 +587,7 @@ const accountMenu = computed(() => [
           <ModelsView v-else-if="view === 'models'" :key="workspace.id" :workspace="workspace" :refresh="refresh" />
           <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
+          <TasksView v-else-if="view === 'tasks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
           <LogsView v-else-if="view === 'logs'" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" @go="go" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />

@@ -88,3 +88,19 @@ export function nextRun(schedule: TaskSchedule, after: number) {
   }
   throw new Error("No run within a week.")
 }
+
+export const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/** The schedule in plain words, such as "Every day at 09:00" or "Mondays at 08:30". */
+export function describeSchedule(schedule: TaskSchedule) {
+  const daily = schedule.every === "day" || schedule.every === "week" ? schedule : null
+  if (!daily) return schedule.every === "hour" ? "Every hour" : "Every 6 hours"
+  const { every, at, days } = daily
+  const list = days.join()
+  const when = every === "week" || days.length === 1 ? `${weekdays[days[0]!]}s`
+    : list === "0,1,2,3,4,5,6" ? "Every day"
+      : list === "1,2,3,4,5" ? "Weekdays"
+        : list === "0,6" ? "Weekends"
+          : days.map(day => weekdays[day]!.slice(0, 3)).join(", ")
+  return `${when} at ${at}`
+}
