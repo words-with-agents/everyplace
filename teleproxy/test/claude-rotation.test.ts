@@ -584,6 +584,37 @@ test("the Fable alias respects versioned quota readings during rotation and fall
   assert.equal(pick().fallbackModel, "claude-sonnet-5-5")
 })
 
+test("ordered rules skip untriggered thresholds and unavailable targets, then switch once", t => {
+  const { dir, root } = claudeFixture(t)
+  const router = new Router()
+  const checked = Date.now()
+  const renews = checked + 3600_000
+  const quota = (name: string, left: number) => replaceFile(join(root, name, "everyplace-quota.json"),
+    JSON.stringify({ checked, week: { left: 2, renews }, models: { "claude-opus-5-5": { left, renews } } }), 0o600)
+  const pick = (client: "cli" | "sdk") => selectClaude(dir, router, { client, model: "opus" })
+  const low = { from: "opus", to: "haiku", appliesTo: "all", remainingPercent: 10 }
+  const sdk = { ...low, to: "sonnet", appliesTo: "sdk", remainingPercent: 20 }
+  const reverse = { ...low, from: "sonnet", to: "opus" }
+  const file = join(dir, "claude-fallback.json")
+  replaceFile(file, JSON.stringify([low, sdk, reverse]), 0o600)
+  quota("alpha", 1)
+  quota("beta", 21)
+  assert.equal(pick("sdk").name, "beta")
+  quota("beta", 20)
+  assert.equal(pick("cli").name, "beta")
+  assert.equal(pick("sdk").fallbackModel, "claude-sonnet-5-5")
+  quota("beta", 10)
+  assert.equal(pick("sdk").fallbackModel, "claude-haiku-5-5")
+  replaceFile(file, JSON.stringify([sdk, low, reverse]), 0o600)
+  assert.equal(pick("sdk").fallbackModel, "claude-sonnet-5-5")
+  assert.equal(pick("cli").fallbackModel, "claude-haiku-5-5")
+  for (const { registration } of claudeProfiles(dir))
+    selectClaude(dir, router, { event: "limited", registration, model: "sonnet" })
+  assert.equal(pick("sdk").fallbackModel, "claude-haiku-5-5")
+  replaceFile(file, JSON.stringify([low, { ...sdk, to: "unknown" }]), 0o600)
+  assert.equal(pick("sdk").fallbackModel, undefined)
+})
+
 test("T3 can resume on Sonnet in the same account only with a saved transcript and an SDK rule", async t => {
   const { dir, root } = claudeFixture(t, ["alpha"])
   const router = new Router()
@@ -604,6 +635,11 @@ test("T3 can resume on Sonnet in the same account only with a saved transcript a
   assert.equal(resumed.fallbackModel, "claude-sonnet-5-5")
   assert.equal(resumed.registration, registration)
   assert.equal(selectClaude(dir, router, { key, model: "sonnet", resume: true }).registration, registration)
+  replaceFile(path, JSON.stringify([{ from: model, to: "opus", appliesTo: "sdk", remainingPercent: 0 }]), 0o600)
+  assert.equal(await ready(), true)
+  const retry = await selectClaudeAsync(dir, router, { key, model, resume: true, client: "sdk", handoff: true })
+  assert.equal(retry.fallbackModel, "claude-opus-5-5")
+  assert.equal(retry.transcript, resumed.transcript)
   rmSync(path)
   assert.equal(await ready(), false)
   assert.equal(selectClaude(dir, router, { key, model, resume: true, client: "sdk" }).error, "session_limited")

@@ -610,7 +610,7 @@ export async function runPoolClaude(dir, args, env) {
       let launch = registration ? installHooks(home, args, flags) : args
       if (result.fallbackModel) {
         fallbackModel = result.fallbackModel
-        console.error(`Teleproxy switched from Fable to ${fallbackModel} under the quota rule.`)
+        console.error(`Teleproxy switched to ${fallbackModel} under the quota rule.`)
       }
       if (fallbackModel || transcript) launch = [...launch]
       if (fallbackModel && modelIndex >= 0) {

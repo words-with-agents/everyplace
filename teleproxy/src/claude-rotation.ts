@@ -2,6 +2,7 @@ import { chmodSync, lstatSync, readdirSync, readFileSync, statSync } from "node:
 import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync, type StatementSync } from "node:sqlite"
+import { claudeModels, fallbackRules } from "./claude-fallback.ts"
 import { hash } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { backAt, modelFamily, remaining, type Router } from "./routing.ts"
@@ -430,19 +431,18 @@ function unowned(store: RotationStore, { key, resume }: ClaudeSelection) {
   return key && resume && !store.owner.get(key) && !store.continuation.get(key) ? key : undefined
 }
 
-function fableReserve(dir: string, client: ClaudeSelection["client"], now: number): number | undefined {
-  // Older launchers cannot apply a model change. Stop using a rule when the primary stops syncing.
-  if (client !== "sdk" && client !== "cli") return
+function matchingRules(dir: string, model: string, client: ClaudeSelection["client"], now: number) {
+  // Older launchers cannot apply a model change. Stop using rules when the primary stops syncing.
+  const family = modelFamily(model)
+  if (!family || (client !== "sdk" && client !== "cli")) return []
   const path = join(dir, "claude-fallback.json")
   try {
     const file = lstatSync(path, { throwIfNoEntry: false })
-    if (!file?.isFile() || now - file.mtimeMs >= 20 * 60_000) return
-    const rule = JSON.parse(readFileSync(path, "utf8"))
-    if (rule?.appliesTo !== "all" && rule?.appliesTo !== client) return
-    const left = rule.remainingPercent
-    if (Number.isInteger(left) && left >= 0 && left <= 99) return left
+    if (!file?.isFile() || now - file.mtimeMs >= 20 * 60_000) return []
+    return fallbackRules(JSON.parse(readFileSync(path, "utf8")))
+      .filter(rule => rule.from === family && (rule.appliesTo === "all" || rule.appliesTo === client))
   } catch {
-    // An unreadable rule must not change the requested model.
+    return []
   }
 }
 
@@ -502,25 +502,25 @@ function planSelection(
       }
     })
   }
-  let model = input.model?.toLowerCase() ?? ""
-  let candidates = candidatesFor(model)
-  const reserve = modelFamily(model) === "fable" ? fableReserve(store.dir, input.client, now) : undefined
+  const requested = input.model?.toLowerCase() ?? ""
+  let candidates = candidatesFor(requested)
+  const available = (p: typeof candidates[number], id: string) => p.blockedUntil <= now && remaining(p, now, id).left > 0
   let fallbackModel
-  if (reserve !== undefined) {
-    // The reserve is for Fable alone. A low shared weekly balance should not trigger a model switch.
-    const available = (p: typeof candidates[number], id: string) => p.blockedUntil <= now && remaining(p, now, id).left > 0
-    const above = candidates.filter(p => available(p, model) && remaining({ models: p.models }, now, model).left > reserve)
-    if (above.length) candidates = above
-    else {
-      const sonnet = "claude-sonnet-5-5"
-      const alternatives = candidatesFor(sonnet)
-      if (alternatives.some(p => available(p, sonnet))) {
-        candidates = alternatives
-        model = sonnet
-        fallbackModel = sonnet
-      }
+  for (const rule of matchingRules(store.dir, requested, input.client, now)) {
+    // Shared weekly limits affect availability, but the threshold only applies to the source model.
+    const above = candidates.filter(p => available(p, requested) && remaining({ models: p.models }, now, requested).left > rule.remainingPercent)
+    if (above.length) {
+      candidates = above
+      continue
     }
+    const target = claudeModels[rule.to]
+    const alternatives = candidatesFor(target)
+    if (!alternatives.some(p => available(p, target))) continue
+    candidates = alternatives
+    fallbackModel = target
+    break
   }
+  const model = fallbackModel ?? requested
   const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
   const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
   const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)

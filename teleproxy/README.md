@@ -102,7 +102,7 @@ The pool matches the failure within 90 seconds of its own observation. It uses h
 
 ### Recover a Claude session after a usage limit
 
-`teleproxy-pilot recover-claude` takes the same JSON line for a Claude session ID. It answers `{"ready":true}` when the session's profile is out of quota and another profile or an eligible Sonnet fallback can take the saved transcript. It reserves nothing. Resuming the session through the automatic launcher moves it. [T3 recovery](t3-recovery.md) uses both commands.
+`teleproxy-pilot recover-claude` takes the same JSON line for a Claude session ID. It answers `{"ready":true}` when the session's profile is out of quota and another profile or an eligible fallback model can take the saved transcript. It reserves nothing. Resuming the session through the automatic launcher moves it. [T3 recovery](t3-recovery.md) uses both commands.
 
 ### Codex background compaction in T3 Code
 

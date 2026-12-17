@@ -9,6 +9,12 @@ export const fallbackModels = Object.keys(claudeModels) as ClaudeModel[]
 export const fallbackClients = ["all", "sdk", "cli"] as const
 export const maxFallbackRules = 32
 
+export function modelFamily(model?: string) {
+  const normalized = model?.trim().toLowerCase()
+  if (!normalized) return
+  return normalized.replace(/^claude-/, "").split("-")[0]
+}
+
 type Threshold = { appliesTo: typeof fallbackClients[number], remainingPercent: number }
 export type ClaudeFallbackRule = Threshold & { from: ClaudeModel, to: ClaudeModel }
 
