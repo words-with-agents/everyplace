@@ -1,32 +1,9 @@
 import { spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
-import { join } from "node:path"
-import { pathToFileURL } from "node:url"
-import { DatabaseSync } from "node:sqlite"
+import { readLatestRuns } from "./t3-threads.mjs"
 
-// What the recovery supervisor knows about T3: the read-only state database and the `t3` CLI.
+export { hasT3, readT3, showThread, t3Home, t3Projects } from "./t3-threads.mjs"
 
 export const DEAD = ["failed", "interrupted", "cancelled"]
-
-export function t3Home(env, home) {
-  return env.T3CODE_HOME || join(home, ".t3")
-}
-
-export const t3Database = dir => join(dir, "userdata", "statev2.sqlite")
-
-export function hasT3(dir) {
-  return existsSync(t3Database(dir))
-}
-
-/** Rows of one query on T3's database, opened without writing. */
-export function readT3(dir, sql, ...params) {
-  const db = new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
-  try {
-    return db.prepare(sql).all(...params)
-  } finally {
-    db.close()
-  }
-}
 
 // T3 states the failure itself: a class, a code and sometimes the reset time.
 const OUTAGE_CODES = /^(httpConnectionFailed|api_error_5\d\d)$/
@@ -53,85 +30,17 @@ export function classify({ status, failure, stopped }) {
   }
 }
 
-const LATEST = `
-  SELECT t.thread_id AS thread, t.title, t.archived_at AS archivedAt,
-    json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent,
-    json_extract(t.payload_json, '$.snoozedUntil') AS snoozedUntil,
-    json_extract(t.payload_json, '$.limitRecovery') AS limitRecovery,
-    r.run_id AS run, r.ordinal, r.status, r.completed_at AS completedAt,
-    json_extract(r.payload_json, '$.startedAt') AS startedAt,
-    COALESCE(r.provider_instance_id, json_extract(r.payload_json, '$.modelSelection.instanceId')) AS provider,
-    json_extract(r.payload_json, '$.modelSelection.model') AS model
-  FROM orchestration_v2_projection_threads t
-  JOIN orchestration_v2_projection_runs r ON r.run_id =
-    (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = t.thread_id ORDER BY ordinal DESC LIMIT 1)
-  WHERE t.deleted_at IS NULL AND (t.updated_at >= ?`
-
-/**
- * The latest run of every thread touched since `since` (ISO time) and of each thread in `tracked`.
- * Opened read-only: this never writes to T3.
- */
 export function latestRuns(dir, since, tracked = []) {
-  const db = new DatabaseSync(pathToFileURL(t3Database(dir)).href + "?mode=ro")
-  try {
-    db.exec("PRAGMA busy_timeout = 5000")
-    const marks = tracked.map(() => "?").join(",")
-    const rows = db.prepare(LATEST + (tracked.length ? ` OR t.thread_id IN (${marks})` : "") + ")").all(since, ...tracked)
-    const failure = db.prepare(`SELECT json_extract(payload_json, '$.failure') AS failure FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = ? AND run_id = ? AND type = 'error' AND status = 'failed' ORDER BY updated_at DESC LIMIT 1`)
-    const stop = db.prepare("SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND run_id = ? AND type = 'run_interrupt_request' LIMIT 1")
-    return rows.map((row) => {
-      const dead = DEAD.includes(row.status) && !(row.status === "cancelled" && !row.startedAt) // a queued turn that never ran
-      const found = dead && failure.get(row.thread, row.run)?.failure
-      const stopped = dead && !!stop.get(row.thread, row.run)
-      const recovery = row.limitRecovery ? JSON.parse(row.limitRecovery) : null
-      const parsed = found ? JSON.parse(found) : null
-      return {
-        ...row, dead, limitRecovery: undefined,
-        cause: dead ? classify({ status: row.status, failure: parsed, stopped }) : null,
-        // T3 arms its own resume for a usage limit with a reset time, and no one else may touch that thread.
-        armed: dead && (!!parsed?.resetAt || recovery?.runId === row.run) ? { resetAt: parsed?.resetAt ?? recovery?.resetAt } : null,
-        detail: parsed ? { class: parsed.class, code: parsed.code } : null,
-      }
-    })
-  } finally {
-    db.close()
-  }
-}
-
-const missingThread = (dir, thread) => hasT3(dir)
-  && readT3(dir, "SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL", thread).length === 0
-
-/**
- * The live thread as T3 reports it, read with `t3 thread show`. Null when T3 refuses and its database
- * has no such thread or has it as deleted, undefined when the lookup itself failed. The CLI exits 1 for both.
- */
-export function showThread({ t3, dir, thread }) {
-  const out = spawnSync(t3, ["thread", "show", "--json", "--messages", "1", "--base-dir", dir, thread], { encoding: "utf8", timeout: 30_000 })
-  if (out.status !== 0) return out.status && missingThread(dir, thread) ? null : undefined
-  try {
-    return JSON.parse(out.stdout).thread
-  } catch {
-    return undefined
-  }
-}
-
-/** `owner/repo` of a folder's `origin` remote. */
-function originRepo(root) {
-  const { stdout } = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8" })
-  return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(stdout?.trim() ?? "")?.[1]
-}
-
-/**
- * Ids of the T3 projects a name stands for, exact matches only: the id, title or
- * the `owner/repo` of the project's git remote. `t3 thread start` takes an id, not a name.
- */
-export function t3Projects(dir, name) {
-  if (!hasT3(dir)) return []
-  const projects = readT3(dir, "SELECT project_id AS id, title, workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL")
-  const found = projects.filter(project => project.id === name || project.title === name
-    || (name.includes("/") && originRepo(project.root) === name))
-  return found.map(project => project.id)
+  return readLatestRuns(dir, since, tracked).map(({ failure: parsed, stopped, limitRecovery: recovery, ...row }) => {
+    const dead = DEAD.includes(row.status) && !(row.status === "cancelled" && !row.startedAt) // a queued turn that never ran
+    return {
+      ...row, dead,
+      cause: dead ? classify({ status: row.status, failure: parsed, stopped }) : null,
+      // T3 arms its own resume for a usage limit with a reset time, and no one else may touch that thread.
+      armed: dead && (!!parsed?.resetAt || recovery?.runId === row.run) ? { resetAt: parsed?.resetAt ?? recovery?.resetAt } : null,
+      detail: dead && parsed ? { class: parsed.class, code: parsed.code } : null,
+    }
+  })
 }
 
 /** Why a live thread must be left alone, or null when it can take a message about this dead run. */

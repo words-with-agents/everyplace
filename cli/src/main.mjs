@@ -47,6 +47,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace limitations sharing status                        show automatic sharing and approved names
   everyplace limitations sharing pause                         stop automatic sharing and keep shared counts
   everyplace limitations sharing withdraw                      stop sharing and retract counts, keeping local history
+  everyplace sessions search --project <dir> "search phrase"  search local human prompts in one project
+  everyplace mcp --session-project <dir>                       grant search_local_sessions for that project
   everyplace workflows [--page N]                             show local workflows for the last seven UTC days
   everyplace workflows --workflow-project <dir> --workflow-source <t3|claude|codex> --workflow-tool <server.tool> [--share-workflows]
   everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
@@ -578,6 +580,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "share-usage": { type: "boolean" },
       decisions: { type: "boolean" },
       workflows: { type: "boolean" },
+      "session-project": { type: "string" },
       "report-limitations": { type: "boolean" },
       "fleet-limitations": { type: "boolean" },
       days: { type: "string" },
@@ -639,6 +642,20 @@ export async function main(argv, { env = process.env, log = console.log, input =
         log("  everyplace teleproxy claude --launcher                     install and print the T3 executable path")
       } else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
+    return 0
+  }
+
+  const sessionProject = values["session-project"]
+  if (sessionProject !== undefined && (command !== "mcp" || !sessionProject))
+    throw new Error("Use --session-project <dir> with mcp.")
+  const localSearch = async project => (await import("./usage/workflow-sources.mjs")).sessionSearch({
+    project, home: where.home, env: where.agentEnv, cache: join(where.data, "session-index"),
+  })
+  if (command === "sessions") {
+    if (arg !== "search" || !values.project || positionals.length !== 3 || Object.keys(values).some(key => key !== "project"))
+      throw new Error('Use everyplace sessions search --project <dir> "search phrase".')
+    const search = await localSearch(values.project)
+    log(JSON.stringify(search({ query: positionals[2] })))
     return 0
   }
 
@@ -827,7 +844,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "mcp") {
-    await (await import("./usage/mcp.mjs")).serveUsage(input, output, operations, values.actions ? where.data : undefined)
+    await (await import("./usage/mcp.mjs")).serveUsage(input, output, operations, values.actions ? where.data : undefined, sessionProject && await localSearch(sessionProject))
     return 0
   }
 

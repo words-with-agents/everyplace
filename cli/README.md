@@ -58,6 +58,17 @@ Some tools can overwrite or delete, and declare `destructiveHint: true` or no hi
 
 Use `search` to find paths marked with `method: "write"`, and read the schema and required values in the same entry. Call `write` with that path and one input. Scripts and prompts cannot invoke the write. If the result is uncertain, read back the current state before retrying.
 
+## Search private project history
+
+```sh
+everyplace sessions search --project "$PWD" "webhook retries"
+everyplace mcp --session-project "$PWD"
+```
+
+The first command searches human prompts from Claude Code, Codex and T3 Code for this exact directory. Results include short excerpts, turn ids, links and observed tool outcomes. The second command gives the local MCP client the same access through `search_local_sessions`. It can request a phrase and a result limit. Only the person starting the server can choose the folder.
+
+Grant this only to a trusted client. Prompts can contain sensitive text. The first search reads local transcripts and builds a private SQLite cache in `session-index` under the Everyplace data directory. Later searches update changed and removed sessions. Remove that directory to clear the cache. Sync and the hosted gateway have no access to this index.
+
 ## Find repeated tool failures
 
 Run this from a project you want to measure. It reads T3 Code's local projection for that exact project root and prints seven UTC days of workflow totals as JSON. No account is needed.

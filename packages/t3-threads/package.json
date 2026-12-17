@@ -1,0 +1,21 @@
+{
+  "name": "@everyplace/t3-threads",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Read local T3 threads, projects, provider sessions and run failures.",
+  "type": "module",
+  "license": "BUSL-1.1",
+  "engines": {
+    "node": ">=22.20"
+  },
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": "./src/index.mjs",
+    "./links": "./src/links.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

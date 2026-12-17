@@ -100,6 +100,7 @@ test("both T3 id forms name the same thread", async (t) => {
   const { options } = await setup(t, 1)
   const plain = await resolveSession("t3:thr", options)
   const legacy = await resolveSession("t3-thread://v2/env/thr", options)
+  assert.equal(await resolveSession("t3-thread://v2/other/thr", options), null)
   assert.equal(plain.tool, "t3")
   assert.deepEqual(legacy, plain)
   for (const link of ["mcp%3Athr", "mcp%3athr", "mcp:thr"])
@@ -169,7 +170,7 @@ test("T3 lookup retries invalid output, a stopped server and a timeout, and reco
     return answer
   })
   const failures = [
-    ["t3:thr", { status: 0, stdout: "invalid" }],
+    ["t3-thread://v2/env/thr", { status: 0, stdout: "invalid" }],
     ["t3:thr", { status: 1, stdout: "", stderr: "T3 Code is not running." }],
     ["t3:unknown", { status: null, stdout: "", error: { code: "ETIMEDOUT" } }],
   ]
@@ -177,7 +178,9 @@ test("T3 lookup retries invalid output, a stopped server and a timeout, and reco
     answer = result
     assert.equal((await deliver(EVENT, { ...options, session })).status, "failed")
     assert.equal(calls, 3 * (index + 1))
-    assert.equal(JSON.parse(readFileSync(missedFile, "utf8").trim().split("\n")[index]).reason, "t3_lookup_failed")
+    const missed = JSON.parse(readFileSync(missedFile, "utf8").trim().split("\n")[index])
+    assert.equal(missed.reason, "t3_lookup_failed")
+    assert.equal(missed.session, session)
   }
 })
 
