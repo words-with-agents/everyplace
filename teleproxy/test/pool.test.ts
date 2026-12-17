@@ -437,14 +437,14 @@ test("text chat compatibility maps a configured alias, effort, limit and the fin
     const payload = await new Response(opts!.body).json()
     assert.equal(payload.model, "configured")
     assert.equal(payload.max_output_tokens, 32)
-    assert.equal(payload.reasoning.effort, "high")
+    assert.equal(payload.reasoning.effort, "medium")
     const event = { type: "response.completed", response: {
       id: "res", model: "configured", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }],
     } }
     return new Response("event: response.completed\ndata: " + JSON.stringify(event) + "\n\n")
   })
   const send = (stream: boolean) => pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
-    Buffer.from(JSON.stringify({ model: "pullfrog(high)", messages: [{ role: "user", content: "ok" }], max_tokens: 32, stream })), AbortSignal.timeout(1000))
+    Buffer.from(JSON.stringify({ model: "pullfrog(medium)", reasoning_effort: "low", messages: [{ role: "user", content: "ok" }], max_tokens: 32, stream })), AbortSignal.timeout(1000))
   assert.equal((await (await send(false)).json()).choices[0].message.content, "ok")
   const invalid = await pool.request("/v1/chat/completions", new URLSearchParams(), new Headers(),
     Buffer.from(JSON.stringify({ model: "pullfrog", messages: [{ role: "user", content: "ok" }], logprobs: true })), AbortSignal.timeout(1000))
@@ -1208,7 +1208,10 @@ test("chatReply handles streaming/non-streaming tool calls, usage, and truncatio
         { type: "message", content: [{ type: "output_text", text: "hi " }] },
         { ...callItem, arguments: '{"q":"ok"}' },
       ],
-      usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      usage: {
+        input_tokens: 10, output_tokens: 5, total_tokens: 15,
+        input_tokens_details: { cached_tokens: 8 }, output_tokens_details: { reasoning_tokens: 3 },
+      },
     } },
   ]
   const raw = events.map(e => `event: ${e.type}\r\ndata: ${JSON.stringify(e)}\r\n\r\n`).join("")
@@ -1235,14 +1238,17 @@ test("chatReply handles streaming/non-streaming tool calls, usage, and truncatio
   assert.equal(frames[2].choices[0].delta.tool_calls[0].id, "call_9")
   assert.equal(frames[3].choices[0].delta.tool_calls[0].function.arguments, '{"q":"ok"}')
   assert.equal(frames[4].choices[0].finish_reason, "tool_calls")
-  assert.deepEqual(frames[5].usage, { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 })
+  assert.deepEqual(frames[5].usage, {
+    prompt_tokens: 10, completion_tokens: 5, total_tokens: 15,
+    prompt_tokens_details: { cached_tokens: 8 }, completion_tokens_details: { reasoning_tokens: 3 },
+  })
 
   // Non-streaming skips deltas and extracts completion
   const buffered = await (await chatReply(chunked(), false, false)).json()
   assert.equal(buffered.choices[0].message.content, "hi ")
   assert.equal(buffered.choices[0].message.tool_calls[0].function.arguments, '{"q":"ok"}')
   assert.equal(buffered.choices[0].finish_reason, "tool_calls")
-  assert.equal(buffered.usage.total_tokens, 15)
+  assert.deepEqual(buffered.usage, frames[5].usage)
 
   // Streaming truncation throws TruncatedStreamError
   const truncatedStream = await chatReply(new Response('data: {"type":"response.created","response":{"id":"r","created_at":1,"model":"m"}}\n\n', {

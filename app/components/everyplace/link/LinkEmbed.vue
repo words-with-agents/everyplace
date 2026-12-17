@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The read-only live view of one session that Drop frames beside a drop: the stream and nothing else.
 // A framed page keeps its own storage, so it pairs from a pasted link and shows nothing before that.
-// It tells the parent its height and one state word, never anything from the session.
+// It tells the parent its height and one state word, never anything from the session. It shows and tells
+// nothing until the pairings stored in the frame are read, so a paired frame never reports `unpaired` first.
 import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { embedOrigins } from "../../../../shared/link-embed"
 import { holdPairing } from "../../../utils/link-pairing"
@@ -9,7 +10,7 @@ import LinkLive from "./LinkLive.vue"
 
 const { session: query } = useRoute().query
 const sessionId = typeof query === "string" ? query : ""
-const { machines, selected, selectedId, pairing, load, forget } = useLinkMachines()
+const { machines, ready, selected, selectedId, pairing, load, forget } = useLinkMachines()
 const { sessions, cachedAt, error, loading, refresh } = useLinkSessionList()
 onMounted(() => void load())
 
@@ -53,7 +54,7 @@ watch(state, post)
 </script>
 
 <template>
-  <main ref="root" class="flex flex-col gap-3 p-3 text-sm">
+  <main v-if="ready" ref="root" class="flex flex-col gap-3 p-3 text-sm">
     <template v-if="status === 'blocked' && selected">
       <p role="alert">This pairing no longer works.</p>
       <UiButton size="sm" label="Forget this computer and pair again" @click="forget(selected.id)" />
