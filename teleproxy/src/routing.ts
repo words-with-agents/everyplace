@@ -22,6 +22,12 @@ export function modelFamily(model?: string) {
 export function remaining(account: Limits, now: number, model?: string) {
   const family = modelFamily(model)
   const limits = [account.session, account.week, model && account.models?.get(model), family && account.models?.get(family)]
+  // Weekly scoped readings can identify Fable by version even when the launcher requests the alias.
+  if (model === "fable" && account.models) {
+    for (const [id, limit] of account.models) {
+      if (id !== model && modelFamily(id) === model) limits.push(limit)
+    }
+  }
   const active = limits.filter((limit): limit is Window => !!limit && (!limit.renews || limit.renews > now))
   return {
     left: Math.min(100, ...active.map(limit => limit.left)),

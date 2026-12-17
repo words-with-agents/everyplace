@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, readdirSync, statSync } from "node:fs"
+import { chmodSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync, type StatementSync } from "node:sqlite"
@@ -7,6 +7,7 @@ import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
 import { backAt, modelFamily, remaining, type Router } from "./routing.ts"
 
 export interface ClaudeSelection {
+  client?: "sdk" | "cli"
   key?: string
   model?: string
   directory?: string
@@ -21,6 +22,7 @@ export interface ClaudeSelection {
 }
 
 export interface ClaudeSelectionResult {
+  fallbackModel?: string
   name?: string
   registration?: string
   transcript?: string
@@ -399,6 +401,7 @@ export function reconcileClaudeCooldowns(
 type SelectionPlan =
   | { done: ClaudeSelectionResult }
   | {
+    fallbackModel?: string
     needsTranscript: boolean
     sourceHome?: string
     session?: string
@@ -425,6 +428,22 @@ function noCapacity(candidates: Array<{ blockedUntil: number } & Parameters<type
 // A session that another program wrote into an account's transcripts, such as a fork made by an Agent SDK client, has no owner yet.
 function unowned(store: RotationStore, { key, resume }: ClaudeSelection) {
   return key && resume && !store.owner.get(key) && !store.continuation.get(key) ? key : undefined
+}
+
+function fableReserve(dir: string, client: ClaudeSelection["client"], now: number): number | undefined {
+  // Older launchers cannot apply a model change. Stop using a rule when the primary stops syncing.
+  if (client !== "sdk" && client !== "cli") return
+  const path = join(dir, "claude-fallback.json")
+  try {
+    const file = lstatSync(path, { throwIfNoEntry: false })
+    if (!file?.isFile() || now - file.mtimeMs >= 20 * 60_000) return
+    const rule = JSON.parse(readFileSync(path, "utf8"))
+    if (rule?.appliesTo !== "all" && rule?.appliesTo !== client) return
+    const left = rule.remainingPercent
+    if (Number.isInteger(left) && left >= 0 && left <= 99) return left
+  } catch {
+    // An unreadable rule must not change the requested model.
+  }
 }
 
 function planSelection(
@@ -467,27 +486,47 @@ function planSelection(
   for (const row of store.states.all() as Array<{ profile: string, turn: number | null, cooldown: number | null }>) {
     stateByProfile.set(row.profile, { turn: Number(row.turn ?? 0), cooldown: Number(row.cooldown ?? 0) })
   }
-  const model = input.model?.toLowerCase() ?? ""
-  const family = cooldownModel(model)
-  const modelBlocked = new Map<string, number>()
-  if (family) {
-    for (const row of store.modelCooldowns.all(family, now) as Array<{ profile: string, cooldown: number }>) {
-      modelBlocked.set(row.profile, Number(row.cooldown ?? 0))
+  function candidatesFor(model: string) {
+    const family = cooldownModel(model)
+    const modelBlocked = new Map<string, number>()
+    if (family) {
+      for (const row of store.modelCooldowns.all(family, now) as Array<{ profile: string, cooldown: number }>) {
+        modelBlocked.set(row.profile, Number(row.cooldown))
+      }
+    }
+    return profiles.map(p => {
+      const state = stateByProfile.get(p.registration)
+      return {
+        ...p, provider: "claude" as const, id: p.name, busy: 0,
+        blockedUntil: Math.max(state?.cooldown ?? 0, modelBlocked.get(p.registration) ?? 0), lastUsed: state?.turn ?? 0,
+      }
+    })
+  }
+  let model = input.model?.toLowerCase() ?? ""
+  let candidates = candidatesFor(model)
+  const reserve = modelFamily(model) === "fable" ? fableReserve(store.dir, input.client, now) : undefined
+  let fallbackModel
+  if (reserve !== undefined) {
+    // The reserve is for Fable alone. A low shared weekly balance should not trigger a model switch.
+    const available = (p: typeof candidates[number], id: string) => p.blockedUntil <= now && remaining(p, now, id).left > 0
+    const above = candidates.filter(p => available(p, model) && remaining({ models: p.models }, now, model).left > reserve)
+    if (above.length) candidates = above
+    else {
+      const sonnet = "claude-sonnet-5-5"
+      const alternatives = candidatesFor(sonnet)
+      if (alternatives.some(p => available(p, sonnet))) {
+        candidates = alternatives
+        model = sonnet
+        fallbackModel = sonnet
+      }
     }
   }
-  const candidates = profiles.map(p => {
-    const state = stateByProfile.get(p.registration)
-    return {
-      ...p, provider: "claude" as const, id: p.name, busy: 0,
-      blockedUntil: Math.max(state?.cooldown ?? 0, modelBlocked.get(p.registration) ?? 0), lastUsed: state?.turn ?? 0,
-    }
-  })
   const choose = (list: typeof candidates) => router.choose(list, "claude", model, undefined, now)
   const preferred = choose(owner ? candidates.filter(p => p.registration === (active ?? owner)) : candidates)
   const selected = preferred ?? (resume && input.handoff ? choose(candidates) : undefined)
   if (!selected) return { done: owner ? { error: "session_limited" } : { error: "no_capacity", message: noCapacity(candidates, model, now) } }
-  const needsTranscript = Boolean(session && source && (!preferred || active))
-  return { needsTranscript, sourceHome: source?.home, session: session || undefined, selected, limited: !preferred, probe: Boolean(probe) }
+  const needsTranscript = Boolean(session && source && (!preferred || active || (fallbackModel && input.handoff)))
+  return { fallbackModel, needsTranscript, sourceHome: source?.home, session: session || undefined, selected, limited: !preferred, probe: Boolean(probe) }
 }
 
 function writeSelection(
@@ -497,11 +536,12 @@ function writeSelection(
   transcript: string | undefined,
 ): ClaudeSelectionResult {
   if (plan.needsTranscript && !transcript) return { error: "session_limited" }
-  if (plan.probe) return { registration: plan.selected.registration, transcript, limited: plan.limited }
-  if (plan.needsTranscript) store.recordHandoff.run(plan.session!, plan.selected.registration)
+  const result = { registration: plan.selected.registration, transcript, ...(plan.fallbackModel && { fallbackModel: plan.fallbackModel }) }
+  if (plan.probe) return { ...result, limited: plan.limited }
+  if (plan.needsTranscript && plan.limited) store.recordHandoff.run(plan.session!, plan.selected.registration)
   store.recordSelection.run(plan.selected.registration, now)
   if (plan.session) store.bind.run(plan.session, plan.selected.registration)
-  return { name: plan.selected.name, registration: plan.selected.registration, transcript }
+  return { ...result, name: plan.selected.name }
 }
 
 function commitSelection(
@@ -575,7 +615,7 @@ export async function selectClaudeAsync(dir: string, router: Router, input: Clau
 }
 
 // The next launch moves the session itself. This only asks whether its profile
-// is out of quota and another one can take the saved transcript.
+// is out of quota and another account or model can take the saved transcript.
 export async function recoverClaude(
   { sessionId, model }: { sessionId?: unknown, model?: unknown },
   select: (input: ClaudeSelection) => Promise<ClaudeSelectionResult>,
@@ -583,8 +623,8 @@ export async function recoverClaude(
   if (typeof sessionId !== "string" || !sessionId || typeof model !== "string" || !model) return false
   const selection = { key: hash("session", sessionId), model, resume: true, probe: true }
   if ((await select(selection)).error !== "session_limited") return false
-  const next = await select({ ...selection, handoff: true })
+  const next = await select({ ...selection, handoff: true, client: "sdk" })
   // A session that already moved always needs a handoff to resume, even while its current profile has quota.
   // A pool service from before this field leaves it out.
-  return Boolean(next.transcript) && next.limited !== false
+  return Boolean(next.transcript) && (next.limited !== false || Boolean(next.fallbackModel))
 }

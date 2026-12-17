@@ -342,13 +342,29 @@ With CLIProxyAPI, the local OAuth panel is at `http://127.0.0.1:8317/management.
 
 For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or later), set `EVERYPLACE_TELEPROXY_KEY_FILE` to a private management key file on the primary. Open the provider link in a browser on the same machine. The existing `pool login` command with `EVERYPLACE_POOL_KEY_FILE` remains local and does not check pairing or primary selection.
 
+### Use Sonnet when Fable reaches a limit
+
+In **Teleproxy**, you can set one rule for the current primary. Choose **0%** to use all available Fable quota or a higher percentage to keep some in reserve. The automatic launcher checks the other accounts first. It switches to Sonnet 5.5 when all eligible accounts reach that level and Sonnet is available. The next launch checks Fable again. Named accounts keep their selected model.
+
+The primary needs a full pairing. Update the native Teleproxy service and Everyplace CLI, refresh the launcher with `everyplace teleproxy claude --launcher` and restart `everyplace teleproxy share --watch` with `TELEPROXY_POOL_DIR` set. Update the [T3 recovery timer](../teleproxy/t3-recovery.md) if you use it. Changes reach the launcher with the next five-minute report. It ignores rules older than 20 minutes if reporting stops. Switching the primary leaves the rule on its original computer.
+
+Read the primary’s `machineId` and rule `revision` with the ViteHub CLI. Replace the example IDs and revision with the values for your profile.
+
+```sh
+pnpm vitehub everyplace claude-fallback ws_example --url https://everyplace.dev
+pnpm vitehub everyplace set-claude-fallback --url https://everyplace.dev \
+  --input '{"id":"ws_example","machineId":"mc_example","revision":0,"rule":{"appliesTo":"sdk","remainingPercent":5}}'
+```
+
+With Console MCP, call `read_operation` for `everyplace.claude-fallback` with `{"id":"ws_example"}`. After approval, call `run_destructive_operation` for `everyplace.set-claude-fallback` with the same input as the CLI and `confirm: true`. Choose `sdk` for T3 Code and other Agent SDK clients, `cli` for other automatic launches or `all` for both. Set `remainingPercent` to an integer from 0 to 99. To turn fallback off, send `"rule": null` with the latest revision. If another edit wins, read the rule again before changing it.
+
 ### Account reporting
 
 On the paired primary, run the reporting command from **Teleproxy settings**. `everyplace teleproxy share` sends one report. Add `--watch` for five-minute updates. With `TELEPROXY_POOL_DIR` set, the CLI reads the native service's private control socket and includes Claude account aliases. With only `EVERYPLACE_TELEPROXY_KEY_FILE` set, it contacts CLIProxyAPI on loopback and reuses Claude readings for 15 minutes. A proxy note like `alias: Studio` opts into sharing that name. Otherwise Everyplace generates an alias. Provider account IDs, emails, request bodies and credentials stay local.
 
 Reports and the read-only API include accounts listed by the proxy's `auth-files` endpoint. Anthropic API keys configured in the proxy's YAML file are not included.
 
-Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
+Reporting never redeems credits by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
 When upgrading an existing Claude pool, run `everyplace teleproxy claude --launcher` on the primary again. It updates the managed status line so that a new session reading preserves the plan and the observation time of older limits. It leaves custom status commands and Claude account registrations in place. It also moves the transcripts of each Claude account into the [shared `~/.claude/projects` folder](../teleproxy/README.md#run-claude-code-on-a-subscription). Upgrade the [T3 recovery timer](../teleproxy/t3-recovery.md) and `everyplace link serve` on that computer in the same step. An older release does not follow the link, so recovery stops resuming Claude threads and a paired device gets no warning that a session is open elsewhere.
 

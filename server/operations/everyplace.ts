@@ -13,6 +13,7 @@ import { clearLimitations, contributeLimitations, workspaceLimitations } from ".
 import { usagePage } from "../utils/usage.ts"
 import { acceptConsoleLink } from "../utils/console-link.ts"
 import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
+import { ClaudeFallbackBody, claudeFallback } from "../utils/claude-fallback.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
 import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskEnabled, TaskParams, TaskUpdate, updateTask } from "../utils/tasks.ts"
@@ -234,6 +235,25 @@ export default [
       return changeActionsAccess(db, user.id, env.everyplace.teleproxyUsers.unseal(), input)
     },
     report: (_, { repositoryId }) => `Stopped new Teleproxy token exchanges for the repository ${repositoryId}.`,
+  }),
+  defineOperation({
+    name: "everyplace.claude-fallback", section, mcp, kind: "read",
+    description: "Read the primary’s Fable to Sonnet fallback rule, machineId and revision. A null rule means automatic fallback is off.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, { app }) {
+      const { db, user, env } = await session(app)
+      return claudeFallback(db, user.id, id, env.everyplace.teleproxyUsers.unseal())
+    },
+  }),
+  defineOperation({
+    name: "everyplace.set-claude-fallback", section, mcp, kind: "destructive",
+    description: "Pass machineId and revision from everyplace.claude-fallback. Use Sonnet when all eligible Fable accounts reach remainingPercent (0–99). Choose sdk for T3 and other SDK clients, cli for other automatic launches, or all for both. Pass a null rule to disable.",
+    input: v.strictObject({ ...WorkspaceParams.entries, ...ClaudeFallbackBody.entries }), cli: workspace,
+    async run({ id, ...edit }, { app }) {
+      const { db, user, env } = await session(app)
+      return claudeFallback(db, user.id, id, env.everyplace.teleproxyUsers.unseal(), edit)
+    },
+    report: (_, { rule }) => rule ? `Saved the Fable fallback at ${rule.remainingPercent}% remaining.` : "Removed the Fable fallback.",
   }),
   defineOperation({
     name: "everyplace.endpoint", section, mcp, kind: "read",

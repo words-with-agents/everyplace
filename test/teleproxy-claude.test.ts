@@ -93,6 +93,7 @@ if (env.AUTO_TEST) {
     const send = frame => console.log(JSON.stringify({ session_id: id, ...frame }))
     const success = result => send({type: "result", result, profile})
     const limit = () => {
+      if (env.FABLE_LIMIT) send({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day_overage_included" } })
       send({ type: "assistant", error: "rate_limit" })
       send({ type: "result", is_error: true, api_error_status: 429, num_turns: 1 })
     }
@@ -358,7 +359,7 @@ async function sdkFixture(t: TestContext, overrides: Record<string, string> = {}
     assert.equal((await receive()).response.request_id, subtype)
   }
   const prompt = (content: string) => send({ type: "user", message: { role: "user", content } })
-  return { child, closed, receive, lines, prompt, send, stderr: () => stderr }
+  return { dir, child, closed, receive, lines, prompt, send, stderr: () => stderr }
 }
 
 test("one SDK query continues after a no-op prompt hook and stops after tool use", { skip: process.platform !== "linux" }, async t => {
@@ -379,6 +380,51 @@ test("one SDK query continues after a no-op prompt hook and stops after tool use
   assert.equal((await receive()).api_error_status, 429)
   assert.deepEqual(await closed, [0, null])
 })
+
+function exhaustFable(dir: string, names: string[], appliesTo: string) {
+  const checked = Date.now()
+  const models = { fable: { left: 0, renews: checked + 3600_000 } }
+  for (const name of names)
+    writeFileSync(join(dir, "claude", name, "everyplace-quota.json"), JSON.stringify({ checked, models }))
+  writeFileSync(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo, remainingPercent: 0 }))
+}
+
+test("Fable fallback changes only the model on new and resumed CLI launches", { skip: process.platform !== "linux" }, async t => {
+  const { dir, launch } = await rotation(t)
+  const id = crypto.randomUUID()
+  assert.equal(await launch(["--model", "fable", "--session-id", id]), "one")
+  exhaustFable(dir, ["one", "two"], "cli")
+  const flags = ["--effort", "max", "--", "--model", "fable"]
+  assert.equal(await launch(["--resume", id, "--model", "fable", ...flags], {
+    forwarded: ["--resume", id, "--model", "claude-sonnet-5-5", ...flags],
+  }), "one")
+  assert.equal(await launch(["--model=claude-fable-5-2", "-p"], {
+    forwarded: ["--model=claude-sonnet-5-5", "-p"], fromCli: true,
+  }), "two")
+  rmSync(join(dir, "claude-fallback.json"))
+  await assert.rejects(launch(["--resume", id, "--model", "fable"]), /no available quota/)
+})
+
+for (const turn of ["blocked", "tool"]) {
+  test(`SDK Fable limit after ${turn} respects the replay guard`, { skip: process.platform !== "linux" }, async t => {
+    const { dir, child, closed, receive, prompt } = await sdkFixture(t,
+      { EXPECT_MODEL: "claude-sonnet-5-5", FABLE_LIMIT: "1" }, ["--model=claude-fable-5-2"])
+    exhaustFable(dir, ["two", "zeta"], "sdk")
+    prompt(turn)
+    if (turn === "tool") {
+      assert.equal((await receive()).message.content[0].type, "tool_use")
+      assert.equal((await receive()).type, "rate_limit_event")
+      assert.equal((await receive()).error, "rate_limit")
+      assert.equal((await receive()).api_error_status, 429)
+    } else {
+      const resumed = await receive()
+      assert.equal(resumed.result, "continued")
+      assert.equal(resumed.profile, "one")
+    }
+    child.stdin.end()
+    assert.deepEqual(await closed, [0, null])
+  })
+}
 
 test("SDK handoff keeps the model from init when no model flag was passed", { skip: process.platform !== "linux" }, async t => {
   const { child, closed, receive, prompt } = await sdkFixture(t, {}, [], ["two"])

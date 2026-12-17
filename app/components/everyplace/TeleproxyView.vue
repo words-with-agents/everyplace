@@ -232,7 +232,7 @@ async function applyReset() {
       </template>
     </UiModal>
     <UiModal v-model:open="settings" title="Teleproxy settings" hide-description description="Choose a primary server, share quotas or add an account.">
-      <template #body><TeleproxySettings :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
+      <template #body><TeleproxySettings :accounts="accounts" :now="now" :has-reader="data?.hasReader" @reader-changed="reload()" :workspace="workspace" :refresh="refresh" @computers="$emit('computers')" /></template>
     </UiModal>
     <UiModal :open="!!limits" :title="limits?.name ?? 'Account limits'" :description="limits?.provider === 'antigravity' ? 'The sidebar shows the lowest model group quota.' : 'The sidebar shows the lower of the 5-hour and weekly quotas.'" @update:open="peek = ''">
       <template #body><TeleproxyLimits v-if="limits" :account="limits" :now="now" /></template>

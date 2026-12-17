@@ -268,14 +268,14 @@ export function terminalEvent(home, event) {
     replaceFile(path, "limited:" + hash("session", event.session_id), 0o600)
 }
 
-const handoffSelection = (key, model) => ({ resume: true, handoff: true, key, model })
+const handoffSelection = (key, model, client) => ({ resume: true, handoff: true, key, model, client })
 
-async function canResume(dir, key, env, model) {
+async function canResume(dir, key, env, model, client) {
   const [next, supported] = await Promise.all([
-    route(dir, { ...handoffSelection(key, model), probe: true }),
+    route(dir, { ...handoffSelection(key, model, client), probe: true }),
     supportsHandoff(env),
   ])
-  return Boolean(next.transcript && next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION && supported)
+  return Boolean(next.transcript && supported && (next.fallbackModel || next.registration !== env.EVERYPLACE_CLAUDE_REGISTRATION))
 }
 
 async function terminalClaude(dir, args, env, model) {
@@ -295,7 +295,7 @@ async function terminalClaude(dir, args, env, model) {
       const current = readRegularFile(path)
       if (!current?.startsWith("limited:")) return
       const key = current.slice(8)
-      if (await canResume(dir, key, env, model) && !cancelled && readRegularFile(path) === current && child.kill()) retry = key
+      if (await canResume(dir, key, env, model, "cli") && !cancelled && readRegularFile(path) === current && child.kill()) retry = key
     } catch {
       console.error("Could not prepare Claude session handoff")
     } finally {
@@ -316,7 +316,7 @@ async function terminalClaude(dir, args, env, model) {
   process.on("SIGHUP", stop)
   try {
     const [code] = await once(child, "close")
-    return !cancelled && retry ? handoffSelection(retry, model) : (code ?? 1)
+    return !cancelled && retry ? handoffSelection(retry, model, "cli") : (code ?? 1)
   } finally {
     watcher.close()
     rmSync(path, { force: true })
@@ -505,7 +505,7 @@ async function printClaude(dir, args, env, format, live, model) {
   }
   async function prepare(id) {
     await Promise.all([reported, bound])
-    return canResume(dir, hash("session", id), env, activeModel)
+    return canResume(dir, hash("session", id), env, activeModel, "sdk")
   }
   function observe(event) {
     if (event?.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model)
@@ -554,7 +554,7 @@ async function printClaude(dir, args, env, format, live, model) {
   if (code && textLimit) report()
   await Promise.all([reported, bound])
   if (signal) process.kill(process.pid, signal)
-  return retry ? handoffSelection(retry, activeModel) : (code ?? 1)
+  return retry ? handoffSelection(retry, activeModel, "sdk") : (code ?? 1)
 }
 
 export async function runPoolClaude(dir, args, env) {
@@ -568,15 +568,18 @@ export async function runPoolClaude(dir, args, env) {
   const option = name => value(flags.findIndex(a => a === name || a.startsWith(name + "=")))
   const format = option("--output-format")
   const handoff = !flags.includes("--no-session-persistence") && !env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
-  const live = handoff && format === "stream-json" && option("--input-format") === "stream-json"
+  const stream = format === "stream-json" && option("--input-format") === "stream-json"
+  const live = handoff && stream
     && !flags.includes("--fork-session") && !option("--resume-session-at") && !option("--max-budget-usd")
   const headless = Boolean(format || flags.includes("-p") || flags.includes("--print"))
   if (flags.some(a => a === "--from-pr" || a.startsWith("--from-pr=")) || (args[0] === "auth" && args[1] !== "status") || args[0] === "setup-token")
     throw new Error("Choose a named Claude account for this command")
   const terminal = handoff && process.stdin.isTTY && process.stdout.isTTY && (args.length === 0
     || (continuing && args.length === 1) || (resume === 0 && args.length === (flags[0].includes("=") ? 1 : 2)))
+  const modelIndex = flags.findIndex(a => a === "--model" || a.startsWith("--model="))
   const selection = {
-    model: option("--model"),
+    client: stream ? "sdk" : "cli",
+    model: value(modelIndex),
     key: continuing ? directoryKey(process.cwd(), headless) : id && hash("session", id),
     resume: resume >= 0 || continuing,
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
@@ -596,6 +599,7 @@ export async function runPoolClaude(dir, args, env) {
     }
   }
   const sdk = live && result.registration ? sdkSession() : undefined
+  let fallbackModel
   try {
     for (;;) {
       const { name, error, registration, transcript } = result
@@ -604,19 +608,29 @@ export async function runPoolClaude(dir, args, env) {
       if (!name || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new Error(result.message ?? "No available Claude account")
       const home = join(dir, "claude", name)
       let launch = registration ? installHooks(home, args, flags) : args
+      if (result.fallbackModel) {
+        fallbackModel = result.fallbackModel
+        console.error(`Teleproxy switched from Fable to ${fallbackModel} under the quota rule.`)
+      }
+      if (fallbackModel || transcript) launch = [...launch]
+      if (fallbackModel && modelIndex >= 0) {
+        if (flags[modelIndex] === "--model") launch[modelIndex + 1] = fallbackModel
+        else launch[modelIndex] = "--model=" + fallbackModel
+      }
       if (transcript) {
-        launch = [...launch]
         const position = continuing ? continuation : index
         const count = position < 0 ? 0 : continuing || flags[position].includes("=") ? 1 : 2
         launch.splice(position < 0 ? 0 : position, count, "--resume", transcript)
       }
+      if (fallbackModel && modelIndex < 0) launch.unshift("--model", fallbackModel)
       if (!registration || (!headless && !terminal)) return runClaude(home, launch, env, registration)
       const clean = claudeEnvironment(home, env, registration, headless)
-      const outcome = terminal ? await terminalClaude(dir, launch, clean, selection.model)
-        : await printClaude(dir, launch, clean, format, sdk, selection.model)
+      const model = fallbackModel ?? selection.model
+      const outcome = terminal ? await terminalClaude(dir, launch, clean, model)
+        : await printClaude(dir, launch, clean, format, sdk, model)
       if (typeof outcome === "number") return outcome
       result = await route(dir, outcome)
-      if (!result.error && (!result.transcript || result.registration === registration))
+      if (!result.error && (!result.transcript || (!result.fallbackModel && result.registration === registration)))
         throw new Error(`Claude handoff unavailable: ${result.transcript ? "no other Claude account can take this session" : "Teleproxy found no transcript to move to another Claude account"}`)
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
         MCP_CONNECTION_NONBLOCKING: env.MCP_CONNECTION_NONBLOCKING ?? "0" }
