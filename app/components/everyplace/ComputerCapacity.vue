@@ -49,7 +49,7 @@ const top = (id: string, key: keyof typeof metrics) => sort.value === key && bes
     >
       <span class="flex min-w-0 items-center gap-2 text-left">
         <ComputerDevice :icon="machine.icon" class="w-9 shrink-0" />
-        <span class="min-w-0 truncate font-medium">{{ machine.name }}<small v-if="!online" class="block text-xs font-normal text-muted">Seen {{ formatTimeAgo(new Date(machine.lastSeen), {}, now) }}</small></span>
+        <span class="min-w-0 truncate font-medium">{{ machine.name }}<small v-if="!online" class="block truncate text-xs font-normal text-muted">Seen {{ formatTimeAgo(new Date(machine.lastSeen), {}, now) }}</small></span>
       </span>
       <span>{{ running ?? "–" }}</span>
       <span :class="top(machine.id, 'memoryFree') && 'font-medium text-highlighted'">
