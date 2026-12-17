@@ -164,12 +164,14 @@ const parsed = new CSSStyleSheet()
 parsed.replaceSync(plain)
 const declared = Object.fromEntries(modes.map(mode => [mode, new Map()]))
 const rank = Object.fromEntries(modes.map(mode => [mode, new Map()]))
+const supplied = Object.fromEntries(modes.map(mode => [mode, new Set()]))
 ;(function walk(rules, context) {
   for (const rule of rules) {
     if (rule.selectorText) {
       const names = rule.selectorText.split(",").map(part => (context + part.trim()).replaceAll('"', "'"))
       for (const mode of modes) CONFIG.modes[mode].forEach((selector, order) => {
         if (!names.includes(selector.replaceAll('"', "'"))) return
+        if ([...rule.style].some(name => name.startsWith("--"))) supplied[mode].add(selector)
         for (const name of rule.style) if (name.startsWith("--") && order >= (rank[mode].get(name) ?? 0)) {
           declared[mode].set(name, rule.style.getPropertyValue(name).trim())
           rank[mode].set(name, order)
@@ -224,16 +226,18 @@ function stage(mode, content, background = CONFIG.page) {
   node.style.color = `var(${CONFIG.text})`
   return node
 }
-for (const { file, text } of sources) if (CONFIG.logos.includes(file)) {
-  const template = el("template", { innerHTML: text })
-  template.dataset.logo = file
-  document.getElementById("logos").append(template)
-}
+// A logo pasted as a source is drawn as an image, so it cannot run a script or restyle the sheet. An image does not
+// take the color of the text around it, so currentColor becomes the mode's text color first.
+const pasted = new Map(sources.filter(({ file }) => CONFIG.logos.includes(file)).map(({ file, text }) => [file, text]))
+for (const file of pasted.keys()) document.getElementById("logos").appendChild(el("template")).dataset.logo = file
+const ink = mode => { const [r, g, b, a] = color(mode, CONFIG.text) ?? [0, 0, 0, 1]; return `rgb(${r} ${g} ${b} / ${a})` }
+const picture = (text, mode) => el("img", { alt: "", src: `data:image/svg+xml,${encodeURIComponent(text.replace(/currentcolor/gi, ink(mode)))}` })
 for (const template of $$("template[data-logo]")) {
+  const svg = pasted.get(template.dataset.logo)
   for (const mode of modes) {
     const row = el("div", { className: "s-logos" })
     row.style.gridTemplateColumns = `repeat(${CONFIG.backgrounds.length}, minmax(0, 1fr))`
-    for (const name of CONFIG.backgrounds) row.append(el("div", {}, stage(mode, template.content.cloneNode(true), name), el("p", { className: "s-tag", textContent: `${name} ${mode}` })))
+    for (const name of CONFIG.backgrounds) row.append(el("div", {}, stage(mode, svg ? picture(svg, mode) : template.content.cloneNode(true), name), el("p", { className: "s-tag", textContent: `${name} ${mode}` })))
     template.before(...(mode === modes[0] ? [el("h3", { textContent: template.dataset.logo })] : []), row)
   }
 }
@@ -294,7 +298,7 @@ for (const [key, stated] of pairs) {
 if (unstated.length) look.push(["Pair the design does not state", list(unstated)])
 
 for (const mode of modes) {
-  const missed = CONFIG.modes[mode].filter(selector => ![...rank[mode].values()].includes(CONFIG.modes[mode].indexOf(selector)))
+  const missed = CONFIG.modes[mode].filter(selector => !supplied[mode].has(selector))
   if (missed.length) incomplete.push(["Mode without values", `No block in the stylesheet supplies values for ${list(missed)}. Copy the selectors for ${mode} exactly as the file writes them.`])
 }
 function size(mode, raw) {
@@ -345,7 +349,7 @@ for (const { file, text } of prose) {
 const judgment = rules.filter(rule => rule.hasAttribute("data-judgment")).map(rule => rule.dataset.rule)
 if (judgment.length) look.push(["Rule with no value to test", list(judgment)])
 
-const short = file => file.split("/").pop().toLowerCase()
+const short = file => squash(file.split("/").pop())
 const lost = CONFIG.logos.filter(file => !quotes.some(quote => quote.includes(short(file))))
 if (lost.length) failed.push(["Logo no rule mentions", list(lost)])
 const folder = new Set([...CONFIG.logos, ...CONFIG.files].map(short))
@@ -366,7 +370,7 @@ for (const section of $$("section:not(#checks)")) if (!section.querySelector(".s
 }
 if (empty.length) look.push(["Section not defined", list(empty)])
 const shown = new Set($$("[data-name]").flatMap(node => node.dataset.name.split(/\s+/)))
-const hidden = [...new Set(values.filter(entry => !shown.has(entry.name) && !colors.includes(entry.var)).map(entry => entry.name))]
+const hidden = [...new Set(values.filter(entry => !shown.has(entry.name) && !colors.includes(entry.var) && !grouped.has(entry.var)).map(entry => entry.name))]
 if (hidden.length) incomplete.push(["Value not drawn", list(hidden)])
 const typed = document.getElementById("design-specimens").textContent.replace(/\/\*[\s\S]*?\*\//g, "") + $$(".s-item .s-stage [style], [data-rule] .s-stage:not(.s-broken) [style]").map(node => node.getAttribute("style")).join(";")
 const literals = [...new Set(typed.match(/#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\((?!from)[^)]*\)/gi) ?? [])]
