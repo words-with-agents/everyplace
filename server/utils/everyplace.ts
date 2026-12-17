@@ -747,11 +747,13 @@ export async function machineFromToken(db: Db, authorization: string | null | un
   return machine
 }
 
-export async function teleproxyServer(db: Db, authorization: string | null, users: string) {
+export async function teleproxyPrimary(db: Db, authorization: string | null, users: string) {
   const [row] = await db.select({
     machineId: everyplaceMachines.id,
     skillsOnly: everyplaceMachines.skillsOnly,
     claudeFallback: everyplaceMachines.claudeFallback,
+    workspaceId: everyplaceMachines.workspaceId,
+    allowDeviceEdits: everyplaceMachines.claudeFallbackDeviceEdits,
     userId: everyplaceWorkspaces.userId,
     primaryMachineId: everyplaceWorkspaces.primaryMachineId,
   }).from(everyplaceMachines)
@@ -762,6 +764,11 @@ export async function teleproxyServer(db: Db, authorization: string | null, user
     throw new HTTPError({ status: 403, message: "Teleproxy is disabled for this profile." })
   if (row.primaryMachineId !== row.machineId)
     throw new HTTPError({ status: 403, message: "Run this command on the primary server selected in Teleproxy." })
+  return row
+}
+
+export async function teleproxyServer(db: Db, authorization: string | null, users: string) {
+  const row = await teleproxyPrimary(db, authorization, users)
   return { machineId: row.machineId, ...(!row.skillsOnly && row.claudeFallback && { claudeFallback: row.claudeFallback }) }
 }
 

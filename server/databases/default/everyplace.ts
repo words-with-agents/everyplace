@@ -107,6 +107,7 @@ export const everyplaceMachines = sqliteTable(
     }>(),
     claudeFallback: text("claude_fallback", { mode: "json" }).$type<ClaudeFallback>(),
     claudeFallbackRevision: integer("claude_fallback_revision").notNull().default(0),
+    claudeFallbackDeviceEdits: integer("claude_fallback_device_edits", { mode: "boolean" }).notNull().default(false),
     proxyEndpoint: text("proxy_endpoint", { mode: "json" }).$type<ProxyEndpoint>(),
     discoveryId: text("discovery_id"),
     tailscale: text("tailscale", { mode: "json" }).$type<{

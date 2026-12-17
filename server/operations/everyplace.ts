@@ -247,7 +247,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.set-claude-fallback", section, mcp, kind: "destructive",
-    description: "Pass machineId and revision from everyplace.claude-fallback. Use Sonnet when all eligible Fable accounts reach remainingPercent (0–99). Choose sdk for T3 and other SDK clients, cli for other automatic launches, or all for both. Pass a null rule to disable.",
+    description: "Pass machineId and revision from everyplace.claude-fallback. Use Sonnet when all eligible Fable accounts reach remainingPercent (0–99). Choose sdk for T3 and other SDK clients, cli for other automatic launches, or all for both. Pass a null rule to disable. Only set allowDeviceEdits when the owner wants to grant or revoke edits from this primary.",
     input: v.strictObject({ ...WorkspaceParams.entries, ...ClaudeFallbackBody.entries }), cli: workspace,
     async run({ id, ...edit }, { app }) {
       const { db, user, env } = await session(app)

@@ -23,7 +23,7 @@ async function servedTools(app: object) {
 }
 
 test("the CLI and the served MCP tools reach every operation once, and nothing else", async () => {
-  const grants = new Set(["local-usage", "workflows", "decisions", "report-limitations", "fleet-limitations", "teleproxy-usage"])
+  const grants = new Set(["local-usage", "workflows", "decisions", "report-limitations", "fleet-limitations", "teleproxy-usage", "claude-fallback", "manage-claude-fallback"])
   const app = { grants, upload: async () => ({}) }
   const cli = createCli(registry, { context: () => ({ app }) })
   const gateway = new Set(gatewayTools(true).map(({ name }: { name: string }) => name))

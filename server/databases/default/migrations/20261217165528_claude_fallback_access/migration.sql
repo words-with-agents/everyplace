@@ -1,0 +1,1 @@
+ALTER TABLE `loadout_machines` ADD `claude_fallback_device_edits` integer DEFAULT false NOT NULL;

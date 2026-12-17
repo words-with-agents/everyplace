@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { is } from "valibot"
+import { Button } from "vite-hub/ui"
 import { ClaudeFallback, hasQuota, quotaStale, type ProxyAccount } from "../../../shared/teleproxy"
 
 const props = defineProps<{ workspaceId: string; machineId: string; accounts: ProxyAccount[]; now: number }>()
@@ -7,7 +8,8 @@ const path = `/api/workspaces/${props.workspaceId}/claude-fallback` as const
 const { data, status, refresh } = useFetch(path, { server: false, key: path + props.machineId })
 const clients = { all: "All automatic launches", sdk: "T3 Code and other SDK clients", cli: "Command line only" }
 const draft = ref<ClaudeFallback>()
-const busy = ref(false)
+const saving = ref<"rule" | "permission">()
+const busy = computed(() => !!saving.value)
 const conflict = ref(false)
 const error = ref("")
 const confirming = ref(false)
@@ -51,20 +53,23 @@ async function reload() {
   await edit(false)
 }
 
-async function save() {
-  if (busy.value || !data.value || !draft.value) return
-  const rule = confirming.value ? null : draft.value
-  busy.value = true
+async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
+  if (busy.value || !data.value) return
+  saving.value = allowDeviceEdits === undefined ? "rule" : "permission"
   error.value = ""
   try {
-    data.value = await $fetch(path, { method: "POST", body: { machineId: props.machineId, revision: data.value.revision, rule } })
+    data.value = await $fetch(path, { method: "POST", body: { machineId: props.machineId, revision: data.value.revision, rule, allowDeviceEdits } })
+    if (allowDeviceEdits !== undefined) {
+      toast.add({ title: allowDeviceEdits ? "Primary server edits allowed" : "Primary server edits blocked" })
+      return
+    }
     toast.add({ title: rule ? "Fallback rule saved" : "Fallback rule removed", description: "The primary picks up changes on its next report." })
     await edit(false)
   } catch (e) {
     conflict.value = (e as { statusCode?: number }).statusCode === 409
-    error.value = conflict.value ? "The rule or primary server changed. Reload to review the latest rule." : "Couldn't save the rule. Check your connection and try again."
+    error.value = conflict.value ? "The rule or primary server changed. Reload to review the latest rule." : "Couldn't save the change. Check your connection and try again."
   } finally {
-    busy.value = false
+    saving.value = undefined
   }
 }
 </script>
@@ -73,19 +78,19 @@ async function save() {
   <section class="space-y-3 text-sm" aria-labelledby="fallback-title">
     <div class="flex items-center justify-between gap-2">
       <h2 id="fallback-title" class="font-medium">Fable fallback</h2>
-      <UiButton v-if="!draft && status === 'success' && data?.machineId === machineId" ref="trigger" :label="data.rule ? 'Edit rule' : 'Add rule'" size="sm" variant="outline" @click="edit(true)" />
+      <Button v-if="!draft && !conflict && status === 'success' && data?.machineId === machineId" ref="trigger" :label="data.rule ? 'Edit rule' : 'Add rule'" size="sm" variant="outline" @click="edit(true)" />
     </div>
     <p v-if="status === 'pending'" role="status" class="text-muted">Loading rule…</p>
     <div v-else-if="status === 'error' || data?.machineId !== machineId || conflict" class="flex items-center gap-2">
       <p role="alert">{{ error || "Couldn’t load the rule. Check the primary server." }}</p>
-      <UiButton label="Reload rule" size="sm" variant="outline" @click="reload()" />
+      <Button label="Reload rule" size="sm" variant="outline" @click="reload()" />
     </div>
     <template v-else>
       <p v-if="!draft" class="text-muted">
         <template v-if="data.rule">{{ clients[data.rule.appliesTo] }} · Use Sonnet 5.5 at {{ data.rule.remainingPercent }}% Fable quota left.</template>
         <template v-else>Off. Switch to Sonnet 5.5 when Fable runs low.</template>
       </p>
-      <form v-else id="fallback-rule" autocomplete="off" @submit.prevent="save()">
+      <form v-else id="fallback-rule" autocomplete="off" @submit.prevent="save(draft)">
         <fieldset :disabled="busy || confirming" class="grid min-w-0 gap-3 sm:grid-cols-[1fr_auto]">
           <label class="grid min-w-0 gap-1">
             Applies to
@@ -104,11 +109,22 @@ async function save() {
       <p v-if="draft || data.rule" class="text-xs text-muted">Changes reach the updated native launcher on the next five-minute report from <code>teleproxy share --watch</code>.</p>
       <p v-if="error" role="alert" class="text-error">{{ error }}</p>
       <div v-if="draft" class="flex flex-wrap gap-2">
-        <UiButton v-if="confirming" color="error" label="Confirm removal" size="sm" :loading="busy" @click="save()" />
-        <UiButton v-else label="Save rule" form="fallback-rule" type="submit" size="sm" :loading="busy" />
-        <UiButton ref="cancel" label="Cancel" size="sm" variant="ghost" :disabled="busy" @click="confirming ? confirming = false : edit(false)" />
-        <UiButton v-if="data.rule && !confirming" label="Remove rule" size="sm" variant="ghost" class="ml-auto text-error" :disabled="busy" @click="confirming = true" />
+        <Button v-if="confirming" variant="destructive" label="Confirm removal" size="sm" :disabled="busy" :loading="saving === 'rule'" @click="save(null)" />
+        <Button v-else variant="solid" label="Save rule" form="fallback-rule" type="submit" size="sm" :disabled="busy" :loading="saving === 'rule'" />
+        <Button ref="cancel" label="Cancel" size="sm" variant="ghost" :disabled="busy" @click="confirming ? confirming = false : edit(false)" />
+        <Button v-if="data.rule && !confirming" label="Remove rule" size="sm" variant="ghost" class="ml-auto text-error" :disabled="busy" @click="confirming = true" />
       </div>
+      <label class="flex items-start gap-2">
+        <input
+          type="checkbox" class="mt-1" :checked="data.allowDeviceEdits" :aria-disabled="busy"
+          @click.prevent="save(data.rule, !data.allowDeviceEdits)"
+        />
+        <span>
+          Allow the primary server to edit the fallback rule
+          <span v-if="saving === 'permission'" role="status" class="block text-xs text-muted">Saving permission…</span>
+          <span v-else class="block text-xs text-muted">Applies immediately. Start <code>everyplace mcp</code> or <code>everyplace gateway</code> with <code class="whitespace-nowrap">--manage-claude-fallback</code> to let agents make approved changes.</span>
+        </span>
+      </label>
     </template>
   </section>
 </template>

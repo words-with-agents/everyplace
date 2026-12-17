@@ -90,3 +90,13 @@ export const ClaudeFallback = v.strictObject({
   remainingPercent: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(99)),
 })
 export type ClaudeFallback = v.InferOutput<typeof ClaudeFallback>
+
+export const ClaudeFallbackState = v.strictObject({
+  machineId: v.pipe(v.string(), v.regex(/^mc_[a-z0-9]{1,40}$/), v.description("Computer ID from the primary’s latest fallback rule.")),
+  revision: v.pipe(count, v.description("Revision from the latest read. Read again after a conflict.")),
+  rule: v.pipe(v.nullable(ClaudeFallback), v.description("Client scope and percentage of Fable quota to reserve, or null to turn fallback off.")),
+})
+export const DeviceFallbackEdit = v.strictObject({
+  ...ClaudeFallbackState.entries,
+  confirm: v.pipe(v.literal(true), v.description("Set true only after the user approves this change.")),
+})

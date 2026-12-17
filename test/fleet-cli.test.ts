@@ -303,3 +303,56 @@ test("an older multi-day upload stops sending approved names when the grant is r
   await assert.rejects(old, /Could not sync limitation counts/)
   assert.deepEqual(sent.map(s => s.limitations.rows[0]!.tool), ["publish", null, null])
 })
+
+test("fallback tools require a full pairing, separate grants and a confirmed revision", async t => {
+  const { home, pair, rpc, skillsOnly } = fixture(t)
+  const list = { method: "tools/list" }
+  const get = { method: "tools/call", params: { name: "get_claude_fallback", arguments: {} } }
+  const set = (args: object) => ({ method: "tools/call", params: { name: "set_claude_fallback", arguments: args } })
+  const rule = { appliesTo: "sdk", remainingPercent: 10 }
+  const initial = { machineId: pairing.machineId, revision: 0, rule: null }
+  const edit = { ...initial, rule, confirm: true }
+  const saved = { ...initial, revision: 1, rule }
+  const fake = t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, pairing.server + "/api/device/claude-fallback")
+    assert.equal(init.redirect, "error")
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fake")
+    const body = JSON.parse(String(init.body))
+    if (body.revision === 1) return Response.json({ ...initial, revision: 2 })
+    if (body.revision === 2) return Response.json({ message: "private-message" }, { status: 409 })
+    if (body.revision === 3) return Response.json({ message: "private-message" }, { status: 403 })
+    return Response.json(body.confirm ? saved : initial)
+  })
+  await assert.rejects(rpc(["mcp", "--claude-fallback"], list), /full pairing/)
+  pair()
+  for (const command of [["mcp"], ["gateway", "--codex-home", home, "--allow", "docs.read"]]) {
+    const [off, denied] = await rpc(command, list, get)
+    assert.doesNotMatch(JSON.stringify(off), /claude_fallback/)
+    assert.equal(denied.error.code, -32602)
+    const [readOnly, read, blocked] = await rpc([...command, "--claude-fallback"], list, get, set(edit))
+    assert.doesNotMatch(JSON.stringify(readOnly), /set_claude_fallback/)
+    assert.deepEqual(JSON.parse(read.result.content[0].text), initial)
+    assert.equal(blocked.error.code, -32602)
+    const [manage, noApproval, grant, wrong, store, remove, stale, refused] = await rpc([...command, "--manage-claude-fallback"],
+      list, set(initial), set({ ...edit, allowDeviceEdits: true }), set({ ...edit, machineId: "mc_other" }),
+      set(edit), set({ ...saved, rule: null, confirm: true }), set({ ...edit, revision: 2 }), set({ ...edit, revision: 3 }))
+    const tools = Object.fromEntries(manage.result.tools.map((tool: { name: string; annotations: object }) => [tool.name, tool.annotations]))
+    assert.equal(tools.get_claude_fallback.readOnlyHint, true)
+    assert.equal(tools.set_claude_fallback.destructiveHint, true)
+    for (const failure of [noApproval, grant, wrong, stale, refused]) assert.equal(failure.result.isError, true)
+    assert.match(stale.result.content[0].text, /get_claude_fallback/)
+    assert.doesNotMatch(JSON.stringify([stale, refused]), /private-message/)
+    assert.match(store.result.content[0].text, /10%/)
+    assert.match(remove.result.content[0].text, /Removed/)
+  }
+  assert.equal(fake.mock.callCount(), 10)
+  fake.mock.mockImplementationOnce(async () => {
+    pair("changed")
+    return Response.json(initial)
+  })
+  const [changed] = await rpc(["mcp", "--claude-fallback"], get)
+  assert.equal(changed.result.isError, true)
+  assert.doesNotMatch(JSON.stringify(changed), /mc_a/)
+  skillsOnly()
+  await assert.rejects(rpc(["mcp", "--manage-claude-fallback"], list), /full pairing/)
+})

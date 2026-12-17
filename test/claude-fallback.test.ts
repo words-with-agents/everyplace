@@ -36,7 +36,7 @@ test("only a full primary can receive its own revision-checked rule", async () =
   const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
   const first = await pair()
   const second = await pair()
-  const initial = { machineId: first.machineId, revision: 0, rule: null }
+  const initial = { machineId: first.machineId, revision: 0, rule: null, allowDeviceEdits: false }
   const save = { ...initial, rule }
   const read = () => claudeFallback(db, "owner", id, "owner")
   const delivered = () => teleproxyServer(db, "Bearer " + first.token, "owner")
@@ -92,4 +92,33 @@ test("native reporting renews and removes the fallback without changing older se
   assert.equal(existsSync(file), false)
   await share({ appliesTo: "all", remainingPercent: 110 })
   assert.equal(existsSync(file), false)
+})
+
+test("only an authorized full primary can change its rule, never its edit grant", async () => {
+  const { claudeFallback, deviceClaudeFallback } = await import("../server/utils/claude-fallback.ts")
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "Personal")
+  const pair = async () => claimPairing(db, (await createPairing(db, "owner", id)).code, "Server")
+  const first = await pair()
+  const other = await pair()
+  const auth = "Bearer " + first.token
+  const owner = (allowDeviceEdits: boolean, revision: number) =>
+    claudeFallback(db, "owner", id, "owner", { machineId: first.machineId, revision, rule: null, allowDeviceEdits })
+  const edit = { machineId: first.machineId, revision: 0, rule, confirm: true } as const
+  await setPrimary(db, "owner", id, first.machineId, null)
+  assert.deepEqual(await deviceClaudeFallback(db, auth, "owner", {}), { machineId: first.machineId, revision: 0, rule: null })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", edit), { status: 403 })
+  await owner(true, 0)
+  await assert.rejects(deviceClaudeFallback(db, "Bearer " + other.token, "owner", {}), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "", {}), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", { ...edit, machineId: other.machineId }), { status: 403 })
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", edit), { status: 409 })
+  const saved = await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 1 })
+  assert.deepEqual(saved, { machineId: first.machineId, revision: 2, rule })
+  assert.deepEqual(await claudeFallback(db, "owner", id, "owner", saved), { ...saved, revision: 3, allowDeviceEdits: true })
+  await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 3, rule: null })
+  await owner(false, 4)
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 5 }), { status: 403 })
+  await restrictToSkills(db, first.machineId)
+  await assert.rejects(deviceClaudeFallback(db, auth, "owner", {}), { status: 403 })
 })

@@ -88,6 +88,8 @@ Gateway --collect-workflows records selected reads locally. Use --workflows with
 get_workflows and get_tool_friction access to the current pairing's totals. Add --report-limitations
 to let agents report problems locally. Use everyplace limitations to review reports on this computer.
 Use --fleet-limitations on mcp or gateway to grant get_my_limitations access to paired fleet counts.
+On a fully paired primary, --claude-fallback lets mcp or gateway read the fallback rule.
+Use --manage-claude-fallback to allow confirmed edits when the owner has enabled them.
 Use workflows --share-limitations once or limitations sharing sync to send counts when reporting and on each sync.
 Repeat --limitation-tool for each name to include. Report text stays on this computer.
 Repeat --workflow-project, --workflow-source and --workflow-tool on workflows or sync to select history.
@@ -186,6 +188,7 @@ async function operationApp(where, { grants = new Set(), upload, skillsOnly = fa
   return {
     where, config, grants, upload, usage: { collectedAt: 0 }, isSkillsOnly: checks.isSkillsOnly,
     checkPairing: full => checks.checkPairing(config, full),
+    fallback: input => post(config.server, "/api/device/claude-fallback", input, config.token, "error", AbortSignal.timeout(10_000)),
     checkDestination: values => checkDestination(config, values),
     client: values => workflowClient(where, config, values, full => checks.checkPairing(config, full), send),
   }
@@ -586,6 +589,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "share-agent-files": { type: "boolean" },
       "allow-resets": { type: "boolean" },
       "teleproxy-usage": { type: "boolean" },
+      "claude-fallback": { type: "boolean" },
+      "manage-claude-fallback": { type: "boolean" },
       watch: { type: "boolean" },
       interval: { type: "string" },
       skill: { type: "string", multiple: true },
@@ -712,6 +717,8 @@ export async function main(argv, { env = process.env, log = console.log, input =
     }
     return 0
   }
+  if ((values["claude-fallback"] || values["manage-claude-fallback"]) && command !== "mcp" && command !== "gateway")
+    throw new Error("Use --claude-fallback or --manage-claude-fallback with mcp or gateway.")
   if (values.actions && command !== "mcp") throw new Error("Use --actions with mcp.")
   if (values.decisions && command !== "mcp" && command !== "gateway") throw new Error("Use --decisions with mcp or gateway.")
   if ((values.workflows || values["report-limitations"] || values["fleet-limitations"]) && command !== "mcp" && command !== "gateway")
@@ -746,18 +753,19 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
   let operations
   if (command === "mcp" || command === "gateway") {
-    const grants = new Set(["workflows", "decisions", "report-limitations", "fleet-limitations", "teleproxy-usage"].filter(grant => values[grant]))
+    const grants = new Set(["workflows", "decisions", "report-limitations", "fleet-limitations", "teleproxy-usage", "claude-fallback", "manage-claude-fallback"].filter(grant => values[grant]))
     if (command === "mcp") grants.add("local-usage")
     const config = readConfig(where.config)
     checkDestination(config, values)
     if (command === "mcp" && values["share-usage"] && !config) throw new Error("Pair this computer before enabling sharing.")
     const app = await operationApp(where, { grants, skillsOnly, upload: command === "mcp" && values["share-usage"] ? () => uploadReports(where, config, 30) : undefined })
-    if (grants.has("fleet-limitations")) app.checkPairing(true)
+    if (grants.has("manage-claude-fallback")) grants.add("claude-fallback")
+    if (grants.has("fleet-limitations") || grants.has("claude-fallback")) app.checkPairing(true)
     operations = (await import("./operations.mjs")).operationsServer(app)
   }
   if (command === "gateway") {
     const prepare = positionals.length === 2 && positionals[1] === "prepare"
-    if ((!prepare && positionals.length !== 1) || Object.keys(values).some(key => !["allow", "prompt", "writes-from", "grants-from", "access-requests", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations"].includes(key))) {
+    if ((!prepare && positionals.length !== 1) || Object.keys(values).some(key => !["allow", "prompt", "writes-from", "grants-from", "access-requests", "netlify-team", "codex-home", "skills-from", "skill-files", "decisions", "workflows", "collect-workflows", "report-limitations", "fleet-limitations", "claude-fallback", "manage-claude-fallback"].includes(key))) {
       throw new Error("Run everyplace gateway --codex-home <dir> with --allow <server.tool> or --prompt <server.tool>.")
     }
     const { serveGateway } = await import("./gateway.mjs")
