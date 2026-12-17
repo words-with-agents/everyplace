@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { diagnose, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../shared/doctor.ts"
+import { agentCells, diagnose, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../shared/doctor.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
 const now = Date.parse("2026-12-15T12:00:00Z")
@@ -95,4 +95,19 @@ test("diagnoseMachines skips held instructions when workspace has no instruction
   })]
   assert.deepEqual(diagnoseMachines({ revision: 5, items, machines }, now), [])
   assert.equal(startupCost({ items }).rows.length, 1)
+})
+
+test("agentCells marks each agent as in sync, behind, needing a look, missing or unreported", () => {
+  const setup = { skills: { claude: { everyplace: 3, elsewhere: 0 }, codex: { everyplace: 3, elsewhere: 0 } }, routing: { claude: "default", codex: "default" } } as Machine["setup"]
+  const states = (machine: Machine, revision = 5) => Object.fromEntries(agentCells(machine, revision).map(cell => [cell.id, cell.word ?? cell.state]))
+  assert.deepEqual(states(makeMachine({ setup })), { codex: "sync", claude: "sync", gemini: "none", antigravity: "none" })
+  assert.deepEqual(states(makeMachine({ setup }), 7), { codex: "r5", claude: "r5", gemini: "none", antigravity: "none" })
+  assert.deepEqual(states(makeMachine({})), { codex: "unknown", claude: "unknown", gemini: "unknown", antigravity: "unknown" })
+  assert.deepEqual(states(makeMachine({ setup, revision: -1 })), { codex: "unknown", claude: "unknown", gemini: "unknown", antigravity: "unknown" })
+  const machine = makeMachine({
+    setup,
+    agentFiles: [{ agent: "gemini", instructions: { path: "GEMINI.md", exists: true, held: "edited" } }, { agent: "antigravity", error: "EACCES" }],
+    doctor: { id: "dc_1", requestedAt: now, result: { completedAt: now, changed: 0, mcp: { claude: null, codex: { configured: 1, executor: 0 }, antigravity: null } } },
+  })
+  assert.deepEqual(states(machine), { codex: "sync", claude: "MCP unreadable", gemini: "Kept local", antigravity: "MCP unreadable" })
 })

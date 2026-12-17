@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { formatTimeAgo } from "@vueuse/core"
-import { bytes } from "../../utils/computer"
+import { bytes, online } from "../../utils/computer"
 import MachineStatus from "./MachineStatus.vue"
-import { agentSetup, diagnoseItems, diagnoseMachines, mergeFindings, startupCost } from "../../../shared/doctor"
+import { agents } from "../../../shared/agents"
+import { agentCells, agentSetup, diagnoseItems, diagnoseMachines, startupCost } from "../../../shared/doctor"
 import type { Machine, View, WorkspaceDetail } from "../Workspace.vue"
+import ComputerDevice from "./ComputerDevice.vue"
 import ComputerScope from "./ComputerScope.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import PageHeader from "./PageHeader.vue"
@@ -14,38 +16,49 @@ const emit = defineEmits<{ go: [view: View] }>()
 const toast = useToast()
 const now = useClock(5000)
 const pairing = ref(false)
-const sending = ref(false)
+const sending = ref<string | null>(null)
+const opened = ref<string[]>([])
 const intro = { icon: "i-mingcute-stethoscope-line", text: "Pair a computer to check its disk space, memory and synced files from here." }
 const scope = useComputerScope()
 const machines = useScopedMachines(() => props.workspace)
 const items = computed(() => props.workspace.items)
 const itemFindings = computed(() => diagnoseItems(items.value))
-const machineFindings = computed(() => diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: machines.value }, now.value.getTime()))
-const findings = computed(() => mergeFindings(machineFindings.value, itemFindings.value))
 const startup = computed(() => startupCost({ items: items.value }))
-const empty = computed(() => !props.workspace.machines.length && !findings.value.length && !startup.value.rows.length)
+const empty = computed(() => !props.workspace.machines.length && !itemFindings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const computers = computed(() => machines.value.map(machine => ({ machine, agents: agentSetup(machine), result: machine.doctor?.result })))
+const rows = computed(() => machines.value.map(machine => ({
+  machine,
+  online: online(machine, now.value),
+  cells: agentCells(machine, props.workspace.revision),
+  agents: agentSetup(machine),
+  result: machine.doctor?.result,
+  findings: diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime()),
+})))
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
-const running = computed(() => machines.value.some(m => waiting(m) && now.value.getTime() - m.lastSeen < 120_000))
+const running = computed(() => machines.value.some(m => waiting(m) && online(m, now.value)))
+const checked = computed(() => Math.max(0, ...machines.value.map(m => m.doctor?.result?.completedAt ?? 0)))
 
 function status(m: Machine) {
   const check = m.doctor
   if (check?.result) return "Checked " + formatTimeAgo(new Date(check.result.completedAt), {}, now.value)
-  if (now.value.getTime() - m.lastSeen >= 120_000) return check ? "Queued until next sync" : "Offline"
+  if (!online(m, now.value)) return check ? "Queued until next sync" : "Offline"
   if (!check) return "Ready"
   return waiting(m) ? "Waiting for next sync…" : "Still waiting for the watcher"
 }
 
-async function run() {
-  sending.value = true
+function toggle(id: string) {
+  opened.value = opened.value.includes(id) ? opened.value.filter(o => o !== id) : [...opened.value, id]
+}
+
+async function run(machineId?: string) {
+  sending.value = machineId ?? "all"
   try {
-    await $fetch(`/api/workspaces/${props.workspace.id}/doctor`, { method: "POST", query: { machineId: scope.value || undefined } })
+    await $fetch(`/api/workspaces/${props.workspace.id}/doctor`, { method: "POST", query: { machineId: machineId ?? (scope.value || undefined) } })
     await props.refresh()
   } catch {
     toast.add({ title: "Couldn't start the check", description: "Check your connection and try again.", color: "error" })
   } finally {
-    sending.value = false
+    sending.value = null
   }
 }
 </script>
@@ -55,8 +68,9 @@ async function run() {
     <PageHeader title="Doctor" :intro="empty ? intro : undefined">
       <template v-if="workspace.machines.length">
         <ComputerScope :workspace="workspace" />
-        <CopyPrompt action="doctor" :workspace="workspace" />
-        <UiButton icon="i-mingcute-stethoscope-line" :label="running ? 'Checking…' : 'Run checks'" :loading="sending || running" @click="run" />
+        <span v-if="checked && !running" class="text-xs text-muted">Checked {{ formatTimeAgo(new Date(checked), {}, now) }}</span>
+        <CopyPrompt action="doctor" :workspace="workspace" icon-only />
+        <UiButton icon="i-mingcute-stethoscope-line" :label="running ? 'Checking…' : 'Run checks'" :loading="sending === 'all' || running" @click="run()" />
       </template>
       <template v-else>
         <UiButton icon="i-lucide-plus" label="Pair computer" @click="pairing = true" />
@@ -64,13 +78,135 @@ async function run() {
       </template>
     </PageHeader>
 
-    <ul v-if="findings.length">
-      <li v-for="(finding, index) in findings" :key="index">
-        <button type="button" class="everyplace-row gap-3 py-3" @click="emit('go', finding.view)">
-          <UiIcon :name="finding.icon" :class="finding.level === 'act' ? 'text-warning' : 'text-muted'" />
-          <span class="min-w-0 flex-1 wrap-anywhere">
-            <span class="block font-medium">{{ finding.title }}</span>
-            <span class="mt-0.5 block text-sm text-muted">{{ finding.detail }}</span>
+    <table v-if="rows.length" class="w-full table-fixed divide-y divide-default text-left text-sm">
+      <caption class="sr-only">Agents by computer</caption>
+      <colgroup>
+        <col class="sm:w-56">
+        <col v-for="agent in agents" :key="agent.id" class="w-8 sm:w-auto">
+        <col class="w-16 sm:w-24">
+      </colgroup>
+      <thead>
+        <tr class="text-xs text-muted">
+          <th scope="col" class="py-2 font-normal"><span class="sr-only">Computer</span></th>
+          <th v-for="agent in agents" :key="agent.id" scope="col" class="px-2 py-2 font-normal">
+            <span class="inline-flex min-w-0 items-center gap-2">
+              <UiIcon :name="agent.icon" class="shrink-0" />
+              <span class="truncate max-sm:sr-only">{{ agent.name }}</span>
+            </span>
+          </th>
+          <th scope="col" class="py-2"><span class="sr-only">Action</span></th>
+        </tr>
+      </thead>
+      <tbody v-for="row in rows" :key="row.machine.id">
+        <tr>
+          <th scope="row" class="font-normal">
+            <button
+              type="button" class="flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg py-2.5 text-left hover:bg-muted focus-visible:bg-muted"
+              :aria-expanded="opened.includes(row.machine.id)" :aria-controls="`doctor-${row.machine.id}`" @click="toggle(row.machine.id)"
+            >
+              <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-muted transition-transform" :class="opened.includes(row.machine.id) && 'rotate-90'" />
+              <span class="relative w-9 shrink-0 max-sm:hidden">
+                <ComputerDevice :icon="row.machine.icon" class="w-full" />
+                <span class="everyplace-dot absolute -right-0.5 -bottom-0.5 bg-default ring-2 ring-[var(--ui-bg)]" :data-state="row.online ? 'online' : 'offline'" aria-hidden="true" />
+              </span>
+              <span class="min-w-0">
+                <span class="block truncate font-medium">{{ row.machine.name }}</span>
+                <span v-if="!row.online || waiting(row.machine)" class="block truncate text-xs text-muted">{{ row.online ? "Waiting for next sync…" : `Seen ${formatTimeAgo(new Date(row.machine.lastSeen), {}, now)}` }}</span>
+              </span>
+            </button>
+          </th>
+          <td v-for="cell in row.cells" :key="cell.id" class="px-2">
+            <UiTooltip v-slot="{ trigger }" :text="cell.label">
+              <span v-bind="trigger" role="img" :aria-label="cell.label" class="flex min-w-0 items-center gap-2">
+                <span class="doctor-mark" :data-state="cell.state" />
+                <span v-if="cell.word" class="truncate text-warning max-sm:hidden">{{ cell.word }}</span>
+              </span>
+            </UiTooltip>
+          </td>
+          <td class="text-right">
+            <UiButton v-if="row.findings.length" size="sm" variant="ghost" class="max-sm:px-1.5" label="Review" :aria-label="`Review ${row.machine.name}`" :aria-expanded="opened.includes(row.machine.id)" @click="toggle(row.machine.id)" />
+            <UiTooltip v-else v-slot="{ trigger }" :text="`Check ${row.machine.name} again`">
+              <UiButton v-bind="trigger" size="sm" variant="ghost" icon="i-lucide-refresh-cw" :aria-label="`Check ${row.machine.name} again`" :loading="sending === row.machine.id || !!waiting(row.machine)" @click="run(row.machine.id)" />
+            </UiTooltip>
+          </td>
+        </tr>
+        <tr v-if="opened.includes(row.machine.id)" :id="`doctor-${row.machine.id}`">
+          <td :colspan="agents.length + 2" class="space-y-3 pb-4 pl-6.5">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
+              <MachineStatus :machine="row.machine" :revision="workspace.revision" />
+              <span role="status">{{ status(row.machine) }}</span>
+              <span v-if="row.machine.revision >= 0">Revision {{ row.machine.revision }}</span>
+              <span v-if="row.result?.changed != null">{{ row.result.changed ? `${row.result.changed} changed` : "Files match" }}</span>
+              <span>{{ bytes(row.machine.diskFree) }} disk free</span>
+              <span>{{ bytes(row.machine.memoryFree) }} memory free</span>
+              <button v-if="row.result?.files && row.result.files.settings !== 'off'" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', 'scripts')">
+                Agent settings {{ row.result.files.settings === "conflict" ? "need review" : row.result.files.settings }}
+              </button>
+              <span v-if="row.result?.files?.skills?.required">Local skill backups · {{ row.result.files.skills.protected }} of {{ row.result.files.skills.required }}</span>
+              <span v-if="row.result?.disk">
+                <template v-if="row.result.disk.atLeast">At least {{ bytes(row.result.disk.atLeast) }} reclaimable</template>
+                <template v-else-if="row.result.disk.atMost">Up to {{ bytes(row.result.disk.atMost) }} reclaimable</template>
+                <template v-else-if="row.result.disk.atMost === 0">No reclaimable space found</template>
+                <template v-else>No confirmed savings</template>
+                · whatfrees{{ row.result.disk.complete ? "" : " (partial scan)" }}
+                <template v-if="row.result.disk.mirrors"> · {{ row.result.disk.mirrors }} Fleetjobs {{ row.result.disk.mirrors === 1 ? "copy" : "copies" }} found</template>
+              </span>
+            </div>
+            <ul v-if="row.findings.length">
+              <li v-for="(finding, index) in row.findings" :key="index">
+                <button type="button" class="everyplace-row gap-3 py-2" @click="emit('go', finding.view)">
+                  <UiIcon :name="finding.icon" class="shrink-0" :class="finding.level === 'act' ? 'text-warning' : 'text-muted'" />
+                  <span class="min-w-0 flex-1 wrap-anywhere">
+                    <span class="block">{{ finding.title }}</span>
+                    <span class="block text-xs text-muted">{{ finding.detail }}</span>
+                  </span>
+                  <span class="sr-only">{{ finding.action }}</span>
+                  <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
+                </button>
+              </li>
+            </ul>
+            <p v-if="!row.machine.setup" class="text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
+            <div v-if="row.agents.length" class="divide-y divide-default">
+              <div v-for="agent in row.agents" :key="agent.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2 sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">
+                <div class="font-medium">
+                  {{ agent.name }}
+                  <div v-if="agent.route" class="font-normal text-muted">{{ routes[agent.route] }}</div>
+                </div>
+                <div v-if="agent.skills" class="tabular-nums">
+                  {{ agent.skills.everyplace }} synced {{ agent.skills.everyplace === 1 ? "skill" : "skills" }}
+                  <div v-if="agent.skills.elsewhere" class="text-muted">{{ agent.skills.elsewhere }} local</div>
+                </div>
+                <span v-else class="text-dimmed">–</span>
+                <div>
+                  <template v-if="agent.mcp?.configured">
+                    {{ agent.mcp.configured }} MCP {{ agent.mcp.configured === 1 ? 'entry' : 'entries' }}
+                    <div v-if="agent.mcp.executor" class="text-muted">{{ agent.mcp.executor }} via Executor</div>
+                  </template>
+                  <span v-else class="text-dimmed">{{ agent.mcp === null ? 'MCP unreadable' : agent.mcp || agent.id === 'gemini' ? '–' : 'MCP unchecked' }}</span>
+                </div>
+                <div>
+                  <span v-if="agent.instructions">Instructions · {{ agent.instructions }}</span>
+                  <div v-if="agent.memoryFiles" class="text-muted">{{ agent.memoryFiles }} memory {{ agent.memoryFiles === 1 ? 'file' : 'files' }}</div>
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <UiButton v-if="row.findings.length" size="sm" variant="outline" icon="i-lucide-refresh-cw" label="Check again" :loading="sending === row.machine.id || !!waiting(row.machine)" @click="run(row.machine.id)" />
+              <UiTooltip v-for="view in (['skills', 'connections', 'instructions'] as const)" :key="view" v-slot="{ trigger }" :text="view === 'connections' ? 'Routes and MCP entries show settings. Doctor doesn’t test connections.' : `Open ${view}`">
+                <button v-bind="trigger" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', view)">Review {{ view }}</button>
+              </UiTooltip>
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <ul v-if="itemFindings.length">
+      <li v-for="(finding, index) in itemFindings" :key="index">
+        <button type="button" class="everyplace-row gap-3 py-2.5" @click="emit('go', finding.view)">
+          <UiIcon :name="finding.icon" class="shrink-0" :class="finding.level === 'act' ? 'text-warning' : 'text-muted'" />
+          <span class="min-w-0 flex-1 sm:truncate">
+            {{ finding.title }}<span class="text-muted max-sm:block"><span class="max-sm:hidden"> · </span>{{ finding.detail }}</span>
           </span>
           <span class="sr-only">{{ finding.action }}</span>
           <UiIcon name="i-lucide-arrow-right" class="text-dimmed" />
@@ -78,69 +214,8 @@ async function run() {
       </li>
     </ul>
 
-    <section v-if="workspace.machines.length" class="divide-y divide-default border-y border-default text-sm">
-      <details v-for="{ machine, agents, result } in computers" :key="machine.id" class="group">
-        <summary class="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 py-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] [&::-webkit-details-marker]:hidden">
-          <UiIcon name="i-lucide-chevron-right" class="shrink-0 text-muted group-open:rotate-90" />
-          <span class="min-w-0 flex-1">
-            <span class="block wrap-anywhere font-medium">{{ machine.name }}</span>
-            <span role="status" class="block text-xs text-muted">{{ status(machine) }}</span>
-          </span>
-          <MachineStatus class="col-start-2 sm:col-start-3" :machine="machine" :revision="workspace.revision" />
-        </summary>
-        <div class="space-y-3 pb-4">
-          <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
-            <span v-if="result?.changed != null">{{ result.changed ? `${result.changed} changed` : "Files match" }}</span>
-            <span>{{ bytes(machine.diskFree) }} disk free</span>
-            <span>{{ bytes(machine.memoryFree) }} memory free</span>
-            <button v-if="result?.files && result.files.settings !== 'off'" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', 'scripts')">
-              Agent settings {{ result.files.settings === "conflict" ? "need review" : result.files.settings }}
-            </button>
-            <span v-if="result?.files?.skills?.required">Local skill backups · {{ result.files.skills.protected }} of {{ result.files.skills.required }}</span>
-          </div>
-          <p v-if="result?.disk" class="text-xs text-muted">
-            <template v-if="result.disk.atLeast">At least {{ bytes(result.disk.atLeast) }} reclaimable</template>
-            <template v-else-if="result.disk.atMost">Up to {{ bytes(result.disk.atMost) }} reclaimable</template>
-            <template v-else-if="result.disk.atMost === 0">No reclaimable space found</template>
-            <template v-else>No confirmed savings</template>
-            · whatfrees{{ result.disk.complete ? "" : " (partial scan)" }}
-            <span v-if="result.disk.mirrors"> · {{ result.disk.mirrors }} Fleetjobs {{ result.disk.mirrors === 1 ? "copy" : "copies" }} found</span>
-          </p>
-          <p v-if="!machine.setup" class="text-sm text-muted">Skill counts and routes unavailable. Update the CLI and restart sync.</p>
-          <div v-if="agents.length" class="divide-y divide-default border-y border-default">
-            <div v-for="row in agents" :key="row.id" class="grid grid-cols-2 gap-x-3 gap-y-1 py-2.5 text-sm sm:grid-cols-[1fr_1.2fr_1.2fr_1.3fr]">
-              <div class="font-medium">
-                {{ row.name }}
-                <div v-if="row.route" class="font-normal text-muted">{{ routes[row.route] }}</div>
-              </div>
-              <div v-if="row.skills" class="tabular-nums">
-                {{ row.skills.everyplace }} synced {{ row.skills.everyplace === 1 ? "skill" : "skills" }}
-                <div v-if="row.skills.elsewhere" class="text-muted">{{ row.skills.elsewhere }} local</div>
-              </div>
-              <span v-else class="text-dimmed">–</span>
-              <div>
-                <template v-if="row.mcp?.configured">
-                  {{ row.mcp.configured }} MCP {{ row.mcp.configured === 1 ? 'entry' : 'entries' }}
-                  <div v-if="row.mcp.executor" class="text-muted">{{ row.mcp.executor }} via Executor</div>
-                </template>
-                <span v-else class="text-dimmed">{{ row.mcp === null ? 'MCP unreadable' : row.mcp || row.id === 'gemini' ? '–' : 'MCP unchecked' }}</span>
-              </div>
-              <div>
-                <span v-if="row.instructions">Instructions · {{ row.instructions }}</span>
-                <div v-if="row.memoryFiles" class="text-muted">{{ row.memoryFiles }} memory {{ row.memoryFiles === 1 ? 'file' : 'files' }}</div>
-              </div>
-            </div>
-          </div>
-          <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-            <button v-for="view in (['skills', 'connections', 'instructions'] as const)" :key="view" type="button" class="cursor-pointer underline underline-offset-4" @click="emit('go', view)">Review {{ view }}</button>
-          </div>
-          <p class="text-xs text-muted">Routes and MCP entries show settings. Doctor doesn’t test connections.</p>
-        </div>
-      </details>
-    </section>
-
     <details v-if="startup.rows.length" class="text-sm">
-      <summary class="cursor-pointer text-muted">Startup context · about {{ startup.total.toLocaleString("en") }} tokens</summary>
+      <summary class="cursor-pointer text-muted">Startup context · about {{ startup.total.toLocaleString("en") }} tokens from skill descriptions and instructions</summary>
       <div class="mt-4 flex flex-col gap-2.5">
         <div v-for="row in startup.rows" :key="row.kind + row.name" class="grid grid-cols-[minmax(0,10rem)_1fr_4rem] items-center gap-3">
           <span class="truncate" :class="row.kind === 'skill' && 'font-mono text-sm'">{{ row.name }}</span>
@@ -150,9 +225,22 @@ async function run() {
           <span class="text-right text-xs text-muted tabular-nums">{{ row.tokens.toLocaleString("en") }}</span>
         </div>
         <p v-if="startup.more" class="text-xs text-dimmed">and {{ startup.more }} more</p>
-        <p class="text-sm text-muted">Includes skill names and descriptions, plus the full text of instructions.</p>
       </div>
     </details>
     <PairModal v-model:open="pairing" :workspace="workspace" @refresh="refresh()" />
   </div>
 </template>
+
+<style scoped>
+.doctor-mark {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--ink);
+}
+.doctor-mark[data-state="behind"] { background: var(--accent-ink); }
+.doctor-mark[data-state="attention"] { background: var(--accent-ink); border-radius: 1px; transform: rotate(45deg); }
+.doctor-mark[data-state="none"] { height: 1.5px; border-radius: 0; background: var(--quiet); opacity: 0.6; }
+.doctor-mark[data-state="unknown"] { background: none; border: 1.5px dotted var(--quiet); }
+</style>

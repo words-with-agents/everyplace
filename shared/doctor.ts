@@ -1,5 +1,5 @@
 import { estimateTokens } from "@loadsheet/core"
-import { agents } from "./agents.ts"
+import { agents, type Agent } from "./agents.ts"
 import { skillFields } from "./skill-fields.ts"
 import type { Item, Machine } from "../server/utils/everyplace.ts"
 
@@ -30,6 +30,24 @@ export function agentSetup(machine: Machine) {
   })
 }
 
+const heldReasons = new Set(["symlink", "not-a-file", "removed", "edited"])
+export type AgentCell = { id: Agent; name: string; state: "sync" | "behind" | "attention" | "none" | "unknown"; label: string; word?: string }
+
+/** One mark per agent on a computer: in sync, behind, needs a look, not found, or not reported yet. */
+export function agentCells(machine: Machine, revision: number): AgentCell[] {
+  const rows = new Map(agentSetup(machine).map(row => [row.id, row]))
+  const reported = machine.revision >= 0 && (machine.setup || machine.agentFiles)
+  return agents.map(({ id, name }): AgentCell => {
+    const row = rows.get(id)
+    if (!reported) return { id, name, state: "unknown", label: "Not reported yet" }
+    if (!row) return { id, name, state: "none", label: "Not installed" }
+    if (row.mcp === null) return { id, name, state: "attention", word: "MCP unreadable", label: "Couldn't read its MCP settings" }
+    if (row.instructions === "unreadable") return { id, name, state: "attention", word: "Unreadable", label: "Couldn't read its instructions" }
+    if (row.instructions && heldReasons.has(row.instructions)) return { id, name, state: "attention", word: "Kept local", label: `Everyplace leaves its instructions alone (${row.instructions})` }
+    if (machine.revision < revision) return { id, name, state: "behind", word: `r${machine.revision}`, label: `Has r${machine.revision}, the library is at r${revision}` }
+    return { id, name, state: "sync", label: "In sync" }
+  })
+}
 /** The same summary for Console and OAuth. Keep file contents, paths, peers and jobs out. */
 export function doctorReport(workspace: Report) {
   const computers = workspace.machines.map(machine => {
