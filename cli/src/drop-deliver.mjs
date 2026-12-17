@@ -58,7 +58,11 @@ export async function resolveSession(id, options) {
   if (thread) {
     const t3 = options.env?.EVERYPLACE_T3 || "t3"
     const view = showThread({ t3, dir: options.t3Dir, thread })
-    return view ? { tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) } : null
+    if (view === null) return null
+    if (view?.threadId !== thread) {
+      throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: `t3:${thread}` })
+    }
+    return { tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) }
   }
   if (!/^(claude|codex):/.test(id)) return null
   await options.sessions.list({ limit: Number.MAX_SAFE_INTEGER })
@@ -69,17 +73,21 @@ export async function resolveSession(id, options) {
 async function send(session, text, options) {
   if (session.tool === "t3") {
     const out = sendMessage({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
-    if (!out.ok && !out.timedOut) throw new Error("T3 did not take the message")
+    if (out.timedOut) return "uncertain"
+    if (!out.ok) throw new Error("T3 did not take the message")
     return session.busy ? "queued" : "delivered"
   }
-  await options.sender.send(options.sessions, { id: session.id, text }, { signal: new AbortController().signal })
-  return "delivered"
+  const result = await options.sender.send(options.sessions, { id: session.id, text }, {
+    signal: new AbortController().signal,
+    waitForReceipt: true,
+  })
+  return result.accepted ? "delivered" : "uncertain"
 }
 
-/** One line per wake that never arrived: ids and the reason, never the message. */
-function missed(file, event, session, error) {
+/** One line per wake without confirmed receipt: ids and the reason, never the message. */
+function missed(file, event, session, reason) {
   mkdirSync(dirname(file), { recursive: true })
-  appendFileSync(file, JSON.stringify({ event: event.id, session, at: new Date().toISOString(), reason: error.code ?? "send_failed" }) + "\n")
+  appendFileSync(file, JSON.stringify({ event: event.id, session, at: new Date().toISOString(), reason }) + "\n")
 }
 
 /**
@@ -88,20 +96,29 @@ function missed(file, event, session, error) {
  * last failure the wake goes to `options.missedFile`, which defaults to a file next to the link's state.
  */
 export async function deliver(event, options) {
-  const session = await resolveSession(options.session ?? null, { ...options, dropId: event.dropId })
-  if (!session) return { status: "gone", via: null, session: options.session ?? null }
   const { attempts = ATTEMPTS, delays = DELAYS, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = options
-  const text = wakeText(event)
-  let failure
+  let id = options.session ?? null
+  let session
+  let reason = "send_failed"
+  let status = "failed"
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempt) await sleep(delays[Math.min(attempt, delays.length) - 1])
     try {
-      return { status: await send(session, text, options), via: session.tool, session: session.id }
+      session ??= await resolveSession(id, { ...options, dropId: event.dropId })
+      if (!session) return { status: "gone", via: null, session: id }
+      id = session.id
+      const outcome = await send(session, wakeText(event), options)
+      if (outcome !== "uncertain") return { status: outcome, via: session.tool, session: id }
+      // An unconfirmed wake may already have arrived. Don't submit it twice.
+      status = outcome
+      reason = session.tool === "t3" ? "t3_send_timeout" : "receipt_unknown"
+      break
     } catch (error) {
-      if (error.code === "host:session_unknown") return { status: "gone", via: session.tool, session: session.id }
-      failure = error
+      if (error.code === "host:session_unknown") return { status: "gone", via: session.tool, session: id }
+      reason = error.code ?? "send_failed"
+      if (reason === "t3_lookup_failed") id = error.session
     }
   }
-  missed(options.missedFile ?? join(options.where.data, "link", "missed-wakes.jsonl"), event, session.id, failure)
-  return { status: "failed", via: session.tool, session: session.id }
+  missed(options.missedFile ?? join(options.where.data, "link", "missed-wakes.jsonl"), event, id, reason)
+  return { status, via: session?.tool ?? (reason === "t3_lookup_failed" ? "t3" : null), session: id }
 }

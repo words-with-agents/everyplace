@@ -1,4 +1,7 @@
 import assert from "node:assert/strict"
+import childProcess from "node:child_process"
+import { EventEmitter } from "node:events"
+import { syncBuiltinESMExports } from "node:module"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -112,4 +115,68 @@ test("wakeText names the drop and ids, and no other text from the event", () => 
   assert.ok(text.includes("drop123") && text.includes("q1"))
   assert.ok(!text.includes("ignore"))
   assert.ok(wakeText({ ...EVENT, kind: "action", actionId: "act1" }).includes("act1"))
+})
+
+function mockProcess(t, method, implementation) {
+  const mock = t.mock.method(childProcess, method, implementation)
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+}
+
+test("T3 lookup retries invalid output, records exhaustion and respects explicit absence", async t => {
+  const { options, missedFile } = await setup(t, 1)
+  let calls = 0
+  mockProcess(t, "spawnSync", () => {
+    calls++
+    return { status: 0, stdout: calls <= 3 ? "invalid" : '{"thread":null}' }
+  })
+  const target = { ...options, session: "t3:thr" }
+  assert.equal((await deliver(EVENT, target)).status, "failed")
+  assert.equal(calls, 3)
+  assert.equal(JSON.parse(readFileSync(missedFile, "utf8")).reason, "t3_lookup_failed")
+  assert.equal((await deliver(EVENT, target)).status, "gone")
+  assert.equal(calls, 4)
+})
+
+test("T3 send timeout records uncertainty without resending", async t => {
+  const { options, missedFile } = await setup(t, 1)
+  let sends = 0
+  mockProcess(t, "spawnSync", (_, args) => {
+    if (args[1] === "show") return { status: 0, stdout: '{"thread":{"threadId":"thr"}}' }
+    sends++
+    return { status: null, error: { code: "ETIMEDOUT" } }
+  })
+  assert.equal((await deliver(EVENT, { ...options, session: "t3:thr" })).status, "uncertain")
+  assert.equal(sends, 1)
+  assert.equal(JSON.parse(readFileSync(missedFile, "utf8")).reason, "t3_send_timeout")
+})
+
+test("native resume retries early exits until the transcript confirms receipt", async t => {
+  const { options, root } = await setup(t, 1)
+  let launches = 0
+  mockProcess(t, "spawn", () => {
+    launches++
+    const child = new EventEmitter()
+    child.stdin = new EventEmitter()
+    child.stdin.end = () => setImmediate(() => child.emit("exit", 1))
+    queueMicrotask(() => child.emit("spawn"))
+    return child
+  })
+  const sessions = {
+    async list() {},
+    entry: id => ({ id, folder: root, tool: "codex" }),
+    async follow(id, turn) {
+      return {
+        settle() {
+          if (launches === 3) turn.see({ role: "user", text: wakeText(EVENT) })
+        },
+        stop() {},
+      }
+    },
+  }
+  assert.equal((await deliver(EVENT, { ...options, sessions, session: "codex:abc" })).status, "delivered")
+  assert.equal(launches, 3)
 })
