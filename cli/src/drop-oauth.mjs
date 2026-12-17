@@ -52,7 +52,10 @@ async function tokenRequest(endpoint, form) {
     body: new URLSearchParams(form),
   })
   const body = await res.json().catch(() => ({}))
-  if (!res.ok || !body.access_token) throw Object.assign(new Error(`Drop did not issue a token (HTTP ${res.status}).`), { refused: res.status < 500 })
+  if (!res.ok || !body.access_token) {
+    const refused = res.status < 500 && ![408, 425, 429].includes(res.status) && body?.error !== "temporarily_unavailable"
+    throw Object.assign(new Error(`Drop did not issue a token (HTTP ${res.status}).`), { refused })
+  }
   return body
 }
 

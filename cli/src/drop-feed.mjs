@@ -38,9 +38,8 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
   const pause = ms => wait(ms, undefined, { signal }).catch(() => {})
 
   async function turn() {
-    const config = readJson(files.config)
     let tokens = readTokens(where)
-    if (!config?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
+    if (!readJson(files.config)?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
     let renewed = false
     const renew = async () => {
       renewed = true
@@ -67,12 +66,18 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
       await res.body?.cancel()
       throw new Error(`Drop answered ${res.status}. Retrying.`)
     }
+    const page = res.status === 204 ? null : await res.json()
     record({ lastPollAt: new Date(now()).toISOString(), error: null })
+    if (page) {
+      for (const event of page.events) {
+        // A poll or an earlier wake may have outlasted the permission to dispatch.
+        const config = readJson(files.config)
+        if (signal.aborted || !config?.enabled) return idleMs
+        await handle(event, config, send)
+      }
+      cursor = Math.max(cursor, page.cursor)
+    }
     backoff = 0
-    if (res.status === 204) return 0
-    const page = await res.json()
-    cursor = Math.max(cursor, page.cursor)
-    for (const event of page.events) await handle(event, config, send)
     return 0
   }
 
@@ -91,6 +96,7 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
     }
     const res = await send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
     await res.body?.cancel()
+    if (!res.ok) throw new Error(`Drop acknowledgement failed (HTTP ${res.status}). Retrying.`)
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -243,6 +243,72 @@ test("server errors back off instead of retrying at once", async t => {
   await run(["status"], where, out)
   assert.match(out.join("\n"), /Last poll: \d{4}-/)
   assert.match(out.join("\n"), /Last error: none/)
+})
+
+test("disable during a long poll leaves every returned event untouched", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test")
+  await enable(where)
+  const poll = Promise.withResolvers()
+  const request = t.mock.method(globalThis, "fetch", () => poll.promise)
+  const { delivered } = reader(t, where)
+  await until(() => request.mock.callCount() === 1)
+  await run(["disable"], where)
+  poll.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
+  await until(() => existsSync(dropFiles(where).status))
+  assert.equal(delivered.length, 0)
+  assert.equal(request.mock.callCount(), 1)
+})
+
+test("a rejected acknowledgement reports the error and retries without another wake", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test")
+  await enable(where)
+  const page = { events: [event(1, "retry")], cursor: 1 }
+  const retry = Promise.withResolvers()
+  const acks = []
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (!url.pathname.endsWith("/ack")) {
+      if (!acks.length) return Response.json(page)
+      if (acks.length === 1) return retry.promise
+      return new Response(null, { status: 204 })
+    }
+    acks.push(JSON.parse(init.body))
+    return new Response(null, { status: acks.length === 1 ? 500 : 200 })
+  })
+  const { delivered, logs } = reader(t, where)
+  try {
+    await until(() => logs.length > 0)
+    assert.equal(logs[0].dropFeed.event, "poll_failed")
+    const out = []
+    await run(["status"], where, out)
+    assert.match(out.join("\n"), /Last error: .*500/)
+  } finally {
+    retry.resolve(Response.json(page))
+  }
+  await until(() => logs.some(entry => entry.dropFeed.event === "acknowledged"))
+  assert.equal(delivered.length, 1)
+  assert.deepEqual(acks[0], acks[1])
+})
+
+test("a rate-limited token refresh backs off and resumes without another sign-in", async t => {
+  const where = place(t)
+  connected(where, "https://drop.test", { expiresAt: 0 })
+  await enable(where)
+  let attempts = 0
+  let auth
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (String(url).endsWith("/token"))
+      return ++attempts === 1 ? Response.json({}, { status: 429 }) : Response.json({ access_token: NEW_ACCESS, expires_in: 3600 })
+    auth = init.headers.authorization
+    return new Response(null, { status: 204 })
+  })
+  const { logs } = reader(t, where)
+  await until(() => logs.length > 0)
+  assert.equal(logs[0].dropFeed.event, "poll_failed")
+  await until(() => auth)
+  assert.equal(attempts, 2)
+  assert.equal(auth, `Bearer ${NEW_ACCESS}`)
 })
 
 test("disable while running stops further reads without a restart", async t => {
