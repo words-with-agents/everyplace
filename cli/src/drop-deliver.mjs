@@ -1,0 +1,108 @@
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { sendMessage, showThread } from "./recovery-t3.mjs"
+
+// Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
+// this finds the session on this machine, whatever tool runs it, and hands it a short message that
+// names ids and nothing else. The session reads the details in Drop with its own Drop tools.
+
+const ATTEMPTS = 3
+const DELAYS = [500, 2000]
+const RESOLVER_MS = 10_000
+
+const WHAT = {
+  comment: event => `comment ${event.messageId}`,
+  decision: event => `answer to decision ${event.questionId}`,
+  action: event => `button ${event.actionId}`,
+  start: () => "request to start work",
+}
+
+/** The message a session receives. Built from ids only. */
+export function wakeText(event) {
+  const what = WHAT[event.kind](event)
+  return `Drop ${event.dropId}, version ${event.version}: there is a new ${what}. Read it in Drop with your Drop tools and reply there.`
+}
+
+/** The session id the resolver command names for a drop. It reads `{"op":"lookup","drop":"<id>"}` on stdin and prints `{"session":"<id>"}`. */
+async function lookup([command, ...args], dropId) {
+  const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"] })
+  child.on("error", () => {})
+  child.stdin.on("error", () => {})
+  child.stdin.end(JSON.stringify({ op: "lookup", drop: dropId }))
+  let out = ""
+  child.stdout.on("data", chunk => { out += chunk })
+  const timer = setTimeout(() => child.kill(), RESOLVER_MS)
+  await once(child, "close")
+  clearTimeout(timer)
+  try {
+    const { session } = JSON.parse(out)
+    return typeof session === "string" ? session : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The session `id` names, or null when it is gone. `claude:` and `codex:` ids must be in the link's
+ * recent session list; `t3:<thread>` and `t3-thread://v2/<environment>/<thread>` must be a thread T3
+ * knows. A null id asks `options.resolver` (an argv array) for the session of `options.dropId`.
+ */
+export async function resolveSession(id, options) {
+  if (id === null) {
+    if (!options.resolver) return null
+    const answer = await lookup(options.resolver, options.dropId)
+    return answer && resolveSession(answer, options)
+  }
+  const thread = /^t3:(.+)$/.exec(id)?.[1] ?? /^t3-thread:\/\/v2\/[^/]+\/(.+)$/.exec(id)?.[1]
+  if (thread) {
+    const t3 = options.env?.EVERYPLACE_T3 || "t3"
+    const view = showThread({ t3, dir: options.t3Dir, thread })
+    return view ? { tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) } : null
+  }
+  if (!/^(claude|codex):/.test(id)) return null
+  await options.sessions.list({ limit: Number.MAX_SAFE_INTEGER })
+  const session = options.sessions.entry(id)
+  return session ? { tool: session.tool, id } : null
+}
+
+async function send(session, text, options) {
+  if (session.tool === "t3") {
+    const out = sendMessage({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
+    if (!out.ok && !out.timedOut) throw new Error(out.error || "T3 did not take the message")
+    return session.busy ? "queued" : "delivered"
+  }
+  await options.sender.send(options.sessions, { id: session.id, text }, { signal: new AbortController().signal })
+  return "delivered"
+}
+
+/** One line per wake that never arrived: ids and the reason, never the message. */
+function missed(file, event, session, error) {
+  mkdirSync(dirname(file), { recursive: true })
+  appendFileSync(file, JSON.stringify({ event: event.id, session, at: new Date().toISOString(), reason: error.code ?? error.message.slice(0, 200) }) + "\n")
+}
+
+/**
+ * Wakes the session named by `options.session` (or, when null, found through `options.resolver`).
+ * Tries `options.attempts` times, 3 by default, waiting `options.delays` between tries. After the
+ * last failure the wake goes to `options.missedFile`, which defaults to a file next to the link's state.
+ */
+export async function deliver(event, options) {
+  const session = await resolveSession(options.session ?? null, { ...options, dropId: event.dropId })
+  if (!session) return { status: "gone", via: null, session: options.session ?? null }
+  const { attempts = ATTEMPTS, delays = DELAYS, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = options
+  const text = wakeText(event)
+  let failure
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt) await sleep(delays[Math.min(attempt, delays.length) - 1])
+    try {
+      return { status: await send(session, text, options), via: session.tool, session: session.id }
+    } catch (error) {
+      if (error.code === "host:session_unknown") return { status: "gone", via: session.tool, session: session.id }
+      failure = error
+    }
+  }
+  missed(options.missedFile ?? join(options.where.data, "link", "missed-wakes.jsonl"), event, session.id, failure)
+  return { status: "failed", via: session.tool, session: session.id }
+}
