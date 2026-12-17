@@ -164,6 +164,7 @@ export function claudeEnvironment(home, env, registration = undefined, headless 
   const clean = { ...env }
   delete clean.EVERYPLACE_CLAUDE_REGISTRATION
   delete clean.EVERYPLACE_CLAUDE_HEADLESS
+  delete clean.EVERYPLACE_CLAUDE_STREAM
   delete clean.EVERYPLACE_CLAUDE_TERMINAL
   if (registration) clean.EVERYPLACE_CLAUDE_REGISTRATION = registration
   if (registration && headless) clean.EVERYPLACE_CLAUDE_HEADLESS = "1"
@@ -246,7 +247,7 @@ async function observe(home) {
   const dir = dirname(dirname(home))
   if (hook_event_name === "SessionStart" && session_id && cwd)
     await started(dir, registration, session_id, cwd, process.env.EVERYPLACE_CLAUDE_HEADLESS === "1")
-  if (hook_event_name === "StopFailure" && error === "rate_limit")
+  if (hook_event_name === "StopFailure" && error === "rate_limit" && process.env.EVERYPLACE_CLAUDE_STREAM !== "1")
     await route(dir, { event: "limited", registration })
   terminalEvent(home, event)
 }
@@ -455,9 +456,24 @@ function sdkSession() {
   }
 }
 
+const accountRateLimits = new Set(["five_hour", "seven_day"])
+
+export function rateLimitModel(info, activeModel) {
+  const type = typeof info?.rateLimitType === "string" ? info.rateLimitType : ""
+  if (!type || accountRateLimits.has(type)) return undefined
+  const scoped = /^seven_day_(opus|sonnet|haiku|fable)$/.exec(type)
+  if (scoped) return scoped[1]
+  // Model-scoped limits like seven_day_overage_included keep the seven_day account window allowed.
+  const windows = info?.unifiedWindows
+  if (windows?.five_hour?.status === "rejected" || windows?.seven_day?.status === "rejected") return undefined
+  return activeModel || undefined
+}
+
 // Print mode can return a 429 without running the StopFailure hook.
 async function printClaude(dir, args, env, format, live, model) {
-  const child = spawn("claude", args, { env, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
+  const jsonStream = format === "json" || format === "stream-json"
+  const childEnv = jsonStream ? { ...env, EVERYPLACE_CLAUDE_STREAM: "1" } : env
+  const child = spawn("claude", args, { env: childEnv, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
   if (live) {
     child.stdin.on("error", error => {
       if (error.code !== "EPIPE") throw error
@@ -471,25 +487,32 @@ async function printClaude(dir, args, env, format, live, model) {
   for (const signal of signals) process.on(signal, forward)
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
   let pending = "", oversized = false, textLimit = false, rejected = false
-  let reported, bound, knownReset = false
-  function report(reset) {
+  let activeModel = model
+  let reported, bound, reportedKey = "", knownReset = false
+  function report(reset, limitModel = undefined) {
     const known = Number.isSafeInteger(reset) && reset * 1000 > Date.now()
-    if (reported && (knownReset || !known)) return
+    const key = limitModel ?? ""
+    if (reported && !known && !key) return
+    if (reported && reportedKey === key && (knownReset || !known)) return
+    reportedKey = key
     knownReset = known
-    reported = Promise.resolve(reported).then(() => route(dir, { event: "limited", registration, reset }))
+    const payload = limitModel ? { event: "limited", registration, reset, model: limitModel } : { event: "limited", registration, reset }
+    reported = Promise.resolve(reported).then(() => route(dir, payload))
       .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
   }
   async function prepare(id) {
     await Promise.all([reported, bound])
-    return canResume(dir, hash("session", id), env, model)
+    return canResume(dir, hash("session", id), env, activeModel)
   }
   function observe(event) {
+    if (event?.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model)
+      activeModel ||= event.model
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
     if (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected") {
       rejected = true
-      report(event.rate_limit_info.resetsAt)
+      report(event.rate_limit_info.resetsAt, rateLimitModel(event.rate_limit_info, activeModel))
     }
     if (event?.type !== "result" || event.parent_tool_use_id) return
     const limited = (event.is_error && event.api_error_status === 429)

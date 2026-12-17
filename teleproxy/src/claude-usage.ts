@@ -4,7 +4,7 @@ import { lstatSync } from "node:fs"
 import { isPrivateDirectory } from "./accounts.ts"
 import { activeQuotaWindow, claudeEnvironment, quota, replaceFile, snapshot } from "./claude-launch.mjs"
 import { claudeProfiles, type ClaudeProfile } from "./claude.ts"
-import { claudeIdle } from "./claude-rotation.ts"
+import { claudeIdle, reconcileClaudeCooldowns } from "./claude-rotation.ts"
 import { parseLimits, remaining, type Window } from "./routing.ts"
 import type { Pool } from "./pool.ts"
 
@@ -85,6 +85,14 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
         }
         next.set(registration, Math.min(checked + interval, limits.week?.renews ?? Infinity))
         replaceFile(snapshot(home), JSON.stringify({ ...limits, checked, models: Object.fromEntries(limits.models) }), 0o600)
+        const accountAvailable = Boolean(
+          (session || week)
+          && (!limits.session || limits.session.left > 0)
+          && (!limits.week || limits.week.left > 0),
+        )
+        const availableModels = Array.from(models.entries()).filter(([, limit]) => limit.left > 0).map(([modelName]) => modelName)
+        if (accountAvailable || availableModels.length)
+          reconcileClaudeCooldowns(pool.dir, registration, { account: accountAvailable, models: availableModels })
         if (!week || !model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
           || (limits.session && limits.session.left !== 100) || !remaining(limits, now, model).left
           || !claudeIdle(pool.dir, registration, checked - interval) || !pool.reserve("claude-" + name, week, now)) continue

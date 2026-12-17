@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { promisify } from "node:util"
-import { runPoolClaude } from "../src/claude-launch.mjs"
+import { rateLimitModel, runPoolClaude } from "../src/claude-launch.mjs"
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "claude-launch-"))
@@ -92,4 +92,71 @@ test("the launcher keeps malformed control replies out of stderr", async t => {
   const { listen, launch } = fixture(t)
   await listen(res => res.end("private response"))
   await assert.rejects(launch(), { code: 1, stderr: "Invalid Teleproxy response for Claude rotation\n" })
+})
+
+test("rateLimitModel distinguishes model-scoped limits from account-wide limits", () => {
+  assert.equal(rateLimitModel({ rateLimitType: "five_hour" }, "claude-fable-5-2"), undefined)
+  assert.equal(rateLimitModel({ rateLimitType: "seven_day" }, "claude-fable-5-2"), undefined)
+  assert.equal(rateLimitModel({ rateLimitType: "seven_day_opus" }, "claude-sonnet-5-5"), "opus")
+  assert.equal(rateLimitModel({
+    rateLimitType: "seven_day_overage_included",
+    unifiedWindows: {
+      seven_day: { status: "allowed" },
+      seven_day_overage_included: { status: "rejected" },
+    },
+  }, "claude-fable-5-2"), "claude-fable-5-2")
+  assert.equal(rateLimitModel({
+    rateLimitType: "seven_day_overage_included",
+    unifiedWindows: {
+      seven_day: { status: "rejected" },
+      seven_day_overage_included: { status: "rejected" },
+    },
+  }, "claude-fable-5-2"), undefined)
+})
+
+test("printClaude reports model-scoped rate_limit_event without result fallback clobbering it", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-limit-scope-"))
+  const bin = join(dir, "bin")
+  const home = join(dir, "claude", "studio")
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(join(home, "settings.json"), "{}\n", { mode: 0o600 })
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  writeFileSync(join(bin, "claude"), `#!/usr/bin/env node
+console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s1", model: "claude-fable-5-2" }))
+console.log(JSON.stringify({
+  type: "rate_limit_event",
+  rate_limit_info: {
+    status: "rejected",
+    resetsAt: ${reset},
+    rateLimitType: "seven_day_overage_included",
+    unifiedWindows: { seven_day: { status: "allowed" }, seven_day_overage_included: { status: "rejected" } }
+  }
+}))
+console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s1" }))
+`, { mode: 0o700 })
+
+  const events: Array<Record<string, unknown>> = []
+  const server = createServer((req, res) => {
+    let body = ""
+    req.on("data", chunk => { body += chunk })
+    req.on("end", () => {
+      const payload = JSON.parse(body)
+      events.push(payload)
+      if (payload.event) res.end("{}")
+      else res.end(JSON.stringify({ name: "studio", registration: "a".repeat(64) }))
+    })
+  })
+  server.listen(join(dir, "control.sock"))
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const env = { HOME: dir, PATH: `${bin}:${process.env.PATH ?? ""}` }
+  const code = await runPoolClaude(dir, ["-p", "--output-format", "stream-json", "--model", "claude-fable-5-2", "hi"], env)
+  assert.equal(code, 0)
+  const limited = events.filter(e => e.event === "limited")
+  assert.deepEqual(limited, [{ event: "limited", registration: "a".repeat(64), reset, model: "claude-fable-5-2" }])
 })
