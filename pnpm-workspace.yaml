@@ -1,5 +1,4 @@
 packages:
-  - teleproxy
   - packages/*
 
 minimumReleaseAgeExclude:

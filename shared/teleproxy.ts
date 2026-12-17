@@ -1,5 +1,5 @@
 import * as v from "valibot"
-import { fallbackClients, fallbackModels, maxFallbackRules } from "../teleproxy/src/claude-fallback.ts"
+import { fallbackClients, fallbackModels, maxFallbackRules } from "../packages/teleproxy/src/claude-fallback.ts"
 
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
 const id = v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/))

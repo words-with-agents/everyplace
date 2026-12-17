@@ -44,9 +44,9 @@ Exit 2 means review `review[]`. Use each item's `id` and `action`. Exit 1 means 
 
 ## 3. Start the new service beside the old one
 
-For local Claude Code alone, a named account can run independently. For automatic rotation or Codex, follow [Teleproxy installation](https://github.com/words-with-agents/everyplace/blob/main/teleproxy/README.md#install) on a Linux primary. Build the service separately from the CLI. Use a private, absolute pool directory outside synced folders. Separate profiles that cannot share conversations.
+For local Claude Code alone, a named account can run independently. For automatic rotation or Codex, follow [Teleproxy installation](https://github.com/words-with-agents/everyplace/blob/main/packages/teleproxy/README.md#install) on a Linux primary. Build the service separately from the CLI. Use a private, absolute pool directory outside synced folders. Separate profiles that cannot share conversations.
 
-From the built `teleproxy` directory, use an unused loopback port. Supply a new high-entropy client token of at least 32 characters through a private environment. Use a clean service environment without upstream, split routing or fallback settings. Export the token for the process and keep it out of shell history.
+Start the service from `packages/teleproxy` on an unused loopback port. Supply a new high-entropy client token of at least 32 characters through a private environment. Use a clean service environment without upstream, split routing or fallback settings. Export the token for the process and keep it out of shell history.
 
 ```sh
 export TELEPROXY_POOL_DIR="$HOME/.local/share/everyplace/accounts"
@@ -64,7 +64,7 @@ everyplace teleproxy login codex studio-codex
 everyplace teleproxy status
 ```
 
-Use the provider's own sign-in. Keep one refresh owner per grant. Use a fresh sign-in on another machine or a private tunnel to the primary. Check renewal before retiring the old owner. Configure the matching Codex OAuth client ID for automatic renewal as described in the [native pool instructions](https://github.com/words-with-agents/everyplace/blob/main/teleproxy/README.md#run-a-native-codex-pool).
+Use the provider's own sign-in. Keep one refresh owner per grant. Use a fresh sign-in on another machine or a private tunnel to the primary. Check renewal before retiring the old owner. Configure the matching Codex OAuth client ID for automatic renewal as described in the [native pool instructions](https://github.com/words-with-agents/everyplace/blob/main/packages/teleproxy/README.md#run-a-native-codex-pool).
 
 ## 4. Switch one client at a time
 

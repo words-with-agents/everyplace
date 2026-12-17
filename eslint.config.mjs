@@ -4,7 +4,7 @@ import vueParser from "vue-eslint-parser"
 import setupTerms from "./scripts/setup-terms.mjs"
 
 // Oxlint is the linter. ESLint runs only glosslint, which needs a parser that reads Vue templates.
-const folders = ["app", "desktop", "server", "shared", "teleproxy/src"]
+const folders = ["app", "desktop", "server", "shared", "packages/teleproxy/src"]
 const sources = folder => `${folder}/**/*.{ts,mts,mjs,js,vue}`
 
 export default [

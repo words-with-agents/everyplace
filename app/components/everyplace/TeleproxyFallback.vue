@@ -2,7 +2,7 @@
 import { is } from "valibot"
 import { Button } from "vite-hub/ui"
 import { ClaudeFallbackRule, hasQuota, quotaStale, type ClaudeFallback, type ProxyAccount } from "../../../shared/teleproxy"
-import { claudeModels, fallbackModels, fallbackRules, maxFallbackRules, modelFamily, type ClaudeModel } from "../../../teleproxy/src/claude-fallback"
+import { claudeModels, fallbackModels, fallbackRules, maxFallbackRules, modelFamily, type ClaudeModel } from "../../../packages/teleproxy/src/claude-fallback"
 
 const props = defineProps<{ workspaceId: string; machineId: string; accounts: ProxyAccount[]; now: number }>()
 const path = `/api/workspaces/${props.workspaceId}/claude-fallback` as const

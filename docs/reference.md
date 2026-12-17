@@ -334,7 +334,7 @@ Set `EVERYPLACE_TELEPROXY_USERS` on the Everyplace server to a comma-separated l
 
 Copy the sign-in command from **Library → Teleproxy** and run it in a private terminal on the primary. Everyplace checks the paired device and current primary before signing in. Keep management keys, callback URLs and account files out of the synced library.
 
-With the [native pool](../teleproxy/README.md), set `TELEPROXY_POOL_DIR` to the private account directory in that terminal. Enter an alias you can share with the profile. The installed provider CLI opens sign-in. Use `everyplace teleproxy status` to list accounts on the primary.
+With the [native pool](../packages/teleproxy/README.md), set `TELEPROXY_POOL_DIR` to the private account directory in that terminal. Enter an alias you can share with the profile. The installed provider CLI opens sign-in. Use `everyplace teleproxy status` to list accounts on the primary.
 
 Run `everyplace teleproxy claude` for automatic account rotation. In T3 Code, run `everyplace teleproxy claude --launcher` and use the printed path as one Claude Code executable on the primary. New sessions prefer available Claude accounts closest to reset and rotate on ties. A conversation stays on its current Claude account while it has quota. With Claude Code 2.1.302 or newer, the standard interactive launcher and live Agent SDK queries can automatically finish an unanswered turn on another available Claude account when quota runs out. The session keeps its local transcript. After a tool call, the launcher leaves the decision to resume to you. Only pool accounts that may see the same conversation history. To pin an account, run `everyplace teleproxy claude <alias>`. Claude quota reports use the last interactive status line reading. A headless session may show no reading.
 
@@ -348,7 +348,7 @@ In **Teleproxy settings**, choose a source model, a destination, a percentage of
 
 For example, the rules below switch T3 and other SDK clients from Fable to Opus at 20% remaining. At 0%, Sonnet can take over for any automatic launch if the first rule cannot apply. A command line launch of Opus can use Sonnet at 10% remaining.
 
-The primary needs a full pairing. Update the native Teleproxy service and Everyplace CLI, refresh the launcher with `everyplace teleproxy claude --launcher` and restart `everyplace teleproxy share --watch` with `TELEPROXY_POOL_DIR` set. Update the [T3 recovery timer](../teleproxy/t3-recovery.md) if you use it. Changes reach the launcher with the next five-minute report. It ignores rules older than 20 minutes if reporting stops. Switching the primary leaves the rule on its original computer.
+The primary needs a full pairing. Update the native Teleproxy service and Everyplace CLI, refresh the launcher with `everyplace teleproxy claude --launcher` and restart `everyplace teleproxy share --watch` with `TELEPROXY_POOL_DIR` set. Update the [T3 recovery timer](../packages/teleproxy/t3-recovery.md) if you use it. Changes reach the launcher with the next five-minute report. It ignores rules older than 20 minutes if reporting stops. Switching the primary leaves the rule on its original computer.
 
 Read the primary’s `machineId` and rule `revision` with the ViteHub CLI. Replace the example IDs and revision with the values for your profile.
 
@@ -378,7 +378,7 @@ Reports and the read-only API include accounts listed by the proxy's `auth-files
 
 Reporting never redeems credits by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
-When upgrading an existing Claude pool, run `everyplace teleproxy claude --launcher` on the primary again. It updates the managed status line so that a new session reading preserves the plan and the observation time of older limits. It leaves custom status commands and Claude account registrations in place. It also moves the transcripts of each Claude account into the [shared `~/.claude/projects` folder](../teleproxy/README.md#run-claude-code-on-a-subscription). Upgrade the [T3 recovery timer](../teleproxy/t3-recovery.md) and `everyplace link serve` on that computer in the same step. An older release does not follow the link, so recovery stops resuming Claude threads and a paired device gets no warning that a session is open elsewhere.
+When upgrading an existing Claude pool, run `everyplace teleproxy claude --launcher` on the primary again. It updates the managed status line so that a new session reading preserves the plan and the observation time of older limits. It leaves custom status commands and Claude account registrations in place. It also moves the transcripts of each Claude account into the [shared `~/.claude/projects` folder](../packages/teleproxy/README.md#run-claude-code-on-a-subscription). Upgrade the [T3 recovery timer](../packages/teleproxy/t3-recovery.md) and `everyplace link serve` on that computer in the same step. An older release does not follow the link, so recovery stops resuming Claude threads and a paired device gets no warning that a session is open elsewhere.
 
 Claude Code sometimes reports only “Max” or a status line. To supply missing plan weights, set `EVERYPLACE_CLAUDE_PLANS` on the reporting primary before starting the watcher. Match the exact aliases. A plan the provider identifies takes precedence. Unmapped plans stay unknown.
 
@@ -444,7 +444,7 @@ A trusted `workflow_dispatch` job can exchange [GitHub OIDC](https://docs.github
 
 **Set up the server once.** Generate a dedicated Ed25519 key pair. Keep the private key in Everyplace’s server secret store as `EVERYPLACE_TELEPROXY_ACTIONS_PRIVATE_KEY` (base64 of the PKCS#8 PEM). Set the deployment’s HTTPS `VITEHUB_PUBLIC_URL` and allow the profile owner in `EVERYPLACE_TELEPROXY_USERS`.
 
-Run a separate [Teleproxy upstream listener](../teleproxy/README.md) with its own loopback port, `TELEPROXY_ACTIONS_PUBLIC_KEY` (base64 of the SPKI PEM) and `TELEPROXY_ACTIONS_MACHINE_ID` from the primary. Set `TELEPROXY_UPSTREAM_URL` and `TELEPROXY_UPSTREAM_KEY` for the local model server. Omit the client token, token hashes and pool directory. Route a dedicated HTTPS hostname to this listener with the upstream Host header set to its loopback address and port. Keep the existing Cloudflare Access hostname and rules intact. The Actions hostname authenticates job tokens at Teleproxy and accepts only `GET /v1/models` and `POST /v1/chat/completions`.
+Run a separate [Teleproxy upstream listener](../packages/teleproxy/README.md) with its own loopback port, `TELEPROXY_ACTIONS_PUBLIC_KEY` (base64 of the SPKI PEM) and `TELEPROXY_ACTIONS_MACHINE_ID` from the primary. Set `TELEPROXY_UPSTREAM_URL` and `TELEPROXY_UPSTREAM_KEY` for the local model server. Omit the client token, token hashes and pool directory. Route a dedicated HTTPS hostname to this listener with the upstream Host header set to its loopback address and port. Keep the existing Cloudflare Access hostname and rules intact. The Actions hostname authenticates job tokens at Teleproxy and accepts only `GET /v1/models` and `POST /v1/chat/completions`.
 
 **Connect a repository.** Use the [Console](#work-with-an-agent) MCP or the ViteHub CLI from this checkout. Only a profile owner with Teleproxy access can manage grants.
 
@@ -653,7 +653,7 @@ pnpm plugins:pack
 pnpm dev --host 127.0.0.1
 ```
 
-[Teleproxy](../teleproxy/README.md) and [ai-protocols](../packages/ai-protocols/README.md) share the root pnpm lockfile. Run `pnpm --filter ai-protocols test` to check translations or `pnpm --filter @everyplace/teleproxy test` to rebuild both packages and check the proxy. The desktop app has its own install.
+[Teleproxy](../packages/teleproxy/README.md) and [ai-protocols](../packages/ai-protocols/README.md) share the root pnpm lockfile. Run `pnpm --filter ai-protocols test` to check translations or `pnpm --filter @everyplace/teleproxy test` to rebuild both packages and check the proxy. The desktop app has its own install.
 
 `pnpm cli:pack` rebuilds both packages and bundles the Teleproxy commands and launcher in the CLI. It writes the npm package in `.data/everyplace-<version>.tgz` and the offline archives in `public/`. The source package stays private because the CLI needs the bundled skill validator.
 
