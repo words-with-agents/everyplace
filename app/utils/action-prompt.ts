@@ -2,7 +2,6 @@ import { HOSTED_ORIGIN, isHostedOrigin } from "../../shared/origin.ts"
 import { viewPath } from "../../shared/workspace-routes.ts"
 
 const tasks = {
-  home: ["home", "Summarize which computers are up to date and what still needs setup"],
   "create-organization": ["home", "Ask me for a name before creating an Everyplace organization to share skills"],
   pair: ["computers", "Pair this computer"],
   primary: ["computers", "Make this computer primary"],
@@ -107,7 +106,7 @@ export function actionPrompt({ action, workspace, item, appId, machineId, tailsc
     const sync = workspace ? ` After confirming the profile with \`${cliPrefix(origin, archive)} status\`, offer to run \`${pairedSyncCommand(origin, workspace.id, Boolean(tailscale || peerId), archive)}\`.` : ""
     return `${target} using \`${pairingCommand(origin, archive, { tailscale, peerId, skillsOnly })}\`. Confirm the target and let me enter a fresh one-use code only at the terminal prompt.${sync}`
   }
-  if (["home", "doctor", "usage", "feedback"].includes(action)) return target
+  if (["doctor", "usage", "feedback"].includes(action)) return target
   const version = item?.id ? `Stop unless it is version ${item.version}, then ask` : "Ask"
   const prompt = `${target}. ${version} for my approval before making changes.`
   if (action === "tailscale" && workspace) {

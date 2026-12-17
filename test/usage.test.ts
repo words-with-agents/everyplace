@@ -62,6 +62,7 @@ test("a retry or stale snapshot changes nothing and a newer one replaces the who
   assert.equal((await workspaceUsage(db, "owner", ws!.id, now)).rows[0]!.calls, 4)
   assert.deepEqual(await saveUsage(db, machine.id, day([mcp], now), now), { stored: true })
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows, [{ ...mcp, day: "2026-12-12", machineId: machine.id }])
+  assert.equal((await workspaceUsage(db, "owner", ws!.id, now, 7)).rows.length, 1)
 })
 
 test("only the last 90 UTC days are accepted, shown in Usage and kept", async () => {
@@ -74,6 +75,7 @@ test("only the last 90 UTC days are accepted, shown in Usage and kept", async ()
     await assert.rejects(saveUsage(db, machine.id, body, now), { status: 422 })
   }
   assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now)).rows.map(r => r.day), ["2026-09-14"])
+  assert.deepEqual((await workspaceUsage(db, "owner", ws!.id, now, 7)).rows, [])
 
   assert.equal((await usagePage(db, "owner", { id: ws!.id }, "console", now)).snapshot, null)
 

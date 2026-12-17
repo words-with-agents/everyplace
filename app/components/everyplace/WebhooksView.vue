@@ -3,14 +3,13 @@ import { formatTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import PageHeader from "./PageHeader.vue"
 import RunSettings from "./RunSettings.vue"
-import { deliveryFailed, deliveryStatus } from "../../utils/deliveries"
+import { deliveryFailed, deliveryStatus, type Delivery } from "../../utils/deliveries"
 
 type Hook = {
   id: string; name: string; enabled: boolean; provider: string; model: string; project: string
   machineId: string | null; anyComputer: boolean; maxPerHour: number
   signature: { header: string } | null
 }
-type Delivery = { id: string; webhookId: string; at: number; outcome: string; state: string | null; detail: string | null }
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = computed(() => `/api/workspaces/${props.workspace.id}/webhooks`)
@@ -115,7 +114,7 @@ const runsOn = (hook: Hook) => hook.machineId ? names.value.get(hook.machineId) 
     </div>
 
     <ul v-if="hooks.length" class="flex flex-col">
-      <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4 last:border-b">
+      <li v-for="hook in hooks" :key="hook.id" class="flex flex-col gap-3 border-t border-default py-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="font-medium wrap-anywhere">{{ hook.name }}</h2>

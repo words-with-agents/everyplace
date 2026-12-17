@@ -65,7 +65,7 @@ function openRequested(id?: string) {
   if (!id) return
   if (props.linkedMachineId !== undefined) return
   select(id)
-  void router.replace({ query: { ...route.query, item: undefined } })
+  void router.replace({ path: route.path, query: { ...route.query, item: undefined } })
 }
 onMounted(() => openRequested(props.machineId))
 watch(() => props.machineId, openRequested)
@@ -78,7 +78,11 @@ function pair(peer?: TailscalePeer, source = "") {
   pairing.value = true
 }
 
-defineExpose({ pair })
+function showJobs() {
+  needsInput.value = false
+  tab.value = "jobs"
+}
+defineExpose({ pair, showJobs })
 
 const { data, error, status, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
   `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },
@@ -98,7 +102,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 
 <template>
   <div class="computers flex h-full min-w-0">
-    <aside class="explorer-list hidden w-[182px] shrink-0 flex-col border-r border-default bg-muted min-[661px]:flex min-[831px]:w-[208px]">
+    <aside class="explorer-list hidden w-[182px] shrink-0 flex-col border-r border-default bg-(--sidebar) min-[661px]:flex min-[831px]:w-[208px]">
       <nav class="flex h-[var(--bar)] shrink-0 items-center gap-2.5 border-b border-default px-4 text-sm max-[831px]:gap-1.5 max-[831px]:px-3 max-[831px]:text-xs" aria-label="Breadcrumb">
         <button type="button" class="truncate hover:underline" @click="$emit('home')">{{ workspace.name }}</button>
         <span aria-hidden="true" class="text-dimmed">/</span>

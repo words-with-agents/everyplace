@@ -124,7 +124,7 @@ const segments = computed(() => {
   const values = showing.value === "tokens" ? merged.value.tokens : merged.value.categoryCost
   return [
     { label: "Input", value: values.input, color: "var(--quiet)" },
-    { label: "Cache read", value: values.cacheRead, color: "var(--surface)" },
+    { label: "Cache read", value: values.cacheRead, color: "color-mix(in oklab, var(--quiet) 45%, var(--canvas))" },
     { label: "Cache write", value: values.cacheWrite, color: "var(--accent-ink)" },
     { label: "Output", value: values.output, color: "var(--ink)" },
   ]

@@ -1,5 +1,6 @@
 /** A webhook request or task run, as a computer reports it. */
 export interface DeliveryState { outcome: string; state: string | null }
+export interface Delivery extends DeliveryState { id: string; webhookId: string; at: number; detail: string | null }
 
 const outcomeLabel: Record<string, string> = {
   accepted: "Accepted", duplicate: "Duplicate", filtered: "Filtered out", rejected_signature: "Bad signature",

@@ -13,13 +13,26 @@ import { test } from "node:test"
 import { safeParse } from "valibot"
 // @ts-expect-error plain JavaScript package
 import { quotaReport, applyReset } from "../cli/src/teleproxy.mjs"
-import { limitingQuota, remainingTime, TeleproxyReport, TeleproxySummary, type ProxyReport } from "../shared/teleproxy.ts"
+import { hasQuota, limitingQuota, measuredQuota, remainingTime, TeleproxyReport, TeleproxySummary, type ProxyReport } from "../shared/teleproxy.ts"
 import { machineFromToken, claimPairing, createPairing, createWorkspace, removeMachine, setPrimary } from "../server/utils/everyplace.ts"
 import { deviceQuota, DeviceQuotaBody, queueReset, readTeleproxy } from "../server/utils/teleproxy.ts"
 import { teleproxyReports } from "../server/databases/default/everyplace.ts"
 import { testDb } from "./helpers.ts"
 
 const now = Math.floor(Date.now() / 1000)
+test("Home distinguishes measured quota from dispatch eligibility", async () => {
+  const checkedAt = now * 1000
+  const account = { ...(await makeReport()).accounts[1]!, provider: "codex" as const, state: "ready" as const, checkedAt, session: { left: 40, renews: null }, week: null }
+  assert.equal(measuredQuota(account, checkedAt)?.left, 40)
+  assert.equal(measuredQuota(account, checkedAt + 360_001), null)
+  assert.equal(measuredQuota({ ...account, provider: "claude" }, checkedAt + 360_001)?.left, 40)
+  for (const state of ["untracked", "metered", "ready"] as const) {
+    const unknown = { ...account, state, session: null }
+    assert.equal(hasQuota(unknown, checkedAt), true)
+    assert.equal(measuredQuota(unknown, checkedAt), null)
+  }
+})
+
 const files = [
   { id: "private.json", auth_index: "private", provider: "codex", note: "alias: Studio",
     id_token: { chatgpt_account_id: "private" }, recent_requests: [{ time: "15:00-15:10", success: 12, failed: 1, prompt: "private" }] },
