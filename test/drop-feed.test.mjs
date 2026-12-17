@@ -1,0 +1,367 @@
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
+import { dropFiles, pkce, saveTokens } from "../cli/src/drop-oauth.mjs"
+
+const ACCESS = "access-secret-one"
+const REFRESH = "refresh-secret-one"
+const NEW_ACCESS = "access-secret-two"
+const NEW_REFRESH = "refresh-secret-two"
+
+async function until(check, ms = 3000) {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out")
+    await sleep(10)
+  }
+}
+
+/**
+ * A Drop on loopback. `feed` holds the answers to the next feed reads as `[status, body]`; once it is
+ * empty a read waits 20 ms and answers 204. `token` answers the token endpoint.
+ */
+async function fakeDrop(t, { token = () => [400, { error: "invalid_grant" }] } = {}) {
+  const seen = []
+  const feed = []
+  const server = createServer((req, res) => {
+    let text = ""
+    req.on("data", chunk => { text += chunk })
+    req.on("end", async () => {
+      const url = new URL(req.url, "http://drop")
+      const call = { at: Date.now(), method: req.method, path: url.pathname, query: url.searchParams, auth: req.headers.authorization, text, body: req.headers["content-type"]?.includes("json") && text ? JSON.parse(text) : undefined }
+      seen.push(call)
+      let answer = [404, { error: "not found" }]
+      if (call.path === "/api/agent/feed") {
+        answer = feed.shift() ?? (await sleep(20), [204])
+      } else if (call.path === "/api/agent/feed/ack") {
+        answer = [200, { recorded: true }]
+      } else if (call.path === "/token") {
+        answer = token(new URLSearchParams(text))
+      }
+      const [status, body] = answer
+      res.writeHead(status, { "content-type": "application/json" }).end(body === undefined ? undefined : JSON.stringify(body))
+    })
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  const origin = `http://127.0.0.1:${server.address().port}`
+  t.after(() => new Promise(resolve => {
+    server.closeAllConnections()
+    server.close(resolve)
+  }))
+  return { origin, seen, feed, reads: () => seen.filter(call => call.path === "/api/agent/feed"), acks: () => seen.filter(call => call.path.endsWith("/ack")).map(call => call.body) }
+}
+
+function place(t) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-feed-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  return { data: join(root, "data") }
+}
+
+const connected = (where, origin, overrides = {}) => saveTokens(where, {
+  origin, resource: `${origin}/api/agent/feed`, clientId: "client-1", tokenEndpoint: `${origin}/token`,
+  accessToken: ACCESS, refreshToken: REFRESH, expiresAt: Date.now() + 3600_000, ...overrides,
+})
+
+const run = (argv, where, out = []) => drop(argv, { where, log: line => out.push(line) })
+const enable = (where, ...args) => run(["enable", ...args], where)
+
+/** Starts the reader with fast timings, stopped when the test ends. `delivered` collects every handled event. */
+function reader(t, where, { handle = () => ({ status: "delivered", via: "t3", session: "t3:thr" }), now, logs = [] } = {}) {
+  const delivered = []
+  const wake = async (event, options) => {
+    delivered.push({ event, options })
+    return handle(event)
+  }
+  const feed = startDropFeed({
+    where, machine: "test-machine", logger: { info: entry => logs.push(entry) },
+    handlers: { comment: wake, decision: wake, action: wake },
+    idleMs: 20, gapMs: 10, backoffMs: 100, now,
+  })
+  t.after(() => feed.stop())
+  return { feed, delivered, logs }
+}
+
+const event = (seq, id, extra = {}) => ({ seq, id, kind: "comment", dropId: "drop-1", version: 2, messageId: "m1", session: "t3:thr", createdAt: new Date().toISOString(), ...extra })
+
+test("nothing reads the feed until the computer is connected and the reader enabled", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  await enable(where)
+  reader(t, where)
+  await sleep(150)
+  assert.equal(site.seen.length, 0, "enabled but not connected")
+
+  await run(["disable"], where)
+  connected(where, site.origin)
+  await sleep(150)
+  assert.equal(site.seen.length, 0, "connected but disabled")
+
+  await enable(where)
+  await until(() => site.reads().length > 0)
+  const [read] = site.reads()
+  assert.equal(read.auth, `Bearer ${ACCESS}`)
+  assert.equal(read.query.get("after"), "0")
+  assert.equal(read.query.get("wait"), "50")
+  assert.equal(read.query.get("machine"), "test-machine")
+})
+
+test("an event is delivered once and acknowledged with the status deliver returned", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where, "--resolver", "/usr/local/bin/find-session")
+  site.feed.push([200, { events: [event(7, "ev-1")], cursor: 7 }])
+  const { delivered } = reader(t, where, { handle: () => ({ status: "queued", via: "t3", session: "t3:thr" }) })
+  await until(() => site.acks().length === 1 && site.reads().length > 2)
+  assert.equal(delivered.length, 1)
+  assert.deepEqual(delivered[0].options, { resolver: ["/usr/local/bin/find-session"] })
+  assert.deepEqual(site.acks(), [{ id: "ev-1", status: "queued", via: "t3", session: "t3:thr" }])
+  assert.equal(site.reads().at(-1).query.get("after"), "7")
+})
+
+test("a failed wake of a fresh event waits for Drop to send it again, and is acknowledged failed once old", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  let clock = Date.now()
+  const fresh = event(3, "ev-f", { createdAt: new Date(clock).toISOString() })
+  site.feed.push([200, { events: [fresh], cursor: 3 }])
+  const { delivered } = reader(t, where, { handle: () => ({ status: "failed", via: null, session: "t3:thr" }), now: () => clock })
+  await until(() => delivered.length === 1 && site.reads().length > 2)
+  assert.deepEqual(site.acks(), [])
+
+  site.feed.push([200, { events: [fresh], cursor: 3 }])
+  await until(() => delivered.length === 2 && site.reads().length > 4)
+  assert.deepEqual(site.acks(), [])
+
+  clock += 11 * 60_000
+  site.feed.push([200, { events: [fresh], cursor: 3 }])
+  await until(() => site.acks().length === 1)
+  assert.equal(delivered.length, 3)
+  assert.deepEqual(site.acks(), [{ id: "ev-f", status: "failed", session: "t3:thr" }])
+})
+
+test("an id that comes back with a lower seq after its acknowledgement is not delivered again", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([200, { events: [event(9, "ev-a")], cursor: 9 }], [200, { events: [event(4, "ev-a")], cursor: 9 }])
+  const { delivered } = reader(t, where)
+  await until(() => site.reads().length > 3)
+  assert.equal(delivered.length, 1)
+  assert.ok(site.acks().every(body => body.id === "ev-a" && body.status === "delivered"))
+})
+
+test("a kind with no handler is acknowledged failed once", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  const start = event(2, "ev-s", { kind: "start", messageId: undefined, session: null, project: "p1" })
+  site.feed.push([200, { events: [start], cursor: 2 }])
+  const { delivered } = reader(t, where)
+  await until(() => site.reads().length > 3)
+  assert.equal(delivered.length, 0)
+  assert.deepEqual(site.acks(), [{ id: "ev-s", status: "failed" }])
+})
+
+test("401 refreshes once, then stops and asks to sign in again", async t => {
+  const forms = []
+  const site = await fakeDrop(t, { token: form => (forms.push(form), [200, { access_token: NEW_ACCESS, refresh_token: NEW_REFRESH, expires_in: 3600 }]) })
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([401, { error: "SIGN_IN_REQUIRED" }], [401, { error: "SIGN_IN_REQUIRED" }])
+  reader(t, where)
+  await until(() => site.reads().length === 2)
+  await sleep(150)
+  assert.equal(site.reads().length, 2)
+  assert.equal(forms.length, 1)
+  assert.deepEqual(Object.fromEntries(forms[0]), { grant_type: "refresh_token", refresh_token: REFRESH, client_id: "client-1", resource: `${site.origin}/api/agent/feed` })
+  assert.equal(site.reads()[1].auth, `Bearer ${NEW_ACCESS}`)
+  const out = []
+  await run(["status"], where, out)
+  assert.match(out.join("\n"), /sign in again with everyplace drop connect/i)
+})
+
+test("403 stops reading and says the account is not an admin", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([403, { data: { code: "ADMIN_REQUIRED" } }])
+  reader(t, where)
+  await until(() => site.reads().length === 1)
+  await sleep(150)
+  assert.equal(site.reads().length, 1)
+  const out = []
+  await run(["status"], where, out)
+  assert.match(out.join("\n"), /not an admin/)
+})
+
+test("an expired access token is refreshed before the read", async t => {
+  const forms = []
+  const site = await fakeDrop(t, { token: form => (forms.push(form), [200, { access_token: NEW_ACCESS, expires_in: 3600 }]) })
+  const where = place(t)
+  connected(where, site.origin, { expiresAt: Date.now() - 1000 })
+  await enable(where)
+  reader(t, where)
+  await until(() => site.reads().length > 0)
+  assert.equal(forms.length, 1)
+  assert.equal(forms[0].get("resource"), `${site.origin}/api/agent/feed`)
+  assert.equal(site.reads()[0].auth, `Bearer ${NEW_ACCESS}`)
+  const saved = JSON.parse(readFileSync(dropFiles(where).token, "utf8"))
+  assert.equal(saved.refreshToken, REFRESH, "keeps the refresh token Drop did not replace")
+})
+
+test("server errors back off instead of retrying at once", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  site.feed.push([500, {}], [502, {}])
+  const { feed } = reader(t, where)
+  await until(() => site.reads().length === 2)
+  const out = []
+  await run(["status"], where, out)
+  assert.match(out.join("\n"), /Last error: Drop answered 50\d\. Retrying\./)
+  await until(() => site.reads().length === 4)
+  await feed.stop()
+  const [first, second, third] = site.reads().map(call => call.at)
+  assert.ok(second - first >= 100, "waits the first backoff")
+  assert.ok(third - second >= 200, "doubles it")
+  out.length = 0
+  await run(["status"], where, out)
+  assert.match(out.join("\n"), /Last poll: \d{4}-/)
+  assert.match(out.join("\n"), /Last error: none/)
+})
+
+test("disable while running stops further reads without a restart", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  connected(where, site.origin)
+  await enable(where)
+  reader(t, where)
+  await until(() => site.reads().length > 2)
+  await run(["disable"], where)
+  await sleep(60)
+  const count = site.reads().length
+  await sleep(200)
+  assert.equal(site.reads().length, count)
+})
+
+test("no token reaches the logs, the status or an error", async t => {
+  const site = await fakeDrop(t, { token: () => [200, { access_token: NEW_ACCESS, refresh_token: NEW_REFRESH, expires_in: 3600 }] })
+  const where = place(t)
+  connected(where, site.origin, { expiresAt: Date.now() - 1000 })
+  await enable(where)
+  site.feed.push([500, { error: ACCESS }], [200, { events: [event(1, "ev-l"), event(2, "ev-x", { kind: "start" })], cursor: 2 }], [401, {}], [401, {}])
+  const logs = []
+  reader(t, where, { logs })
+  await until(() => site.reads().length === 4, 5000)
+  await sleep(50)
+  const out = []
+  await run(["status"], where, out)
+  const seen = JSON.stringify(logs) + out.join("\n") + readFileSync(dropFiles(where).status, "utf8")
+  assert.ok(logs.length > 0)
+  for (const secret of [ACCESS, REFRESH, NEW_ACCESS, NEW_REFRESH]) assert.ok(!seen.includes(secret), "a token leaked")
+})
+
+test("pkce challenge is the S256 hash of the verifier", () => {
+  const { verifier, challenge } = pkce()
+  assert.match(verifier, /^[\w-]{43}$/)
+  assert.equal(challenge, createHash("sha256").update(verifier).digest("base64url"))
+})
+
+/** A Drop's OAuth side: resource and server metadata, client registration and the code exchange. */
+async function fakeAuth(t) {
+  const calls = { register: [], token: [] }
+  const server = createServer((req, res) => {
+    let text = ""
+    req.on("data", chunk => { text += chunk })
+    req.on("end", () => {
+      const origin = `http://127.0.0.1:${server.address().port}`
+      const send = (status, body) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body))
+      if (req.url === "/.well-known/oauth-protected-resource/api/agent/feed")
+        return send(200, { resource: `${origin}/api/agent/feed`, authorization_servers: [`${origin}/api/auth`] })
+      if (req.url === "/.well-known/oauth-authorization-server/api/auth")
+        return send(200, { issuer: `${origin}/api/auth`, authorization_endpoint: `${origin}/api/auth/oauth2/authorize`, token_endpoint: `${origin}/api/auth/oauth2/token`, registration_endpoint: `${origin}/api/auth/oauth2/register`, code_challenge_methods_supported: ["S256"] })
+      if (req.url === "/api/auth/oauth2/register") {
+        calls.register.push(JSON.parse(text))
+        return send(201, { client_id: "client-9" })
+      }
+      if (req.url === "/api/auth/oauth2/token") {
+        calls.token.push(new URLSearchParams(text))
+        return send(200, { access_token: ACCESS, refresh_token: REFRESH, expires_in: 3600, token_type: "Bearer" })
+      }
+      send(404, {})
+    })
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise(resolve => {
+    server.closeAllConnections()
+    server.close(resolve)
+  }))
+  return { origin: `http://127.0.0.1:${server.address().port}`, calls }
+}
+
+async function signIn(t, finish) {
+  const auth = await fakeAuth(t)
+  const where = place(t)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let printed = ""
+  output.setEncoding("utf8").on("data", chunk => { printed += chunk })
+  const lines = []
+  const done = drop(["connect", "--origin", auth.origin], { where, log: line => lines.push(line), input, output })
+  await until(() => /^https?:\/\/\S+$/m.test(printed))
+  const authorize = new URL(printed.match(/^(https?:\/\/\S+)$/m)[1])
+  const redirect = new URL(authorize.searchParams.get("redirect_uri"))
+  redirect.searchParams.set("code", "code-1")
+  redirect.searchParams.set("state", authorize.searchParams.get("state"))
+  await finish(redirect, input)
+  assert.equal(await done, 0)
+  return { auth, where, authorize, printed: printed + lines.join("\n") }
+}
+
+function checkSignIn({ auth, where, authorize, printed }) {
+  const resource = `${auth.origin}/api/agent/feed`
+  assert.equal(authorize.origin + authorize.pathname, `${auth.origin}/api/auth/oauth2/authorize`)
+  assert.equal(authorize.searchParams.get("resource"), resource)
+  assert.equal(authorize.searchParams.get("client_id"), "client-9")
+  assert.equal(authorize.searchParams.get("code_challenge_method"), "S256")
+  assert.equal(new URL(authorize.searchParams.get("redirect_uri")).hostname, "127.0.0.1")
+  assert.deepEqual(auth.calls.register[0].redirect_uris, [authorize.searchParams.get("redirect_uri")])
+  const [form] = auth.calls.token
+  assert.equal(form.get("grant_type"), "authorization_code")
+  assert.equal(form.get("resource"), resource)
+  assert.equal(form.get("code"), "code-1")
+  assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"), authorize.searchParams.get("code_challenge"))
+  const file = dropFiles(where).token
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  const saved = JSON.parse(readFileSync(file, "utf8"))
+  assert.equal(saved.accessToken, ACCESS)
+  assert.equal(saved.refreshToken, REFRESH)
+  assert.equal(saved.resource, resource)
+  assert.ok(!printed.includes(ACCESS) && !printed.includes(REFRESH))
+}
+
+test("connect signs in through the loopback redirect and asks for the feed resource", async t => {
+  checkSignIn(await signIn(t, async redirect => {
+    const res = await fetch(redirect)
+    assert.equal(res.status, 200)
+  }))
+})
+
+test("connect takes the redirect address pasted from another device", async t => {
+  checkSignIn(await signIn(t, (redirect, input) => input.write(`${redirect.href}\n`)))
+})

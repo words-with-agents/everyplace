@@ -1,0 +1,176 @@
+// `everyplace drop`: read this account's owner feed in Drop and wake the session each event names.
+// Off by default. `everyplace link serve` runs the reader, which reads `feed.json` on every turn, so
+// `enable` and `disable` work without a restart. Events carry ids only, and so do the logs and status.
+import { resolve } from "node:path"
+import { setTimeout as wait } from "node:timers/promises"
+import { parseArgs } from "node:util"
+import { connect, dropFiles, FEED_PATH, readJson, readTokens, refresh, writeJson } from "./drop-oauth.mjs"
+
+export const DEFAULT_ORIGIN = "https://drop.vitehub.dev"
+const WAIT_SECONDS = 50
+// Drop sends an unacknowledged event again after 60 s. That is the retry for a failed wake, until this age.
+const RETRY_FOR_MS = 10 * 60_000
+const EARLY_MS = 30_000
+// deliver() reports "uncertain" when a wake may have arrived unconfirmed. Waking again could send it twice.
+const ACK_AS = { uncertain: "failed" }
+
+const SIGN_IN = "Drop did not accept this computer's sign-in. Sign in again with everyplace drop connect."
+const NOT_ADMIN = "This Drop account is not an admin, so it has no agent feed."
+
+const halt = (message, reason) => Object.assign(new Error(message), { halt: reason })
+
+/**
+ * Reads the feed while `feed.json` says enabled and a sign-in is saved, one request at a time.
+ * `handlers` maps an event kind to `(event, { resolver }) => ({ status, via, session })`, the shape of
+ * `deliver` in drop-deliver.mjs. A kind with no handler is acknowledged `failed`.
+ * `machine` labels this computer in Drop. Returns `{ stop }`.
+ */
+export function startDropFeed({ where, machine, logger, handlers, now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000 }) {
+  const files = dropFiles(where)
+  const stopping = new AbortController()
+  const { signal } = stopping
+  const settled = new Map()
+  let cursor = 0
+  let backoff = 0
+
+  const note = entry => logger.info({ dropFeed: entry })
+  const record = change => writeJson(files.status, { ...readJson(files.status), ...change })
+  const pause = ms => wait(ms, undefined, { signal }).catch(() => {})
+
+  async function turn() {
+    const config = readJson(files.config)
+    let tokens = readTokens(where)
+    if (!config?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
+    let renewed = false
+    const renew = async () => {
+      renewed = true
+      tokens = await refresh(where, tokens, now()).catch(error => {
+        throw error.refused ? halt(SIGN_IN, "sign_in") : error
+      })
+    }
+    const send = async (path, init = {}) => {
+      const go = () => fetch(new URL(path, tokens.origin), { ...init, signal, headers: { ...init.headers, authorization: `Bearer ${tokens.accessToken}` } })
+      let res = await go()
+      if (res.status === 401 && !renewed) {
+        await res.body?.cancel()
+        await renew()
+        res = await go()
+      }
+      if (res.status === 401) throw halt(SIGN_IN, "sign_in")
+      if (res.status === 403) throw halt(NOT_ADMIN, "not_admin")
+      return res
+    }
+
+    if (tokens.expiresAt - EARLY_MS < now()) await renew()
+    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: WAIT_SECONDS, machine })}`)
+    if (!res.ok) {
+      await res.body?.cancel()
+      throw new Error(`Drop answered ${res.status}. Retrying.`)
+    }
+    record({ lastPollAt: new Date(now()).toISOString(), error: null })
+    backoff = 0
+    if (res.status === 204) return 0
+    const page = await res.json()
+    cursor = Math.max(cursor, page.cursor)
+    for (const event of page.events) await handle(event, config, send)
+    return 0
+  }
+
+  // Matched by id: an unacknowledged event comes back, possibly with a seq below the cursor.
+  async function handle(event, config, send) {
+    let ack = settled.get(event.id)
+    if (!ack) {
+      const handler = handlers[event.kind]
+      const result = handler ? await handler(event, { resolver: config.resolver }) : { status: "failed" }
+      if (handler && result.status === "failed" && now() - Date.parse(event.createdAt) < RETRY_FOR_MS) {
+        note({ event: "wake_failed", id: event.id, kind: event.kind })
+        return
+      }
+      ack = { id: event.id, status: ACK_AS[result.status] ?? result.status, ...(result.via && { via: result.via }), ...(result.session && { session: result.session }) }
+      settled.set(event.id, ack)
+    }
+    const res = await send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
+    await res.body?.cancel()
+    note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
+  }
+
+  async function loop() {
+    let last = 0
+    while (!signal.aborted) {
+      await pause(Math.max(0, last + gapMs - Date.now()))
+      last = Date.now()
+      let next
+      try {
+        next = await turn()
+      } catch (error) {
+        if (signal.aborted) break
+        if (error.halt) {
+          record({ error: error.message, stopped: true })
+          note({ event: "stopped", reason: error.halt })
+          continue
+        }
+        backoff = Math.min(backoff ? backoff * 2 : backoffMs, maxBackoffMs)
+        const message = error instanceof TypeError ? `Could not reach Drop (${error.cause?.code ?? "network error"}). Retrying.` : error.message
+        record({ error: message })
+        note({ event: "poll_failed", reason: message })
+        next = backoff
+      }
+      await pause(next)
+    }
+  }
+
+  const running = loop()
+  return {
+    async stop() {
+      stopping.abort()
+      await running
+    },
+  }
+}
+
+function dropOrigin(value) {
+  const url = URL.parse(value)
+  const local = url?.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname)
+  if (!url || (url.protocol !== "https:" && !local)) throw new Error(`Use --origin with an https:// address, not ${value}.`)
+  return url.origin
+}
+
+export async function drop(argv, { where, log, input = process.stdin, output = process.stdout }) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: { origin: { type: "string" }, resolver: { type: "string" }, "no-resolver": { type: "boolean" } },
+  })
+  const [command, extra] = positionals
+  if (extra !== undefined || !["connect", "enable", "disable", "status"].includes(command))
+    throw new Error("Use everyplace drop connect [--origin <url>], enable [--resolver <command>|--no-resolver], disable or status.")
+  const files = dropFiles(where)
+  const config = readJson(files.config) ?? {}
+  const tokens = readTokens(where)
+  const status = readJson(files.status) ?? {}
+
+  if (command === "connect") {
+    const origin = dropOrigin(values.origin ?? DEFAULT_ORIGIN)
+    await connect({ origin, where, input, output })
+    log(`Connected to ${origin}.${config.enabled ? "" : " Run everyplace drop enable to start reading the feed."}`)
+    return 0
+  }
+  if (command === "enable" || command === "disable") {
+    const named = values.resolver && [values.resolver.includes("/") ? resolve(values.resolver) : values.resolver]
+    const resolver = values["no-resolver"] ? undefined : named || config.resolver
+    writeJson(files.config, { enabled: command === "enable", ...(resolver && { resolver }) })
+    if (command === "disable") {
+      log("The Drop feed reader is off.")
+      return 0
+    }
+    if (status.stopped) writeJson(files.status, { ...status, stopped: false, error: null })
+    log(`The Drop feed reader is on. It runs inside everyplace link serve.${tokens ? "" : " Connect first with everyplace drop connect."}`)
+    return 0
+  }
+  log(tokens ? `Connected to ${tokens.origin}.` : "Not connected. Run everyplace drop connect.")
+  log(`Reader: ${config.enabled ? "on" : "off"}`)
+  if (config.resolver) log(`Resolver: ${config.resolver.join(" ")}`)
+  log(`Last poll: ${status.lastPollAt ?? "never"}`)
+  log(`Last error: ${status.error ?? "none"}`)
+  return 0
+}

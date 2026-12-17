@@ -1,11 +1,14 @@
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs"
 import { createServer, request } from "node:http"
+import { hostname } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { buildPairingLink, createPairingAuthority, filePairingStore, loadMachineKey } from "fleetlink/pairing"
 import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
+import { deliver } from "./drop-deliver.mjs"
+import { startDropFeed } from "./drop-feed.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
 import { managedConfig, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
@@ -144,9 +147,11 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     }
   }
 
+  let feed
   let closing
   const close = () => closing ??= (async () => {
     stopTunnel.abort()
+    await feed?.stop()
     await tunnelling
     await new Promise(resolve => server.close(resolve))
     for (const route of published.reverse()) await route.close()
@@ -176,6 +181,9 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     await close()
     throw error
   }
+  // Off until `everyplace drop connect` and `everyplace drop enable`. It labels this computer with the name `pair` gives it by default.
+  const wake = (event, { resolver }) => deliver(event, { session: event.session, resolver, where, env, t3Dir, sessions, sender })
+  feed = startDropFeed({ where, machine: hostname().slice(0, 80), logger, handlers: { comment: wake, decision: wake, action: wake } })
   return { endpoints, sessions, close }
 }
 
