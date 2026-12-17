@@ -224,6 +224,28 @@ Loopback and Tailscale keep the traffic between the device and this computer. To
 
 Cloudflare ends TLS for a tunnel, so it sees request paths, sizes, timing and the device's session id. Transcripts, messages, pairing secrets and tokens are encrypted between the device and this computer before they reach Cloudflare.
 
+### Wake sessions from Drop
+
+When someone comments on a drop, answers a decision on an Inbox card or presses a page button, Drop adds an event to its owner's agent feed. While `everyplace link serve` runs, it can read that feed and wake the agent session the event names on this computer. The feed is for Drop admins, and it is off until you turn it on:
+
+- `everyplace drop connect` signs in to Drop (`--origin <url>` picks another Drop than `https://drop.vitehub.dev`). Open the address it prints in any browser. On another device, paste back the address the browser ended on, even if the page did not load. The sign-in only opens the agent feed. Its tokens stay in a file only you can read in the Everyplace data folder, and Everyplace refreshes them on its own.
+- `everyplace drop enable` turns the reader on, and `everyplace drop disable` turns it off. Serve checks this on every read, so neither needs a restart.
+- `everyplace drop status` shows whether this computer is connected and to which Drop, whether the reader is on, the last successful read and the last error.
+
+An event holds ids only: the drop, its version, the comment, decision or button, and the session. Serve sends the session a short message with those ids, and the session reads the rest in Drop with its own Drop tools. Serve tells Drop whether the session got it, is busy, is gone or could not be reached. A failed wake is tried again each minute for ten minutes. Message text never reaches this computer's logs or files. Drop sees this computer's name and when it last read the feed.
+
+When an event names no session, a resolver can pick one. Set it with `everyplace drop enable --resolver <command>` and remove it with `--no-resolver`. Everyplace runs the command with `{"op":"lookup","drop":"<drop id>"}` on stdin and waits up to 10 seconds for `{"session":"<id>"}` on stdout, where the id looks like `claude:<id>`, `codex:<id>` or `t3:<thread>`. Any other output or a non-zero exit means no session. The command gets no arguments, so wrap a longer command line in a script.
+
+When a drop's session is gone, its owner can press **Start a session** in Drop and pick a T3 project or a folder on this computer. Serve then starts one new session there, with a first message that holds the drop and version ids and asks the session to read the drop and its Agent thread with its Drop tools. Drop stores the new session as the one responsible for the drop. Starting sessions is off even when the reader is on:
+
+- `everyplace drop enable --allow-start` turns it on for the connected Drop origin (the default origin before you connect). Run it again to trust a different origin. `--no-allow-start` turns it off.
+- `--start-provider <name>` and `--start-model <name>` pick the provider and model. An empty value clears one. Without them, Serve uses T3 when it is installed, otherwise Claude Code, otherwise Codex, and the tool picks its own model. T3 needs a model when you set a provider.
+- Without T3, the project must be a folder. A path must always be an existing folder.
+
+Serve runs one start at a time and at most 6 in an hour. A start that fails is not tried again, because it may have half run. `everyplace drop status` shows whether starting is on and the last reason a start did not run.
+
+If Drop no longer accepts the sign-in, the reader stops and `status` asks you to run `everyplace drop connect` again. If the account is not an admin, it stops too. Run `everyplace drop enable` once that changes.
+
 ## Share agent activity
 
 Activity sharing is off by default. Select a computer and copy the command under **Settings → Share activity** to that computer. It checks the profile and server before uploading. You can also check `everyplace status` and run `everyplace sync --share-activity` with the saved pairing. Neither command starts a library sync or changes managed links. For ongoing updates, keep running sync with the current CLI and your existing options, such as `--watch --project .`.

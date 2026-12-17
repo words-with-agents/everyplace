@@ -1,0 +1,76 @@
+// A `start` event: the owner pressed "Start a session" on a drop whose session is gone. Off until
+// `everyplace drop enable --allow-start`. The new session gets ids only and reads the rest in Drop.
+import { startText } from "./drop-deliver.mjs"
+import { DEFAULT_ORIGIN } from "./drop-feed.mjs"
+import { dropFiles, readJson, writeJson } from "./drop-oauth.mjs"
+import { directory, installedRunners, plan, runners } from "./webhooks.mjs"
+
+const PER_HOUR = 6
+const HOUR_MS = 60 * 60_000
+
+const OFF = "Drop asked for a new session, but starting sessions is off. Turn it on with everyplace drop enable --allow-start."
+const NO_PROJECT = "Drop asked for a new session without a project."
+const BUSY = "Another session that Drop started is still running, so a new one did not start."
+const LIMITED = `Drop asked for more than ${PER_HOUR} new sessions in an hour, so this one did not start.`
+const NOT_FOLDER = "The project Drop named is not a folder on this computer."
+const NO_MODEL = "T3 needs a model to go with the provider. Set one with everyplace drop enable --start-model <name>."
+
+/**
+ * The feed handler for `start` events. It returns as soon as the runner knows the new session id, as
+ * `tool:id`; the run goes on in the background and only its exit is logged. It runs one start at a time,
+ * at most 6 an hour, and never runs one event id twice, even after a restart.
+ */
+export function startHandler({ where, env, logger, now = Date.now }) {
+  const files = dropFiles(where)
+  let running = false
+
+  const note = (error) => writeJson(files.status, { ...readJson(files.status), startError: error })
+  const refuse = (event, error) => {
+    note(error)
+    logger.info({ dropStart: { event: "refused", id: event.id } })
+    return { status: "failed" }
+  }
+
+  return async function start(event, { origin = DEFAULT_ORIGIN } = {}) {
+    const config = readJson(files.config) ?? {}
+    const at = now()
+    const starts = (readJson(files.starts) ?? []).filter(entry => !entry.confirmed || at - entry.at < HOUR_MS)
+    const earlier = starts.find(entry => entry.origin === origin && entry.id === event.id)
+    if (earlier) return earlier.ack ?? { status: "failed" }
+    if (config.startOrigin !== origin) return refuse(event, OFF)
+    if (!event.project) return refuse(event, NO_PROJECT)
+    if (running) return refuse(event, BUSY)
+    if (starts.filter(entry => at - entry.at < HOUR_MS).length >= PER_HOUR) return refuse(event, LIMITED)
+    // A T3 project is a name or a path. A leading dash would read as a flag.
+    const { project } = event
+    if (project.startsWith("-") || (/[/\\]|^\./.test(project) && !directory(project))) return refuse(event, NOT_FOLDER)
+    const { provider, model } = config.start ?? {}
+    const chosen = plan({ project, provider, options: {} }, installedRunners(env))
+    if (chosen.error) return refuse(event, chosen.error)
+    if (chosen.runner === "t3" && provider && !model) return refuse(event, NO_MODEL)
+
+    // Written before the run, so a reader that restarts mid-run does not start it again.
+    const entry = { id: event.id, origin, at }
+    starts.push(entry)
+    writeJson(files.starts, starts)
+    running = true
+    const { runner } = chosen
+    const ack = await new Promise((resolve) => {
+      const delivered = id => resolve({ status: "delivered", via: runner, session: `${runner}:${id}` })
+      const started = runner === "claude" ? () => {} : delivered
+      runners[runner]({ project, provider, model, options: {}, title: `Drop ${event.dropId}` }, { cwd: chosen.cwd, env, started, input: startText(event) })
+        .then((result) => {
+          running = false
+          logger.info({ dropStart: { event: "exited", id: event.id, runner, status: result.status, ...(result.sessionId && { session: `${runner}:${result.sessionId}` }) } })
+          if (result.status === "finished" && result.sessionId) delivered(result.sessionId)
+          else resolve({ status: "failed" })
+        })
+    })
+    const latest = readJson(files.starts)
+    const saved = latest.find(item => item.origin === origin && item.id === event.id)
+    saved.ack = ack
+    writeJson(files.starts, latest)
+    note(ack.status === "failed" ? `${runner} stopped before it named a session.` : null)
+    return ack
+  }
+}

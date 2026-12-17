@@ -30,6 +30,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace link pair [--send] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
   everyplace link list|revoke <id>                             show paired devices and pending links, or revoke one
   everyplace link tunnel release                               delete the managed Cloudflare tunnel and its DNS record
+  everyplace drop connect [--origin <url>]                     sign in to Drop so link serve can read its agent feed
+  everyplace drop enable [--resolver <command>|--no-resolver]|disable|status  turn the Drop feed reader on or off, or show it
   everyplace recovery ward [--json]                            show dead threads in observation, intensive care and review
   everyplace recovery send on|off|status                       let the supervisor message dead threads (off: it only records decisions)
   everyplace webhooks enable|disable|status                     let this computer start sessions for webhooks while sync --watch runs
@@ -484,6 +486,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const where = paths(env)
     const siteOrigin = pairingOrigin(env.EVERYPLACE_SERVER || env.LOADOUT_SERVER || readConfig(where.config)?.server || HOSTED_ORIGIN)
     return link(argv.slice(1), { where, env, siteOrigin, log })
+  }
+  if (argv[0] === "drop") {
+    const { drop } = await import("./drop-feed.mjs")
+    return drop(argv.slice(1), { where: paths(env), log, input, output })
   }
   if (argv[0] === "service") {
     const { service } = await import("./service.mjs")

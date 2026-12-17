@@ -100,12 +100,15 @@ function execute(file, args, { cwd, input, env, onLine }) {
 
 const firstLine = text => text.trim().split("\n").find(Boolean)?.slice(0, 300) ?? ""
 
-/** Each runner returns the final status. `started` is called as soon as a session id is known. */
-const runners = {
+/**
+ * Each runner returns the final status. `started` is called as soon as a session id is known.
+ * With no `provider` and `model`, T3 uses the project's default and the CLIs their own.
+ */
+export const runners = {
   async t3(d, { cwd, env, started, input }) {
-    const args = ["thread", "start", d.project, "-", "--provider", d.provider, "--model", d.model,
+    const args = ["thread", "start", d.project, "-", ...(d.provider ? ["--provider", d.provider] : []), ...(d.model ? ["--model", d.model] : []),
       ...Object.entries(d.options).flatMap(([id, value]) => ["--option", `${id}=${value}`]),
-      ...(d.worktreeBase ? ["--worktree", d.worktreeBase] : []), "--title", `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}`, "--wait"]
+      ...(d.worktreeBase ? ["--worktree", d.worktreeBase] : []), "--title", d.title, "--wait"]
     let thread
     const found = (line) => {
       const match = /^Thread (\S+)/.exec(line)
@@ -123,7 +126,7 @@ const runners = {
   async claude(d, { cwd, env, started, input }) {
     const sessionId = randomUUID()
     started(sessionId)
-    const result = await execute("claude", ["-p", "--session-id", sessionId, "--output-format", "json", "--model", d.model], { cwd, input, env })
+    const result = await execute("claude", ["-p", "--session-id", sessionId, "--output-format", "json", ...(d.model ? ["--model", d.model] : [])], { cwd, input, env })
     let reply
     try {
       reply = JSON.parse(result.stdout)
@@ -141,23 +144,27 @@ const runners = {
         if (event.type === "thread.started" && typeof event.thread_id === "string") started(sessionId = event.thread_id)
       } catch {}
     }
-    const result = await execute("codex", ["exec", "--json", "--model", d.model, "-"], { cwd, input, env, onLine })
+    const result = await execute("codex", ["exec", "--json", ...(d.model ? ["--model", d.model] : []), "-"], { cwd, input, env, onLine })
     return result.code === 0
       ? { status: "finished", sessionId }
       : { status: "failed", sessionId, detail: firstLine(result.stderr) || `Codex exited with code ${result.code}.` }
   },
 }
 
-function directory(project) {
+export function directory(project) {
   try {
     return statSync(project).isDirectory() ? project : undefined
   } catch {}
 }
 
-/** Picks the runner. T3 first, because its threads show up in the app; otherwise the provider's own CLI. */
-function plan(d, found) {
+/**
+ * Picks the runner. T3 first, because its threads show up in the app; otherwise the provider's own CLI,
+ * or with no provider the first CLI installed.
+ */
+export function plan(d, found) {
   if (found.t3) return { runner: "t3", cwd: undefined }
-  const runner = providerFamily(d.provider)
+  const runner = d.provider ? providerFamily(d.provider) : ["claude", "codex"].find(name => found[name])
+  if (!d.provider && !runner) return { error: "This computer has no T3, Claude Code or Codex to start a session with." }
   if (!runner || !found[runner]) return { error: `This computer has no way to run ${d.provider}. Install T3 or the ${runner ?? "provider"} CLI.` }
   if (d.worktreeBase || Object.keys(d.options).length) return { error: "Model options and worktrees need T3 on this computer." }
   const cwd = directory(d.project)
@@ -199,7 +206,7 @@ async function runDelivery(d, { post, config, where, env, log, found }) {
     finish("pending", { runner: chosen.runner, session: sessionId })
     reported = report({ status: "started", runner: chosen.runner, sessionId })
   }
-  const result = await runners[chosen.runner](d, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
+  const result = await runners[chosen.runner]({ ...d, title: `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}` }, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
   await reported
   finish(result.status === "finished" ? "ok" : "failed", { runner: chosen.runner, session: result.sessionId, ...(result.detail && { error: result.detail }) })
   await report({ ...result, runner: chosen.runner })

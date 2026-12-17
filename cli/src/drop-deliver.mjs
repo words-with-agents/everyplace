@@ -16,13 +16,17 @@ const WHAT = {
   comment: event => `comment ${event.messageId}`,
   decision: event => `answer to decision ${event.questionId}`,
   action: event => `button ${event.actionId}`,
-  start: () => "request to start work",
 }
 
 /** The message a session receives. Built from ids only. */
 export function wakeText(event) {
   const what = WHAT[event.kind](event)
   return `Drop ${event.dropId}, version ${event.version}: there is a new ${what}. Read it in Drop with your Drop tools and reply there.`
+}
+
+/** The first message of a session started for a drop. Built from ids only. */
+export function startText(event) {
+  return `Drop ${event.dropId}, version ${event.version}: the owner asked for a new session to work on this drop. Read the drop and its Agent thread in Drop with your Drop tools and reply there.\n`
 }
 
 /** The session id the resolver command names for a drop. It reads `{"op":"lookup","drop":"<id>"}` on stdin and prints `{"session":"<id>"}`. */

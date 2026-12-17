@@ -25,7 +25,7 @@ export function offline(printed) {
 }
 
 /** This sign-in's own redirect, with its state: a code means consent, an error means it was refused. */
-function answer(pasted, redirect, state) {
+export function answer(pasted, redirect, state) {
   const url = URL.parse(pasted)
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.port !== redirect.port
     || url.pathname !== redirect.pathname || url.username || url.password || url.searchParams.get("state") !== state) return
