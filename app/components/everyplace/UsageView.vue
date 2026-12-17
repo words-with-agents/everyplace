@@ -120,13 +120,18 @@ useEventListener("keydown", (event: KeyboardEvent) => {
 
 const computerLabel = computed(() => (!machineId.value ? "All computers" : props.workspace.machines.find(m => m.id === machineId.value)?.name ?? "Removed computer"))
 const filterLabel = computed(() => {
+  if (tab.value === "tools") return computerLabel.value
   const visible = PROVIDER_ORDER.filter(p => !hidden.value.includes(p))
   const providers = visible.length === PROVIDER_ORDER.length ? "" : visible.length === 0 ? "No providers" : visible.length === 1 ? PROVIDERS[visible[0]!].label : `${visible.length} providers`
   return [computerLabel.value, providers].filter(Boolean).join(" · ")
 })
-const filterItems = computed(() => [
+const computerItems = computed(() => [
   [{ label: "All computers", type: "checkbox" as const, checked: !machineId.value, onUpdateChecked: () => selectComputer("") }],
   machines.value.map(m => ({ label: m.name, type: "checkbox" as const, checked: machineId.value === m.id, onUpdateChecked: () => selectComputer(m.id) })),
+])
+// Shared tool counts combine providers.
+const filterItems = computed(() => tab.value === "tools" ? computerItems.value : [
+  ...computerItems.value,
   [{ label: "All providers", type: "checkbox" as const, checked: !hidden.value.length, onUpdateChecked: (on: boolean) => { preferences.value.hidden = on ? [] : [...PROVIDER_ORDER] } }],
   PROVIDER_ORDER.map(p => ({
     label: PROVIDERS[p].label, icon: PROVIDERS[p].icon, type: "checkbox" as const, checked: !hidden.value.includes(p),
