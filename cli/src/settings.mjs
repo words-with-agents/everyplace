@@ -6,9 +6,10 @@ import { editJsonText, isRecord, linkOnPath, lockFile, readText, readToml, repla
 import { parseDocument } from "yaml"
 import { locations } from "./agent-files.mjs"
 import { hash, manifestFile, pairingKey, regularFile, writeFile } from "./files.mjs"
+import { AGENT_SETTINGS } from "../../shared/item-rules.ts"
 
 const places = standardPlaces("everyplace")
-const template = "scripts/agent-settings.json"
+const template = "scripts/" + AGENT_SETTINGS
 const choice = (...choices) => value => choices.includes(value)
 const limit = n => Number.isSafeInteger(n) && n >= 1 && n <= 2_000_000
 const effort = choice("minimal", "low", "medium", "high", "xhigh")

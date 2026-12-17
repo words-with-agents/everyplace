@@ -65,15 +65,15 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
   }
   const connections = byName.list_connections
   assert.deepEqual(Object.keys(byName).sort(), [
-    "create_skill", "get_actions", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
-    "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_computer_icon", "set_workspace_logo", "update_skill",
+    "create_skill", "get_actions", "get_agent_settings", "get_doctor", "get_my_limitations", "get_skill", "get_skill_proposal_base", "get_tool_friction", "get_usage", "get_workflows", "list_computers", "list_connections",
+    "list_workspaces", "propose_skill", "report_limitation", "run_doctor", "search_skills", "set_computer_icon", "set_workspace_logo", "update_agent_settings", "update_instruction", "update_skill",
   ])
   assert.ok(byName.get_usage.inputSchema.properties.day)
   assert.ok(byName.propose_skill.inputSchema.properties.files)
   assert.equal(connections.annotations.readOnlyHint, true)
   for (const name of ["get_actions", "get_doctor", "get_my_limitations", "list_computers", "list_connections", "search_skills", "get_skill", "get_skill_proposal_base", "get_usage", "get_workflows", "get_tool_friction"])
     assert.ok(!byName[name].inputSchema.required?.includes("id"))
-  for (const name of ["create_skill", "update_skill", "propose_skill", "run_doctor", "report_limitation"])
+  for (const name of ["create_skill", "update_skill", "update_instruction", "update_agent_settings", "get_agent_settings", "propose_skill", "run_doctor", "report_limitation"])
     assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
@@ -240,6 +240,38 @@ test("MCP checks the caller and workspace permissions on every call", async () =
   const edit = { ...skill, itemId: item.id, version: 1, body: "Updated" }
   assert.equal(JSON.parse((await call("update_skill", edit)).content[0].text).version, 2)
   assert.equal((await call("update_skill", edit)).isError, true)
+})
+
+test("an agent with publish access edits an instruction and the settings script, and no other script", async () => {
+  const db = testDb()
+  const { id } = await createWorkspace(db, "owner", "First")
+  const note = await saveItem(db, "owner", id, { kind: "instruction", name: "fleet.md", body: "Batch reads." })
+  const settings = await saveItem(db, "owner", id, { kind: "script", name: "agent-settings.json", body: '{"laptop":{"codex":{"model_auto_compact_token_limit":200000}}}' })
+  const other = await saveItem(db, "owner", id, { kind: "script", name: "deploy.sh", body: "echo private" })
+  const rpc = client(db)
+  const call = async (name: string, args: object) => {
+    const result = await rpc("tools/call", { name, arguments: args })
+    return { isError: result.isError, text: result.content[0].text as string }
+  }
+  await setAgentAccess(db, "owner", id, "read")
+  const rule = { id, itemId: note.id, version: 1, body: "Batch reads and commands." }
+  assert.doesNotMatch(JSON.stringify((await rpc("tools/list")).tools), /update_instruction|agent_settings/)
+  await setAgentAccess(db, "owner", id, "publish")
+
+  assert.deepEqual(JSON.parse((await call("update_instruction", rule)).text), { id: note.id, name: "fleet.md", version: 2 })
+  assert.equal(JSON.parse((await call("get_skill", { id, itemId: note.id })).text).body, rule.body)
+  assert.match((await call("update_instruction", rule)).text, /saved this item after you opened it.*Read the latest version/)
+  assert.match((await call("update_instruction", { ...rule, itemId: settings.id })).text, /Instruction unavailable/)
+
+  const read = JSON.parse((await call("get_agent_settings", { id })).text)
+  assert.deepEqual([read.id, read.name, read.version], [settings.id, "agent-settings.json", 1])
+  const body = read.body.replace("200000", "120000")
+  for (const bad of ["not json", "[]", '{"laptop":120000}'])
+    assert.match((await call("update_agent_settings", { id, itemId: read.id, version: 1, body: bad })).text, /Nothing changed.*one settings profile per computer/)
+  assert.match((await call("update_agent_settings", { id, itemId: other.id, version: 1, body })).text, /Settings unavailable/)
+  assert.equal(JSON.parse((await call("update_agent_settings", { id, itemId: read.id, version: 1, body })).text).version, 2)
+  assert.equal(JSON.parse((await call("get_agent_settings", { id })).text).body, body)
+  await assert.rejects(client(db, "other")("tools/call", { name: "get_agent_settings", arguments: { id } }), /Unknown tool/)
 })
 
 test("list_computers shows each computer's setup only to agents with access", async () => {
