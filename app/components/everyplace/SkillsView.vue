@@ -47,6 +47,10 @@ const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected
 const skillOpen = computed(() => !sheetOpen.value && attachment.value === undefined)
 // The design sheet has its own row above SKILL.md.
 const paths = computed(() => Object.keys(selected.value?.files ?? {}).filter(path => path !== DESIGN_SHEET))
+// Another agent can remove the open file. The picker has no option for it then, so go back to SKILL.md.
+watch(() => file.value === DESIGN_SHEET ? Boolean(selected.value?.design) : !file.value || paths.value.includes(file.value), listed => {
+  if (!listed) file.value = ""
+})
 const folders = computed(() => Map.groupBy(paths.value, path => path.slice(0, path.lastIndexOf("/") + 1)))
 const detail = useTemplateRef("detail")
 watch(file, () => {
