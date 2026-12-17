@@ -14,3 +14,5 @@ export const skillActions = defineActions({
   "skill.published": {},
   "skill.installed": {},
 })
+
+export type SkillActionName = keyof typeof skillActions

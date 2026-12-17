@@ -1,5 +1,5 @@
-import { chmodSync, lstatSync, readdirSync } from "node:fs"
-import { lstat, readdir } from "node:fs/promises"
+import { chmodSync, lstatSync, readdirSync, statSync } from "node:fs"
+import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { hash } from "./claude-launch.mjs"
@@ -141,9 +141,9 @@ function validTranscriptStat(stat: { isFile(): boolean, size: number, nlink: num
   return Boolean(stat && stat.isFile() && stat.size && stat.nlink === 1 && stat.uid === process.getuid?.())
 }
 
-async function lstatSafe(path: string) {
+async function lstatSafe(path: string, follow = false) {
   try {
-    return await lstat(path)
+    return await (follow ? stat : lstat)(path)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === "ENOENT" || code === "ENOTDIR") return undefined
@@ -162,8 +162,9 @@ async function readdirSafe(path: string) {
 }
 
 async function transcriptPathAsync(home: string, key: string) {
+  // Accounts that share transcripts reach them through a link.
   const root = join(home, "projects")
-  const rootStat = await lstatSafe(root)
+  const rootStat = await lstatSafe(root, true)
   if (!rootStat?.isDirectory()) {
     transcriptIndex.delete(home)
     return undefined
@@ -205,7 +206,7 @@ async function transcriptPathAsync(home: string, key: string) {
 
 function transcriptPathSync(home: string, key: string) {
   const root = join(home, "projects")
-  const rootStat = lstatSync(root, { throwIfNoEntry: false })
+  const rootStat = statSync(root, { throwIfNoEntry: false })
   if (!rootStat?.isDirectory()) {
     transcriptIndex.delete(home)
     return undefined
@@ -376,6 +377,11 @@ function noCapacity(candidates: Array<{ blockedUntil: number } & Parameters<type
   return wait + (back > now && Number.isFinite(back) ? ` ${only ? "It is" : "The first one is"} back ${backAt(back, now)}.` : "")
 }
 
+// A session that another program wrote into an account's transcripts, such as a fork made by an Agent SDK client, has no owner yet.
+function unowned(store: RotationStore, { key, resume }: ClaudeSelection) {
+  return key && resume && !store.owner.get(key) && !store.continuation.get(key) ? key : undefined
+}
+
 function planSelection(
   store: RotationStore,
   router: Router,
@@ -459,7 +465,11 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
   if (input.probe && !input.resume) return { name: profiles[0]?.name }
   const now = Date.now()
   const store = openStore(dir)
-  const plan = planSelection(store, router, profiles, input, now)
+  const unknown = unowned(store, input)
+  const holders = unknown ? profiles.filter(p => transcriptPathSync(p.home, unknown)) : []
+  const plan = holders.length
+    ? planSelection(store, router, holders, { ...input, resume: false }, now)
+    : planSelection(store, router, profiles, input, now)
   if ("done" in plan) return plan.done
   const transcript = plan.needsTranscript ? transcriptPathSync(plan.sourceHome!, plan.session!) : undefined
   return commitSelection(store, plan, now, transcript)
@@ -467,8 +477,17 @@ export function selectClaude(dir: string, router: Router, input: ClaudeSelection
 
 export async function selectClaudeAsync(dir: string, router: Router, input: ClaudeSelection): Promise<ClaudeSelectionResult> {
   validateInput(input)
-  const profiles = claudeProfiles(dir)
+  let profiles = claudeProfiles(dir)
   if (input.probe && !input.resume) return { name: profiles[0]?.name }
+  const unknown = unowned(openStore(dir), input)
+  if (unknown) {
+    const found = await Promise.all(profiles.map(p => transcriptPathAsync(p.home, unknown)))
+    const holders = profiles.filter((_, i) => found[i])
+    if (holders.length) {
+      profiles = holders
+      input = { ...input, resume: false }
+    }
+  }
   const now = Date.now()
   const store = openStore(dir)
   const initial = planSelection(store, router, profiles, input, now)
