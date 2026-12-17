@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { availableThread } from "./automation.mjs"
+import { availableThread, threadBinding } from "./automation.mjs"
 import { hash } from "./files.mjs"
 import { parseThread, t3Environment } from "./t3-threads.mjs"
 import { sendMessage, showThread } from "./recovery-t3.mjs"
@@ -75,8 +75,8 @@ export async function resolveSession(id, options) {
     if (view?.threadId !== thread) {
       throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: id })
     }
-    if (options.reuse && !availableThread(view, thread)) return null
-    const binding = options.reuse && hash(JSON.stringify([view.projectId, view.providerInstanceId, view.model, view.runtimeMode]))
+    if (options.reuse && !availableThread(view, thread, { allowActive: true })) return null
+    const binding = options.reuse && threadBinding(view)
     if (options.binding && options.binding !== binding) return null
     return { ...(binding && { binding }), tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) }
   }
@@ -130,6 +130,8 @@ export async function deliver(event, options) {
       session ??= await resolveSession(id, { ...options, dropId: event.dropId })
       if (!session) return { status: "gone", via: null, session: id }
       id = session.id
+      // Drop retries known non-sends. Keep the route until the active run finishes.
+      if (options.reuse && session.busy) return { status: "failed", via: session.tool, session: id }
       const outcome = await send(session, wakeText(event), options).catch(error => {
         if (!options.reuse || session.tool === "t3") throw error
         return "uncertain"

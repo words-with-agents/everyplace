@@ -222,7 +222,7 @@ case "$2" in
   show) cat "$EVERYPLACE_TEST_HOME/view" ;;
 esac`,
   })
-  const snapshot = (pendingRequestCount: number) => writeFileSync(join(s.root, "view"), JSON.stringify({ thread: { ...view, pendingRequestCount } }))
+  const snapshot = (pendingRequestCount: number, runtimeMode = "approval-required") => writeFileSync(join(s.root, "view"), JSON.stringify({ thread: { ...view, pendingRequestCount, runtimeMode } }))
   snapshot(0)
   const secret = "s".repeat(20)
   const made = await createWebhook(s.db, "owner", v.parse(WebhookBody, {
@@ -241,11 +241,15 @@ esac`,
   assert.equal((await send("first")).outcome, "duplicate")
   await send("second")
   await s.poll()
-  assert.match(s.read("calls"), /^thread start .*\nthread show local .*\nthread send local - --wait\n$/)
+  assert.match(s.read("calls"), /^thread start .*\nthread show local .*\nthread show local .*\nthread send local - --wait\n$/)
   assert.ok(s.read("t3.stdin").includes("second"))
   assert.ok(!s.read("calls").includes("--untrusted"))
   await send("third", 2)
   await s.poll()
+  snapshot(0, "full-access")
+  await send("changed-mode", 2)
+  await s.poll()
+  assert.equal(s.read("calls").match(/thread send/g)?.length, 1)
   snapshot(1)
   await send("fourth")
   await s.poll()

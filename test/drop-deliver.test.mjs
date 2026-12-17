@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { createEventLog } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
+import { route } from "../cli/src/automation.mjs"
 import { deliver, resolveSession, wakeText } from "../cli/src/drop-deliver.mjs"
 import { drop } from "../cli/src/drop-feed.mjs"
 import { saveTokens } from "../cli/src/drop-oauth.mjs"
@@ -258,4 +259,24 @@ test("reused Drop sessions cannot answer a pending T3 request or resend an ambig
   assert.equal(sends, 0)
   assert.equal((await deliver(EVENT, reuse)).status, "uncertain")
   assert.equal(sends, 1)
+})
+
+test("an active T3 run preserves the Drop route for an untargeted retry", async t => {
+  const { options } = await setup(t, 1)
+  const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 0 }
+  let sends = 0
+  mockProcess(t, "spawnSync", (_, args) => {
+    if (args[1] === "show") return { status: 0, stdout: JSON.stringify({ thread }) }
+    sends++
+    return { status: 0 }
+  })
+  const wake = (id, target) => route(options.where, ["drop"], EVENT.dropId, id, (previous, binding) =>
+    deliver({ ...EVENT, id, messageId: id }, { ...options, reuse: true, session: target ?? previous, binding }))
+  assert.equal((await wake("first", "t3:thr")).status, "delivered")
+  thread.activeRunId = "running"
+  assert.equal((await wake("second")).status, "failed")
+  assert.equal(sends, 1)
+  thread.activeRunId = null
+  assert.deepEqual(await wake("second"), { status: "delivered", session: "t3:thr", via: "t3" })
+  assert.equal(sends, 2)
 })

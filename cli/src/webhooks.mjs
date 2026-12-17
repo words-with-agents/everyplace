@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { delimiter, isAbsolute, join } from "node:path"
 import { recordAction, updateAction } from "./actions.mjs"
-import { availableThread, route, runnerScope } from "./automation.mjs"
+import { availableThread, route, runnerScope, threadBinding } from "./automation.mjs"
 import { pairingKey } from "./files.mjs"
 
 const MAX_ACTIVE = 2
@@ -103,6 +103,20 @@ function execute(file, args, { cwd, input, env, onLine }) {
 
 const firstLine = text => text.trim().split("\n").find(Boolean)?.slice(0, 300) ?? ""
 
+async function t3Binding(thread, d, cwd, env) {
+  const current = await execute("t3", ["thread", "show", thread, "--json", "--messages", "0"], { cwd, env, input: "" })
+  if (current.code !== 0) return null
+  let view
+  try {
+    view = JSON.parse(current.stdout).thread
+  } catch {
+    return null
+  }
+  if (!availableThread(view, thread) || view.projectId !== d.project || view.providerInstanceId !== d.provider ||
+    view.model !== d.model || typeof view.runtimeMode !== "string" || !view.runtimeMode) return null
+  return threadBinding(view)
+}
+
 /**
  * Each runner returns the final status. `started` is called as soon as a session id is known.
  * With no `provider` and `model`, T3 uses the project's default and the CLIs their own.
@@ -111,9 +125,7 @@ export const runners = {
   async t3(d, { cwd, env, started, input }) {
     if (d.resume) {
       // The T3 CLI treats a send to a waiting thread as an answer. Don't send to a busy or changed thread.
-      const current = await execute("t3", ["thread", "show", d.resume, "--json", "--messages", "0"], { cwd, env, input: "" })
-      const view = current.code === 0 && JSON.parse(current.stdout).thread
-      if (!availableThread(view, d.resume) || view.projectId !== d.project || view.providerInstanceId !== d.provider || view.model !== d.model)
+      if (!d.binding || await t3Binding(d.resume, d, cwd, env) !== d.binding)
         return { status: "failed", detail: "The saved T3 thread changed or needs attention. Check it before resuming." }
       started(d.resume)
       const result = await execute("t3", ["thread", "send", d.resume, "-", "--wait"], { cwd, input, env })
@@ -218,7 +230,7 @@ async function runDelivery(d, { post, config, where, env, log, found, settings }
   if (reuse && chosen.runner === "t3" && (isAbsolute(d.project) || directory(d.project)))
     return refuse("Use a T3 project id instead of a folder for PR reuse.")
   let ran = false
-  async function dispatch(resume) {
+  async function dispatch(resume, binding) {
     ran = true
     // Starting is confirmed first. Without that the claim lapses and another computer would run the same request again.
     const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token)
@@ -238,13 +250,18 @@ async function runDelivery(d, { post, config, where, env, log, found, settings }
       finish("pending", { runner: chosen.runner, session: sessionId })
       reported = report({ status: "started", runner: chosen.runner, sessionId })
     }
-    const result = await runners[chosen.runner]({ ...d, resume, title: `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}` }, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
+    const result = await runners[chosen.runner]({ ...d, resume, binding, title: `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}` }, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
     await reported
     finish(result.status === "finished" ? "ok" : "failed", { runner: chosen.runner, session: result.sessionId, ...(result.detail && { error: result.detail }) })
     await report({ ...result, runner: chosen.runner })
     const session = result.sessionId
     const confirmed = result.status === "finished" && !result.detail && /^[a-zA-Z0-9_][a-zA-Z0-9_.:/-]{0,199}$/.test(session ?? "") && (!resume || resume === session)
-    return confirmed ? { status: "delivered", session } : { status: "uncertain" }
+    if (!confirmed) return { status: "uncertain" }
+    if (reuse && chosen.runner === "t3" && !resume) {
+      binding = await t3Binding(session, d, chosen.cwd, env)
+      if (!binding) return { status: "uncertain" }
+    }
+    return { status: "delivered", session, binding }
   }
   if (!reuse) return dispatch()
   const scope = ["pr", settings.pairing, settings.grant, d.webhook.id, d.project, d.worktreeBase, chosen.runner,
