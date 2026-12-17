@@ -22,9 +22,6 @@ function checkText(text) {
   if (Buffer.byteLength(text) > MAX_TEXT_BYTES) throw refuse("text_too_long", `The text is longer than ${MAX_TEXT_BYTES} bytes.`)
 }
 
-/** The Claude Code config folder a transcript sits in: `<config>/projects/<project>/<id>.jsonl`. */
-const claudeConfig = path => dirname(dirname(dirname(path)))
-
 /** Whether `pid` is still the process that started at `started`, the start time Linux reports in `/proc`. */
 function running(pid, started) {
   try {
@@ -78,15 +75,32 @@ function start(command, args, { cwd, env, text }) {
  * turn per session at a time; `close` stops the ones still running (SIGTERM to their process group,
  * SIGKILL after 5 s) rather than holding the shutdown for a whole turn.
  */
-export function createSender({ env, home, t3Dir, recorder, logger, quietMs = QUIET_MS }) {
+export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs = QUIET_MS }) {
   const t3 = env.EVERYPLACE_T3 || "t3"
   const homeClaude = existsSync(join(home, ".claude")) ? realpathSync(join(home, ".claude")) : null
   const busy = new Set()
   const children = new Set()
   const turns = new Set()
 
-  /** The account's own launcher sets `CLAUDE_CONFIG_DIR`; the home folder needs plain `claude`. */
-  const claudeCommand = config => (existsSync(join(config, "launch.mjs")) ? join(config, "launch.mjs") : config === homeClaude ? "claude" : null)
+  /**
+   * The command that resumes the transcript at `<config>/projects/<project>/<id>.jsonl` and the config
+   * folders whose Claude Code can hold it open, or null. An account with its own `projects` runs its
+   * launcher, which sets `CLAUDE_CONFIG_DIR`. Accounts that link `projects` to one folder share its
+   * transcripts, so the pool's launcher finds the account. The home folder alone needs plain `claude`.
+   */
+  function claudeResume(path) {
+    const projects = dirname(dirname(path))
+    const config = dirname(projects)
+    const own = join(config, "launch.mjs")
+    if (existsSync(own)) return { command: own, configs: [config] }
+    const accounts = join(pool, "claude")
+    const linked = (existsSync(accounts) ? readdirSync(accounts) : [])
+      .map(name => join(accounts, name))
+      .filter(account => existsSync(join(account, "launch.mjs")) && existsSync(join(account, "projects")) && realpathSync(join(account, "projects")) === projects)
+    const auto = join(accounts, "auto.mjs")
+    const command = linked.length && existsSync(auto) ? auto : config === homeClaude ? "claude" : null
+    return command && { command, configs: [config, ...linked] }
+  }
 
   /** How a listed session takes a message, or null. */
   function describe(session) {
@@ -94,9 +108,10 @@ export function createSender({ env, home, t3Dir, recorder, logger, quietMs = QUI
     if (session.t3) return { via: "t3" }
     if (!session.folder || !existsSync(session.folder)) return null
     if (session.tool === "codex") return { via: "codex" }
-    const config = claudeConfig(session.path)
-    if (!claudeCommand(config)) return null
-    return { via: "claude", ...(openClaudeSessions(config).has(session.id.slice("claude:".length)) && { caveat: "open-elsewhere" }) }
+    const resume = claudeResume(session.path)
+    if (!resume) return null
+    const native = session.id.slice("claude:".length)
+    return { via: "claude", ...(resume.configs.some(config => openClaudeSessions(config).has(native)) && { caveat: "open-elsewhere" }) }
   }
 
   /**
@@ -195,7 +210,7 @@ export function createSender({ env, home, t3Dir, recorder, logger, quietMs = QUI
       }
       const native = session.id.slice(how.via.length + 1)
       const [command, args] = how.via === "claude"
-        ? [claudeCommand(claudeConfig(session.path)), ["-p", "--resume", native]]
+        ? [claudeResume(session.path).command, ["-p", "--resume", native]]
         : ["codex", ["exec", "resume", "--skip-git-repo-check", native, "-"]]
       const child = await start(command, args, { cwd: session.folder, env, text })
       children.add(child)
