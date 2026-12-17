@@ -227,11 +227,15 @@ function stage(mode, content, background = CONFIG.page) {
   return node
 }
 // A logo pasted as a source is drawn as an image, so it cannot run a script or restyle the sheet. An image does not
-// take the color of the text around it, so currentColor becomes the mode's text color first.
+// take the color of the text around it, so the mode's text color goes on the SVG's root unless the file sets its own.
 const pasted = new Map(sources.filter(({ file }) => CONFIG.logos.includes(file)).map(({ file, text }) => [file, text]))
 for (const file of pasted.keys()) document.getElementById("logos").appendChild(el("template")).dataset.logo = file
 const ink = mode => { const [r, g, b, a] = color(mode, CONFIG.text) ?? [0, 0, 0, 1]; return `rgb(${r} ${g} ${b} / ${a})` }
-const picture = (text, mode) => el("img", { alt: "", src: `data:image/svg+xml,${encodeURIComponent(text.replace(/currentcolor/gi, ink(mode)))}` })
+function picture(text, mode) {
+  const svg = new DOMParser().parseFromString(text, "image/svg+xml").documentElement
+  if (!svg.hasAttribute("color")) svg.setAttribute("color", ink(mode))
+  return el("img", { alt: "", src: `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}` })
+}
 for (const template of $$("template[data-logo]")) {
   const svg = pasted.get(template.dataset.logo)
   for (const mode of modes) {
