@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
-import { claudeProfiles } from "../src/claude.ts"
+import { claudeCommand, claudeProfiles } from "../src/claude.ts"
 import { claudeIdle, closeClaudeRotation, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
 import { Router } from "../src/routing.ts"
 import { recordUsage } from "../src/usage.ts"
@@ -435,4 +435,52 @@ test("a session that already moved is recoverable only once its current profile 
   assert.equal(await ready(), false)
   selectClaude(dir, router, { event: "limited", registration: moved.registration, reset })
   assert.equal(await ready(), true)
+})
+
+test("accounts share one transcripts folder, where a session forked by another program can resume", async t => {
+  const { dir, root } = claudeFixture(t)
+  const router = new Router()
+  const env = { HOME: join(dir, "user") }
+  const store = join(env.HOME, ".claude", "projects")
+  const alpha = join(root, "alpha", "projects")
+  const [moved, copied, forked] = [randomUUID(), randomUUID(), randomUUID()].map(id => id + ".jsonl")
+  for (const folder of [join(alpha, "p", "memory"), join(alpha, "q"), join(store, "p", "memory")]) mkdirSync(folder, { recursive: true })
+  writeFileSync(join(alpha, "q", moved), "history\n")
+  writeFileSync(join(alpha, "p", copied), "one\ntwo\n")
+  writeFileSync(join(store, "p", copied), "one\n")
+  writeFileSync(join(alpha, "p", "memory", "MEMORY.md"), "alpha notes")
+  writeFileSync(join(store, "p", "memory", "MEMORY.md"), "other notes")
+  t.mock.method(console, "log", () => {})
+  const kept = t.mock.method(console, "error", () => {})
+  const install = () => claudeCommand(["claude", "--launcher"], dir, env)
+
+  assert.equal(install(), 0)
+  for (const name of ["alpha", "beta"]) assert.ok(lstatSync(join(root, name, "projects")).isSymbolicLink())
+  assert.equal(readFileSync(join(store, "q", moved), "utf8"), "history\n")
+  assert.equal(readFileSync(join(root, "beta", "projects", "p", copied), "utf8"), "one\ntwo\n")
+  assert.equal(statSync(join(store, "p", copied)).nlink, 1)
+
+  // A file that differs from the shared one stays beside the link, and nothing else does.
+  assert.equal(readFileSync(join(store, "p", "memory", "MEMORY.md"), "utf8"), "other notes")
+  const [aside, ...others] = readdirSync(join(root, "alpha")).filter(name => name.startsWith("projects."))
+  assert.deepEqual(others, [])
+  assert.deepEqual(readdirSync(join(root, "alpha", aside), { recursive: true }).sort(), ["p", "p/memory", "p/memory/MEMORY.md"])
+  assert.match(kept.mock.calls[0].arguments[0], /^Kept .+\/alpha\/projects\.[a-f0-9-]{36}: its files differ/)
+  assert.equal(install(), 0)
+  assert.equal(kept.mock.callCount(), 1)
+
+  // A session that ran out of quota still moves through the link.
+  const registration = claudeProfiles(dir).find(p => p.name === "alpha")!.registration
+  const key = hash("session", moved.slice(0, -6))
+  selectClaude(dir, router, { event: "started", registration, key, directory: hash("cwd:all", "/tmp/q") })
+  selectClaude(dir, router, { event: "limited", registration })
+  const handoff = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true, probe: true })
+  assert.equal(handoff.transcript, join(alpha, "q", moved))
+
+  const resume = (file: string) => selectClaudeAsync(dir, router, { key: hash("session", file.slice(0, -6)), resume: true })
+  assert.deepEqual(await resume(forked), { error: "unknown_session" })
+  writeFileSync(join(store, "p", forked), "one\n")
+  assert.deepEqual(await resume(forked), { name: "beta", registration: claudeProfiles(dir).find(p => p.name === "beta")!.registration, transcript: undefined })
+  selectClaude(dir, router, { event: "limited", registration })
+  assert.equal((await resume(forked)).name, "beta")
 })

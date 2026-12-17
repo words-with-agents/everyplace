@@ -9,15 +9,22 @@ import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { jobUsage, type MachineJobs } from "../../../shared/jobs"
 import { formatDuration, shortDay } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import JobDials from "./JobDials.vue"
+import LiveRing from "./LiveRing.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machineId?: string; analytics?: boolean }>()
 const { data, error, refresh, status } = useLazyFetch<MachineJobs[]>(`/api/workspaces/${props.workspace.id}/jobs`, { server: false, deep: false })
 const visibility = useDocumentVisibility()
 function poll() {
-  if (visibility.value === "visible" && status.value !== "pending") void refresh()
+  if (visibility.value !== "visible" || status.value === "pending") return
+  void refresh()
 }
+const timer = useIntervalFn(poll, 15_000)
+watch(status, state => {
+  if (state === "pending") timer.pause()
+  else timer.resume()
+}, { flush: "sync" })
 watch(visibility, poll)
-useIntervalFn(poll, 15_000)
 const now = useClock(15_000)
 const liveNow = ref(Date.now())
 const lane = ref("")
@@ -31,8 +38,14 @@ const reports = computed(() => {
 const name = (id: string) => machineNames.value.get(id)
 const stale = (report: MachineJobs) => now.value.getTime() - report.reportedAt >= 120_000
 const fresh = computed(() => reports.value.filter(r => !stale(r)))
-const queue = computed(() => fresh.value.flatMap(r => r.queue.map(job => ({ ...job, machine: name(r.machineId) })))
+const queue = computed(() => fresh.value.flatMap(r => r.queue.map((job, index) => ({ ...job, key: `${r.machineId}:${index}`, machineId: r.machineId, machine: name(r.machineId) })))
   .sort((a, b) => a.submittedAt - b.submittedAt))
+const dials = computed(() => reports.value.map(report => ({
+  machine: machines.value.find(m => m.id === report.machineId)!,
+  jobs: queue.value.filter(job => job.machineId === report.machineId),
+  stale: stale(report),
+})))
+const active = ref<string>()
 const liveTick = useIntervalFn(() => { liveNow.value = Date.now() }, 1000, { immediate: false })
 watch([() => !props.analytics && queue.value.length > 0, visibility], ([hasLiveQueue, state]) => {
   if (hasLiveQueue && state !== "hidden") {
@@ -62,11 +75,13 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
         <option value="">All computers</option>
         <option v-for="m in workspace.machines" :key="m.id" :value="m.id">{{ m.name }}</option>
       </select>
+      <LiveRing v-else :status="status" :seconds="15" @refresh="poll()" />
     </header>
-    <LoadError v-if="error" title="Job reports unavailable" label="Retry jobs" :loading="status === 'pending'" @retry="refresh()" />
+    <LoadError v-if="error" title="Job reports unavailable" label="Retry jobs" :loading="status === 'pending'" @retry="poll()" />
     <p v-else-if="!data" role="status">Loading jobs…</p>
     <p v-else-if="!reports.length" class="text-muted">No job reports available.</p>
     <template v-else>
+      <JobDials v-if="!analytics" class="my-4" :computers="dials" :now="liveNow" :active="queue.some(job => job.key === active) ? active : undefined" />
       <section v-if="!analytics">
         <h2 class="mb-2 flex flex-wrap items-baseline gap-2 font-medium">
           Live queue
@@ -75,7 +90,7 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
           </span>
         </h2>
         <p v-if="fresh.length && !queue.length" class="py-2 text-muted">No jobs running or queued.</p>
-        <div v-for="(job, index) in queue" :key="index" class="flex items-center justify-between gap-3 border-b border-default py-2.5">
+        <div v-for="job in queue" :key="job.key" class="flex items-center justify-between gap-3 border-b border-default py-2.5 last:border-b-0" @mouseenter="active = job.key" @mouseleave="active = undefined">
           <div class="min-w-0">
             <p class="truncate font-medium">{{ job.project }}</p>
             <p class="text-xs wrap-anywhere text-muted">{{ job.machine }} · {{ job.lane }}{{ job.remote ? ' · remote' : '' }}</p>
@@ -137,14 +152,14 @@ const elapsed = (start: number) => formatDuration(Math.max(0, liveNow.value - st
       <section v-if="analytics && projects.length">
         <h2 class="font-medium">Most run time by project</h2>
         <p class="my-1 text-xs text-muted">Both lanes · seven days per computer at its last report</p>
-        <div v-for="(p, index) in projects" :key="index" class="flex justify-between gap-3 border-b border-default py-2">
+        <div v-for="(p, index) in projects" :key="index" class="flex justify-between gap-3 border-b border-default py-2 last:border-b-0">
           <div class="min-w-0"><p class="truncate">{{ p.project }}</p><p class="text-xs text-muted">{{ p.machine }} · {{ p.count }} jobs</p></div>
           <div class="shrink-0 text-right">{{ formatDuration(p.runMs) }}<p class="text-xs text-muted">{{ formatDuration(p.waitMs) }} queued</p></div>
         </div>
       </section>
       <section v-if="!analytics && recent.length">
         <h2 class="mb-1 font-medium">Recent jobs</h2>
-        <div v-for="(job, index) in recent" :key="index" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5">
+        <div v-for="(job, index) in recent" :key="index" class="flex flex-wrap justify-between gap-2 border-b border-default py-2.5 last:border-b-0">
           <div class="min-w-0">
             <p class="truncate">{{ job.project }} · {{ job.startedAt == null ? 'Never started' : job.failed ? 'Failed' : 'Passed' }}</p>
             <p class="text-xs wrap-anywhere text-muted">{{ job.machine }} · {{ job.lane }}{{ job.remote ? ' · remote' : '' }}{{ job.retried ? ' · retried' : '' }}</p>

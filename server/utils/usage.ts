@@ -58,10 +58,10 @@ function snapshots(db: Db, { id, machineId, day }: Query, now: number, days: num
     .orderBy(asc(everyplaceUsage.day), asc(everyplaceUsage.machineId))
 }
 
-export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now()) {
+export async function workspaceUsage(db: Db, userId: string, workspaceId: string, now = Date.now(), range = USAGE_DAYS) {
   const [owned, days] = await batchQueries(db, [
     () => ownWorkspaceQuery(db, userId, workspaceId),
-    () => snapshots(db, { id: workspaceId }, now, USAGE_DAYS),
+    () => snapshots(db, { id: workspaceId }, now, range),
   ] as const)
   if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
   return { rows: days.flatMap((d) => d.rows.map((row) => ({ ...row, day: d.day, machineId: d.machineId }))) }
