@@ -47,12 +47,12 @@ async function render(root: unknown) {
 const machine = { id: "m1", label: "Studio", scopes: ["read"], status: { state: "open" }, lastAnsweredAt: null, expiresAt: 0 }
 const listed = { id: "claude:abc", tool: "claude", title: "Fix the build", folder: "/work/demo", lastActivity: 0 }
 
-function links({ machines = [machine], sessions = [listed], query = {} as Record<string, string> } = {}) {
+function links({ machines = [machine], sessions = [listed], query = {} as Record<string, string>, ready = true } = {}) {
   const selectedId = vue.ref(machines[0]?.id ?? null)
   return {
     useRoute: () => ({ query }),
     useRuntimeConfig: () => ({ public: { linkEmbedOrigins: "https://drop.vitehub.dev" } }),
-    useLinkMachines: () => ({ machines: vue.ref(machines), selectedId, selected: vue.computed(() => machines.find(item => item.id === selectedId.value) ?? null), pairing: vue.ref(null), load: async () => {}, connection: () => undefined }),
+    useLinkMachines: () => ({ machines: vue.ref(machines), ready: vue.ref(ready), selectedId, selected: vue.computed(() => machines.find(item => item.id === selectedId.value) ?? null), pairing: vue.ref(null), load: async () => {}, connection: () => undefined }),
     useLinkSessionList: () => ({ sessions: vue.ref(sessions), cachedAt: vue.ref(1), loading: vue.ref(false), error: vue.ref(null), stale: () => false, refresh: async () => {} }),
     useLinkTraces: () => ({ selectedId: vue.ref(null), selected: vue.ref(null), load: async () => {} }),
   }
@@ -121,6 +121,11 @@ test("the embed shows only a paste field until this frame has a pairing", async 
   assert.match(html, /Paste a pairing link/)
   assert.match(html, /<input/)
   assert.doesNotMatch(html, /LinkLive|LinkSessions|textarea|Send/)
+})
+
+test("a reloaded frame shows nothing, and tells the parent nothing, until it has read its stored pairings", async () => {
+  const html = await render(component("link/LinkEmbed.vue", links({ machines: [], ready: false, query: { session: "claude:abc" } }), embedModules))
+  assert.doesNotMatch(html, /<main|<form|Paste a pairing link/)
 })
 
 test("the embed streams the session read-only, with no composer or session list", async () => {
