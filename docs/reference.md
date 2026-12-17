@@ -470,6 +470,16 @@ To share, check `everyplace status` and add `--share-workflows` to the collectio
 
 On the OAuth connector both tools require profile read or publish access and **Usage → Connector access to usage**. Pass the same profile `id` on every page. Skills-only computers are excluded.
 
+### Cloudflare Access through the local gateway
+
+Set `EVERYPLACE_CF_ACCOUNT` to one account ID and `EVERYPLACE_CF_ACCESS_TOKEN` to a scoped Cloudflare API token in the gateway process. Keep the token out of the grants file. Give it only the service token and Access policy permissions the selected operations need.
+
+Grant `cloudflare_access.list_tokens` and `cloudflare_access.get_policy` as reads. The latter takes a reusable policy UUID in `policy`. For writes, use the gateway's private grants file with endpoint `https://api.cloudflare.com/client/v4` and `destructive: true`. Pin `cloudflare_access.create_token` to an exact `name` and `cloudflare_access.include_token` to a `policy` and `serviceTokenId`. The latter adds one include rule to a service authentication policy and reads it back.
+
+Allow only one writer at a time per policy across gateway processes, automation and the Cloudflare dashboard. `include_token` reads and replaces the whole policy. A concurrent edit can be overwritten, restoring access for a removed token even if verification succeeds.
+
+Creation checks for an existing name first. It writes the one-year token's client ID and secret once under `private/cloudflare-access/<account>/<id>.json` in the profile data directory with mode 0600. Move the credentials into your secret store and remove that file. If a call times out, list tokens and check for the file before retrying. Cloudflare cannot return a lost secret again.
+
 ### Report a tool limitation
 
 Start `everyplace mcp --report-limitations` or add `--report-limitations` to an existing gateway command. The server asks the agent to report missing or failing tools and continue if reporting fails. Clients decide whether to follow these instructions. Reports are private to the current pairing, with a separate store for unpaired use. The local MCP and gateway never expose the text of saved reports.
