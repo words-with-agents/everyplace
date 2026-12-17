@@ -6,6 +6,7 @@ import { Empty } from "vite-hub/ui"
 import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import { renderToString } from "vue/server-renderer"
+import * as usageCost from "../shared/usage-cost.ts"
 import * as usageView from "../shared/usage-view.ts"
 
 const loadError = parse(readFileSync(new URL("../app/components/everyplace/LoadError.vue", import.meta.url), "utf8")).descriptor
@@ -23,7 +24,7 @@ function mount(t: TestContext, filename = "UsageLimitations.vue") {
   const { code } = transformSync(`import { computed, defineAsyncComponent, onMounted, ref, shallowRef, watch } from "vue";\n${content}`, { loader: "ts", format: "cjs" })
   const module = { exports: {} }
   const modules = {
-    vue, "../../../shared/usage-view": usageView,
+    vue, "../../../shared/usage-view": usageView, "../../../shared/usage-cost": usageCost,
     "@vueuse/core": { useLocalStorage: (_, value) => vue.ref(value), useEventListener() {} },
   }
   const requests = []
@@ -51,6 +52,32 @@ function mount(t: TestContext, filename = "UsageLimitations.vue") {
   return { requests, view, scope, html }
 }
 
+test("Agents compares periods only when each contributing computer has enough history", async t => {
+  const { view, requests } = mount(t, "UsageView.vue")
+  const session = (machineId: string, daysAgo: number) => ({ machineId, day: usageView.utcDay(view.todayMs - daysAgo * 86_400_000), kind: "session", name: "claude", calls: 1 })
+  requests[0].resolve({ rows: [session("one", 59), session("one", 0), session("two", 0)] })
+  await vue.nextTick()
+  assert.equal(view.previous, undefined)
+  view.selectComputer("one")
+  assert.equal(view.previous.sessions, 1)
+})
+
+test("Tools only offers computer filters and keeps the Agents provider selection intact", async t => {
+  const { view, requests } = mount(t, "UsageView.vue")
+  requests[0].resolve({ rows: [{ machineId: "one", day: usageView.utcDay(view.todayMs), kind: "tool", calls: 3, name: "Bash", errors: 0, timed: 0, durationMs: 0 }] })
+  await vue.nextTick()
+  view.filterItems.flat().find(item => item.label === "All providers").onUpdateChecked(false)
+  assert.equal(view.filterLabel, "All computers · No providers")
+  view.tab = "tools"
+  assert.equal(view.activity.totals.activity.calls, 3)
+  assert.equal(view.filterLabel, "All computers")
+  assert.deepEqual(view.filterItems.flat().map(item => item.label), ["All computers", "Laptop"])
+  view.filterItems[1][0].onUpdateChecked(true)
+  assert.equal(view.filterLabel, "Laptop")
+  view.tab = "agents"
+  assert.equal(view.filterLabel, "Laptop · No providers")
+})
+
 test("the Limitations view is independent of jobs and token usage", async t => {
   const { view, requests } = mount(t, "UsageView.vue")
   requests[0].resolve({ rows: [] })
@@ -58,7 +85,7 @@ test("the Limitations view is independent of jobs and token usage", async t => {
   assert.equal(view.hasRows, false)
   assert.equal(view.hasJobs, false)
   view.tab = "limitations"
-  assert.equal(view.showAgents, false)
+  assert.equal(view.showsUsage, false)
   assert.equal(view.ignoreShortcut({}), true)
 })
 
