@@ -426,6 +426,21 @@ for (const turn of ["blocked", "tool"]) {
   })
 }
 
+test("an SDK handoff applies the ordered destination to the resumed command", { skip: process.platform !== "linux" }, async t => {
+  const { dir, child, closed, receive, prompt, stderr } = await sdkFixture(t,
+    { EXPECT_MODEL: "claude-haiku-5-5" }, ["--model=opus"], ["two", "zeta"])
+  writeFileSync(join(dir, "claude-fallback.json"), JSON.stringify([
+    { from: "opus", to: "sonnet", appliesTo: "cli", remainingPercent: 0 },
+    { from: "opus", to: "haiku", appliesTo: "sdk", remainingPercent: 0 },
+  ]))
+  prompt("model limit")
+  assert.equal((await receive()).model, "claude-opus-4-6")
+  assert.equal((await receive()).result, "continued")
+  child.stdin.end()
+  assert.deepEqual(await closed, [0, null])
+  assert.match(stderr(), /switched to claude-haiku-5-5/)
+})
+
 test("SDK handoff keeps the model from init when no model flag was passed", { skip: process.platform !== "linux" }, async t => {
   const { child, closed, receive, prompt } = await sdkFixture(t, {}, [], ["two"])
   prompt("model limit")

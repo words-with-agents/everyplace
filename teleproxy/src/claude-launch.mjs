@@ -585,7 +585,7 @@ export async function runPoolClaude(dir, args, env) {
     probe: ["--version", "-v", "--help", "-h", "auth"].includes(args[0]),
   }
   // The service may already have recorded the selection when a reply is slow.
-  let result = await route(dir, selection, 20_000)
+  let result = await route(dir, { ...selection, canHandoff: selection.resume && handoff }, 20_000)
   if (result.error === "session_limited" && selection.resume && handoff) {
     const [next, supported] = await Promise.all([
       route(dir, { ...selection, handoff: true, probe: true }),
@@ -610,7 +610,7 @@ export async function runPoolClaude(dir, args, env) {
       let launch = registration ? installHooks(home, args, flags) : args
       if (result.fallbackModel) {
         fallbackModel = result.fallbackModel
-        console.error(`Teleproxy switched from Fable to ${fallbackModel} under the quota rule.`)
+        console.error(`Teleproxy switched to ${fallbackModel} under the quota rule.`)
       }
       if (fallbackModel || transcript) launch = [...launch]
       if (fallbackModel && modelIndex >= 0) {

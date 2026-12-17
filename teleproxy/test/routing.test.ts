@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { Router, affinityKey, parseLimits, type Candidate } from "../src/routing.ts"
+import { Router, affinityKey, parseLimits, remaining, type Candidate } from "../src/routing.ts"
 
 const account = (id: string, renews: number): Candidate => ({
   id, provider: "codex", busy: 0, lastUsed: 0, blockedUntil: 0, week: { left: 40, renews },
@@ -46,4 +46,21 @@ test("an active cache key stays on its account for one sliding hour", () => {
   assert.equal(pick(45), b)
   assert.equal(pick(90), b)
   assert.equal(pick(150), a)
+})
+
+test("each Claude family accepts weekly, versioned and display-name limits", () => {
+  const resets_at = "2030-01-01T00:00:00Z"
+  const weekly = { utilization: 94, resets_at }
+  const direct = parseLimits("claude", {
+    seven_day_opus: weekly, seven_day_sonnet: weekly, seven_day_haiku: weekly, seven_day_fable: weekly,
+  }, 0)
+  for (const family of ["opus", "sonnet", "haiku", "fable"]) {
+    const id = "claude-" + family + (family === "fable" ? "-5-2" : "-5-5")
+    assert.equal(remaining(direct, 0, id).left, 6)
+    const scoped = (model: { id?: string, display_name?: string }) => parseLimits("claude", {
+      limits: [{ kind: "weekly_scoped", scope: { model }, percent: 96, resets_at }],
+    }, 0)
+    assert.equal(remaining(scoped({ id }), 0, family).left, 4)
+    assert.equal(remaining(scoped({ display_name: family.toUpperCase() }), 0, id).left, 4)
+  }
 })

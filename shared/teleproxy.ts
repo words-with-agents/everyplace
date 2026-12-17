@@ -1,4 +1,5 @@
 import * as v from "valibot"
+import { fallbackClients, fallbackModels, maxFallbackRules } from "../teleproxy/src/claude-fallback.ts"
 
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
 const id = v.pipe(v.string(), v.regex(/^[a-f0-9]{32}$/))
@@ -85,16 +86,33 @@ export const ProxyEndpoint = v.strictObject({
 })
 export type ProxyEndpoint = v.InferOutput<typeof ProxyEndpoint>
 
-export const ClaudeFallback = v.strictObject({
-  appliesTo: v.picklist(["all", "sdk", "cli"]),
+const legacyFallback = v.strictObject({
+  appliesTo: v.picklist(fallbackClients),
   remainingPercent: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(99)),
 })
+// Describe only legal pairs in the CLI and MCP schemas, including the self-switch exclusion.
+export const ClaudeFallbackRule = v.variant("from", fallbackModels.map(from => v.strictObject({
+  from: v.literal(from),
+  to: v.picklist(fallbackModels.filter(model => model !== from)),
+  ...legacyFallback.entries,
+})))
+export type ClaudeFallbackRule = v.InferOutput<typeof ClaudeFallbackRule>
+export const ClaudeFallback = v.union([
+  legacyFallback,
+  v.pipe(v.array(ClaudeFallbackRule), v.minLength(1), v.maxLength(maxFallbackRules)),
+])
 export type ClaudeFallback = v.InferOutput<typeof ClaudeFallback>
+
+export function fallbackReport(rule: ClaudeFallback | null) {
+  if (!rule) return "Removed the Claude fallback rules."
+  if (!Array.isArray(rule)) return `Saved the Fable fallback at ${rule.remainingPercent}% remaining.`
+  return `Saved ${rule.length} Claude fallback ${rule.length === 1 ? "rule" : "rules"} in priority order.`
+}
 
 export const ClaudeFallbackState = v.strictObject({
   machineId: v.pipe(v.string(), v.regex(/^mc_[a-z0-9]{1,40}$/), v.description("Computer ID from the primary’s latest fallback rule.")),
   revision: v.pipe(count, v.description("Revision from the latest read. Read again after a conflict.")),
-  rule: v.pipe(v.nullable(ClaudeFallback), v.description("Client scope and percentage of Fable quota to reserve, or null to turn fallback off.")),
+  rule: v.pipe(v.nullable(ClaudeFallback), v.description("Replace the ordered list. The first matching rule with an available destination wins when all eligible accounts reach remainingPercent (0–99). A single legacy object means Fable to Sonnet. Use null to disable.")),
 })
 export const DeviceFallbackEdit = v.strictObject({
   ...ClaudeFallbackState.entries,

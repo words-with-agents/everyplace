@@ -1,50 +1,80 @@
 <script setup lang="ts">
 import { is } from "valibot"
 import { Button } from "vite-hub/ui"
-import { ClaudeFallback, hasQuota, quotaStale, type ProxyAccount } from "../../../shared/teleproxy"
+import { ClaudeFallbackRule, hasQuota, quotaStale, type ClaudeFallback, type ProxyAccount } from "../../../shared/teleproxy"
+import { claudeModels, fallbackModels, fallbackRules, maxFallbackRules, modelFamily, type ClaudeModel } from "../../../teleproxy/src/claude-fallback"
 
 const props = defineProps<{ workspaceId: string; machineId: string; accounts: ProxyAccount[]; now: number }>()
 const path = `/api/workspaces/${props.workspaceId}/claude-fallback` as const
 const { data, status, refresh } = useFetch(path, { server: false, key: path + props.machineId })
 const clients = { all: "All automatic launches", sdk: "T3 Code and other SDK clients", cli: "Command line only" }
-const draft = ref<ClaudeFallback>()
+const saved = computed(() => fallbackRules(data.value?.rule))
+const draft = ref<{ key: number; rule: ClaudeFallbackRule }[]>()
 const saving = ref<"rule" | "permission">()
 const busy = computed(() => !!saving.value)
 const conflict = ref(false)
 const error = ref("")
-const confirming = ref(false)
 const trigger = useTemplateRef("trigger")
-const scope = useTemplateRef("scope")
-const cancel = useTemplateRef("cancel")
+const retry = useTemplateRef("retry")
+const form = useTemplateRef("form")
 const coarse = useMediaQuery("(pointer: coarse)")
 const toast = useToast()
+let nextKey = 0
 
-const preview = computed(() => {
-  const rule = draft.value ?? data.value?.rule
-  if (!is(ClaudeFallback, rule)) return
+const familyName = (model: ClaudeModel) => model[0]!.toUpperCase() + model.slice(1)
+
+function label(model: ClaudeModel) {
+  const version = claudeModels[model].split("-").slice(2).join(".")
+  return familyName(model) + " " + version
+}
+
+function preview(rule: ClaudeFallbackRule) {
+  if (!is(ClaudeFallbackRule, rule)) return
   const accounts = props.accounts.filter(a => a.provider === "claude")
   if (!accounts.length) return "No Claude accounts reported."
   let above = 0
   let unknown = 0
   for (const account of accounts) {
-    const limit = account.models.find(m => /^(claude-)?fable\b/i.test(m.name))
-    if (!limit || quotaStale(account, props.now) || (limit.renews !== null && limit.renews <= props.now)) unknown++
-    else if (hasQuota(account, props.now) && limit.left > rule.remainingPercent) above++
+    const limits = account.models.filter(m => modelFamily(m.name) === rule.from && (m.renews === null || m.renews > props.now))
+    if (!limits.length || quotaStale(account, props.now)) unknown++
+    else if (hasQuota(account, props.now) && limits.every(m => m.left > rule.remainingPercent)) above++
   }
-  return `${above} of ${accounts.length} Claude accounts above ${rule.remainingPercent}%.` + (unknown ? ` Missing or stale readings for ${unknown}.` : "")
-})
+  const model = familyName(rule.from)
+  if (unknown === accounts.length) return `No current ${model} readings.`
+  return `${above} of ${accounts.length} accounts above ${rule.remainingPercent}% for ${model}.` + (unknown ? ` Missing or stale readings for ${unknown}.` : "")
+}
 
-watch(confirming, active => {
-  if (active) cancel.value?.$el.focus()
-}, { flush: "post" })
+function row(rule: ClaudeFallbackRule = { from: "fable", to: "sonnet", appliesTo: "all", remainingPercent: 0 }) {
+  return { key: nextKey++, rule: { ...rule } }
+}
+
+async function focusRule(index: number) {
+  await nextTick()
+  const field = form.value?.querySelectorAll("fieldset")[index]
+  if (!field) form.value?.querySelector("button")?.focus()
+  else if (coarse.value) field.scrollIntoView({ block: "nearest" })
+  else field.querySelector("select")?.focus()
+}
 
 async function edit(open: boolean) {
   error.value = ""
-  confirming.value = false
-  draft.value = open ? { appliesTo: "all", remainingPercent: 0, ...data.value?.rule } : undefined
+  draft.value = open ? saved.value.length ? saved.value.map(row) : [row()] : undefined
+  if (open) return focusRule(0)
   await nextTick()
-  if (!open) trigger.value?.$el.focus()
-  else if (!coarse.value) scope.value?.focus()
+  trigger.value?.$el.focus()
+}
+
+function changeSource(rule: ClaudeFallbackRule, event: Event) {
+  const from = (event.target as HTMLSelectElement).value as ClaudeModel
+  if (from === rule.to) rule.to = rule.from
+  rule.from = from
+}
+
+function changeOrder(index: number, step: -1 | 0 | 1) {
+  const rows = draft.value!
+  const [moved] = rows.splice(index, 1)
+  if (step) rows.splice(index + step, 0, moved!)
+  return focusRule(Math.min(index + step, rows.length - 1))
 }
 
 async function reload() {
@@ -55,6 +85,7 @@ async function reload() {
 
 async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
   if (busy.value || !data.value) return
+  const opener = document.activeElement
   saving.value = allowDeviceEdits === undefined ? "rule" : "permission"
   error.value = ""
   try {
@@ -63,13 +94,18 @@ async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
       toast.add({ title: allowDeviceEdits ? "Primary server edits allowed" : "Primary server edits blocked" })
       return
     }
-    toast.add({ title: rule ? "Fallback rule saved" : "Fallback rule removed", description: "The primary picks up changes on its next report." })
+    toast.add({ title: rule ? "Fallback rules saved" : "Fallback disabled", description: "The primary picks up changes on its next report." })
     await edit(false)
   } catch (e) {
     conflict.value = (e as { statusCode?: number }).statusCode === 409
-    error.value = conflict.value ? "The rule or primary server changed. Reload to review the latest rule." : "Couldn't save the change. Check your connection and try again."
+    error.value = conflict.value ? "The rules or primary server changed. Reload to review the latest rules." : "Couldn't save the change. Check your connection and try again."
   } finally {
     saving.value = undefined
+    if (error.value) {
+      await nextTick()
+      if (conflict.value) retry.value?.$el.focus()
+      else if (opener instanceof HTMLElement) opener.focus()
+    }
   }
 }
 </script>
@@ -77,42 +113,69 @@ async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
 <template>
   <section class="space-y-3 text-sm" aria-labelledby="fallback-title">
     <div class="flex items-center justify-between gap-2">
-      <h2 id="fallback-title" class="font-medium">Fable fallback</h2>
-      <Button v-if="!draft && !conflict && status === 'success' && data?.machineId === machineId" ref="trigger" :label="data.rule ? 'Edit rule' : 'Add rule'" size="sm" variant="outline" @click="edit(true)" />
+      <h2 id="fallback-title" class="font-medium">Claude fallback rules</h2>
+      <Button v-if="!draft && !conflict && status === 'success' && data?.machineId === machineId" ref="trigger" :label="saved.length ? 'Edit rules' : 'Add rule'" size="sm" variant="outline" @click="edit(true)" />
     </div>
-    <p v-if="status === 'pending'" role="status" class="text-muted">Loading rule…</p>
+    <p v-if="status === 'pending'" role="status" class="text-muted">Loading rules…</p>
     <div v-else-if="status === 'error' || data?.machineId !== machineId || conflict" class="flex items-center gap-2">
-      <p role="alert">{{ error || "Couldn’t load the rule. Check the primary server." }}</p>
-      <Button label="Reload rule" size="sm" variant="outline" @click="reload()" />
+      <p role="alert">{{ error || "Couldn’t load the rules. Check the primary server." }}</p>
+      <Button ref="retry" label="Reload rules" size="sm" variant="outline" @click="reload()" />
     </div>
     <template v-else>
-      <p v-if="!draft" class="text-muted">
-        <template v-if="data.rule">{{ clients[data.rule.appliesTo] }} · Use Sonnet 5.5 at {{ data.rule.remainingPercent }}% Fable quota left.</template>
-        <template v-else>Off. Switch to Sonnet 5.5 when Fable runs low.</template>
+      <p v-if="draft || saved.length" id="fallback-help" class="text-muted">
+        When all eligible accounts reach the limit, the first matching rule with an available fallback wins. Use 0% to exhaust the model first.
       </p>
-      <form v-else id="fallback-rule" autocomplete="off" @submit.prevent="save(draft)">
-        <fieldset :disabled="busy || confirming" class="grid min-w-0 gap-3 sm:grid-cols-[1fr_auto]">
-          <label class="grid min-w-0 gap-1">
-            Applies to
-            <select ref="scope" v-model="draft.appliesTo" data-slot="select-trigger" class="w-full pointer-coarse:min-h-11">
-              <option v-for="(label, value) in clients" :key="value" :value="value">{{ label }}</option>
-            </select>
-          </label>
-          <label class="grid gap-1">
-            Fable quota left (%)
-            <input v-model.number="draft.remainingPercent" data-slot="input" type="number" inputmode="numeric" min="0" max="99" step="1" required class="w-full pointer-coarse:min-h-11 sm:w-32" aria-describedby="fallback-help" />
-          </label>
+      <form v-if="draft" id="fallback-rule" ref="form" autocomplete="off" class="space-y-3" @submit.prevent="save(draft.length ? draft.map(item => item.rule) : null)">
+        <fieldset v-for="({ key, rule }, index) in draft" :key="key" :disabled="busy" class="min-w-0 space-y-2 border-t border-default pt-2" :aria-label="`Rule ${index + 1}`">
+          <div class="flex items-center gap-1">
+            <span class="mr-auto font-medium tabular-nums">Rule {{ index + 1 }}</span>
+            <template v-if="draft.length > 1">
+              <Button type="button" label="Up" :aria-label="`Move rule ${index + 1} up`" size="xs" variant="ghost" :disabled="index === 0" @click="changeOrder(index, -1)" />
+              <Button type="button" label="Down" :aria-label="`Move rule ${index + 1} down`" size="xs" variant="ghost" :disabled="index === draft.length - 1" @click="changeOrder(index, 1)" />
+            </template>
+            <Button type="button" label="Remove" :aria-label="`Remove rule ${index + 1}`" size="xs" variant="ghost" class="text-error" @click="changeOrder(index, 0)" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <UiFormField label="From">
+              <select :value="rule.from" data-slot="select-trigger" class="pointer-coarse:min-h-11" @change="changeSource(rule, $event)">
+                <option v-for="model in fallbackModels" :key="model" :value="model">{{ familyName(model) }}</option>
+              </select>
+            </UiFormField>
+            <UiFormField label="Fall back to">
+              <select v-model="rule.to" data-slot="select-trigger" class="pointer-coarse:min-h-11">
+                <option v-for="model in fallbackModels" :key="model" :value="model" :disabled="model === rule.from">{{ label(model) }}</option>
+              </select>
+            </UiFormField>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-[1fr_8rem]">
+            <UiFormField label="Applies to">
+              <select v-model="rule.appliesTo" data-slot="select-trigger" class="pointer-coarse:min-h-11">
+                <option v-for="(name, client) in clients" :key="client" :value="client">{{ name }}</option>
+              </select>
+            </UiFormField>
+            <UiFormField label="Quota left (%)">
+              <input v-model.number="rule.remainingPercent" data-slot="input" type="number" inputmode="numeric" min="0" max="99" step="1" required aria-describedby="fallback-help" />
+            </UiFormField>
+          </div>
+          <p role="status" class="text-xs text-muted">{{ preview(rule) }}</p>
         </fieldset>
-        <p id="fallback-help" class="mt-2 text-muted">Use 0% to exhaust Fable first. Once all eligible accounts reach this level, use Sonnet 5.5 if available.</p>
+        <p v-if="!draft.length" role="status" class="text-muted">{{ saved.length ? "Disable fallback to remove all saved rules." : "Add a rule to enable fallback." }}</p>
+        <Button type="button" label="Add rule" size="sm" variant="outline" :disabled="busy || draft.length >= maxFallbackRules" @click="focusRule(draft.push(row()) - 1)" />
       </form>
-      <p v-if="preview" role="status">{{ preview }}</p>
-      <p v-if="draft || data.rule" class="text-xs text-muted">Changes reach the updated native launcher on the next five-minute report from <code>teleproxy share --watch</code>.</p>
+      <ol v-else-if="saved.length" class="list-decimal space-y-3 pl-5 marker:text-muted">
+        <li v-for="(rule, index) in saved" :key="index">
+          <div>{{ familyName(rule.from) }} → {{ label(rule.to) }} at {{ rule.remainingPercent }}% left</div>
+          <div class="text-muted">{{ clients[rule.appliesTo] }}</div>
+          <div class="text-xs text-muted">{{ preview(rule) }}</div>
+        </li>
+      </ol>
+      <p v-else class="text-muted">Off. Choose another model to use when quota runs low.</p>
+      <p v-if="draft || saved.length" class="text-xs text-muted">Changes reach the updated launcher on the next five-minute report from <code>teleproxy share --watch</code>.</p>
       <p v-if="error" role="alert" class="text-error">{{ error }}</p>
       <div v-if="draft" class="flex flex-wrap gap-2">
-        <Button v-if="confirming" variant="destructive" label="Confirm removal" size="sm" :disabled="busy" :loading="saving === 'rule'" @click="save(null)" />
-        <Button v-else variant="solid" label="Save rule" form="fallback-rule" type="submit" size="sm" :disabled="busy" :loading="saving === 'rule'" />
-        <Button ref="cancel" label="Cancel" size="sm" variant="ghost" :disabled="busy" @click="confirming ? confirming = false : edit(false)" />
-        <Button v-if="data.rule && !confirming" label="Remove rule" size="sm" variant="ghost" class="ml-auto text-error" :disabled="busy" @click="confirming = true" />
+        <Button v-if="draft.length" variant="solid" label="Save rules" form="fallback-rule" type="submit" size="sm" :disabled="busy" :loading="saving === 'rule'" />
+        <Button v-else-if="saved.length" variant="destructive" label="Disable fallback" form="fallback-rule" type="submit" size="sm" :disabled="busy" :loading="saving === 'rule'" />
+        <Button label="Cancel" size="sm" variant="ghost" :disabled="busy" @click="edit(false)" />
       </div>
       <label class="flex items-start gap-2">
         <input
@@ -120,7 +183,7 @@ async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
           @click.prevent="save(data.rule, !data.allowDeviceEdits)"
         />
         <span>
-          Allow the primary server to edit the fallback rule
+          Allow the primary server to edit fallback rules
           <span v-if="saving === 'permission'" role="status" class="block text-xs text-muted">Saving permission…</span>
           <span v-else class="block text-xs text-muted">Applies immediately. Start <code>everyplace mcp</code> or <code>everyplace gateway</code> with <code class="whitespace-nowrap">--manage-claude-fallback</code> to let agents make approved changes.</span>
         </span>

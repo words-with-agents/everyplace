@@ -88,7 +88,7 @@ Gateway --collect-workflows records selected reads locally. Use --workflows with
 get_workflows and get_tool_friction access to the current pairing's totals. Add --report-limitations
 to let agents report problems locally. Use everyplace limitations to review reports on this computer.
 Use --fleet-limitations on mcp or gateway to grant get_my_limitations access to paired fleet counts.
-On a fully paired primary, --claude-fallback lets mcp or gateway read the fallback rule.
+On a fully paired primary, --claude-fallback lets mcp or gateway read the ordered Claude fallback rules.
 Use --manage-claude-fallback to allow confirmed edits when the owner has enabled them.
 Use workflows --share-limitations once or limitations sharing sync to send counts when reporting and on each sync.
 Repeat --limitation-tool for each name to include. Report text stays on this computer.
