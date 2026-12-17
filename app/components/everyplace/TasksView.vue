@@ -96,7 +96,7 @@ function last(task: Task) {
   return { text: `${deliveryStatus(run)}${failed && run.detail ? `: ${run.detail}` : ""} · ${ago(run.at)}`, failed }
 }
 const actions = (task: Task) => [
-  { label: "Run now", icon: "i-lucide-play", disabled: !task.enabled, run: () => runNow(task) },
+  { label: "Run now", icon: "i-lucide-play", disabled: !task.enabled || stranded(task), run: () => runNow(task) },
   { label: "Edit", icon: "i-lucide-pencil", run: () => edit("edit", task) },
   { label: "Duplicate", icon: "i-lucide-copy", run: () => edit("duplicate", task) },
   task.enabled
