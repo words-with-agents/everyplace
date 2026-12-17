@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@agntn/sessions": "0.2.0",
-    "fleetlink": "https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@0c3ab25ce354eafc3dd8dd2b98151589eab0179b",
+    "fleetlink": "0.0.1",
     "@better-auth/oauth-provider": "1.7.30",
     "@better-auth/passkey": "1.7.30",
     "@comark/html": "0.10.0",
