@@ -49,6 +49,7 @@ const baseDocs = {name:"my-docs",runtimeStatus:"connected",environmentId:"scope"
   read_drop:{...tool,name:"read_drop"},
   write:{...tool,name:"write",annotations:{readOnlyHint:false}},
   save:{...tool,name:"save",annotations:{readOnlyHint:false,destructiveHint:false}},
+  reply:{...tool,name:"reply",annotations:{readOnlyHint:false,destructiveHint:false}},
   remove:{...tool,name:"remove",annotations:{readOnlyHint:false,destructiveHint:true}},
   publish:{...tool,name:"publish",annotations:{readOnlyHint:false,destructiveHint:true}},
   missing:{...tool,name:"missing",annotations:undefined},
@@ -109,8 +110,14 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line=
   assert.equal(params.threadId,"ephemeral")
   assert.equal(params.server,"my-docs")
   assert.equal(params.environmentId,"scope")
-  assert.ok(["get-page","read_drop","save","remove","publish"].includes(params.tool))
+  assert.ok(["get-page","read_drop","save","remove","publish","reply"].includes(params.tool))
   assert.ok(!Object.hasOwn(params.arguments,"expectedEndpoint"))
+  if(params.tool==="reply"){
+   const {comment,question,status,leak}=params.arguments
+   const text=leak?"400 Bad Request: "+leak+"=abcdefgh12345678 was rejected":params.arguments.text
+   if(comment||question)return console.log(JSON.stringify({id,result:{content:[{type:"text",text:"sent"}],structuredContent:{sent:true}}}))
+   return console.log(JSON.stringify({id,result:{isError:true,content:[{type:"text",text:text??"400 Bad Request: reply needs the comment or the question it answers, for example comment: \\"Looks good to ana@example.com\\" in drop 123456789012."}],...(status&&{structuredContent:{statusCode:status}})}}))
+  }
   const page=params.arguments.page
   require("node:fs").appendFileSync("calls",page+"\\n")
   if(page==="down")return console.log(JSON.stringify({id,error:{message:"private"}}))
@@ -182,6 +189,31 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   const [changed] = await run([request("write", { path, input })], flags)
   assert.equal(changed.result.isError, true)
   assert.deepEqual(calls(), ["hello", "json-text", "down"])
+})
+
+test("a write the tool refuses says it was rejected and why, without private data", async t => {
+  const { home, env, run, setEndpoint } = fixture(t)
+  Object.assign(env, { DOCS_AUTH: "oAuth" })
+  setEndpoint(mobbinEndpoint)
+  const file = join(home, "writes.json")
+  writeFileSync(file, JSON.stringify({ "my-docs.reply": { endpoint: mobbinEndpoint, match: "any" } }))
+  const reply = (input: object) => request("write", { path: "my-docs.reply", input })
+  const [orphan, secret, auth, limited, server, sent] = await run([
+    reply({ drop: "fixture" }),
+    reply({ drop: "fixture", leak: "token" }),
+    reply({ drop: "fixture", text: "401 Unauthorized: sign in again" }),
+    reply({ drop: "fixture", status: 429, text: "slow down" }),
+    reply({ drop: "fixture", text: "500 Internal error" }),
+    reply({ drop: "fixture", comment: "hello" }),
+  ], ["--codex-home", home, "--writes-from", file])
+  const said = (r: { result: { content: { text: string }[] } }) => r.result.content[0].text
+  assert.equal(orphan.result.isError, true)
+  assert.equal(said(orphan), "The tool rejected the change (400): Bad Request: reply needs the comment or the question it answers, for example comment: [text] in drop [id]. Nothing was changed. Fix the input and retry.")
+  assert.ok(!/ana@|123456789012|Looks good/.test(said(orphan)))
+  assert.equal(said(secret), "The tool rejected the change (400), and its reason was withheld because it may hold sensitive data. Nothing was changed. Fix the input and retry.")
+  assert.match(said(limited), /^Could not confirm the change/)
+  for (const unconfirmed of [auth, server]) assert.match(said(unconfirmed), /^Could not confirm the change/)
+  assert.equal(sent.result.isError, undefined)
 })
 
 test("a destructive tool opens only with a destructive grant, and match any takes every input", async t => {
