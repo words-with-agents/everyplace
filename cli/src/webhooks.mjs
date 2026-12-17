@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { delimiter, join } from "node:path"
+import { delimiter, isAbsolute, join } from "node:path"
 import { recordAction, updateAction } from "./actions.mjs"
+import { availableThread, route, runnerScope, threadBinding } from "./automation.mjs"
 import { pairingKey } from "./files.mjs"
 
 const MAX_ACTIVE = 2
@@ -12,18 +13,20 @@ let active = 0
 
 const optIn = where => join(where.data, "webhooks.json")
 
-export function webhooksEnabled(where, config) {
+export function webhookSettings(where, config) {
   try {
-    return JSON.parse(readFileSync(optIn(where), "utf8")).pairing === pairingKey(config)
+    const settings = JSON.parse(readFileSync(optIn(where), "utf8"))
+    return settings.pairing === pairingKey(config) ? settings : null
   } catch {
-    return false
+    return null
   }
 }
 
 /** A local switch for this pairing only: pairing with another workspace must not let its webhooks run here. */
-export function setWebhooks(where, config, enabled) {
+export function setWebhooks(where, config, enabled, reuse = []) {
   mkdirSync(where.data, { recursive: true, mode: 0o700 })
-  writeFileSync(optIn(where), JSON.stringify({ pairing: enabled ? pairingKey(config) : null }), { mode: 0o600 })
+  const settings = enabled ? { pairing: pairingKey(config), grant: randomUUID(), reuse } : { pairing: null }
+  writeFileSync(optIn(where), JSON.stringify(settings), { mode: 0o600 })
 }
 
 export function installedRunners(env = process.env) {
@@ -100,12 +103,35 @@ function execute(file, args, { cwd, input, env, onLine }) {
 
 const firstLine = text => text.trim().split("\n").find(Boolean)?.slice(0, 300) ?? ""
 
+async function t3Binding(thread, d, cwd, env) {
+  const current = await execute("t3", ["thread", "show", thread, "--json", "--messages", "0"], { cwd, env, input: "" })
+  if (current.code !== 0) return null
+  let view
+  try {
+    view = JSON.parse(current.stdout).thread
+  } catch {
+    return null
+  }
+  if (!availableThread(view, thread) || view.projectId !== d.project || view.providerInstanceId !== d.provider ||
+    view.model !== d.model || typeof view.runtimeMode !== "string" || !view.runtimeMode) return null
+  return threadBinding(view)
+}
+
 /**
  * Each runner returns the final status. `started` is called as soon as a session id is known.
  * With no `provider` and `model`, T3 uses the project's default and the CLIs their own.
  */
 export const runners = {
   async t3(d, { cwd, env, started, input }) {
+    if (d.resume) {
+      // The T3 CLI treats a send to a waiting thread as an answer. Don't send to a busy or changed thread.
+      if (!d.binding || await t3Binding(d.resume, d, cwd, env) !== d.binding)
+        return { status: "failed", detail: "The saved T3 thread changed or needs attention. Check it before resuming." }
+      started(d.resume)
+      const result = await execute("t3", ["thread", "send", d.resume, "-", "--wait"], { cwd, input, env })
+      return result.code === 0 ? { status: "finished", sessionId: d.resume }
+        : { status: "failed", sessionId: d.resume, detail: "T3 did not confirm the follow-up. Check the thread." }
+    }
     const args = ["thread", "start", d.project, "-", ...(d.provider ? ["--provider", d.provider] : []), ...(d.model ? ["--model", d.model] : []),
       ...Object.entries(d.options).flatMap(([id, value]) => ["--option", `${id}=${value}`]),
       ...(d.worktreeBase ? ["--worktree", d.worktreeBase] : []), "--title", d.title, "--wait"]
@@ -124,9 +150,9 @@ export const runners = {
   },
 
   async claude(d, { cwd, env, started, input }) {
-    const sessionId = randomUUID()
+    const sessionId = d.resume ?? randomUUID()
     started(sessionId)
-    const result = await execute("claude", ["-p", "--session-id", sessionId, "--output-format", "json", ...(d.model ? ["--model", d.model] : [])], { cwd, input, env })
+    const result = await execute("claude", ["-p", d.resume ? "--resume" : "--session-id", sessionId, "--output-format", "json", ...(d.model ? ["--model", d.model] : [])], { cwd, input, env })
     let reply
     try {
       reply = JSON.parse(result.stdout)
@@ -144,7 +170,7 @@ export const runners = {
         if (event.type === "thread.started" && typeof event.thread_id === "string") started(sessionId = event.thread_id)
       } catch {}
     }
-    const result = await execute("codex", ["exec", "--json", ...(d.model ? ["--model", d.model] : []), "-"], { cwd, input, env, onLine })
+    const result = await execute("codex", ["exec", ...(d.resume ? ["resume"] : []), "--json", ...(d.model ? ["--model", d.model] : []), ...(d.resume ? [d.resume] : []), "-"], { cwd, input, env, onLine })
     return result.code === 0
       ? { status: "finished", sessionId }
       : { status: "failed", sessionId, detail: firstLine(result.stderr) || `Codex exited with code ${result.code}.` }
@@ -180,7 +206,7 @@ function note(log, run) {
   }
 }
 
-async function runDelivery(d, { post, config, where, env, log, found }) {
+async function runDelivery(d, { post, config, where, env, log, found, settings }) {
   const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
   const action = note(log, () => recordAction(where.data, {
@@ -193,33 +219,68 @@ async function runDelivery(d, { post, config, where, env, log, found }) {
     await report({ status: "failed", detail: chosen.error })
     return
   }
-  // Starting is confirmed first. Without that the claim lapses and another computer would run the same request again.
-  const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token)
-    .catch(() => ({ recorded: false }))
-  if (!recorded) {
-    finish("skipped", { error: "Everyplace didn't confirm the start, so nothing ran." })
-    log(`Webhook ${d.webhook.name} didn't start: Everyplace didn't confirm it.`)
-    return
+  const refuse = async detail => {
+    finish("skipped", { error: detail })
+    await report({ status: "failed", detail })
   }
-  let reported
-  const started = (sessionId) => {
-    finish("pending", { runner: chosen.runner, session: sessionId })
-    reported = report({ status: "started", runner: chosen.runner, sessionId })
+  const reuse = !d.task && settings.reuse?.includes(d.webhook.id)
+  if (reuse && !d.webhook.pullRequest)
+    return refuse("PR reuse needs a signed, replay-protected GitHub pull request webhook pinned to this computer.")
+
+  if (reuse && chosen.runner === "t3" && (isAbsolute(d.project) || directory(d.project)))
+    return refuse("Use a T3 project id instead of a folder for PR reuse.")
+  let ran = false
+  async function dispatch(resume, binding) {
+    ran = true
+    // Starting is confirmed first. Without that the claim lapses and another computer would run the same request again.
+    const { recorded } = await post(config.server, "/api/device/hooks", { action: "report", id: d.id, status: "started", runner: chosen.runner }, config.token)
+      .catch(() => ({ recorded: false }))
+    if (!recorded) {
+      finish("skipped", { error: "Everyplace didn't confirm the start, so nothing ran." })
+      log(`Webhook ${d.webhook.name} didn't start: Everyplace didn't confirm it.`)
+      return { status: "failed" }
+    }
+    const current = webhookSettings(where, config)
+    if (!current || current.grant !== settings.grant) {
+      await refuse("This computer's webhook permissions changed.")
+      return { status: "failed" }
+    }
+    let reported
+    const started = (sessionId) => {
+      finish("pending", { runner: chosen.runner, session: sessionId })
+      reported = report({ status: "started", runner: chosen.runner, sessionId })
+    }
+    const result = await runners[chosen.runner]({ ...d, resume, binding, title: `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}` }, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
+    await reported
+    finish(result.status === "finished" ? "ok" : "failed", { runner: chosen.runner, session: result.sessionId, ...(result.detail && { error: result.detail }) })
+    await report({ ...result, runner: chosen.runner })
+    const session = result.sessionId
+    const confirmed = result.status === "finished" && !result.detail && /^[a-zA-Z0-9_][a-zA-Z0-9_.:/-]{0,199}$/.test(session ?? "") && (!resume || resume === session)
+    if (!confirmed) return { status: "uncertain" }
+    if (reuse && chosen.runner === "t3" && !resume) {
+      binding = await t3Binding(session, d, chosen.cwd, env)
+      if (!binding) return { status: "uncertain" }
+    }
+    return { status: "delivered", session, binding }
   }
-  const result = await runners[chosen.runner]({ ...d, title: `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}` }, { cwd: chosen.cwd, env, started, input: buildPrompt(d) })
-  await reported
-  finish(result.status === "finished" ? "ok" : "failed", { runner: chosen.runner, session: result.sessionId, ...(result.detail && { error: result.detail }) })
-  await report({ ...result, runner: chosen.runner })
+  if (!reuse) return dispatch()
+  const scope = ["pr", settings.pairing, settings.grant, d.webhook.id, d.project, d.worktreeBase, chosen.runner,
+    d.provider, d.model, d.options, d.prompt, runnerScope(where, env)]
+  const receipt = await route(where, scope, d.webhook.pullRequest, d.id, dispatch)
+  if (receipt.status === "blocked") return refuse("Check the previous delivery before re-enabling PR reuse.")
+  // Another process owns the session. A claim with no start report expires and can be taken again.
+  if (!ran) finish("skipped", { reason: receipt.status === "busy" ? "busy" : "duplicate" })
 }
 
 /** Asks for waiting deliveries and starts them in the background, up to two at a time. Returns once they are started. */
 export async function takeWebhooks({ post, config, where, env = process.env, log }) {
-  if (active >= MAX_ACTIVE || !webhooksEnabled(where, config)) return
+  const settings = webhookSettings(where, config)
+  if (active >= MAX_ACTIVE || !settings) return
   const found = installedRunners(env)
   const { deliveries } = await post(config.server, "/api/device/hooks", { action: "claim", runners: found, limit: MAX_ACTIVE - active }, config.token)
   for (const delivery of deliveries) {
     active++
-    runDelivery(delivery, { post, config, where, env, log, found })
+    runDelivery(delivery, { post, config, where, env, log, found, settings })
       .catch(error => log(`Webhook ${delivery.webhook.name} failed on this computer (${error.message}).`))
       .finally(() => { active-- })
   }

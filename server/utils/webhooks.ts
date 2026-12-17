@@ -381,6 +381,24 @@ export const DeliveryReport = v.strictObject({
 })
 export const DeviceHooksBody = v.variant("action", [DeliveryClaim, DeliveryReport])
 
+// Only signed requests pinned to one machine may share a conversation. A selected field
+// must come from the corresponding GitHub metadata, never a comment or a session id.
+function pullRequest(hook: typeof webhooks.$inferSelect, delivery: typeof deliveries.$inferSelect) {
+  if (!hook.machineId || !hook.signature || !delivery.replayKey || !delivery.payload) return
+  const fields = hook.fields
+  if (fields && (fields.repository !== "body.repository.full_name" || fields.number !== "body.pull_request.number")) return
+  let body
+  try {
+    body = JSON.parse(delivery.payload)
+  } catch {
+    return
+  }
+  const repo = fields ? body?.repository : body?.repository?.full_name
+  const number = fields ? body?.number : body?.pull_request?.number ?? (body?.issue?.pull_request?.url && body.issue.number)
+  if (typeof repo === "string" && /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repo) && Number.isSafeInteger(number) && number > 0)
+    return `${repo.toLowerCase()}#${number}`
+}
+
 /** Gives this computer the waiting deliveries it can run now. Each claim is one conditional update, so two computers never share one. */
 export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" | "workspaceId" | "skillsOnly">, runners: v.InferOutput<typeof DeliveryClaim>["runners"], now = Date.now(), limit = CLAIMS_PER_POLL) {
   if (machine.skillsOnly) throw skillsOnlyComputer()
@@ -413,8 +431,9 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
     const [won] = await db.update(deliveries).set({ state: "claimed", machineId: machine.id, claimedAt: now })
       .where(and(eq(deliveries.id, delivery.id), eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
     if (!won) continue
+    const subject = pullRequest(hook, delivery)
     claimed.push({
-      id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name }, task: hook.schedule !== null,
+      id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name, ...(subject && { pullRequest: subject }) }, task: hook.schedule !== null,
       prompt: hook.prompt, payload: delivery.payload ?? "", provider: hook.provider, model: hook.model, options: hook.options,
       project: hook.project, worktreeBase: hook.worktreeBase,
     })

@@ -47,6 +47,7 @@ try {
     { entry: "shared.mjs", external: ["yaml"] },
     { entry: "gateway-data.mjs", external: [] },
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
+    { entry: "automation.mjs", external: ["./t3-threads.mjs"] },
     { entry: "agent-files.mjs", external: ["./files.mjs", "./redaction.mjs"] },
   ]
   const packages = new Set()

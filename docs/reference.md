@@ -172,6 +172,10 @@ A computer runs webhooks only after you run `everyplace webhooks enable` on it, 
 
 Turning webhooks on covers the current pairing only. After you unpair and pair again, run `everyplace webhooks enable` again.
 
+To keep one session per GitHub pull request, pin a signed webhook to this computer and set its replay key to `{{header.x-github-delivery}}`. Use the full GitHub payload, or map `repository` to `body.repository.full_name` and `number` to `body.pull_request.number`. For issue comments on pull requests, use the full payload. Use a project id with T3 and a project folder with Claude Code or Codex.
+
+Run `everyplace webhooks enable --reuse-pr <webhook-id>` on that computer. Repeat the flag for each webhook you trust. This replaces the previous selection. Each delivery goes to the session for that webhook, project, runner, repository and PR number. Requests without a verified PR identity fail for the selected webhooks. A T3 thread that changed or needs input stops automatic reuse. Check the last delivery and the session before running the enable command again to start fresh. Plain `everyplace webhooks enable` restores separate sessions for every request.
+
 Everyplace passes no permission settings to the agent. A T3 thread starts in T3's default mode, and `claude` and `codex` use the permissions configured on the computer. Nobody watches the session start, and marking request values as untrusted lowers the risk of prompt injection without removing it. Before you enable webhooks, check what those defaults allow.
 
 If Teleproxy reports no quota for the provider, the delivery waits and runs once quota is back, unless it is older than the webhook's maximum age (one hour by default). A computer that claims a delivery and doesn't report within 10 minutes loses it to the next computer. Each run is recorded in the local action log.
@@ -235,6 +239,8 @@ When someone comments on a drop, answers a decision on an Inbox card or presses 
 An event holds ids only: the drop, its version, the comment, message, decision or button, and the session. Serve sends the session a short message with those ids, and the session reads the rest in Drop with its own Drop tools. Serve tells Drop whether the session got it, is busy, is gone or could not be reached. A failed wake is tried again each minute for ten minutes. Message text never reaches this computer's logs or files. Drop sees this computer's name and when it last read the feed.
 
 When an event names no session, a resolver can pick one. Set it with `everyplace drop enable --resolver <command>` and remove it with `--no-resolver`. Everyplace runs the command with `{"op":"lookup","drop":"<drop id>"}` on stdin and waits up to 10 seconds for `{"session":"<id>"}` on stdout, where the id looks like `claude:<id>`, `codex:<id>` or `t3:<thread>`. Any other output or a non-zero exit means no session. The command gets no arguments, so wrap a longer command line in a script.
+
+After connecting, run `everyplace drop enable --reuse-sessions` to remember the last confirmed comment session for each drop and project on this computer. An explicit session or a configured resolver takes precedence. Decisions and private messages still follow their own targets. Use `--no-reuse-sessions` to stop remembering sessions. Reconnecting, changing the resolver or disabling the reader clears this permission. If a delivery is uncertain, check the session before re-enabling reuse.
 
 When a drop's session is gone, its owner can press **Start a session** in Drop and pick a T3 project or a folder on this computer. Serve then starts one new session there, with a first message that holds the drop and version ids and asks the session to read the drop and its Agent thread with its Drop tools. Drop stores the new session as the one responsible for the drop. Starting sessions is off even when the reader is on:
 
