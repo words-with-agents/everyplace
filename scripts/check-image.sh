@@ -9,7 +9,7 @@ cleanup() {
   docker volume rm "$volume" >/dev/null
   docker image rm "$image" >/dev/null
 }
-docker build -q -t "$image" .output
+docker build -q --build-arg VITEHUB_NODE_IMAGE -t "$image" .output
 docker volume create "$volume" >/dev/null
 trap cleanup EXIT
 start() {
