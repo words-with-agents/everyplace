@@ -13,6 +13,10 @@ export const MAX_TEXT_BYTES = 32 * 1024
 const QUIET_MS = 10 * 60_000
 const STOP_GRACE_MS = 5000
 
+// What a Claude Code turn woken by Drop's owner may use: the Everyplace gateway, nothing else. One
+// `=` value, because `--allowedTools` takes every argument after it.
+const OWNER_TOOLS = `--allowedTools=${["search", "execute", "write", "skills"].map(name => `mcp__everyplace__${name}`).join(",")}`
+
 // A refusal of our own travels as a host code, `host:<reason>`, so the page can name the reason.
 const refuse = (reason, words) => new FleetlinkError(`host:${reason}`, words)
 
@@ -180,7 +184,8 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     return code
   }
 
-  async function send(sessions, { id, text }, ctx) {
+  /** `grant.ownerTools` is for the host's own callers (Drop's owner feed). The wire's `session.send` never passes it. */
+  async function send(sessions, { id, text }, ctx, grant = {}) {
     checkText(text)
     const choose = startSpan(recorder, { parent: ctx.trace, hop: "handler", name: "send.adapter.choose" })
     const session = sessions.entry(String(id))
@@ -214,7 +219,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       }
       const native = session.id.slice(how.via.length + 1)
       const [command, args] = how.via === "claude"
-        ? [claudeResume(session.path).command, ["-p", "--resume", native]]
+        ? [claudeResume(session.path).command, ["-p", "--resume", native, ...(grant.ownerTools ? [OWNER_TOOLS] : [])]]
         : ["codex", ["exec", "resume", "--skip-git-repo-check", native, "-"]]
       const child = await start(command, args, { cwd: session.folder, env, text })
       children.add(child)

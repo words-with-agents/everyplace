@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path"
 import { startText } from "./drop-deliver.mjs"
 import { DEFAULT_ORIGIN } from "./drop-feed.mjs"
 import { dropFiles, readJson, writeJson } from "./drop-oauth.mjs"
-import { t3Home, t3Projects } from "./recovery-t3.mjs"
+import { t3Home, t3Projects, t3StartModel } from "./recovery-t3.mjs"
 import { directory, installedRunners, plan, runners } from "./webhooks.mjs"
 
 const PER_HOUR = 6
@@ -47,7 +47,7 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     if (starts.filter(entry => at - entry.at < HOUR_MS).length >= PER_HOUR) return refuse(event, LIMITED)
     let { project } = event
     if (isAbsolute(project) && !directory(project)) return refuse(event, NOT_FOLDER)
-    const { provider, model } = config.start ?? {}
+    let { provider, model } = config.start ?? {}
     const chosen = plan({ project, provider, options: {} }, installedRunners(env))
     if (chosen.error) return refuse(event, chosen.error)
     if (chosen.runner === "t3" && provider && !model) return refuse(event, NO_MODEL)
@@ -56,6 +56,7 @@ export function startHandler({ where, env, logger, now = Date.now }) {
       if (!id || another) return refuse(event, (id ? MANY_MATCH : NO_MATCH)(project))
       project = id
     }
+    if (chosen.runner === "t3" && !provider && !model) ({ provider, model } = t3StartModel(t3Home(env, where.home), project) ?? {})
 
     // Written before the run, so a reader that restarts mid-run does not start it again.
     const entry = { id: event.id, origin, at }
@@ -63,6 +64,7 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     writeJson(files.starts, starts)
     running = true
     const { runner } = chosen
+    let reason
     const ack = await new Promise((resolve) => {
       const delivered = id => resolve({ status: "delivered", via: runner, session: `${runner}:${id}` })
       const started = runner === "claude" ? () => {} : delivered
@@ -71,14 +73,17 @@ export function startHandler({ where, env, logger, now = Date.now }) {
           running = false
           logger.info({ dropStart: { event: "exited", id: event.id, runner, status: result.status, ...(result.sessionId && { session: `${runner}:${result.sessionId}` }) } })
           if (result.status === "finished" && result.sessionId) delivered(result.sessionId)
-          else resolve({ status: "failed" })
+          else {
+            reason = result.detail
+            resolve({ status: "failed" })
+          }
         })
     })
     const latest = readJson(files.starts)
     const saved = latest.find(item => item.origin === origin && item.id === event.id)
     saved.ack = ack
     writeJson(files.starts, latest)
-    note(ack.status === "failed" ? `${runner} stopped before it named a session.` : null)
+    note(ack.status === "failed" ? reason ?? `${runner} stopped before it named a session.` : null)
     return ack
   }
 }

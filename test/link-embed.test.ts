@@ -6,6 +6,7 @@ import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import * as serverRenderer from "vue/server-renderer"
 import * as linkResume from "../app/utils/link-resume.ts"
+import * as linkStatus from "../app/utils/link-status.ts"
 import * as transcript from "../app/utils/link-transcript.ts"
 import * as linkEmbed from "../shared/link-embed.ts"
 
@@ -47,12 +48,12 @@ async function render(root: unknown) {
 const machine = { id: "m1", label: "Studio", scopes: ["read"], status: { state: "open" }, lastAnsweredAt: null, expiresAt: 0 }
 const listed = { id: "claude:abc", tool: "claude", title: "Fix the build", folder: "/work/demo", lastActivity: 0 }
 
-function links({ machines = [machine], sessions = [listed], query = {} as Record<string, string>, ready = true } = {}) {
+function links({ machines = [machine], sessions = [listed], query = {} as Record<string, string>, ready = true, pairing = null as unknown, networkAccess = null as string | null } = {}) {
   const selectedId = vue.ref(machines[0]?.id ?? null)
   return {
     useRoute: () => ({ query }),
     useRuntimeConfig: () => ({ public: { linkEmbedOrigins: "https://drop.vitehub.dev" } }),
-    useLinkMachines: () => ({ machines: vue.ref(machines), ready: vue.ref(ready), selectedId, selected: vue.computed(() => machines.find(item => item.id === selectedId.value) ?? null), pairing: vue.ref(null), load: async () => {}, connection: () => undefined }),
+    useLinkMachines: () => ({ machines: vue.ref(machines), ready: vue.ref(ready), selectedId, selected: vue.computed(() => machines.find(item => item.id === selectedId.value) ?? null), pairing: vue.ref(pairing), networkAccess: vue.ref(networkAccess), load: async () => {}, connection: () => undefined }),
     useLinkSessionList: () => ({ sessions: vue.ref(sessions), cachedAt: vue.ref(1), loading: vue.ref(false), error: vue.ref(null), stale: () => false, refresh: async () => {} }),
     useLinkTraces: () => ({ selectedId: vue.ref(null), selected: vue.ref(null), load: async () => {} }),
   }
@@ -62,6 +63,7 @@ const embedModules = {
   "@vueuse/core": { useResizeObserver() {}, useEventListener() {}, formatTimeAgo: () => "just now" },
   "../../../../shared/link-embed": linkEmbed,
   "../../../utils/link-resume": linkResume,
+  "../../../utils/link-status": linkStatus,
 }
 
 test("the embed keeps one subscription across stream answers and list refreshes", async (t) => {
@@ -212,4 +214,21 @@ test("resume commands match the session's tool", () => {
   assert.equal(resumeCommand("claude:abc", null), "claude --resume abc")
   assert.equal(resumeCommand("codex:019a", "/work/my app"), "cd '/work/my app' && codex resume 019a")
   assert.equal(resumeCommand("t3:thread", null), null)
+})
+
+const waiting = { label: null, steps: [], failure: null }
+
+test("while pairing waits, the embed says what the browser's local network question means", async () => {
+  const embed = (options: Parameters<typeof links>[0]) => render(component("link/LinkEmbed.vue", links({ machines: [], query: { session: "claude:abc" }, ...options }), embedModules))
+  assert.match(await embed({ pairing: waiting, networkAccess: "prompt" }), /Choose Allow/)
+  assert.match(await embed({ pairing: waiting, networkAccess: "denied" }), /site&#39;s settings/)
+  assert.doesNotMatch(await embed({ pairing: waiting, networkAccess: "granted" }), /Choose Allow|settings/)
+  assert.doesNotMatch(await embed({ networkAccess: "prompt" }), /Choose Allow/, "nothing is pairing")
+})
+
+test("a pairing that reached no route fails in plain words", async () => {
+  const failure = { code: "no_route", message: "no route reached the machine (loopback: probe_failed, tailscale: timeout)", traceId: null, host: false }
+  const html = await render(component("link/LinkEmbed.vue", links({ machines: [], query: { session: "claude:abc" }, pairing: { ...waiting, failure } }), embedModules))
+  assert.match(html, /Couldn’t reach your computer\. Check that Everyplace is running on it and that this device is on the same Tailscale network\./)
+  assert.doesNotMatch(html, /probe_failed|loopback/)
 })

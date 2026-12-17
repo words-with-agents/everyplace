@@ -13,6 +13,9 @@ const ATTEMPTS = 3
 const DELAYS = [500, 2000]
 const RESOLVER_MS = 10_000
 
+// Only the drop's owner can cause these two, so a woken Claude Code turn may use the Everyplace gateway.
+const OWNER_KINDS = new Set(["private-message", "action"])
+
 const WHAT = {
   comment: event => `comment ${event.messageId}`,
   decision: event => `answer to decision ${event.questionId}`,
@@ -81,7 +84,8 @@ export async function resolveSession(id, options) {
   return session ? { tool: session.tool, id } : null
 }
 
-async function send(session, text, options) {
+async function send(session, event, options) {
+  const text = wakeText(event)
   if (session.tool === "t3") {
     const out = sendMessage({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
     if (out.timedOut) return "uncertain"
@@ -91,7 +95,7 @@ async function send(session, text, options) {
   const result = await options.sender.send(options.sessions, { id: session.id, text }, {
     signal: new AbortController().signal,
     waitForReceipt: true,
-  })
+  }, { ownerTools: OWNER_KINDS.has(event.kind) })
   return result.accepted ? "delivered" : "uncertain"
 }
 
@@ -118,7 +122,7 @@ export async function deliver(event, options) {
       session ??= await resolveSession(id, { ...options, dropId: event.dropId })
       if (!session) return { status: "gone", via: null, session: id }
       id = session.id
-      const outcome = await send(session, wakeText(event), options)
+      const outcome = await send(session, event, options)
       if (outcome !== "uncertain") return { status: outcome, via: session.tool, session: id }
       // An unconfirmed wake may already have arrived. Don't submit it twice.
       status = outcome

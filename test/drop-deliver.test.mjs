@@ -235,3 +235,51 @@ test("native resume retries early exits until the transcript confirms receipt", 
   assert.equal((await deliver(EVENT, { ...options, sessions, session: "codex:abc" })).status, "delivered")
   assert.equal(launches, 3)
 })
+
+const OWNER_TOOLS = "--allowedTools=mcp__everyplace__search,mcp__everyplace__execute,mcp__everyplace__write,mcp__everyplace__skills"
+
+/** A real sender and a fake `claude` that records its arguments and stdin, for a plain Claude Code session. */
+function claudeSession(t, text) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-claude-"))
+  const { env, where } = fixtures(root)
+  const bin = join(root, "bin")
+  mkdirSync(bin)
+  mkdirSync(join(where.home, ".claude"), { recursive: true })
+  writeFileSync(join(bin, "claude"), `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require("node:fs")
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args: process.argv.slice(2), stdin: readFileSync(0, "utf8") }) + "\\n")
+`, { mode: 0o755 })
+  const log = join(root, "claude.log")
+  writeFileSync(log, "")
+  const logger = { info() {}, warn() {} }
+  const sender = createSender({ env: { ...env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log }, home: where.home, pool: poolDir(env, where), t3Dir: join(where.home, ".t3"), recorder: createSpanRecorder({ sink() {} }), logger })
+  const sessions = {
+    async list() {},
+    entry: id => ({ id, tool: "claude", folder: root, path: join(where.home, ".claude", "projects", "p", "abc.jsonl") }),
+    async follow(id, turn) {
+      return { settle: () => turn.see({ role: "user", text }), stop() {} }
+    },
+  }
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const calls = () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(entry => JSON.parse(entry))
+  return { sender, sessions, calls, where, env, root }
+}
+
+for (const [kind, allowed] of [["private-message", true], ["action", true], ["comment", false], ["decision", false]]) {
+  test(`a ${kind} wake ${allowed ? "lets" : "does not let"} a plain Claude Code session use the Everyplace gateway`, async (t) => {
+    const event = { id: "ev1", kind, dropId: "drop123", version: 2, messageId: "msg9", actionId: "a1", questionId: "q1" }
+    const { sender, sessions, calls, where, env, root } = claudeSession(t, wakeText(event))
+    const result = await deliver(event, { env, where, t3Dir: join(where.home, ".t3"), sessions, sender, session: "claude:abc", missedFile: join(root, "missed.jsonl"), sleep: async () => {} })
+    assert.equal(result.status, "delivered")
+    const [call] = calls()
+    assert.deepEqual(call.args, ["-p", "--resume", "abc", ...(allowed ? [OWNER_TOOLS] : [])])
+    assert.equal(call.stdin, wakeText(event))
+  })
+}
+
+test("a send from the wire cannot ask for tools, whatever it adds", async (t) => {
+  const { sender, sessions, calls } = claudeSession(t, "hi")
+  const params = { id: "claude:abc", text: "hi", ownerTools: true, allowedTools: ["mcp__everyplace__write"], permissionMode: "bypassPermissions" }
+  await sender.send(sessions, params, { signal: new AbortController().signal, waitForReceipt: true, ownerTools: true })
+  assert.deepEqual(calls()[0].args, ["-p", "--resume", "abc"])
+})

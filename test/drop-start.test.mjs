@@ -227,7 +227,7 @@ test("a runner that fails before naming a session is acknowledged failed once an
   await until(() => site.acks().length === 2 && site.reads().length > 4)
   assert.deepEqual(site.acks().map(call => call.body), [{ id: "ev-f", status: "failed" }, { id: "ev-f", status: "failed" }])
   assert.equal(s.runs(), 1)
-  assert.match(await status(s.where), /Last start error: codex stopped before/)
+  assert.match(await status(s.where), /Last start error: Codex exited with code 1/)
 })
 
 test("Claude's reserved id is not delivery when launch fails", async t => {
@@ -237,7 +237,7 @@ test("Claude's reserved id is not delivery when launch fails", async t => {
   const ack = await h.start(event("ev-c", { project: s.project }))
   await h.exited(1)
   assert.deepEqual(ack, { status: "failed" })
-  assert.match(await status(s.where), /Last start error: claude stopped before/)
+  assert.match(await status(s.where), /Last start error: Claude exited with code 1/)
 })
 
 test("a different Drop origin needs its own permission to start", async t => {
@@ -313,13 +313,15 @@ test("a project path that is not a folder does not run", async t => {
   assert.equal(s.runs(), 0)
 })
 
-/** T3's projects: `[id, title, root, deletedAt, archivedAt]`. */
-function t3Projects(s, rows) {
+/** T3's projects: `[id, title, root, deletedAt, archivedAt, defaultModel]`, and threads: `[project, createdAt, modelSelection, deletedAt]`. */
+function t3Projects(s, rows, threads = []) {
   const dir = join(s.where.home, ".t3", "userdata")
   mkdirSync(dir, { recursive: true })
   const db = new DatabaseSync(join(dir, "statev2.sqlite"))
-  db.exec("CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT)")
-  for (const [id, title, root, deleted = null, archived = null] of rows) db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, ?, ?)").run(id, title, root, deleted, archived)
+  db.exec("CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT, default_model_selection_json TEXT)")
+  for (const [id, title, root, deleted = null, archived = null, model = null] of rows) db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, ?, ?, ?)").run(id, title, root, deleted, archived, model && JSON.stringify(model))
+  db.exec("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT, payload_json TEXT NOT NULL)")
+  threads.forEach(([project, createdAt, modelSelection, deleted = null], index) => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)").run(`thr-${index}`, project, createdAt, deleted, JSON.stringify(modelSelection ? { modelSelection } : {})))
   db.close()
 }
 
@@ -347,6 +349,51 @@ test("a project name starts in the one T3 project with that id, title or git rem
     await h.exited(++runs)
     assert.equal(s.read("t3.args").split("\n")[2], id)
   }
+})
+
+const SELECTED = { instanceId: "codex", model: "gpt-9", options: [] }
+const NEWEST = { instanceId: "claudeAgent", model: "opus-9", options: [] }
+
+test("a T3 start with no configured model uses the project's newest thread's provider and model", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  t3Projects(s, [["p-1", "site", s.project]], [
+    ["p-1", "2026-12-10T10:00:00Z", SELECTED],
+    ["p-1", "2026-12-12T10:00:00Z", NEWEST],
+    ["p-1", "2026-12-14T10:00:00Z", SELECTED, "2026-12-15T10:00:00Z"],
+    ["p-1", "2026-12-15T10:00:00Z", null],
+    ["p-2", "2026-12-16T10:00:00Z", SELECTED],
+  ])
+  const h = handler(s)
+  assert.equal((await h.start(event("ev-a", { project: "site" }))).status, "delivered")
+  await h.exited(1)
+  assert.deepEqual(s.read("t3.args").trim().split("\n"), ["thread", "start", "p-1", "-", "--provider", "claudeAgent", "--model", "opus-9", "--title", "Drop drop-1", "--wait"])
+})
+
+test("a T3 project with its own default model, or the configured provider and model, is left as it is", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  t3Projects(s, [["p-1", "site", s.project, null, null, SELECTED], ["p-2", "other", s.project], ["p-3", "empty", s.project]], [["p-1", "2026-12-12T10:00:00Z", NEWEST], ["p-2", "2026-12-12T10:00:00Z", NEWEST]])
+  const h = handler(s)
+  await h.start(event("ev-a", { project: "site" }))
+  await h.exited(1)
+  assert.deepEqual(s.read("t3.args").trim().split("\n"), ["thread", "start", "p-1", "-", "--title", "Drop drop-1", "--wait"])
+  await h.start(event("ev-c", { project: "empty" }))
+  await h.exited(2)
+  assert.deepEqual(s.read("t3.args").trim().split("\n"), ["thread", "start", "p-3", "-", "--title", "Drop drop-1", "--wait"])
+  await run(["enable", "--start-provider", "codex", "--start-model", "gpt-1"], s.where)
+  await h.start(event("ev-b", { project: "other" }))
+  await h.exited(3)
+  assert.deepEqual(s.read("t3.args").trim().split("\n"), ["thread", "start", "p-2", "-", "--provider", "codex", "--model", "gpt-1", "--title", "Drop drop-1", "--wait"])
+})
+
+test("status shows the runner's own reason when a start fails", async t => {
+  const s = place(t, { t3: 'echo "Project has no default model selection." >&2; exit 1' })
+  await run(["enable", "--allow-start"], s.where)
+  const h = handler(s)
+  assert.deepEqual(await h.start(event("ev-r", { project: s.project })), { status: "failed" })
+  await h.exited(1)
+  assert.match(await status(s.where), /Last start error: .*Project has no default model selection\./)
 })
 
 test("a project name that matches no T3 project, or more than one, does not run and status says why", async t => {
