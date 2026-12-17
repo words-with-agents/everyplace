@@ -4,7 +4,7 @@ import { jobUsage, type MachineJobs } from "../../../shared/jobs"
 import { measuredQuota, remainingTime } from "../../../shared/teleproxy"
 import { formatTokens, mergeUsage } from "../../../shared/usage-cost"
 import type { UsageRow } from "../../../shared/usage-view"
-import { deliveryFailed, type Delivery } from "../../utils/webhook"
+import { deliveryFailed, type Delivery } from "../../utils/deliveries"
 import type { Machine, View, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machines: Machine[]; views: readonly View[] }>()

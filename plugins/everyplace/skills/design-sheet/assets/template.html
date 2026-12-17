@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DESIGN NAME · design sheet</title>
+<!-- SLOT fonts: <link> tags from fonts.googleapis.com or cdn.jsdelivr.net for the families the design names, or @font-face with a
+     data: URL. Everyplace blocks every other host, and nothing else may load from the network. -->
+
+<style>
+  /* The sheet's own frame. Specimens never use these variables. */
+  body.sheet { --s-bg: #f6f6f4; --s-panel: #fff; --s-ink: #1c1c1a; --s-quiet: #62625d; --s-line: #dcdcd6; --s-fail: #b42318; --s-look: #7a5000; --s-mono: ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; background: var(--s-bg); color: var(--s-ink); font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; }
+  .s-page { max-width: 1180px; margin: 0 auto; padding: 32px 24px 96px; }
+  .s-page h1 { margin: 0; font: 600 24px/1.2 ui-sans-serif, system-ui, sans-serif; }
+  .s-page section > h2 { margin: 0 0 12px; font: 600 18px/1.3 ui-sans-serif, system-ui, sans-serif; color: var(--s-ink); }
+  .s-page section > h3, .s-checks h3 { margin: 20px 0 8px; font: 600 13px/1.4 ui-sans-serif, system-ui, sans-serif; color: var(--s-ink); }
+  .s-about { margin: 6px 0 0; max-width: 68ch; color: var(--s-quiet); }
+  .s-counts { margin: 12px 0 0; font: 12px/1.6 var(--s-mono); color: var(--s-quiet); }
+  .s-nav { position: sticky; top: 0; z-index: 9; display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 20px; padding: 10px 0; background: var(--s-bg); border-block: 1px solid var(--s-line); font-size: 13px; }
+  .s-nav a { color: var(--s-quiet); text-decoration: none; }
+  .s-nav a:hover, .s-nav a:focus-visible { color: var(--s-ink); text-decoration: underline; }
+  .s-page section { padding: 28px 0; border-bottom: 1px solid var(--s-line); scroll-margin-top: 48px; }
+  .s-checks ul { margin: 0; padding: 0; list-style: none; border: 1px solid var(--s-line); border-radius: 8px; background: var(--s-panel); }
+  .s-checks li { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 4px 16px; padding: 10px 14px; overflow-wrap: anywhere; }
+  .s-checks li + li { border-top: 1px solid var(--s-line); }
+  .s-checks li b { font-weight: 600; }
+  .s-checks .failed li b { color: var(--s-fail); }
+  .s-checks .look li b { color: var(--s-look); }
+  .s-checks .none { display: block; color: var(--s-quiet); }
+  #incomplete h3 { margin-top: 0; }
+  #incomplete { padding: 12px 14px; border: 2px solid var(--s-fail); border-radius: 8px; background: var(--s-panel); }
+  .s-item { margin: 0 0 20px; }
+  .s-modes { display: grid; grid-template-columns: repeat(var(--s-cols, 2), minmax(0, 1fr)); gap: 12px; }
+  .s-stage { position: relative; min-width: 0; padding: 20px; border: 1px solid var(--s-line); border-radius: 8px; overflow: auto; }
+  .s-tag { margin: 0 0 4px; font: 11px/1.5 var(--s-mono); color: var(--s-quiet); overflow-wrap: anywhere; }
+  .s-label { display: flex; flex-wrap: wrap; gap: 2px 12px; justify-content: space-between; margin: 6px 0 0; font: 12px/1.5 var(--s-mono); color: var(--s-quiet); overflow-wrap: anywhere; }
+  .s-label button { padding: 0; border: 0; background: none; font: inherit; color: var(--s-ink); cursor: copy; text-align: left; }
+  .s-label button:hover { text-decoration: underline; }
+  .s-ratio.low { color: var(--s-fail); font-weight: 600; }
+  .s-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px 12px; }
+  .s-swatch { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 48px; border: 1px solid var(--s-line); border-radius: 6px; overflow: hidden; }
+  .s-swatch i { display: block; }
+  .s-logos { display: grid; gap: 12px; margin-bottom: 12px; }
+  .s-logos .s-stage { display: grid; place-items: center; min-height: 88px; }
+  .s-logos svg, .s-logos img { max-width: 100%; height: auto; max-height: 72px; }
+  .s-undefined { margin: 0 0 12px; padding: 12px 14px; border: 1px dashed var(--s-line); border-radius: 8px; color: var(--s-quiet); }
+  #shapes { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 0 20px; }
+  #shapes > :is(h2, h3, .s-undefined) { grid-column: 1 / -1; }
+  [data-rule] { display: grid; grid-template-columns: 48px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; padding: 16px 0; border-top: 1px solid var(--s-line); }
+  [data-rule] blockquote { margin: 0; }
+  [data-rule] > .s-id { font: 600 12px/1.8 var(--s-mono); color: var(--s-quiet); }
+  [data-not-drawn] { grid-column: span 2; margin: 0; color: var(--s-quiet); }
+  .s-broken { outline: 2px solid var(--s-fail); outline-offset: -2px; }
+  .s-broken::before { content: "Broken"; position: absolute; top: 0; right: 0; z-index: 2; padding: 1px 8px; background: var(--s-fail); color: #fff; font: 600 11px/18px var(--s-mono); }
+  .s-replay { margin-top: 8px; padding: 4px 12px; border: 1px solid var(--s-line); border-radius: 6px; background: var(--s-panel); color: var(--s-ink); font: 13px ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+  .s-lit { outline: 2px solid var(--s-fail); outline-offset: 2px; }
+  @media (max-width: 760px) { #shapes, .s-modes, .s-checks li, [data-rule] { grid-template-columns: minmax(0, 1fr); } [data-not-drawn] { grid-column: auto; } }
+</style>
+
+<style id="design-derived">
+/* SLOT derived: a value the design file gives and the stylesheet has no variable for, declared once:
+   :root { --sheet-space-4: 16px }  Draw with the variable. */
+</style>
+<style id="design-specimens">
+/* SLOT specimens: classes for components and the screen, written only with variables. The script reports a typed color. */
+</style>
+</head>
+<body class="sheet">
+<div class="s-page">
+  <header>
+    <h1><!-- SLOT name --></h1>
+    <p class="s-about"><!-- SLOT the design's own description, word for word --></p>
+    <p class="s-counts" id="counts"></p>
+  </header>
+  <nav class="s-nav" id="nav" aria-label="Sections"></nav>
+
+  <section id="checks" class="s-checks"><h2>Checks</h2>
+    <div id="incomplete" hidden><h3>This sheet is not finished</h3><ul></ul></div>
+    <h3>Failed</h3>
+    <ul class="failed"><!-- SLOT failures the script cannot find, one <li><b>What</b><span>Where and why</span></li> each --></ul>
+    <h3>To look at</h3>
+    <ul class="look"><!-- SLOT the same, for things a person must decide --></ul>
+  </section>
+
+  <!-- Keep every section below, in this order. One the design says nothing about keeps only its heading.
+       The script writes "Not defined" in it. -->
+
+  <section id="logos"><h2>Logos</h2>
+    <!-- The script draws each logo on every background in every mode. It takes an SVG from its source script below.
+         SLOT one per logo in another format: <template data-logo="assets/logo.png"><img alt="" src="data:…"></template> -->
+  </section>
+
+  <section id="colors"><h2>Colors</h2><!-- The script fills this from the stylesheet. Group names go in CONFIG.colorGroups. --></section>
+
+  <section id="type"><h2>Type</h2>
+    <!-- SLOT one per style, with real copy:
+    <div class="s-item" data-name="body"><template data-draw><p style="font: var(--text-body)">Real copy</p></template></div> -->
+  </section>
+
+  <section id="shapes"><h2>Shapes and spacing</h2><!-- SLOT radii, spacing, sizes, shadows at size, marked up like Type --></section>
+
+  <section id="motion"><h2>Motion</h2>
+    <!-- SLOT the same, with data-move on the part that moves. The script adds a Replay button that toggles the class "go" on it. --></section>
+
+  <section id="components"><h2>Components</h2>
+    <!-- SLOT one per component and variant, with default, hover, focus and disabled:
+    <h3>Button</h3>
+    <div class="s-item" data-name="button-primary"><template data-draw>
+      <button class="btn" data-pair="--primary-foreground,--primary" data-stated>Save</button>
+      <button class="btn is-hover">Save</button>
+    </template></div>
+    <p class="s-undefined" data-undefined="Button focus and disabled"></p>
+    data-pair is text,background. Add data-stated when a component or a rule in the files names that pair. --></section>
+
+  <section id="rules"><h2>Rules</h2>
+    <!-- SLOT one per rule, in file order. Use template "broken" beside "followed", or say why there is no drawing:
+    <article data-rule="R1" data-file="DESIGN.md"><blockquote>One filled button per view.</blockquote>
+      <template data-draw="followed">…</template><template data-draw="broken">…</template></article>
+    <article data-rule="R2" data-file="DESIGN.md"><blockquote>…</blockquote><p data-not-drawn>The rule is about process.</p></article>
+    Add data-judgment to a rule that gives no value to test. --></section>
+
+  <section id="screen"><h2>One screen</h2>
+    <!-- SLOT <div class="s-item"><template data-draw> one real screen; data-use="name name" on each part </template></div>
+         The script lists those names; pointing at one outlines the parts that use it. --></section>
+</div>
+
+<!-- SLOT one per text file in the folder, SVGs included, pasted unchanged except for two escapes SKILL.md gives, so a file
+     cannot end its script early. The script undoes them and reads values, rules, logos and file names from these. -->
+<script type="text/plain" class="source" data-file="DESIGN.md"></script>
+<script type="text/plain" class="source" data-file="theme.css"></script>
+
+<!-- SLOT every value the design file itself gives. "var" is the stylesheet's variable for it, or the one in design-derived.
+     Use the stylesheet's variable even when it holds a calc(), since the script compares the two.
+     Leave "mode" out when the value is the same in every mode.
+     [{"name": "primary", "file": "DESIGN.md", "value": "#1853C6", "var": "--primary", "mode": "light"}] -->
+<script type="application/json" id="design-values">[]</script>
+
+<script>
+/* Change only CONFIG. */
+const CONFIG = {
+  // Each mode, and the selectors that hold its values, later ones winning. A block in a media query is
+  // written "@media (prefers-color-scheme: dark) :root". @theme blocks count as ":root".
+  modes: { light: [":root"], dark: [":root", ".dark"] },
+  page: "--background", text: "--foreground",         // the page's background and text
+  backgrounds: ["--background"],                      // every color the design uses as a background
+  fonts: [],                                          // families the design file names; the script adds the stylesheet's
+  logos: [],                                          // every logo file in the folder
+  files: ["DESIGN.md", "theme.css"],                  // every other text file in the folder
+  library: "",                                        // the component library the design names, spelled as in the file
+  colorGroups: {},                                    // { "Surfaces": ["--background", "--card"] }
+}
+
+const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)]
+const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node }
+const modes = Object.keys(CONFIG.modes)
+const sources = $$("script.source").map(node => ({ file: node.dataset.file, text: node.textContent.replace(/<\\([/!])/g, "<$1") }))
+const css = sources.filter(source => source.file.endsWith(".css"))
+const prose = sources.filter(source => !/\.(css|svg)$/.test(source.file))
+document.body.style.setProperty("--s-cols", modes.length)
+
+// 1. Give each mode a class that holds its values, so modes can sit side by side.
+const plain = css.map(({ text }) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/@(import|custom-variant|plugin|source)\b[^;{]*;/g, "").replace(/@theme[^{]*\{/g, ":root {")).join("\n")
+const parsed = new CSSStyleSheet()
+parsed.replaceSync(plain)
+const declared = Object.fromEntries(modes.map(mode => [mode, new Map()]))
+const rank = Object.fromEntries(modes.map(mode => [mode, new Map()]))
+const supplied = Object.fromEntries(modes.map(mode => [mode, new Set()]))
+;(function walk(rules, context) {
+  for (const rule of rules) {
+    if (rule.selectorText) {
+      const names = rule.selectorText.split(",").map(part => (context + part.trim()).replaceAll('"', "'"))
+      for (const mode of modes) CONFIG.modes[mode].forEach((selector, order) => {
+        if (!names.includes(selector.replaceAll('"', "'"))) return
+        if ([...rule.style].some(name => name.startsWith("--"))) supplied[mode].add(selector)
+        for (const name of rule.style) if (name.startsWith("--") && order >= (rank[mode].get(name) ?? 0)) {
+          declared[mode].set(name, rule.style.getPropertyValue(name).trim())
+          rank[mode].set(name, order)
+        }
+      })
+    }
+    if (rule.cssRules && !rule.selectorText) walk(rule.cssRules, context + (rule.media ? `@media ${rule.media.mediaText} ` : ""))
+  }
+})(parsed.cssRules, "")
+const variables = [...new Set(modes.flatMap(mode => [...declared[mode].keys()]))]
+const derived = [...document.getElementById("design-derived").sheet.cssRules].flatMap(rule => rule.style ? [...rule.style].filter(name => name.startsWith("--")).map(name => [name, rule.style.getPropertyValue(name).trim()]) : [])
+document.head.insertBefore(el("style", { textContent: plain + "\n" + modes.map(mode => `.mode-${mode} { color-scheme: ${/dark/i.test(mode) ? "dark" : "light"}; ${[...declared[mode], ...derived].map(([name, value]) => `${name}: ${value};`).join(" ")} }`).join("\n") }), document.getElementById("design-specimens"))
+
+const hosts = Object.fromEntries(modes.map(mode => [mode, document.body.appendChild(el("div", { className: `mode-${mode}`, style: "position:absolute;visibility:hidden" }))]))
+const value = (mode, name) => getComputedStyle(hosts[mode]).getPropertyValue(name).trim()
+const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true })
+function color(mode, name) {
+  const raw = name.startsWith("--") ? value(mode, name) : name
+  if (!raw || !CSS.supports("color", raw)) return
+  const holder = hosts[mode].appendChild(el("i"))
+  holder.style.color = raw
+  canvas.clearRect(0, 0, 1, 1)
+  canvas.fillStyle = getComputedStyle(holder).color
+  canvas.fillRect(0, 0, 1, 1)
+  holder.remove()
+  const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data
+  return [r, g, b, a / 255]
+}
+const over = (top, under) => [0, 1, 2].map(i => top[i] * top[3] + under[i] * (1 - top[3]))
+const light = rgb => rgb.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0)
+function contrast(mode, text, background) {
+  const page = over(color(mode, CONFIG.page) ?? [255, 255, 255, 1], [255, 255, 255])
+  const back = color(mode, background), front = color(mode, text)
+  if (!back || !front) return
+  const under = over(back, page), a = light(over(front, under)), b = light(under)
+  return (Math.max(a, b) + .05) / (Math.min(a, b) + .05)
+}
+
+// 2. Draw.
+// Everyplace shows the sheet in a frame without clipboard access. There, only a copy command inside a click works.
+function copyText(text) {
+  const field = document.body.appendChild(el("textarea", { value: text, style: "position:fixed;opacity:0" }))
+  field.select()
+  const copied = document.execCommand("copy")
+  field.remove()
+  return copied
+}
+const copy = text => el("button", { type: "button", textContent: text, title: "Copy", onclick: event => { if (copyText(text)) { event.target.textContent = "Copied"; setTimeout(() => event.target.textContent = text, 900) } } })
+function stage(mode, content, background = CONFIG.page) {
+  const node = el("div", { className: `s-stage mode-${mode}` }, content)
+  node.style.background = `linear-gradient(var(${background}), var(${background})), var(${CONFIG.page})`
+  node.style.color = `var(${CONFIG.text})`
+  return node
+}
+// A logo pasted as a source is drawn as an image, so it cannot run a script or restyle the sheet. An image does not
+// take the color of the text around it, so the mode's text color goes on the SVG's root unless the file sets its own.
+const pasted = new Map(sources.filter(({ file }) => CONFIG.logos.includes(file)).map(({ file, text }) => [file, text]))
+for (const file of pasted.keys()) document.getElementById("logos").appendChild(el("template")).dataset.logo = file
+const ink = mode => { const [r, g, b, a] = color(mode, CONFIG.text) ?? [0, 0, 0, 1]; return `rgb(${r} ${g} ${b} / ${a})` }
+function picture(text, mode) {
+  const svg = new DOMParser().parseFromString(text, "image/svg+xml").documentElement
+  if (!svg.hasAttribute("color")) svg.setAttribute("color", ink(mode))
+  return el("img", { alt: "", src: `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}` })
+}
+for (const template of $$("template[data-logo]")) {
+  const svg = pasted.get(template.dataset.logo)
+  for (const mode of modes) {
+    const row = el("div", { className: "s-logos" })
+    row.style.gridTemplateColumns = `repeat(${CONFIG.backgrounds.length}, minmax(0, 1fr))`
+    for (const name of CONFIG.backgrounds) row.append(el("div", {}, stage(mode, svg ? picture(svg, mode) : template.content.cloneNode(true), name), el("p", { className: "s-tag", textContent: `${name} ${mode}` })))
+    template.before(...(mode === modes[0] ? [el("h3", { textContent: template.dataset.logo })] : []), row)
+  }
+}
+const alias = name => modes.every(mode => /^var\(--[\w-]+\)$/.test(declared[mode].get(name) ?? "")) ? declared[modes[0]].get(name)?.slice(4, -1) : undefined
+const named = variables.filter(name => !alias(name))
+const colors = named.filter(name => modes.some(mode => color(mode, name)))
+const grouped = new Set(Object.values(CONFIG.colorGroups).flat())
+for (const [title, names] of [...Object.entries(CONFIG.colorGroups), ["Other colors", colors.filter(name => !grouped.has(name))]]) {
+  if (!names.length) continue
+  document.getElementById("colors").append(el("h3", { textContent: title }), el("div", { className: "s-swatches" }, ...names.map(name => {
+    const strip = el("div", { className: "s-swatch" }, ...modes.map(mode => { const part = el("i", { className: `mode-${mode}` }); part.style.background = `linear-gradient(var(${name}), var(${name})), var(${CONFIG.page})`; return part }))
+    return el("div", {}, strip, el("div", { className: "s-label" }, copy(name)), ...modes.map(mode => el("p", { className: "s-tag", textContent: `${mode}: ${value(mode, name) || "No value"}` })))
+  })))
+}
+for (const template of $$("template[data-draw]")) {
+  const kind = template.dataset.draw
+  const drawn = (kind ? modes.slice(0, 1) : modes).map(mode => {
+    const node = stage(mode, template.content.cloneNode(true))
+    if (kind === "broken") node.classList.add("s-broken")
+    return el("div", {}, node, el("p", { className: "s-tag", textContent: kind || mode }))
+  })
+  if (kind) template.replaceWith(...drawn)
+  else template.replaceWith(el("div", { className: "s-modes" }, ...drawn))
+}
+for (const item of $$(".s-item[data-name]")) {
+  const label = el("div", { className: "s-label" }, ...item.dataset.name.split(/\s+/).map(copy))
+  item.append(label)
+  if (item.querySelector("[data-move]")) item.append(el("button", { type: "button", className: "s-replay", textContent: "Replay", onclick: () => $$("[data-move]", item).forEach(part => part.classList.toggle("go")) }))
+}
+for (const item of $$("#screen .s-item")) {
+  const names = [...new Set($$("[data-use]", item).flatMap(part => part.dataset.use.split(/\s+/)))]
+  const light = on => event => $$("[data-use]", item).forEach(part => part.classList.toggle("s-lit", on && part.dataset.use.split(/\s+/).includes(event.target.textContent)))
+  item.append(el("div", { className: "s-label", style: "justify-content:flex-start" }, ...names.map(name => { const button = copy(name); button.onpointerenter = button.onfocus = light(true); button.onpointerleave = button.onblur = light(false); return button })))
+}
+for (const article of $$("[data-rule]")) article.prepend(el("span", { className: "s-id", textContent: article.dataset.rule }))
+for (const node of $$("[data-undefined]")) node.textContent = `${node.dataset.undefined}: Not defined`
+
+// 3. Check.
+const failed = [], look = [], incomplete = []
+const list = items => items.join(", ")
+const squash = text => text.replace(/[*_`#>|]/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim().toLowerCase()
+const values = JSON.parse(document.getElementById("design-values").textContent)
+
+const pairs = new Map()
+for (const node of $$("[data-pair]")) {
+  const key = node.dataset.pair.replace(/\s/g, "")
+  pairs.set(key, pairs.get(key) || node.hasAttribute("data-stated"))
+}
+const unstated = []
+for (const [key, stated] of pairs) {
+  const [text, background] = key.split(",")
+  const ratios = modes.map(mode => [mode, contrast(mode, text, background)])
+  if (ratios.some(([, ratio]) => ratio === undefined)) { incomplete.push(["Pair without a color", key]); continue }
+  const low = ratios.filter(([, ratio]) => ratio < 4.5).map(([mode, ratio]) => `${(Math.floor(ratio * 100) / 100).toFixed(2)}:1 in ${mode}`)
+  if (stated && low.length) failed.push(["Text under 4.5:1", `${text} on ${background} is ${list(low)}.`])
+  if (!stated) unstated.push(`${text} on ${background}${low.length ? ` (${list(low)})` : ""}`)
+}
+if (unstated.length) look.push(["Pair the design does not state", list(unstated)])
+
+for (const mode of modes) {
+  const missed = CONFIG.modes[mode].filter(selector => !supplied[mode].has(selector))
+  if (missed.length) incomplete.push(["Mode without values", `No block in the stylesheet supplies values for ${list(missed)}. Copy the selectors for ${mode} exactly as the file writes them.`])
+}
+function size(mode, raw) {
+  if (!CSS.supports("width", raw) || !/\d/.test(raw)) return
+  const holder = hosts[mode].appendChild(el("i", { style: "position:absolute" }))
+  holder.style.width = raw
+  const width = parseFloat(getComputedStyle(holder).width)
+  holder.remove()
+  return width
+}
+const same = (mode, a, b) => {
+  const m = size(mode, a), n = size(mode, b)
+  if (m !== undefined && n !== undefined) return Math.abs(m - n) < .1
+  const x = color(mode, a), y = color(mode, b)
+  return x && y ? x.every((v, i) => Math.abs(v - y[i]) <= (i === 3 ? .01 : 1)) : a.replace(/["'\s]/g, "").toLowerCase() === b.replace(/["'\s]/g, "").toLowerCase()
+}
+const sheetOnly = new Set(derived.map(([name]) => name))
+for (const entry of values) {
+  const source = sources.find(({ file }) => file === entry.file)
+  if (!source?.text.includes(entry.value)) incomplete.push(["Value not in its file", `${entry.name}: ${entry.value} is not in ${entry.file}.`])
+  if (!entry.var || sheetOnly.has(entry.var)) continue
+  for (const mode of entry.mode ? [entry.mode] : modes) {
+    const used = value(mode, entry.var)
+    if (!used) failed.push(["Name without a value", `${entry.file} gives ${entry.name} and the stylesheet has no ${entry.var} in ${mode}.`])
+    else if (!same(mode, entry.value, used)) failed.push(["Two values for one name", `${entry.name} is ${entry.value} in ${entry.file} and ${used} in the stylesheet (${mode}).`])
+  }
+}
+const fileOnly = [...new Set(values.filter(entry => !entry.var || sheetOnly.has(entry.var)).map(entry => entry.name))]
+const known = new Set(values.map(entry => entry.var))
+const proseText = prose.map(({ text }) => text).join("\n")
+const cssOnly = named.filter(name => !known.has(name) && !new RegExp(`(?<![\\w-])${name.slice(2)}(?![\\w-])`).test(proseText))
+if (fileOnly.length) look.push(["Only in the design file", list(fileOnly)])
+if (cssOnly.length) look.push(["Only in the stylesheet", list(cssOnly)])
+
+const rules = $$("[data-rule]"), quotes = rules.map(rule => squash(rule.querySelector("blockquote")?.textContent ?? ""))
+rules.forEach((rule, i) => {
+  if (rule.dataset.rule !== `R${i + 1}`) incomplete.push(["Rule out of order", `${rule.dataset.rule} is in place ${i + 1}.`])
+  if (!quotes[i] || !squash(sources.find(({ file }) => file === rule.dataset.file)?.text ?? "").includes(quotes[i])) incomplete.push(["Quote not in its file", `${rule.dataset.rule} is not word for word in ${rule.dataset.file}.`])
+  if (!rule.querySelector(".s-stage, [data-not-drawn]")) incomplete.push(["Rule without a drawing or a reason", rule.dataset.rule])
+})
+for (const { file, text } of prose) {
+  const body = text.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/```[\s\S]*?```/g, "")
+  for (const line of body.split(/\n\s*\n|\n(?=\s*(?:[-*|#]|\d+\.))/)) for (const part of line.replace(/^\s*(?:[-*]|\d+\.)\s+/, "").replace(/\s+/g, " ").split(/(?<=[.!?])\s+/)) {
+    const sentence = squash(part)
+    if (!/^#/.test(line.trim()) && /\b(always|never|only|no)\b/.test(sentence) && !quotes.some(quote => quote.includes(sentence))) incomplete.push(["Sentence missing from Rules", `${file}: “${part.trim()}”`])
+  }
+}
+const judgment = rules.filter(rule => rule.hasAttribute("data-judgment")).map(rule => rule.dataset.rule)
+if (judgment.length) look.push(["Rule with no value to test", list(judgment)])
+
+const short = file => squash(file.split("/").pop())
+const lost = CONFIG.logos.filter(file => !quotes.some(quote => quote.includes(short(file))))
+if (lost.length) failed.push(["Logo no rule mentions", list(lost)])
+const folder = new Set([...CONFIG.logos, ...CONFIG.files].map(short))
+const gone = new Map()
+rules.forEach((rule, i) => { for (const [file] of (quotes[i].match(/[\w./-]+\.(?:svg|png|jpe?g|webp|gif|css|md|json|html)\b/g) ?? []).map(file => [file])) if (!folder.has(short(file))) gone.set(file, rule.dataset.rule) })
+if (gone.size) failed.push(["Rule names a missing file", list([...gone].map(([file, id]) => `${file} (${id})`))])
+for (const file of CONFIG.logos) if (!$$("template[data-logo]").some(node => node.dataset.logo === file)) incomplete.push(["Logo not drawn", file])
+for (const file of CONFIG.files) if (!sources.some(source => source.file === file)) incomplete.push(["File not pasted", file])
+
+const states = $$("[data-undefined]").map(node => node.dataset.undefined)
+if (states.length) look.push(["State not defined", list(states)])
+if (!CONFIG.library) look.push(["No component library named", "No file says which library or folder the app's components come from, so an agent has to guess."])
+else if (!proseText.toLowerCase().includes(CONFIG.library.toLowerCase())) incomplete.push(["Component library not in a file", CONFIG.library])
+const empty = []
+for (const section of $$("section:not(#checks)")) if (!section.querySelector(".s-stage, .s-swatch, [data-rule], .s-undefined")) {
+  empty.push(section.querySelector("h2").textContent)
+  section.append(el("p", { className: "s-undefined", textContent: "Not defined" }))
+}
+if (empty.length) look.push(["Section not defined", list(empty)])
+const shown = new Set($$("[data-name]").flatMap(node => node.dataset.name.split(/\s+/)))
+const hidden = [...new Set(values.filter(entry => !shown.has(entry.name) && !colors.includes(entry.var) && !grouped.has(entry.var)).map(entry => entry.name))]
+if (hidden.length) incomplete.push(["Value not drawn", list(hidden)])
+const typed = document.getElementById("design-specimens").textContent.replace(/\/\*[\s\S]*?\*\//g, "") + $$(".s-item .s-stage [style], [data-rule] .s-stage:not(.s-broken) [style]").map(node => node.getAttribute("style")).join(";")
+const literals = [...new Set(typed.match(/#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\((?!from)[^)]*\)/gi) ?? [])]
+if (literals.length) incomplete.push(["Typed color in a specimen", list(literals)])
+
+async function finish() {
+  const generic = /^(ui-)?(sans-serif|serif|monospace|system-ui|rounded)$|^var\(/
+  const families = named.filter(name => /^--font-(?!weight|size)/.test(name)).map(name => value(modes[0], name).split(",")[0].replace(/["']/g, "").trim())
+  for (const family of new Set([...CONFIG.fonts, ...families].filter(family => family && !generic.test(family)))) {
+    const faces = await document.fonts.load(`16px "${family}"`).catch(() => [])
+    if (!faces.length) failed.push(["Font did not load", `“${family}” has no font under that name, so samples show a fallback.`])
+  }
+  const fill = (selector, rows) => {
+    const node = document.querySelector(selector)
+    node.append(...rows.map(([what, where]) => el("li", {}, el("b", { textContent: what }), el("span", { textContent: where }))))
+    if (!node.querySelector("li")) node.append(el("li", { className: "none", textContent: "Nothing." }))
+    return node.querySelectorAll("li:not(.none)").length
+  }
+  const f = fill(".failed", failed), l = fill(".look", look)
+  if (incomplete.length) { document.getElementById("incomplete").hidden = false; fill("#incomplete ul", incomplete) }
+  const total = new Set([...named, ...fileOnly]).size
+  document.getElementById("counts").textContent = `${total} named values · ${rules.length} rules, ${$$(".s-broken").length} drawn broken · ${CONFIG.logos.length} logo files · ${f} failed · ${l} to look at`
+  document.getElementById("nav").append(...$$("section").map(section => el("a", { href: `#${section.id}`, textContent: section.querySelector("h2").textContent })))
+  document.documentElement.dataset.ready = incomplete.length ? "incomplete" : "complete"
+}
+finish()
+</script>
+</body>
+</html>

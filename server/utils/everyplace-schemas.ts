@@ -147,6 +147,14 @@ export const ModelEdit = v.strictObject({
   remove: v.boolean(),
 })
 
+// A whatfrees source id, such as `pnpm-store`, never a path or free text.
+const DiskCategory = v.strictObject({
+  source: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9-]{0,39}$/)),
+  atLeast: Size,
+  atMost: v.nullable(Size),
+  entries: Count,
+})
+
 export const SyncBody = v.object({
   modelSettings: v.optional(v.boolean()),
   modelReport: v.optional(ModelReport),
@@ -157,7 +165,15 @@ export const SyncBody = v.object({
   since: v.pipe(v.number(), v.integer(), v.minValue(-1)),
   conflict: v.optional(v.boolean()),
   doctorMcp: v.optional(DoctorMcp),
-  doctorDisk: v.optional(v.strictObject({ atLeast: Size, atMost: v.optional(v.nullable(Size)), entries: Count, complete: v.boolean(), mirrors: Count })),
+  doctorDisk: v.optional(v.strictObject({
+    atLeast: Size,
+    atMost: v.optional(v.nullable(Size)),
+    entries: Count,
+    complete: v.boolean(),
+    mirrors: Count,
+    total: v.optional(Size),
+    categories: v.optional(v.pipe(v.array(DiskCategory), v.maxLength(40))),
+  })),
   doctorFiles: v.optional(v.strictObject({
     settings: v.picklist(["off", "synced", "pending", "conflict"]),
     skills: v.nullable(v.strictObject({ required: SkillCount, protected: SkillCount, issues: SkillCount })),
