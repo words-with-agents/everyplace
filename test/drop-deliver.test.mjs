@@ -22,7 +22,10 @@ if (args[1] === "show") {
 }
 appendFileSync(process.env.FAKE_COUNT, "x")
 const calls = readFileSync(process.env.FAKE_COUNT, "utf8").length
-process.exit(calls >= Number(process.env.FAKE_OK_AT) ? 0 : 1)
+if (calls < Number(process.env.FAKE_OK_AT)) {
+  console.error(args.at(-1))
+  process.exitCode = 1
+}
 `
 
 async function setup(t, okAt) {
@@ -97,6 +100,9 @@ if (op === "lookup" && drop === "drop123") console.log(JSON.stringify({ session:
 `)
   const found = await resolveSession(null, { ...options, dropId: "drop123", resolver: [process.execPath, script] })
   assert.equal(found.id, "t3:thr")
+  const failed = [process.execPath, "-e", 'console.log(JSON.stringify({ session: "t3:thr" })); process.exitCode = 1']
+  assert.equal(await resolveSession(null, { ...options, resolver: failed }), null)
+  assert.equal(await resolveSession(null, { ...options, resolver: [join(root, "missing")] }), null)
   assert.equal(await resolveSession(null, { ...options, dropId: "other", resolver: [process.execPath, script] }), null)
   assert.equal(await resolveSession(null, { ...options, dropId: "drop123" }), null)
 })

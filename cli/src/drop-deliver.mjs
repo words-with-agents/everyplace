@@ -27,16 +27,15 @@ export function wakeText(event) {
 
 /** The session id the resolver command names for a drop. It reads `{"op":"lookup","drop":"<id>"}` on stdin and prints `{"session":"<id>"}`. */
 async function lookup([command, ...args], dropId) {
-  const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"] })
-  child.on("error", () => {})
-  child.stdin.on("error", () => {})
-  child.stdin.end(JSON.stringify({ op: "lookup", drop: dropId }))
-  let out = ""
-  child.stdout.on("data", chunk => { out += chunk })
-  const timer = setTimeout(() => child.kill(), RESOLVER_MS)
-  await once(child, "close")
-  clearTimeout(timer)
   try {
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "ignore"], timeout: RESOLVER_MS, killSignal: "SIGKILL" })
+    child.stdin.on("error", () => {})
+    child.stdin.end(JSON.stringify({ op: "lookup", drop: dropId }))
+    let out = ""
+    child.stdout.setEncoding("utf8")
+    child.stdout.on("data", chunk => { out += chunk })
+    const [code] = await once(child, "close")
+    if (code !== 0 || child.killed) return null
     const { session } = JSON.parse(out)
     return typeof session === "string" ? session : null
   } catch {
@@ -70,7 +69,7 @@ export async function resolveSession(id, options) {
 async function send(session, text, options) {
   if (session.tool === "t3") {
     const out = sendMessage({ t3: session.t3, dir: options.t3Dir, thread: session.thread, text })
-    if (!out.ok && !out.timedOut) throw new Error(out.error || "T3 did not take the message")
+    if (!out.ok && !out.timedOut) throw new Error("T3 did not take the message")
     return session.busy ? "queued" : "delivered"
   }
   await options.sender.send(options.sessions, { id: session.id, text }, { signal: new AbortController().signal })
@@ -80,7 +79,7 @@ async function send(session, text, options) {
 /** One line per wake that never arrived: ids and the reason, never the message. */
 function missed(file, event, session, error) {
   mkdirSync(dirname(file), { recursive: true })
-  appendFileSync(file, JSON.stringify({ event: event.id, session, at: new Date().toISOString(), reason: error.code ?? error.message.slice(0, 200) }) + "\n")
+  appendFileSync(file, JSON.stringify({ event: event.id, session, at: new Date().toISOString(), reason: error.code ?? "send_failed" }) + "\n")
 }
 
 /**
