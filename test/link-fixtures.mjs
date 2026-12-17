@@ -52,6 +52,8 @@ export function fixtures(root, work = "/work") {
   db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, deleted_at TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, provider_thread_id TEXT);
+    INSERT INTO orchestration_v2_projection_runs VALUES ('run-1', 'thread-1', 1, 'pt-1');
     INSERT INTO orchestration_v2_projection_threads VALUES ('thread-1', 'Demo thread', NULL);`)
   db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-1', 'thread-1', '2026-12-16T10:00:00Z', ?)").run(JSON.stringify({ nativeThreadRef: { nativeId: CLAUDE_ID } }))
   db.close()

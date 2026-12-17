@@ -1,10 +1,9 @@
 import { existsSync, readdirSync, realpathSync, watch } from "node:fs"
 import { basename, dirname, join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
-import { hasT3, t3Database } from "./recovery-t3.mjs"
+import { hasT3, readT3 } from "./recovery-t3.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
 
@@ -44,23 +43,22 @@ function shapeMessage(message) {
 }
 
 const T3_THREADS = `
-  SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native, p.thread_id AS threadId, t.title
+  SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native, p.thread_id AS threadId, t.title,
+    p.provider_thread_id = (SELECT r.provider_thread_id FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS current
   FROM orchestration_v2_projection_provider_threads p
   JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
   WHERE t.deleted_at IS NULL AND json_extract(p.payload_json, '$.nativeThreadRef.nativeId') IN (SELECT value FROM json_each(?))
   ORDER BY p.updated_at DESC`
 
-/** T3 Code threads by the native session id their provider runs, read from T3's database without writing. */
+/**
+ * T3 Code threads by the native session id their provider runs. A thread that moved provider has several
+ * sessions; `current` marks the one its latest run uses.
+ */
 function t3Threads(dir, ids) {
   const found = new Map()
   if (!hasT3(dir) || ids.length === 0) return found
-  const db = new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
-  try {
-    for (const row of db.prepare(T3_THREADS).all(JSON.stringify(ids)))
-      if (!found.has(row.native)) found.set(row.native, { threadId: row.threadId, title: row.title })
-  } finally {
-    db.close()
-  }
+  for (const row of readT3(dir, T3_THREADS, JSON.stringify(ids)))
+    if (!found.has(row.native)) found.set(row.native, { threadId: row.threadId, title: row.title, current: row.current === 1 })
   return found
 }
 
@@ -130,13 +128,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     return found
   }
 
-  async function relist() {
+  async function relist(threads) {
     for (const tool of Object.keys(sources)) {
       const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
       for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, { title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
     }
     for (const id of summaries.keys()) if (!recent.has(id)) summaries.delete(id)
-    const threads = t3Threads(t3Dir, [...recent.values()].map(file => file.sessionId))
     cache.sessions = [...recent].map(([id, file]) => ({
       id, tool: file.tool, title: null, folder: null, ...summaries.get(id), lastActivity: file.mtime,
       ...(threads.has(file.sessionId) && { t3: threads.get(file.sessionId) }),
@@ -144,16 +141,18 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     cache.paths = new Map([...recent].map(([id, file]) => [id, file.path]))
   }
 
-  /** Relists only when a session file appeared or changed size or time since the last check. */
+  /** T3 can switch providers or delete a thread without touching either transcript. */
   function refresh(parent) {
     running ??= (async () => {
       const span = startSpan(recorder, { parent, hop: "handler", name: "sessions.refresh" })
       try {
         recent = await recentFiles()
-        const next = [...recent.values()].map(file => `${file.path}\0${file.size}\0${file.mtime}`).join("\n")
+        const files = [...recent.values()]
+        const threads = t3Threads(t3Dir, files.map(file => file.sessionId))
+        const next = JSON.stringify(files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)]))
         if (next !== stamp) {
           const first = stamp === undefined
-          await relist()
+          await relist(threads)
           stamp = next
           if (!first) events.append("sessions", { type: "changed" }, { trace: span.context })
           span.annotate({ relisted: true, sessions: cache.sessions.length })

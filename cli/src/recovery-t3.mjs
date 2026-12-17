@@ -18,6 +18,16 @@ export function hasT3(dir) {
   return existsSync(t3Database(dir))
 }
 
+/** Rows of one query on T3's database, opened without writing. */
+export function readT3(dir, sql, ...params) {
+  const db = new DatabaseSync(t3Database(dir), { readOnly: true, timeout: 5000 })
+  try {
+    return db.prepare(sql).all(...params)
+  } finally {
+    db.close()
+  }
+}
+
 // T3 states the failure itself: a class, a code and sometimes the reset time.
 const OUTAGE_CODES = /^(httpConnectionFailed|api_error_5\d\d)$/
 
@@ -89,15 +99,39 @@ export function latestRuns(dir, since, tracked = []) {
   }
 }
 
-/** The live thread as T3 reports it, read with `t3 thread show`. */
+const missingThread = (dir, thread) => hasT3(dir)
+  && readT3(dir, "SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL", thread).length === 0
+
+/**
+ * The live thread as T3 reports it, read with `t3 thread show`. Null when T3 refuses and its database
+ * has no such thread or has it as deleted, undefined when the lookup itself failed. The CLI exits 1 for both.
+ */
 export function showThread({ t3, dir, thread }) {
   const out = spawnSync(t3, ["thread", "show", "--json", "--messages", "1", "--base-dir", dir, thread], { encoding: "utf8", timeout: 30_000 })
-  if (out.status !== 0) return undefined
+  if (out.status !== 0) return out.status && missingThread(dir, thread) ? null : undefined
   try {
     return JSON.parse(out.stdout).thread
   } catch {
     return undefined
   }
+}
+
+/** `owner/repo` of a folder's `origin` remote. */
+function originRepo(root) {
+  const { stdout } = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8" })
+  return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(stdout?.trim() ?? "")?.[1]
+}
+
+/**
+ * Ids of the T3 projects a name stands for, exact matches only: the id, title or
+ * the `owner/repo` of the project's git remote. `t3 thread start` takes an id, not a name.
+ */
+export function t3Projects(dir, name) {
+  if (!hasT3(dir)) return []
+  const projects = readT3(dir, "SELECT project_id AS id, title, workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL")
+  const found = projects.filter(project => project.id === name || project.title === name
+    || (name.includes("/") && originRepo(project.root) === name))
+  return found.map(project => project.id)
 }
 
 /** Why a live thread must be left alone, or null when it can take a message about this dead run. */

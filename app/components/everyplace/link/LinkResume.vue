@@ -10,21 +10,21 @@ const known = computed(() => resumeCommand(props.id, null) !== null)
 
 <template>
   <section aria-label="Requested session" class="flex flex-col gap-2 rounded-lg border border-default p-3 text-xs">
-    <p v-if="!known">
-      <code class="font-mono">{{ id }}</code> <span class="text-muted">runs in another app. Open it there.</span>
-    </p>
-    <template v-else-if="session">
+    <template v-if="session">
       <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
         <dt class="text-muted">Computer</dt>
         <dd>{{ machine }}</dd>
         <dt class="text-muted">Project</dt>
         <dd class="truncate" :title="session.folder ?? undefined">{{ session.folder ?? "–" }}</dd>
       </dl>
-      <div class="flex items-center gap-2">
-        <code class="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono" :title="command ?? undefined">{{ command }}</code>
-        <UiCopyButton :value="command!" label="Copy resume command" size="sm" variant="outline" icon-only />
+      <div v-if="command" class="flex items-center gap-2">
+        <code class="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono" :title="command">{{ command }}</code>
+        <UiCopyButton :value="command" label="Copy resume command" size="sm" variant="outline" icon-only />
       </div>
     </template>
+    <p v-else-if="listed && !known">
+      <code class="font-mono">{{ id }}</code> <span class="text-muted">runs in another app. Open it there.</span>
+    </p>
     <p v-else-if="listed" class="text-muted">This session is no longer on this computer.</p>
     <p v-else class="text-muted">Looking for this session on the paired computer.</p>
   </section>

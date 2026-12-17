@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
@@ -51,7 +53,7 @@ function place(t, bins = SCRIPTS) {
   }
   const read = file => readFileSync(join(root, file), "utf8")
   return {
-    root, project, where: { data: join(root, "data") }, env: { PATH: bin }, read,
+    root, project, where: { data: join(root, "data"), home: join(root, "home") }, env: { PATH: bin }, read,
     runs: () => existsSync(join(root, "runs")) ? read("runs").length / 2 : 0,
     hold: () => writeFileSync(join(root, "hold"), ""),
     release: () => rmSync(join(root, "hold"), { force: true }),
@@ -173,6 +175,14 @@ test("without T3, the first installed CLI runs in the project folder and lets th
   assert.equal(s.read("claude.cwd").trim(), s.project)
   assert.deepEqual(s.read("claude.args").trim().split("\n"), ["-p", "--session-id", ack.session.slice("claude:".length), "--output-format", "json"])
   assert.equal(s.read("claude.stdin"), MESSAGE)
+})
+
+test("without T3 a relative folder remains the working directory", async t => {
+  const s = place(t, { claude: SCRIPTS.claude })
+  await run(["enable", "--allow-start"], s.where)
+  const project = relative(process.cwd(), s.project)
+  assert.equal((await handler(s).start(event("ev-relative", { project }))).status, "delivered")
+  assert.equal(s.read("claude.cwd").trim(), s.project)
 })
 
 test("the configured provider and model pick the runner and reach it", async t => {
@@ -300,6 +310,61 @@ test("a project path that is not a folder does not run", async t => {
   const h = handler(s)
   for (const project of [join(s.root, "missing"), file, "--base-dir=/tmp"])
     assert.deepEqual(await h.start(event(`ev-${project}`, { project })), { status: "failed" })
+  assert.equal(s.runs(), 0)
+})
+
+/** T3's projects: `[id, title, root, deletedAt, archivedAt]`. */
+function t3Projects(s, rows) {
+  const dir = join(s.where.home, ".t3", "userdata")
+  mkdirSync(dir, { recursive: true })
+  const db = new DatabaseSync(join(dir, "statev2.sqlite"))
+  db.exec("CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT)")
+  for (const [id, title, root, deleted = null, archived = null] of rows) db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, ?, ?)").run(id, title, root, deleted, archived)
+  db.close()
+}
+
+function repo(s, name, remote) {
+  const root = join(s.root, name)
+  execFileSync("git", ["init", "-q", root])
+  execFileSync("git", ["-C", root, "remote", "add", "origin", remote])
+  return root
+}
+
+test("a project name starts in the one T3 project with that id, title or git remote", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  t3Projects(s, [
+    ["p-title", "acme/site", s.project],
+    ["p-ssh", "Docs", repo(s, "docs", "git@github.com:acme/docs.git")],
+    ["p-https", "API", repo(s, "api", "https://github.com/acme/api")],
+    ["p-gone", "acme/site", s.project, "2026-12-16T10:00:00Z"],
+    ["p-archived", "acme/site", s.project, null, "2026-12-16T10:00:00Z"],
+  ])
+  const h = handler(s)
+  let runs = 0
+  for (const [project, id] of [["acme/site", "p-title"], ["p-title", "p-title"], ["acme/docs", "p-ssh"], ["acme/api", "p-https"]]) {
+    assert.equal((await h.start(event(`ev-${project}`, { project }))).status, "delivered")
+    await h.exited(++runs)
+    assert.equal(s.read("t3.args").split("\n")[2], id)
+  }
+})
+
+test("a project name that matches no T3 project, or more than one, does not run and status says why", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  t3Projects(s, [
+    ["p-1", "site", s.project],
+    ["p-2", "site", s.project],
+    ["p-3", "One", repo(s, "one", "git@github.com:acme/docs.git")],
+    ["p-4", "Two", repo(s, "two", "https://github.com/acme/docs.git")],
+    ["p-5", "acme/api", s.project],
+    ["p-6", "API", repo(s, "api", "https://github.com/acme/api.git")],
+  ])
+  const h = handler(s)
+  for (const [project, reason] of [["acme/api", /More than one T3 project/], ["site", /More than one T3 project/], ["acme/docs", /More than one T3 project/], ["docs", /No T3 project/], ["Site", /No T3 project/], ["acme/site", /No T3 project/]]) {
+    assert.deepEqual(await h.start(event(`ev-${project}`, { project })), { status: "failed" })
+    assert.match(await status(s.where), reason)
+  }
   assert.equal(s.runs(), 0)
 })
 

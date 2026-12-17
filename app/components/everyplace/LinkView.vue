@@ -8,6 +8,7 @@ import LinkSessions from "./link/LinkSessions.vue"
 import LinkLive from "./link/LinkLive.vue"
 import LinkResume from "./link/LinkResume.vue"
 import LinkTrace from "./link/LinkTrace.vue"
+import { findSession } from "../../utils/link-resume"
 import type { SessionTarget } from "../../composables/useLinkSession"
 import type { SessionItem } from "../../composables/useLinkMachines"
 
@@ -20,9 +21,11 @@ const session = ref<SessionItem | null>(null)
 // `?session=<id>` comes from a link in another app, such as Drop's "Open session". Open it once the machine lists it.
 const { session: query } = useRoute().query
 const asked = typeof query === "string" ? query : null
-const askedSession = computed(() => list.sessions.value.find(item => item.id === asked) ?? null)
-watch(askedSession, (next, before) => {
-  if (next && !before) open(next)
+const askedSession = computed(() => asked ? findSession(list.sessions.value, asked) : null)
+let following = true
+watch(askedSession, (next) => {
+  // A T3 thread that moves provider continues in another session. Follow it unless the reader opened something else.
+  if (following && next && target.value?.sessionId !== next.id) open(next)
 }, { immediate: true })
 
 onMounted(() => void load())
@@ -31,6 +34,7 @@ watch(selectedId, (id) => {
 })
 
 function open(next: SessionItem | null) {
+  following = !next || next.id === askedSession.value?.id
   session.value = next
   target.value = next && selectedId.value ? { machineId: selectedId.value, sessionId: next.id } : null
 }

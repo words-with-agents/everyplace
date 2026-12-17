@@ -1,8 +1,10 @@
 // A `start` event: the owner pressed "Start a session" on a drop whose session is gone. Off until
 // `everyplace drop enable --allow-start`. The new session gets ids only and reads the rest in Drop.
+import { isAbsolute } from "node:path"
 import { startText } from "./drop-deliver.mjs"
 import { DEFAULT_ORIGIN } from "./drop-feed.mjs"
 import { dropFiles, readJson, writeJson } from "./drop-oauth.mjs"
+import { t3Home, t3Projects } from "./recovery-t3.mjs"
 import { directory, installedRunners, plan, runners } from "./webhooks.mjs"
 
 const PER_HOUR = 6
@@ -13,6 +15,8 @@ const NO_PROJECT = "Drop asked for a new session without a project."
 const BUSY = "Another session that Drop started is still running, so a new one did not start."
 const LIMITED = `Drop asked for more than ${PER_HOUR} new sessions in an hour, so this one did not start.`
 const NOT_FOLDER = "The project Drop named is not a folder on this computer."
+const NO_MATCH = name => `No T3 project on this computer matches ${name}.`
+const MANY_MATCH = name => `More than one T3 project on this computer matches ${name}. Give Drop the project's folder instead.`
 const NO_MODEL = "T3 needs a model to go with the provider. Set one with everyplace drop enable --start-model <name>."
 
 /**
@@ -41,13 +45,17 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     if (!event.project) return refuse(event, NO_PROJECT)
     if (running) return refuse(event, BUSY)
     if (starts.filter(entry => at - entry.at < HOUR_MS).length >= PER_HOUR) return refuse(event, LIMITED)
-    // A T3 project is a name or a path. A leading dash would read as a flag.
-    const { project } = event
-    if (project.startsWith("-") || (/[/\\]|^\./.test(project) && !directory(project))) return refuse(event, NOT_FOLDER)
+    let { project } = event
+    if (isAbsolute(project) && !directory(project)) return refuse(event, NOT_FOLDER)
     const { provider, model } = config.start ?? {}
     const chosen = plan({ project, provider, options: {} }, installedRunners(env))
     if (chosen.error) return refuse(event, chosen.error)
     if (chosen.runner === "t3" && provider && !model) return refuse(event, NO_MODEL)
+    if (chosen.runner === "t3" && !isAbsolute(project)) {
+      const [id, another] = t3Projects(t3Home(env, where.home), project)
+      if (!id || another) return refuse(event, (id ? MANY_MATCH : NO_MATCH)(project))
+      project = id
+    }
 
     // Written before the run, so a reader that restarts mid-run does not start it again.
     const entry = { id: event.id, origin, at }

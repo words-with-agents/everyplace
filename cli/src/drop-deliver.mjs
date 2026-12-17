@@ -15,13 +15,17 @@ const RESOLVER_MS = 10_000
 const WHAT = {
   comment: event => `comment ${event.messageId}`,
   decision: event => `answer to decision ${event.questionId}`,
-  action: event => `button ${event.actionId}`,
+  "private-message": event => `private message ${event.messageId}`,
+  action: event => `press of button ${event.actionId}`,
 }
 
 /** The message a session receives. Built from ids only. */
 export function wakeText(event) {
   const what = WHAT[event.kind](event)
-  return `Drop ${event.dropId}, version ${event.version}: there is a new ${what}. Read it in Drop with your Drop tools and reply there.`
+  const how = event.kind === "private-message" || event.kind === "action"
+    ? `Read it with Drop's read_drop and answer with reply, both with message "${event.messageId}".`
+    : "Read it in Drop with your Drop tools and reply there."
+  return `Drop ${event.dropId}, version ${event.version}: there is a new ${what}. ${how}`
 }
 
 /** The first message of a session started for a drop. Built from ids only. */

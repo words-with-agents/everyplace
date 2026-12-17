@@ -61,6 +61,7 @@ function links({ machines = [machine], sessions = [listed], query = {} as Record
 const embedModules = {
   "@vueuse/core": { useResizeObserver() {}, useEventListener() {}, formatTimeAgo: () => "just now" },
   "../../../../shared/link-embed": linkEmbed,
+  "../../../utils/link-resume": linkResume,
 }
 
 test("the embed keeps one subscription across stream answers and list refreshes", async (t) => {
@@ -137,10 +138,44 @@ test("the embed streams the session read-only, with no composer or session list"
   assert.doesNotMatch(gone, /LinkLive/)
 })
 
-function linkView(query: Record<string, string>) {
-  const globals = links({ query })
+const threadSessions = [
+  { ...listed, id: "codex:new", t3: { threadId: "thr-1", title: "Demo", current: true } },
+  { ...listed, t3: { threadId: "thr-1", title: "Demo", current: false } },
+]
+
+test("both T3 id forms stream the session the thread's latest run uses", async () => {
+  for (const session of ["t3:thr-1", "t3-thread://v2/env/thr-1"]) {
+    const globals = { query: { session }, sessions: [...threadSessions].reverse() }
+    assert.match(await render(component("link/LinkEmbed.vue", links(globals), embedModules)), /data-target="codex:new"/)
+    const page = await render(linkView({ session }, globals.sessions))
+    assert.match(page, /data-target="codex:new"/)
+    assert.match(page, /Studio/)
+    assert.doesNotMatch(page, /another app|no longer|resume/)
+  }
+  assert.match(await render(component("link/LinkEmbed.vue", links({ query: { session: "t3:thr-2" }, sessions: threadSessions }), embedModules)), /This session is no longer on this computer\./)
+})
+
+test("a manual choice survives a gap in the requested thread's provider sessions", async t => {
+  const globals = links({ query: { session: "t3:thr-1" }, sessions: threadSessions })
+  const list = globals.useLinkSessionList()
+  const page = component("LinkView.vue", { ...globals, useLinkSessionList: () => list }, { "../../utils/link-resume": linkResume }, false) as vue.ComponentOptions
+  const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+  const app = renderer.createApp({ ...page, render: () => null })
+  const view = app.mount({}).$.setupState
+  t.after(() => app.unmount())
+  assert.equal(view.target.sessionId, "codex:new")
+  view.open(listed)
+  list.sessions.value = [listed]
+  await vue.nextTick()
+  list.sessions.value = threadSessions
+  await vue.nextTick()
+  assert.equal(view.target.sessionId, listed.id)
+})
+
+function linkView(query: Record<string, string>, sessions = [listed]) {
+  const globals = links({ query, sessions })
   const resume = component("link/LinkResume.vue", globals, { "../../../utils/link-resume": linkResume })
-  return component("LinkView.vue", globals, { "./link/LinkResume.vue": resume })
+  return component("LinkView.vue", globals, { "./link/LinkResume.vue": resume, "../../utils/link-resume": linkResume })
 }
 
 test("/link?session= selects that session and shows where it runs and how to resume it", async () => {
