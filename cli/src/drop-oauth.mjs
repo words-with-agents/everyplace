@@ -89,12 +89,10 @@ const issued = (tokens, body, now) => ({
   ...tokens, accessToken: body.access_token, refreshToken: body.refresh_token ?? tokens.refreshToken, expiresAt: now + body.expires_in * 1000,
 })
 
-/** Swaps the refresh token for a new access token for the same resource and saves both. */
-export async function refresh(where, tokens, now = Date.now()) {
+/** Swaps the refresh token for a new access token for the same resource. The reader saves them if the sign-in is still current. */
+export async function refresh(tokens, now = Date.now()) {
   const body = await tokenRequest(tokens.tokenEndpoint, { grant_type: "refresh_token", refresh_token: tokens.refreshToken, client_id: tokens.clientId, resource: tokens.resource })
-  const next = issued(tokens, body, now)
-  saveTokens(where, next)
-  return next
+  return issued(tokens, body, now)
 }
 
 /** The redirect that comes back to the loopback listener, or undefined if nothing does. */

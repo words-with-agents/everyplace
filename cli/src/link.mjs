@@ -241,7 +241,7 @@ export async function link(argv, { where, env, siteOrigin, log }) {
     })
     log(grant.link)
     log(`Open it on the device before ${when(grant.expiresAt)}. It works once and allows ${grant.scopes.join(" and ")}.`)
-    if (values.drop) log("drop lets the device connect this computer to a Drop site, which can then send messages to agents here. Give it only to a device you trust.")
+    if (values.drop) log("drop lets the device connect this computer to a Drop site, which can then send messages to agents here. The device can also let that site start sessions without further confirmation. Give it only to a device you trust.")
     return 0
   }
   if (command === "revoke") {

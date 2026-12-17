@@ -154,11 +154,11 @@ onMounted(async () => {
 
       <LinkMachines for-drop />
 
-      <form v-if="ready && !machines.length && !pairing" class="flex flex-col gap-2" @submit.prevent="pair">
+      <form v-if="ready && !machines.length && !pairingNow" class="flex flex-col gap-2" @submit.prevent="pair">
         <label for="drop-pairing-link" class="text-xs text-muted">Pairing link</label>
         <div class="flex gap-2">
           <UiInput id="drop-pairing-link" v-model="link" size="sm" class="min-w-0 flex-1" placeholder="Pairing link" autocomplete="off" spellcheck="false" />
-          <UiButton type="submit" size="sm" label="Pair" :disabled="!link.trim()" :loading="pairingNow" />
+          <UiButton type="submit" size="sm" label="Pair" :disabled="!link.trim()" />
         </div>
       </form>
 
@@ -194,7 +194,7 @@ onMounted(async () => {
             <UiCheckbox v-model="starts" class="mt-0.5" :disabled="connecting" />
             <span>
               Let Drop start new sessions on this computer
-              <span class="block text-xs text-muted">Up to 6 an hour, only when you press Start.</span>
+              <span class="block text-xs text-muted">{{ host }} can request new sessions without further confirmation on this computer. Up to 6 can start per hour.</span>
             </span>
           </label>
 

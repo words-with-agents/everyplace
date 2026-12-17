@@ -260,6 +260,31 @@ test("disable during a long poll leaves every returned event untouched", async t
   assert.equal(request.mock.callCount(), 1)
 })
 
+for (const phase of ["poll", "refresh", "refusal"]) {
+  test(`replacing Drop during a ${phase} ignores the old response`, async t => {
+    const where = place(t)
+    connected(where, "https://old.test", phase === "refresh" ? { expiresAt: 0 } : {})
+    await enable(where)
+    const pending = Promise.withResolvers()
+    const requests = []
+    t.mock.method(globalThis, "fetch", url => {
+      requests.push(new URL(url))
+      return requests.length === 1 ? pending.promise : new Response(null, { status: 204 })
+    })
+    const { delivered, logs } = reader(t, where)
+    await until(() => requests.length === 1)
+    connected(where, "https://new.test")
+    if (phase === "refresh") pending.resolve(Response.json({ access_token: NEW_ACCESS, expires_in: 3600 }))
+    else if (phase === "refusal") pending.resolve(new Response(null, { status: 403 }))
+    else pending.resolve(Response.json({ events: [event(1, "late")], cursor: 1 }))
+    await until(() => requests.length > 1 || logs.length)
+    assert.equal(delivered.length, 0)
+    assert.deepEqual(logs, [])
+    assert.equal(requests[1].origin, "https://new.test")
+    assert.equal(requests[1].searchParams.get("after"), "0")
+  })
+}
+
 test("a rejected acknowledgement reports the error and retries without another wake", async t => {
   const where = place(t)
   connected(where, "https://drop.test")
