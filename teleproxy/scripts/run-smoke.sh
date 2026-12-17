@@ -8,6 +8,8 @@ cd "$work"
 printf '{"name":"teleproxy-smoke","private":true,"type":"module"}\n' > package.json
 npm_config_cache="$work/.npm" npm install --offline --ignore-scripts --no-audit --no-fund --silent \
   "$here"/jose-*.tgz "$here/ai-protocols-0.0.0.tgz" "$here/everyplace-teleproxy-0.0.0.tgz"
-test node_modules/.bin/teleproxy-pilot -ef node_modules/@everyplace/teleproxy/dist/src/cli.js
+test node_modules/.bin/teleproxy-pilot -ef node_modules/@everyplace/teleproxy/bin/teleproxy-pilot.mjs
+test "$(TELEPROXY_POOL_DIR="$work/pool" node_modules/.bin/teleproxy-pilot status claude)" = '[]'
+test -x node_modules/.bin/teleproxy-t3-recover
 cd node_modules/@everyplace/teleproxy
 node --test dist/test/*.test.js

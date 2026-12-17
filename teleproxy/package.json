@@ -7,25 +7,25 @@
   "license": "UNLICENSED",
   "packageManager": "pnpm@11.18.0",
   "engines": { "node": ">=22.12.0" },
-  "bin": { "teleproxy-pilot": "./dist/src/cli.js", "teleproxy-t3-recover": "./dist/src/t3-recovery.js" },
+  "bin": { "teleproxy-pilot": "./bin/teleproxy-pilot.mjs", "teleproxy-t3-recover": "./bin/teleproxy-t3-recover.mjs" },
   "exports": {
     ".": { "types": "./dist/src/server.d.ts", "import": "./dist/src/server.js" },
     "./routing": { "types": "./dist/src/routing.d.ts", "import": "./dist/src/routing.js" },
     "./claude": { "types": "./dist/src/claude.d.ts", "import": "./dist/src/claude.js" },
+    "./claude-launch.mjs": "./dist/src/claude-launch.mjs",
     "./commands": { "types": "./dist/src/commands.d.ts", "import": "./dist/src/commands.js" }
   },
-  "files": ["dist/src", "dist/test", "t3-recovery.md"],
+  "files": ["bin", "dist/src", "dist/test", "t3-recovery.md"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "lint": "oxlint --deny-warnings src test",
+    "build": "pnpm --filter ai-protocols build && tsc -p tsconfig.json",
+    "prepack": "pnpm build",
+    "lint": "oxlint --deny-warnings bin src test",
     "test": "pnpm build && node --test dist/test/*.test.js",
-    "archive": "pnpm build && sh scripts/offline-archive.sh"
+    "archive": "sh scripts/offline-archive.sh"
   },
-  "dependencies": { "jose": "6.3.1" },
-  "peerDependencies": { "ai-protocols": "0.0.0" },
+  "dependencies": { "ai-protocols": "workspace:*", "jose": "6.3.1" },
   "devDependencies": {
     "@types/node": "24.19.5",
-    "ai-protocols": "https://pkg.pr.new/onmax/ai-protocols/ai-protocols@7f3cdb654cc8566bdf97577eb8b63a7d67055e1e",
     "oxlint": "1.97.0",
     "typescript": "6.0.3"
   }

@@ -32,7 +32,7 @@ function bundle(name, modules, parent) {
 try {
   cpSync("LICENSE", join(stage, "LICENSE"))
   for (const path of ["bin", "src", "README.md", "MIGRATION.md"]) cpSync(join("cli", path), join(stage, path), { recursive: true })
-  cpSync("teleproxy/src/claude-launch.mjs", join(stage, "src/claude-launch.mjs"))
+  cpSync(new URL(import.meta.resolve("@everyplace/teleproxy/claude-launch.mjs")), join(stage, "src/claude-launch.mjs"))
   // Modules that import packages the CLI doesn't install get those packages bundled in.
   const entries = [
     { entry: "usage/limitations.mjs", external: ["./label.mjs", "./workflow-report.mjs", "../redaction.mjs"] },
