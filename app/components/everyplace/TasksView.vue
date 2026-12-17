@@ -12,7 +12,7 @@ interface Run {
   id: string; at: number; outcome: string; state: string | null; machineId: string | null; detail: string | null
   claimedAt: number | null; finishedAt: number | null; scheduledFor: number | null
 }
-interface Task extends TaskSettings { enabled: boolean; nextRunAt: number | null; runs: Run[] }
+interface Task extends TaskSettings { enabled: boolean; anyComputer: boolean; nextRunAt: number | null; runs: Run[] }
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = `/api/workspaces/${props.workspace.id}/tasks`
@@ -25,9 +25,16 @@ useIntervalFn(() => {
 const toast = useToast()
 const now = useClock(30_000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "month" }, now.value)
-const due = (at: number) => at - now.value.getTime() < 60_000 ? "in a minute" : ago(at)
+// A slot that passed minutes ago is still waiting: every computer that could take it is off.
+function due(at: number) {
+  const left = at - now.value.getTime()
+  return left < -300_000 ? "Waiting for a computer" : left < 60_000 ? "in a minute" : ago(at)
+}
 const names = computed(() => new Map(props.workspace.machines.map(m => [m.id, m.name])))
-const computer = (id: string | null) => id ? names.value.get(id) ?? "Unpaired computer" : "Any computer with quota"
+const computer = (id: string) => names.value.get(id) ?? "Unpaired computer"
+// Removing a task's computer leaves it with none, and it does not run until someone picks another.
+const stranded = (task: Task) => !task.machineId && !task.anyComputer
+const target = (task: Task) => task.machineId ? computer(task.machineId) : stranded(task) ? "Computer removed" : "Any computer with quota"
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const words = (task: Task) => describeSchedule(task.schedule) + ("at" in task.schedule && task.schedule.timeZone !== timeZone ? ` (${task.schedule.timeZone})` : "")
 const took = (run: Run) => run.claimedAt && run.finishedAt ? formatDuration(run.finishedAt - run.claimedAt) : ""
@@ -140,6 +147,7 @@ const actions = (task: Task) => [
             <p class="tabular-nums sm:text-right max-sm:text-xs max-sm:text-muted">
               <span class="sm:hidden">{{ words(task) }} · </span>
               <span v-if="!task.enabled" class="text-muted">Paused</span>
+              <span v-else-if="stranded(task)" class="text-warning">Computer removed</span>
               <UiTooltip v-else-if="task.nextRunAt" v-slot="{ trigger }" :text="exact.format(task.nextRunAt)">
                 <time v-bind="trigger" tabindex="0" :aria-label="`Next run ${exact.format(task.nextRunAt)}`" :datetime="new Date(task.nextRunAt).toISOString()">{{ due(task.nextRunAt) }}</time>
               </UiTooltip>
@@ -156,7 +164,7 @@ const actions = (task: Task) => [
           </div>
 
           <div v-if="open.has(task.id)" :id="`runs-${task.id}`" class="mt-3 flex flex-col gap-2 pb-1 text-xs">
-            <p class="text-muted wrap-anywhere">{{ task.provider }} · {{ task.model }} · {{ task.project }} · {{ computer(task.machineId) }}</p>
+            <p class="text-muted wrap-anywhere">{{ task.provider }} · {{ task.model }} · {{ task.project }} · {{ target(task) }}</p>
             <ul v-if="task.runs.length" class="flex flex-col tabular-nums" :aria-label="`Recent runs of ${task.name}`">
               <li v-for="run in task.runs" :key="run.id" class="border-t border-default py-2 first:border-t-0">
                 <div class="grid grid-cols-2 gap-x-4 gap-y-0.5 sm:grid-cols-[8rem_6rem_10rem_10rem_5rem]">

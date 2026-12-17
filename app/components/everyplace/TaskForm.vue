@@ -52,20 +52,20 @@ function toggleDay(day: number) {
 async function save() {
   busy.value = true
   failure.value = ""
-  const settings = {
-    name: form.name, prompt: form.prompt, provider: form.provider.trim(), model: form.model.trim(), project: form.project.trim(),
-    schedule: schedule.value,
-  }
+  const settings = { name: form.name, prompt: form.prompt, provider: form.provider.trim(), model: form.model.trim(), project: form.project.trim() }
   try {
     if (props.mode === "edit") {
+      // A new schedule counts from now. An unchanged one keeps its next run, so renaming a task doesn't skip a run that is due.
+      const rescheduled = JSON.stringify(schedule.value) !== JSON.stringify(source!.schedule)
       await $fetch(`${props.base}/${source!.id}`, {
-        method: "PATCH", body: { ...settings, worktreeBase: form.worktreeBase.trim() || null, machineId: form.machineId || null },
+        method: "PATCH",
+        body: { ...settings, ...(rescheduled && { schedule: schedule.value }), worktreeBase: form.worktreeBase.trim() || null, machineId: form.machineId || null },
       })
     } else {
       await $fetch(props.base, {
         method: "POST",
         body: {
-          ...settings, options: source?.options ?? {},
+          ...settings, schedule: schedule.value, options: source?.options ?? {},
           ...(form.worktreeBase.trim() && { worktreeBase: form.worktreeBase.trim() }),
           ...(form.machineId && { machineId: form.machineId }),
         },
