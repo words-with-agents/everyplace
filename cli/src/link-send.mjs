@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
+import { OWNER_TOOLS } from "./webhooks.mjs"
 
 // `session.send`: a paired device with scope `send` hands one message to an agent session here.
 // T3 Code takes it for a session it runs; otherwise `claude -p --resume` or `codex exec resume`
@@ -12,10 +13,6 @@ import { startSpan } from "fleetlink/trace"
 export const MAX_TEXT_BYTES = 32 * 1024
 const QUIET_MS = 10 * 60_000
 const STOP_GRACE_MS = 5000
-
-// What a Claude Code turn woken by Drop's owner may use: the Everyplace gateway, nothing else. One
-// `=` value, because `--allowedTools` takes every argument after it.
-const OWNER_TOOLS = `--allowedTools=${["search", "execute", "write", "skills"].map(name => `mcp__everyplace__${name}`).join(",")}`
 
 // A refusal of our own travels as a host code, `host:<reason>`, so the page can name the reason.
 const refuse = (reason, words) => new FleetlinkError(`host:${reason}`, words)

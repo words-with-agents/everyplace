@@ -20,6 +20,10 @@ const ONCE = new Set(["start"])
 const SIGN_IN = "Drop did not accept this computer's sign-in. Sign in again with everyplace drop connect."
 const NOT_ADMIN = "This Drop account is not an admin, so it has no agent feed."
 
+// These go into an agent's prompt. Whoever runs the Drop writes them, so they must be plain ids and never a sentence.
+const PROMPT_IDS = ["dropId", "messageId", "questionId", "actionId"]
+const plain = event => Number.isInteger(event.version) && PROMPT_IDS.every(name => event[name] === undefined || /^[\p{L}\p{N}_.:-]{1,100}$/u.test(event[name]))
+
 const halt = (message, reason) => Object.assign(new Error(message), { halt: reason })
 
 /**
@@ -105,7 +109,7 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
   async function handle(event, config, send, startResult) {
     let ack = settled.get(event.id)
     if (!ack) {
-      const handler = handlers[event.kind]
+      const handler = plain(event) ? handlers[event.kind] : undefined
       if (event.kind === "start" && handler && !startResult) {
         const key = JSON.stringify([feedOrigin, event.id])
         if (pendingStarts.has(key)) return

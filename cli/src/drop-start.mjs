@@ -17,6 +17,7 @@ const LIMITED = `Drop asked for more than ${PER_HOUR} new sessions in an hour, s
 const NOT_FOLDER = "The project Drop named is not a folder on this computer."
 const NO_MATCH = name => `No T3 project on this computer matches ${name}.`
 const MANY_MATCH = name => `More than one T3 project on this computer matches ${name}. Give Drop the project's folder instead.`
+const NO_STATE = "T3's projects could not be read on this computer. Press Start again in Drop."
 const NO_MODEL = "T3 needs a model to go with the provider. Set one with everyplace drop enable --start-model <name>."
 
 /**
@@ -51,12 +52,19 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     const chosen = plan({ project, provider, options: {} }, installedRunners(env))
     if (chosen.error) return refuse(event, chosen.error)
     if (chosen.runner === "t3" && provider && !model) return refuse(event, NO_MODEL)
-    if (chosen.runner === "t3" && !isAbsolute(project)) {
-      const [id, another] = t3Projects(t3Home(env, where.home), project)
-      if (!id || another) return refuse(event, (id ? MANY_MATCH : NO_MATCH)(project))
-      project = id
+    if (chosen.runner === "t3") {
+      const t3 = t3Home(env, where.home)
+      try {
+        if (!isAbsolute(project)) {
+          const [id, another] = t3Projects(t3, project)
+          if (!id || another) return refuse(event, (id ? MANY_MATCH : NO_MATCH)(project))
+          project = id
+        }
+        if (!provider && !model) ({ provider, model } = t3StartModel(t3, project) ?? {})
+      } catch {
+        return refuse(event, NO_STATE)
+      }
     }
-    if (chosen.runner === "t3" && !provider && !model) ({ provider, model } = t3StartModel(t3Home(env, where.home), project) ?? {})
 
     // Written before the run, so a reader that restarts mid-run does not start it again.
     const entry = { id: event.id, origin, at }
@@ -68,7 +76,7 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     const ack = await new Promise((resolve) => {
       const delivered = id => resolve({ status: "delivered", via: runner, session: `${runner}:${id}` })
       const started = runner === "claude" ? () => {} : delivered
-      runners[runner]({ project, provider, model, options: {}, title: `Drop ${event.dropId}` }, { cwd: chosen.cwd, env, started, input: startText(event) })
+      runners[runner]({ project, provider, model, options: {}, title: `Drop ${event.dropId}` }, { cwd: chosen.cwd, env, started, input: startText(event), ownerTools: true })
         .then((result) => {
           running = false
           logger.info({ dropStart: { event: "exited", id: event.id, runner, status: result.status, ...(result.sessionId && { session: `${runner}:${result.sessionId}` }) } })

@@ -11,7 +11,7 @@ test("scope and literal percent escapes survive a round trip", () => {
     assert.deepEqual(parseThread(threadLink(ref)), ref)
   }
   assert.deepEqual(parseThread("t3-thread://v2/env/mcp%3Aabc"), { environmentId: "env", threadId: "mcp:abc" })
-  for (const id of ["t3:", "t3-thread://v2/env/%ff", "t3-thread://v2/env/%0A", "t3-thread://v2/%/id"]) assert.equal(parseThread(id), null)
+  for (const id of ["t3:", "t3-thread://v2/env/%ff", "t3-thread://v2/env/%0A", "t3-thread://v2/%/id", "t3:--help", "t3-thread://v2/env/%2D-help"]) assert.equal(parseThread(id), null)
 })
 
 test("reads never create a missing T3 database", t => {

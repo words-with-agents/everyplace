@@ -8,6 +8,11 @@ import { pairingKey } from "./files.mjs"
 const MAX_ACTIVE = 2
 const RUN_LIMIT_MS = 2 * 60 * 60_000
 const OUTPUT_LIMIT = 1024 * 1024
+
+// What a Claude Code turn that Drop's owner caused may use: the Everyplace gateway, nothing else. One
+// `=` value, because `--allowedTools` takes every argument after it.
+export const OWNER_TOOLS = `--allowedTools=${["search", "execute", "write", "skills"].map(name => `mcp__everyplace__${name}`).join(",")}`
+
 let active = 0
 
 const optIn = where => join(where.data, "webhooks.json")
@@ -123,10 +128,10 @@ export const runners = {
     return { status: "failed", sessionId: thread, detail: firstLine(result.stderr) || `T3 exited with code ${result.code}.` }
   },
 
-  async claude(d, { cwd, env, started, input }) {
+  async claude(d, { cwd, env, started, input, ownerTools }) {
     const sessionId = randomUUID()
     started(sessionId)
-    const result = await execute("claude", ["-p", "--session-id", sessionId, "--output-format", "json", ...(d.model ? ["--model", d.model] : [])], { cwd, input, env })
+    const result = await execute("claude", ["-p", "--session-id", sessionId, "--output-format", "json", ...(d.model ? ["--model", d.model] : []), ...(ownerTools ? [OWNER_TOOLS] : [])], { cwd, input, env })
     let reply
     try {
       reply = JSON.parse(result.stdout)

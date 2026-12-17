@@ -173,7 +173,7 @@ test("without T3, the first installed CLI runs in the project folder and lets th
   assert.match(ack.session, /^claude:[\da-f-]{36}$/)
   assert.equal(h.exits().length, 1)
   assert.equal(s.read("claude.cwd").trim(), s.project)
-  assert.deepEqual(s.read("claude.args").trim().split("\n"), ["-p", "--session-id", ack.session.slice("claude:".length), "--output-format", "json"])
+  assert.deepEqual(s.read("claude.args").trim().split("\n"), ["-p", "--session-id", ack.session.slice("claude:".length), "--output-format", "json", "--allowedTools=mcp__everyplace__search,mcp__everyplace__execute,mcp__everyplace__write,mcp__everyplace__skills"])
   assert.equal(s.read("claude.stdin"), MESSAGE)
 })
 
@@ -385,6 +385,17 @@ test("a T3 project with its own default model, or the configured provider and mo
   await h.start(event("ev-b", { project: "other" }))
   await h.exited(3)
   assert.deepEqual(s.read("t3.args").trim().split("\n"), ["thread", "start", "p-2", "-", "--provider", "codex", "--model", "gpt-1", "--title", "Drop drop-1", "--wait"])
+})
+
+test("a T3 state that cannot be read starts nothing and status says why", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  t3Projects(s, [["p-1", "site", s.project]])
+  writeFileSync(join(s.where.home, ".t3", "userdata", "statev2.sqlite"), "not a database")
+  const h = handler(s)
+  assert.deepEqual(await h.start(event("ev-d", { project: "site" })), { status: "failed" })
+  assert.equal(s.runs(), 0)
+  assert.match(await status(s.where), /Last start error: .*could not be read/)
 })
 
 test("status shows the runner's own reason when a start fails", async t => {

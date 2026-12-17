@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { readLatestRuns } from "./t3-threads.mjs"
+import { hasT3, readLatestRuns, readT3 } from "./t3-threads.mjs"
 
 export { hasT3, readT3, showThread, t3Home, t3Projects } from "./t3-threads.mjs"
 
