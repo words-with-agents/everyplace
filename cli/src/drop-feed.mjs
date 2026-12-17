@@ -1,4 +1,5 @@
-// `everyplace drop`: read this account's owner feed in Drop and wake the session each event names.
+// `everyplace drop`: read this account's owner feed in Drop and wake the session each event names, or
+// start a new one when `--allow-start` is on (drop-start.mjs).
 // Off by default. `everyplace link serve` runs the reader, which reads `feed.json` on every turn, so
 // `enable` and `disable` work without a restart. Events carry ids only, and so do the logs and status.
 import { resolve } from "node:path"
@@ -13,6 +14,8 @@ const RETRY_FOR_MS = 10 * 60_000
 const EARLY_MS = 30_000
 // deliver() reports "uncertain" when a wake may have arrived unconfirmed. Waking again could send it twice.
 const ACK_AS = { uncertain: "failed" }
+// A failed start may have half-run, so it is acknowledged at once and never tried again.
+const ONCE = new Set(["start"])
 
 const SIGN_IN = "Drop did not accept this computer's sign-in. Sign in again with everyplace drop connect."
 const NOT_ADMIN = "This Drop account is not an admin, so it has no agent feed."
@@ -87,7 +90,7 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
     if (!ack) {
       const handler = handlers[event.kind]
       const result = handler ? await handler(event, { resolver: config.resolver }) : { status: "failed" }
-      if (handler && result.status === "failed" && now() - Date.parse(event.createdAt) < RETRY_FOR_MS) {
+      if (handler && result.status === "failed" && !ONCE.has(event.kind) && now() - Date.parse(event.createdAt) < RETRY_FOR_MS) {
         note({ event: "wake_failed", id: event.id, kind: event.kind })
         return
       }
@@ -145,11 +148,14 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { origin: { type: "string" }, resolver: { type: "string" }, "no-resolver": { type: "boolean" } },
+    options: {
+      origin: { type: "string" }, resolver: { type: "string" }, "no-resolver": { type: "boolean" },
+      "allow-start": { type: "boolean" }, "no-allow-start": { type: "boolean" }, "start-provider": { type: "string" }, "start-model": { type: "string" },
+    },
   })
   const [command, extra] = positionals
   if (extra !== undefined || !["connect", "enable", "disable", "status"].includes(command))
-    throw new Error("Use everyplace drop connect [--origin <url>], enable [--resolver <command>|--no-resolver], disable or status.")
+    throw new Error("Use everyplace drop connect [--origin <url>], enable [--resolver <command>|--no-resolver] [--allow-start|--no-allow-start] [--start-provider <name>] [--start-model <name>], disable or status.")
   const files = dropFiles(where)
   const config = readJson(files.config) ?? {}
   const tokens = readTokens(where)
@@ -164,19 +170,26 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
   if (command === "enable" || command === "disable") {
     const named = values.resolver && [values.resolver.includes("/") ? resolve(values.resolver) : values.resolver]
     const resolver = values["no-resolver"] ? undefined : named || config.resolver
-    writeJson(files.config, { enabled: command === "enable", ...(resolver && { resolver }) })
+    const allowStart = values["no-allow-start"] ? false : values["allow-start"] || config.allowStart
+    // An empty --start-provider or --start-model clears it.
+    const start = Object.fromEntries(Object.entries({
+      provider: values["start-provider"] ?? config.start?.provider, model: values["start-model"] ?? config.start?.model,
+    }).filter(([, value]) => value))
+    writeJson(files.config, { enabled: command === "enable", ...(resolver && { resolver }), ...(allowStart && { allowStart }), ...(Object.keys(start).length && { start }) })
     if (command === "disable") {
       log("The Drop feed reader is off.")
       return 0
     }
     if (status.stopped) writeJson(files.status, { ...status, stopped: false, error: null })
-    log(`The Drop feed reader is on. It runs inside everyplace link serve.${tokens ? "" : " Connect first with everyplace drop connect."}`)
+    log(`The Drop feed reader is on. It runs inside everyplace link serve.${allowStart ? " It starts a new session when Drop asks for one." : ""}${tokens ? "" : " Connect first with everyplace drop connect."}`)
     return 0
   }
   log(tokens ? `Connected to ${tokens.origin}.` : "Not connected. Run everyplace drop connect.")
   log(`Reader: ${config.enabled ? "on" : "off"}`)
   if (config.resolver) log(`Resolver: ${config.resolver.join(" ")}`)
+  log(`Start sessions: ${[config.allowStart ? "on" : "off", config.start?.provider, config.start?.model].filter(Boolean).join(", ")}`)
   log(`Last poll: ${status.lastPollAt ?? "never"}`)
   log(`Last error: ${status.error ?? "none"}`)
+  log(`Last start error: ${status.startError ?? "none"}`)
   return 0
 }
