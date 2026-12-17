@@ -15,6 +15,7 @@ import { acceptConsoleLink } from "../utils/console-link.ts"
 import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
+import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskEnabled, TaskParams, TaskUpdate, updateTask } from "../utils/tasks.ts"
 import { createWebhook, deleteWebhook, listWebhooks, rotateWebhookToken, setWebhookEnabled, WebhookBody, WebhookEnabled, WebhookParams } from "../utils/webhooks.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
@@ -33,6 +34,7 @@ async function session(app: OperationApp) {
 const section = "everyplace"
 const mcp = { catalog: true } as const
 const workspace = { positional: ["id"] }
+const taskByPerson = "A task starts agent sessions on a computer, so a person creates, changes and runs it."
 
 let catalogPromise: Promise<ReturnType<typeof connectionCatalog>> | undefined
 function cachedCatalog() {
@@ -329,6 +331,65 @@ export default [
       return deleteWebhook(db, user.id, id, webhookId)
     },
     report: (_, { webhookId }) => `Deleted the webhook ${webhookId}.`,
+  }),
+  defineOperation({
+    name: "everyplace.tasks", section, mcp, kind: "read",
+    description: "List scheduled tasks, which run a saved prompt on a paired computer on a schedule, with each task's next run and its last 12 runs.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, { app }) {
+      const { db, user } = await session(app)
+      return listTasks(db, user.id, id)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.create-task", section, kind: "write", exclude: { mcp: taskByPerson },
+    description: "Create a scheduled task. Pass name, prompt, provider, model, project, schedule ({ every: hour, 6h, day or week, at: HH:MM, days: 0-6 with 0 for Sunday, timeZone }) and optionally machineId (omit for any computer with quota), worktreeBase and options.",
+    input: TaskBody, cli: workspace,
+    async run(input, { app }) {
+      const { db, user } = await session(app)
+      return createTask(db, user.id, input)
+    },
+    report: (_, { name }) => `Created the task ${name}.`,
+  }),
+  defineOperation({
+    name: "everyplace.update-task", section, kind: "write", exclude: { mcp: taskByPerson },
+    description: "Change a scheduled task. Pass only what changes: name, prompt, provider, model, options, project, worktreeBase, machineId (null for any computer), schedule or enabled.",
+    input: TaskUpdate, cli: { positional: ["id", "taskId"] },
+    async run(input, { app }) {
+      const { db, user } = await session(app)
+      return updateTask(db, user.id, input)
+    },
+    report: (_, { taskId }) => `Changed the task ${taskId}.`,
+  }),
+  defineOperation({
+    name: "everyplace.set-task", section, mcp, kind: "destructive",
+    description: "Pause or resume a scheduled task. A resumed task runs at its next slot after now, not for the slots it missed.",
+    input: TaskEnabled, cli: { positional: ["id", "taskId"] },
+    async run(input, { app }) {
+      const { db, user } = await session(app)
+      return updateTask(db, user.id, input)
+    },
+    report: (_, { taskId, enabled }) => `${enabled ? "Resumed" : "Paused"} the task ${taskId}.`,
+  }),
+  defineOperation({
+    name: "everyplace.run-task", section, kind: "write", exclude: { mcp: taskByPerson },
+    description: "Run a scheduled task once now, without changing its schedule.",
+    input: TaskParams, cli: { positional: ["id", "taskId"] },
+    async run({ id, taskId }, { app }) {
+      const { db, user } = await session(app)
+      return runTask(db, user.id, id, taskId)
+    },
+    report: (_, { taskId }) => `Queued a run of the task ${taskId}.`,
+  }),
+  defineOperation({
+    name: "everyplace.delete-task", section, mcp, kind: "destructive",
+    description: "Delete a scheduled task and its runs.",
+    input: TaskParams, cli: { positional: ["id", "taskId"] },
+    async run({ id, taskId }, { app }) {
+      const { db, user } = await session(app)
+      return deleteTask(db, user.id, id, taskId)
+    },
+    report: (_, { taskId }) => `Deleted the task ${taskId}.`,
   }),
   defineOperation({
     name: "everyplace.catalog", section, mcp, kind: "read",
