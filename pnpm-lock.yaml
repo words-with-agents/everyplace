@@ -182,8 +182,8 @@ importers:
         specifier: 0.4.0
         version: 0.4.0
       fleetlink:
-        specifier: https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@0c3ab25ce354eafc3dd8dd2b98151589eab0179b
-        version: https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@0c3ab25ce354eafc3dd8dd2b98151589eab0179b
+        specifier: 0.0.1
+        version: 0.0.1
       h3:
         specifier: 2.0.8
         version: 2.0.8(crossws@0.4.17(srvx@1.0.9))(ocache@0.3.2)
@@ -4561,9 +4561,8 @@ packages:
     resolution: {integrity: sha512-vkrs/6Mg1EXWbCvZdTOtW5QQOsqkJmUgqzJpbmQhM8MyANT7QR9O5tsB9h+wna42+hMmtPUQwxdG/LIOK5xG6Q==}
     engines: {node: '>=22.20.0'}
 
-  fleetlink@https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@0c3ab25ce354eafc3dd8dd2b98151589eab0179b:
-    resolution: {integrity: sha512-SwTau+hIp9fa/agHOMfXSt1XKIqnNhtmobG9iatzrCEi9ukxNNApN+Tvsw9I0epS3LF6TuwCKphaDQvESxU00A==, tarball: https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@0c3ab25ce354eafc3dd8dd2b98151589eab0179b}
-    version: 0.0.0
+  fleetlink@0.0.1:
+    resolution: {integrity: sha512-wmCFnBvMrhZhwCQ70C+9czrF+FQK+DIEf+DsT9j8Q8IvT/vsZcTSpkrorZWpv38qo8qrQhfhWw/s/EiW+C1V7A==}
     engines: {node: '>=22.20.0'}
 
   flru@1.0.2:
@@ -10372,7 +10371,7 @@ snapshots:
 
   fleethosts@0.4.0: {}
 
-  fleetlink@https://pkg.pr.new/words-with-agents/fleetlink/fleetlink@0c3ab25ce354eafc3dd8dd2b98151589eab0179b: {}
+  fleetlink@0.0.1: {}
 
   flru@1.0.2: {}
 
