@@ -176,6 +176,12 @@ Everyplace passes no permission settings to the agent. A T3 thread starts in T3'
 
 If Teleproxy reports no quota for the provider, the delivery waits and runs once quota is back, unless it is older than the webhook's maximum age (one hour by default). A computer that claims a delivery and doesn't report within 10 minutes loses it to the next computer. Each run is recorded in the local action log.
 
+### Scheduled tasks
+
+A scheduled task runs a saved prompt on a schedule instead of on a request. Create one with the `everyplace.create-task` operation. It takes the same prompt, provider, model, project and computer as a webhook, plus a schedule: `{ "every": "day", "at": "09:00", "days": [1, 2, 3, 4, 5], "timeZone": "Europe/Madrid" }`. `every` is `hour`, `6h`, `day` or `week`. `at` and `days` apply to `day` and `week`, and days count from 0 for Sunday. The time follows the time zone's clock through daylight saving changes. A time that a change skips runs at the next valid minute, and a time that happens twice runs once.
+
+A task has no URL. Its runs start when a computer that can run it syncs, so they follow the same rules as webhook deliveries: the computer has to run `everyplace webhooks enable`, and a run nobody picks up within an hour expires. Each slot runs at most once, even when two computers sync together. After a long gap, such as a weekend with every computer off, a task runs once and then waits for its next slot. A paused task resumes from its next slot after now. `everyplace.run-task` runs it once without changing the schedule.
+
 ## Reach agent sessions from another device
 
 `everyplace link` lets a device you pair, such as a phone or a browser tab, list this computer's Claude Code, Codex and T3 sessions from the last seven days, watch one as it runs and, if you allow it, send it a message.

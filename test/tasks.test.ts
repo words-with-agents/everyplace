@@ -1,0 +1,214 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { eq } from "drizzle-orm"
+import * as v from "valibot"
+import { nextRun, Schedule } from "../shared/schedule.ts"
+import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
+import { claimPairing, createPairing, deviceSync, machineFromToken, sha256 } from "../server/utils/everyplace.ts"
+import { startDueTasks } from "../server/utils/task-runs.ts"
+import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskUpdate, updateTask } from "../server/utils/tasks.ts"
+import {
+  claimDeliveries, createWebhook, deleteWebhook, listWebhooks, receiveWebhook, reportDelivery, setWebhookEnabled, WebhookBody,
+} from "../server/utils/webhooks.ts"
+import { privateWorkspaces, testDb } from "./helpers.ts"
+
+const at = (iso: string) => Date.parse(iso)
+const iso = (ms: number) => new Date(ms).toISOString()
+const schedule = (input: Record<string, unknown>) => v.parse(Schedule, input)
+const runs = (input: Record<string, unknown>, after: string, count = 1) => {
+  const found: string[] = []
+  let from = at(after)
+  for (let i = 0; i < count; i++) found.push(iso(from = nextRun(schedule(input), from)))
+  return found
+}
+
+test("each schedule runs at its wall clock time, strictly after the given instant", () => {
+  assert.deepEqual(runs({ every: "hour", timeZone: "UTC" }, "2026-01-15T10:20:00Z", 2), ["2026-01-15T11:00:00.000Z", "2026-01-15T12:00:00.000Z"])
+  // Half-hour offsets: the top of the local hour.
+  assert.deepEqual(runs({ every: "hour", timeZone: "Asia/Kolkata" }, "2026-01-15T10:20:00Z"), ["2026-01-15T10:30:00.000Z"])
+  assert.deepEqual(runs({ every: "6h", timeZone: "UTC" }, "2026-01-15T12:00:00Z", 3), ["2026-01-15T18:00:00.000Z", "2026-01-16T00:00:00.000Z", "2026-01-16T06:00:00.000Z"])
+  assert.deepEqual(runs({ every: "day", timeZone: "Europe/Madrid" }, "2026-01-15T10:00:00Z", 2), ["2026-01-16T08:00:00.000Z", "2026-01-17T08:00:00.000Z"])
+  // 15 January 2026 is a Thursday. Weekdays only skip the weekend.
+  assert.deepEqual(runs({ every: "day", at: "18:30", days: [5, 1, 2, 3, 4], timeZone: "UTC" }, "2026-01-15T19:00:00Z", 2), ["2026-01-16T18:30:00.000Z", "2026-01-19T18:30:00.000Z"])
+  assert.deepEqual(runs({ every: "week", timeZone: "UTC" }, "2026-01-15T10:00:00Z", 2), ["2026-01-19T09:00:00.000Z", "2026-01-26T09:00:00.000Z"])
+  assert.deepEqual(runs({ every: "week", at: "07:00", days: [0], timeZone: "UTC" }, "2026-01-18T06:59:00Z"), ["2026-01-18T07:00:00.000Z"])
+})
+
+test("a daily time stays the same local time across both daylight saving changes", () => {
+  // Madrid moves from +1 to +2 on 29 March 2026 and back on 25 October 2026.
+  const three = { every: "day", at: "03:00", timeZone: "Europe/Madrid" }
+  assert.deepEqual(runs(three, "2026-03-28T00:00:00Z", 3), ["2026-03-28T02:00:00.000Z", "2026-03-29T01:00:00.000Z", "2026-03-30T01:00:00.000Z"])
+  assert.deepEqual(runs(three, "2026-10-24T00:00:00Z", 3), ["2026-10-24T01:00:00.000Z", "2026-10-25T02:00:00.000Z", "2026-10-26T02:00:00.000Z"])
+})
+
+test("a skipped local time runs at the next valid minute, and a repeated one runs once", () => {
+  // New York skips 02:00-03:00 on 8 March 2026 and repeats 01:00-02:00 on 1 November 2026.
+  assert.deepEqual(runs({ every: "day", at: "02:30", timeZone: "America/New_York" }, "2026-03-07T12:00:00Z", 2), ["2026-03-08T07:00:00.000Z", "2026-03-09T06:30:00.000Z"])
+  assert.deepEqual(runs({ every: "day", at: "01:30", timeZone: "America/New_York" }, "2026-10-31T12:00:00Z", 2), ["2026-11-01T05:30:00.000Z", "2026-11-02T06:30:00.000Z"])
+  const hourly = { every: "hour", timeZone: "America/New_York" }
+  assert.deepEqual(runs(hourly, "2026-03-08T06:00:00Z", 2), ["2026-03-08T07:00:00.000Z", "2026-03-08T08:00:00.000Z"])
+  assert.deepEqual(runs(hourly, "2026-11-01T05:00:00Z", 2), ["2026-11-01T07:00:00.000Z", "2026-11-01T08:00:00.000Z"])
+})
+
+test("a schedule is a small object with defaults filled in", () => {
+  assert.deepEqual(schedule({ every: "day", timeZone: "UTC" }), { every: "day", at: "09:00", days: [0, 1, 2, 3, 4, 5, 6], timeZone: "UTC" })
+  assert.deepEqual(schedule({ every: "week", timeZone: "UTC" }), { every: "week", at: "09:00", days: [1], timeZone: "UTC" })
+  assert.deepEqual(schedule({ every: "day", days: [3, 1, 3], timeZone: "UTC" }).days, [1, 3])
+  for (const bad of [
+    { every: "hour", at: "09:00", timeZone: "UTC" }, { every: "6h", days: [1], timeZone: "UTC" },
+    { every: "week", days: [1, 2], timeZone: "UTC" }, { every: "day", at: "24:00", timeZone: "UTC" },
+    { every: "day", days: [7], timeZone: "UTC" }, { every: "day", timeZone: "Mars/Olympus" }, { every: "day", timeZone: "" },
+    { every: "minute", timeZone: "UTC" }, { cron: "* * * * *", every: "day", timeZone: "UTC" },
+  ]) assert.equal(v.safeParse(Schedule, bad).success, false, JSON.stringify(bad))
+})
+
+const runners = { t3: true, claude: true, codex: true }
+const hourly = { every: "hour", timeZone: "UTC" }
+const T0 = at("2026-01-15T10:20:00Z")
+const SLOT = at("2026-01-15T11:00:00Z")
+
+async function setup() {
+  const db = testDb()
+  const [ws] = await privateWorkspaces(db, "owner")
+  const pair = async (name: string) => machineFromToken(db, "Bearer " + (await claimPairing(db, (await createPairing(db, "owner", ws!.id)).code, name)).token)
+  const laptop = await pair("Laptop")
+  const create = (extra: Record<string, unknown> = {}) => createTask(db, "owner", v.parse(TaskBody, {
+    id: ws!.id, name: "Morning review", prompt: "Review open pull requests.", provider: "claudeAgent", model: "claude-sonnet-5-5",
+    project: "everyplace", schedule: hourly, ...extra,
+  }), T0)
+  const update = (taskId: string, change: Record<string, unknown>, now: number) =>
+    updateTask(db, "owner", v.parse(TaskUpdate, { id: ws!.id, taskId, ...change }), now)
+  const runRows = (taskId: string) => db.select().from(webhookDeliveries).where(eq(webhookDeliveries.webhookId, taskId))
+  const next = async (taskId: string) => (await db.select({ next: webhooks.nextRunAt }).from(webhooks).where(eq(webhooks.id, taskId)))[0]!.next
+  return { db, ws: ws!, pair, laptop, create, update, runRows, next }
+}
+
+test("a due slot gets one run, even when two computers poll at once", async () => {
+  const { db, pair, laptop, create, runRows, next } = await setup()
+  const task = await create()
+  assert.equal(task.nextRunAt, SLOT)
+  await startDueTasks(db, laptop, SLOT - 1)
+  assert.equal((await runRows(task.id)).length, 0)
+
+  const office = await pair("Office")
+  await Promise.all([startDueTasks(db, laptop, SLOT + 5), startDueTasks(db, office, SLOT + 5)])
+  const [run, ...others] = await runRows(task.id)
+  assert.equal(others.length, 0)
+  assert.deepEqual([run!.replayKey, run!.outcome, run!.state, run!.at, run!.payload], [`schedule:${SLOT}`, "accepted", "queued", SLOT + 5, null])
+  assert.equal(await next(task.id), SLOT + 3_600_000)
+  await startDueTasks(db, laptop, SLOT + 10)
+  assert.equal((await runRows(task.id)).length, 1)
+})
+
+test("a run queued before a crash is not queued again, and the slot still advances", async () => {
+  const { db, laptop, create, runRows, next } = await setup()
+  const task = await create()
+  // The insert landed and the advance did not.
+  await db.insert(webhookDeliveries).values({ id: "wd_crashed", webhookId: task.id, at: SLOT, outcome: "accepted", state: "queued", replayKey: `schedule:${SLOT}` })
+  await startDueTasks(db, laptop, SLOT + 60_000)
+  assert.deepEqual((await runRows(task.id)).map(run => run.id), ["wd_crashed"])
+  assert.equal(await next(task.id), SLOT + 3_600_000)
+})
+
+test("missed slots catch up with one run and the next slot after now", async () => {
+  const { db, laptop, create, runRows, next } = await setup()
+  const task = await create()
+  const now = SLOT + 30 * 3_600_000 + 15 * 60_000
+  await startDueTasks(db, laptop, now)
+  const rows = await runRows(task.id)
+  assert.deepEqual(rows.map(run => [run.replayKey, run.at]), [[`schedule:${SLOT}`, now]])
+  assert.equal(await next(task.id), SLOT + 31 * 3_600_000)
+})
+
+test("a task for one computer starts only when that computer polls", async () => {
+  const { db, pair, create, runRows } = await setup()
+  const office = await pair("Office")
+  const task = await create({ machineId: office.id })
+  const laptop = await pair("Other")
+  await startDueTasks(db, laptop, SLOT + 1)
+  assert.equal((await runRows(task.id)).length, 0)
+  await startDueTasks(db, office, SLOT + 1)
+  assert.equal((await runRows(task.id)).length, 1)
+})
+
+test("pausing stops runs, resuming counts from now, and run now leaves the schedule alone", async () => {
+  const { db, ws, laptop, create, update, runRows, next } = await setup()
+  const task = await create()
+  const paused = await update(task.id, { enabled: false }, T0 + 1000)
+  assert.deepEqual([paused.enabled, paused.nextRunAt, paused.schedule], [false, null, schedule(hourly)])
+  await startDueTasks(db, laptop, SLOT + 7 * 86_400_000)
+  assert.equal((await runRows(task.id)).length, 0)
+  await assert.rejects(runTask(db, "owner", ws.id, task.id), { status: 409 })
+
+  const resumeAt = SLOT + 7 * 86_400_000 + 10 * 60_000
+  assert.equal((await update(task.id, { enabled: true }, resumeAt)).nextRunAt, SLOT + 7 * 86_400_000 + 3_600_000)
+  // Saving an enabled task without a new schedule keeps its slot.
+  assert.equal((await update(task.id, { name: "Renamed", enabled: true }, resumeAt + 1000)).nextRunAt, SLOT + 7 * 86_400_000 + 3_600_000)
+  const daily = await update(task.id, { schedule: { every: "day", at: "06:00", timeZone: "UTC" } }, resumeAt)
+  assert.equal(daily.nextRunAt, at("2026-01-23T06:00:00Z"))
+
+  const before = await next(task.id)
+  const manual = await runTask(db, "owner", ws.id, task.id, resumeAt + 5000)
+  const [row] = await runRows(task.id)
+  assert.deepEqual([row!.id, row!.replayKey, row!.state, row!.at], [manual.id, null, "queued", resumeAt + 5000])
+  assert.equal(await next(task.id), before)
+  await assert.rejects(runTask(db, "stranger", ws.id, task.id), { status: 404 })
+})
+
+test("tasks and webhooks share a table and never show up as each other", async () => {
+  const { db, ws, create, update } = await setup()
+  const task = await create()
+  const hook = await createWebhook(db, "owner", v.parse(WebhookBody, { id: ws.id, name: "Hook", prompt: "Look.", provider: "codex", model: "gpt-6.3", project: "everyplace" }))
+  assert.deepEqual((await listWebhooks(db, "owner", ws.id)).webhooks.map(row => row.id), [hook.id])
+  assert.deepEqual((await listTasks(db, "owner", ws.id)).tasks.map(row => row.id), [task.id])
+  await assert.rejects(update(hook.id, { name: "Nope" }, T0), { status: 404 })
+  await assert.rejects(deleteTask(db, "owner", ws.id, hook.id), { status: 404 })
+  await assert.rejects(setWebhookEnabled(db, "owner", { id: ws.id, webhookId: task.id, enabled: false }), { status: 404 })
+  await assert.rejects(deleteWebhook(db, "owner", ws.id, task.id), { status: 404 })
+
+  // Even with a token whose hash matches, the public URL treats a task as missing.
+  const token = "whk_" + "a".repeat(43)
+  await db.update(webhooks).set({ tokenHash: await sha256(token) }).where(eq(webhooks.id, task.id))
+  const request = new Request("https://example.org/api/hooks/x", { method: "POST", body: "{}" })
+  await assert.rejects(receiveWebhook(db, { id: task.id, token }, request), { status: 404 })
+  assert.deepEqual(await db.select().from(webhookDeliveries), [])
+
+  await assert.rejects(listTasks(db, "stranger", ws.id), { status: 404 })
+  assert.deepEqual(await deleteTask(db, "owner", ws.id, task.id), { id: task.id, removed: true })
+})
+
+test("a computer claims and reports a scheduled run like any delivery", async () => {
+  const { db, ws, laptop, create } = await setup()
+  const task = await create({ machineId: laptop.id, options: { effort: "high" } })
+  // The sync poll queues the due run and tells the computer something is waiting.
+  await db.update(webhooks).set({ nextRunAt: Date.now() - 60_000 }).where(eq(webhooks.id, task.id))
+  assert.equal((await deviceSync(db, laptop, { since: -1, applied: -1 })).hooks, true)
+  const { deliveries: [claimed, ...rest] } = await claimDeliveries(db, laptop, runners)
+  assert.equal(rest.length, 0)
+  assert.deepEqual(claimed, {
+    ...claimed, webhook: { id: task.id, name: "Morning review" }, task: true, payload: "", prompt: "Review open pull requests.",
+    provider: "claudeAgent", options: { effort: "high" },
+  })
+  assert.deepEqual(await reportDelivery(db, laptop, { action: "report", id: claimed!.id, status: "started", runner: "t3", sessionId: "thread-1" }), { recorded: true })
+  assert.deepEqual(await reportDelivery(db, laptop, { action: "report", id: claimed!.id, status: "finished" }), { recorded: true })
+
+  const [listed] = (await listTasks(db, "owner", ws.id)).tasks
+  assert.ok(listed!.nextRunAt! > Date.now())
+  const [run] = listed!.runs
+  assert.deepEqual(
+    [run!.id, run!.state, run!.machineId, run!.runner, run!.sessionId, typeof run!.scheduledFor, typeof run!.finishedAt],
+    [claimed!.id, "finished", laptop.id, "t3", "thread-1", "number", "number"],
+  )
+  assert.equal("hooks" in await deviceSync(db, laptop, { since: -1, applied: -1 }), false)
+})
+
+test("the task list keeps the last 12 runs of each task", async () => {
+  const { db, ws, create } = await setup()
+  const [first, second] = [await create(), await create({ name: "Second" })]
+  for (let i = 0; i < 15; i++) await runTask(db, "owner", ws.id, first.id, T0 + i)
+  await runTask(db, "owner", ws.id, second.id, T0)
+  const { tasks } = await listTasks(db, "owner", ws.id)
+  assert.deepEqual(tasks.map(task => task.runs.length), [12, 1])
+  assert.deepEqual(tasks[0]!.runs.map(run => run.at), Array.from({ length: 12 }, (_, i) => T0 + 14 - i))
+  assert.equal(tasks[0]!.runs[0]!.scheduledFor, null)
+})

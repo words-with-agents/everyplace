@@ -10,6 +10,7 @@ import { agentIds, skillAgents, type SkillAgent } from "../../shared/agents.ts"
 import { readPreference, readPreferenceComputer, readPreferenceName, verifiedReads } from "../../shared/read-preference.ts"
 import type { ReadPreferenceSelection } from "../../shared/read-preference.ts"
 import { canUseTeleproxy } from "./access.ts"
+import { hasDueTasks, startDueTasks } from "./task-runs.ts"
 import { waitingDeliveries } from "./webhooks.ts"
 import { computerJobs, connectionInventory, everyplaceItems, everyplaceMachines, everyplacePairings, everyplaceWorkspaces, skillExclusions } from "../databases/default/everyplace.ts"
 
@@ -778,6 +779,7 @@ type SyncState = {
   revision: number
   importProfile: string
   skillsOnly: boolean
+  dueTasks: boolean
   modelRules?: typeof everyplaceWorkspaces.$inferSelect.modelRules
 }
 
@@ -799,6 +801,7 @@ export async function deviceSyncFromToken(db: Db, authorization: string | null |
     ...deviceMachineColumns,
     revision: everyplaceWorkspaces.revision,
     importProfile: everyplaceWorkspaces.importProfile,
+    dueTasks: hasDueTasks(db, Date.now()),
     ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
   }).from(everyplaceMachines)
     .innerJoin(everyplaceWorkspaces, eq(everyplaceWorkspaces.id, everyplaceMachines.workspaceId))
@@ -816,6 +819,7 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
     revision: everyplaceWorkspaces.revision,
     importProfile: everyplaceWorkspaces.importProfile,
     skillsOnly: everyplaceMachines.skillsOnly,
+    dueTasks: hasDueTasks(db, Date.now()),
     ...(report.modelSettings && { modelRules: everyplaceWorkspaces.modelRules }),
   }).from(everyplaceWorkspaces)
     .innerJoin(everyplaceMachines, eq(everyplaceMachines.workspaceId, everyplaceWorkspaces.id))
@@ -826,6 +830,8 @@ async function readDeviceSync(db: Db, machine: DeviceMachine, report: DeviceRepo
   const sameRevision = exists(db.select({ id: everyplaceWorkspaces.id }).from(everyplaceWorkspaces)
     .where(and(eq(everyplaceWorkspaces.id, machine.workspaceId), eq(everyplaceWorkspaces.revision, revision))))
   const now = Date.now()
+  // Before the UPDATE below, so its `hooks` answer already counts the runs queued here.
+  if (workspace.dueTasks && !skillsOnly) await startDueTasks(db, machine, now)
   const check = machine.doctor
   const completingDoctor = check && !check.result && report.doctor?.id === check.id
     ? {

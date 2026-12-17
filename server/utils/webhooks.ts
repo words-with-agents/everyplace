@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, exists, gt, inArray, lt, not, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, not, or, sql, type SQL } from "drizzle-orm"
 import { HTTPError } from "h3"
 import * as v from "valibot"
 import { HOSTED_ORIGIN } from "../../shared/origin.ts"
@@ -13,7 +13,7 @@ import { MachineParams, WorkspaceParams } from "./everyplace-schemas.ts"
 /** Parity with T3's own limits: a prompt and a body are each at most 64 KiB, and a webhook has up to 16 filters. */
 export const MAX_BODY_BYTES = 64 * 1024
 const MAX_FILTERS = 16
-const KEEP_DELIVERIES_MS = 14 * 86_400_000
+export const KEEP_DELIVERIES_MS = 14 * 86_400_000
 /** A computer that claimed a delivery and never reported it started loses it after this long. */
 export const CLAIM_LEASE_MS = 10 * 60_000
 const CLAIMS_PER_POLL = 2
@@ -85,15 +85,18 @@ function publicWebhook({ signature, ...row }: { signature: WebhookSignature | nu
   return { ...row, signature: signature && { header: signature.header, encoding: signature.encoding, prefix: signature.prefix } }
 }
 
+/** A webhook or task runs on one computer of its profile that can run sessions. */
+export async function checkTarget(db: Db, workspaceId: string, machineId: string) {
+  const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
+    .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
+  if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
+  if (machine.skillsOnly) throw skillsOnlyComputer()
+}
+
 export async function createWebhook(db: Db, userId: string, body: v.InferOutput<typeof WebhookBody>) {
   const { id: workspaceId, machineId, signature, ...settings } = body
   await ownWorkspace(db, userId, workspaceId)
-  if (machineId) {
-    const [machine] = await db.select({ skillsOnly: everyplaceMachines.skillsOnly }).from(everyplaceMachines)
-      .where(and(eq(everyplaceMachines.id, machineId), eq(everyplaceMachines.workspaceId, workspaceId)))
-    if (!machine) throw new HTTPError({ status: 404, message: "No computer with that id in this profile." })
-    if (machine.skillsOnly) throw skillsOnlyComputer()
-  }
+  if (machineId) await checkTarget(db, workspaceId, machineId)
   const id = newId("wh_")
   const token = newToken()
   const secret = signature && (signature.secret ?? newToken().slice(4))
@@ -109,21 +112,23 @@ export async function createWebhook(db: Db, userId: string, body: v.InferOutput<
 
 export async function listWebhooks(db: Db, userId: string, workspaceId: string) {
   await ownWorkspace(db, userId, workspaceId)
-  const rows = await db.select(webhookColumns).from(webhooks).where(eq(webhooks.workspaceId, workspaceId)).orderBy(asc(webhooks.createdAt))
+  // Scheduled tasks share the table and are listed with `listTasks`.
+  const hooksOnly = and(eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
+  const rows = await db.select(webhookColumns).from(webhooks).where(hooksOnly).orderBy(asc(webhooks.createdAt))
   const recent = rows.length
     ? await db.select({
         id: deliveries.id, webhookId: deliveries.webhookId, at: deliveries.at, outcome: deliveries.outcome, state: deliveries.state,
         machineId: deliveries.machineId, runner: deliveries.runner, sessionId: deliveries.sessionId, detail: deliveries.detail,
         finishedAt: deliveries.finishedAt,
       }).from(deliveries).innerJoin(webhooks, eq(webhooks.id, deliveries.webhookId))
-        .where(eq(webhooks.workspaceId, workspaceId)).orderBy(desc(deliveries.at)).limit(50)
+        .where(hooksOnly).orderBy(desc(deliveries.at)).limit(50)
     : []
   return { webhooks: rows.map(publicWebhook), deliveries: recent }
 }
 
 async function ownWebhook(db: Db, userId: string, workspaceId: string, webhookId: string) {
   await ownWorkspace(db, userId, workspaceId)
-  return and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId))
+  return and(eq(webhooks.id, webhookId), eq(webhooks.workspaceId, workspaceId), isNull(webhooks.schedule))
 }
 
 const skillsOnlyComputer = () => new HTTPError({ status: 409, message: "This computer syncs skills only." })
@@ -253,8 +258,8 @@ export async function receiveWebhook(db: Db, params: unknown, request: Request, 
   const { id, token } = parsed.output
   const [hook] = await db.select().from(webhooks).where(eq(webhooks.id, id))
   const hash = await sha256(token)
-  // A wrong token looks like a missing webhook. Both digests have the same length.
-  if (!hook || hook.tokenHash.length !== hash.length || !timingEqual(hook.tokenHash, hash)) throw missing()
+  // A wrong token looks like a missing webhook, and so does a scheduled task. Both digests have the same length.
+  if (!hook || hook.schedule || hook.tokenHash.length !== hash.length || !timingEqual(hook.tokenHash, hash)) throw missing()
 
   const body = await readLimited(request)
   if (!body) throw new HTTPError({ status: 413, message: "A webhook body is at most 64 KiB." })
@@ -390,7 +395,7 @@ export async function claimDeliveries(db: Db, machine: Pick<DeviceMachine, "id" 
       .where(and(eq(deliveries.id, delivery.id), eq(deliveries.state, "queued"))).returning({ id: deliveries.id })
     if (!won) continue
     claimed.push({
-      id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name },
+      id: delivery.id, receivedAt: delivery.at, webhook: { id: hook.id, name: hook.name }, task: hook.schedule !== null,
       prompt: hook.prompt, payload: delivery.payload ?? "", provider: hook.provider, model: hook.model, options: hook.options,
       project: hook.project, worktreeBase: hook.worktreeBase,
     })

@@ -15,6 +15,7 @@ import { acceptConsoleLink } from "../utils/console-link.ts"
 import { actionsAccess, ActionsGrant, ActionsQuery, ActionsRevoke, changeActionsAccess } from "../utils/teleproxy-actions.ts"
 import { EndpointBody, proxyEndpoint } from "../utils/teleproxy-endpoint.ts"
 import { operationUser } from "../utils/operation-user.ts"
+import { createTask, deleteTask, listTasks, runTask, TaskBody, TaskEnabled, TaskParams, TaskUpdate, updateTask } from "../utils/tasks.ts"
 import { createWebhook, deleteWebhook, listWebhooks, rotateWebhookToken, setWebhookEnabled, WebhookBody, WebhookEnabled, WebhookParams } from "../utils/webhooks.ts"
 
 // ViteHub also loads these definitions in the CLI, outside the Nitro runtime.
@@ -308,6 +309,60 @@ export default [
     async run({ id, webhookId }, context) {
       const { db, user } = await session(context)
       return deleteWebhook(db, user.id, id, webhookId)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.tasks", section, kind: "read",
+    description: "List scheduled tasks, which run a saved prompt on a paired computer on a schedule, with each task's next run and its last 12 runs.",
+    input: WorkspaceParams, cli: workspace,
+    async run({ id }, context) {
+      const { db, user } = await session(context)
+      return listTasks(db, user.id, id)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.create-task", section, kind: "write", mcp: false,
+    description: "Create a scheduled task. Pass name, prompt, provider, model, project, schedule ({ every: hour, 6h, day or week, at: HH:MM, days: 0-6 with 0 for Sunday, timeZone }) and optionally machineId (omit for any computer with quota), worktreeBase and options.",
+    input: TaskBody, cli: workspace,
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return createTask(db, user.id, input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.update-task", section, kind: "write", mcp: false,
+    description: "Change a scheduled task. Pass only what changes: name, prompt, provider, model, options, project, worktreeBase, machineId (null for any computer), schedule or enabled.",
+    input: TaskUpdate, cli: { positional: ["id", "taskId"] },
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return updateTask(db, user.id, input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.set-task", section, kind: "destructive",
+    description: "Pause or resume a scheduled task. A resumed task runs at its next slot after now, not for the slots it missed.",
+    input: TaskEnabled, cli: { positional: ["id", "taskId"] },
+    async run(input, context) {
+      const { db, user } = await session(context)
+      return updateTask(db, user.id, input)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.run-task", section, kind: "write", mcp: false,
+    description: "Run a scheduled task once now, without changing its schedule.",
+    input: TaskParams, cli: { positional: ["id", "taskId"] },
+    async run({ id, taskId }, context) {
+      const { db, user } = await session(context)
+      return runTask(db, user.id, id, taskId)
+    },
+  }),
+  defineOperation({
+    name: "everyplace.delete-task", section, kind: "destructive",
+    description: "Delete a scheduled task and its runs.",
+    input: TaskParams, cli: { positional: ["id", "taskId"] },
+    async run({ id, taskId }, context) {
+      const { db, user } = await session(context)
+      return deleteTask(db, user.id, id, taskId)
     },
   }),
   defineOperation({
