@@ -54,6 +54,6 @@ Each pass tries up to three sends for failures between ten seconds and fifteen m
 
 For Claude, the pool confirms that the session’s profile is out of quota for the requested model and that another account or Sonnet can take its saved transcript. The check moves nothing. The launcher checks again when the new message starts.
 
-The Everyplace recovery supervisor (`everyplace recovery`) leaves a usage limit with a known reset time alone. After `everyplace recovery send on`, it also resumes limited threads that have no reset time. The two keep separate records, so both can message such a thread. Run only one of them with sending on if that matters to you.
+The Everyplace recovery supervisor (`everyplace recovery`) leaves a usage limit with a known reset time alone. After `everyplace recovery send on`, it also resumes limited threads that have no reset time. Both commands claim the same run in `$T3CODE_HOME/everyplace-recovery.sqlite` before sending. The default directory is `~/.t3`. Use the same T3 home for both services. The winner keeps the claim for seven days, including after a timeout or nonzero exit. If the executable could not start, another attempt can claim the run.
 
 T3 hides a limited thread until its reset while `snoozeLimitedThreads` is on. Turn it off to keep stopped threads in view. Leave `autoResumeLimitedThreads` on, because a thread with auto-resume off is never resumed here either.

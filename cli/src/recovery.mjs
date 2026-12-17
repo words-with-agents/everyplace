@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { listActions, recordAction, updateAction } from "./actions.mjs"
 import { hasT3, latestRuns, leaveAlone, sendMessage, showThread, t3Home } from "./recovery-t3.mjs"
-import { memoryReady, planRecovery, probeWait, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
+import { memoryReady, openQuotaClaims, planRecovery, probeWait, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
 import { agentSlice, memoryState, poolCapacity } from "./recovery-signals.mjs"
 
 /**
@@ -292,19 +292,26 @@ async function attempt(c, row, { probe = false } = {}) {
     return done()
   }
   const id = actionId(row, step)
+  const quota = row.cause === "quota" ? c.quotaClaims() : null
   if (!c.db.prepare("INSERT OR IGNORE INTO recovery_claims (id, at) VALUES (?, ?)").run(id, c.now).changes) {
     // An earlier pass stopped after its claim. The message may have gone out, so it counts as sent.
     updateAction(c.dir, id, { outcome: "failed", detail: { cutShort: true } })
     return done()
   }
-  act(c, "revive", row, step, "pending", detail)
-  const sent = c.sendMessage(row.thread, text)
-  if (sent.ok || sent.timedOut) {
-    updateAction(c.dir, id, { outcome: sent.ok ? "ok" : "failed", detail: sent.timedOut ? { timedOut: true } : undefined })
+  if (quota && !quota.claim(row.run)) {
+    act(c, "revive", row, step, "skipped", { ...detail, reason: "quota recovery already claimed" })
     return done()
   }
-  // T3 refused: nothing was sent, so the claim is released and the same death is tried again later.
+  act(c, "revive", row, step, "pending", detail)
+  const sent = c.sendMessage(row.thread, text)
+  if (sent.ok || sent.timedOut || sent.uncertain) {
+    const outcome = sent.ok ? "ok" : "failed"
+    updateAction(c.dir, id, { outcome, detail: sent.timedOut ? { timedOut: true } : sent.uncertain ? { uncertain: true } : undefined })
+    return done()
+  }
+  // The CLI never started, so release the claim and try the same run again later.
   updateAction(c.dir, id, { outcome: "failed", detail: { error: sent.error } })
+  quota?.release(row.run)
   c.db.prepare("DELETE FROM recovery_claims WHERE id = ?").run(id)
   if (row.failures + 1 >= FAILED_SENDS) return done()
   put(c, row.thread, { failures: row.failures + 1, next_at: c.now + FAILED_SEND_RETRY })
@@ -324,7 +331,7 @@ async function wake(c) {
       waking.memory++
       c.db.prepare("INSERT OR REPLACE INTO recovery_kv (key, value) VALUES ('memory_released_at', ?)").run(String(c.now))
       await release(c, row)
-    } else if (w.kind === "capacity") {
+    } else if (w.kind === "capacity" && !(row.next_at > c.now)) {
       const capacity = await c.capacity(row.provider)
       const resetAt = capacity?.resetAt ?? w.resetAt
       if (resetAt !== w.resetAt) put(c, row.thread, { wake: { ...w, resetAt } })
@@ -376,8 +383,10 @@ function sampleMemory(c) {
  */
 export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false, t3 = "t3", exclude = [], poolDir, memory, capacity, show, sendTo }) {
   const db = openState(dir)
+  let quotaClaims
   try {
     const c = {
+      quotaClaims: () => quotaClaims ??= openQuotaClaims(t3dir, now),
       dir, t3dir, now, send, db, exclude: new Set(exclude), latest: new Map(), outages: [],
       show: show ?? (thread => showThread({ t3, dir: t3dir, thread })),
       sendMessage: sendTo ?? ((thread, text) => sendMessage({ t3, dir: t3dir, thread, text })),
@@ -404,6 +413,7 @@ export async function superviseOnce({ dir, t3dir, now = Date.now(), send = false
     db.prepare("DELETE FROM recovery_threads WHERE state IN ('ignored', 'discharged') AND updated_at < ?").run(now - KEEP)
     return { deaths: fresh.length }
   } finally {
+    quotaClaims?.close()
     db.close()
   }
 }

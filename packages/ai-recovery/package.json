@@ -6,10 +6,13 @@
   "type": "module",
   "license": "BUSL-1.1",
   "engines": { "node": ">=22.12.0" },
-  "exports": { ".": { "types": "./index.d.mts", "import": "./index.mjs" } },
-  "files": ["index.mjs", "index.d.mts"],
+  "exports": {
+    ".": { "types": "./index.d.mts", "import": "./index.mjs" },
+    "./claims": { "types": "./claims.d.mts", "import": "./claims.mjs" }
+  },
+  "files": ["index.mjs", "index.d.mts", "claims.mjs", "claims.d.mts"],
   "scripts": {
-    "lint": "oxlint --deny-warnings index.mjs test",
+    "lint": "oxlint --deny-warnings index.mjs claims.mjs test",
     "test": "node --test test/*.test.mjs"
   }
 }

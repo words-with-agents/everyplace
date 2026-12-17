@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { classify, DEAD } from "./recovery-policy.mjs"
+import { classify, DEAD, failedToStart } from "./recovery-policy.mjs"
 import { readLatestRuns } from "./t3-threads.mjs"
 
 export { hasT3, readT3, showThread, t3Home, t3Projects } from "./t3-threads.mjs"
@@ -22,5 +22,8 @@ export function latestRuns(dir, since, tracked = []) {
 /** Sends one message. A timeout may still have reached T3, so it counts as sent. */
 export function sendMessage({ t3, dir, thread, text }) {
   const out = spawnSync(t3, ["thread", "send", "--base-dir", dir, thread, text], { encoding: "utf8", timeout: 30_000 })
-  return { ok: out.status === 0, timedOut: out.error?.code === "ETIMEDOUT", error: out.status === 0 ? undefined : (out.stderr || out.error?.message || "").trim().slice(0, 200) }
+  if (out.status === 0) return { ok: true }
+  if (out.error?.code === "ETIMEDOUT") return { ok: false, timedOut: true }
+  if (!failedToStart(out)) return { ok: false, uncertain: true }
+  return { ok: false, error: out.error.message.trim().slice(0, 200) }
 }

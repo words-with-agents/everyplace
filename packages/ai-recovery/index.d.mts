@@ -2,6 +2,7 @@ export type Cause = "stopped" | "other" | "quota" | "memory" | "provider_outage"
 export const DEAD: readonly string[]
 export const REVIEW_ATTEMPTS: number
 export function classify(input: { status: string; failure?: { class: string; code?: string | null } | null; stopped?: boolean }): Cause
+export function failedToStart(result: { status: number | null; error?: Error }): boolean
 export function mayUsePool(run: string, snoozedUntil: string | null, recovery?: {
   runId: string; autoResume: boolean; snooze?: boolean; resetAt?: string
 } | null): boolean

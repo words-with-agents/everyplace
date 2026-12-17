@@ -29,6 +29,11 @@ export function classify({ status, failure, stopped }) {
   }
 }
 
+/** Once the CLI starts, a lost response and a rejected message can look identical. */
+export function failedToStart(result) {
+  return result.status === null && ["ENOENT", "EACCES", "EAGAIN"].includes(result.error?.code)
+}
+
 /** Only an explicitly armed automatic snooze can be interrupted for a pool retry. */
 export function mayUsePool(run, snoozedUntil, recovery) {
   if (recovery && (recovery.runId !== run || recovery.autoResume !== true)) return false

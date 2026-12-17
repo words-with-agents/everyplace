@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { leaveAlone, mayUsePool } from "@everyplace/ai-recovery"
+import { failedToStart, leaveAlone, mayUsePool } from "@everyplace/ai-recovery"
+import { openQuotaClaims } from "@everyplace/ai-recovery/claims"
 import { spawnSync } from "node:child_process"
-import { chmodSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -55,23 +55,19 @@ function command(bin: string, args: string[], input?: string, env = process.env)
   }
 }
 
-function recover(t3: DatabaseSync, claims: DatabaseSync) {
+function recover(t3: DatabaseSync, claims: ReturnType<typeof openQuotaClaims>) {
   t3.exec("PRAGMA busy_timeout = 5000")
   const since = new Date(Date.now() - 15 * 60_000).toISOString()
   const until = new Date(Date.now() - 10_000).toISOString()
   const window = { 1: since, 2: until }
   const rows = t3.prepare(failures + " ORDER BY r.completed_at").all(window)
   const latest = t3.prepare(failures + " AND t.thread_id = ?3 AND r.run_id = ?4")
-  claims.exec("PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS attempts (thread TEXT PRIMARY KEY, run TEXT UNIQUE, at TEXT)")
-  claims.prepare("DELETE FROM attempts WHERE at < ?").run(since)
-  const attempted = claims.prepare("SELECT 1 FROM attempts WHERE thread = ?")
-  const claim = claims.prepare("INSERT OR IGNORE INTO attempts VALUES (?, ?, ?)")
   let attempts = 0
   let sent = 0
   for (const { threadId, runId, sessionId, failedAt, model, instance, snoozedUntil, recovery } of rows) {
     if (typeof threadId !== "string" || typeof runId !== "string" || (snoozedUntil !== null && typeof snoozedUntil !== "string")
       || typeof sessionId !== "string" || !sessionId
-      || typeof model !== "string" || attempted.get(threadId)) continue
+      || typeof model !== "string" || claims.held(threadId)) continue
     const claude = instance === "claudeAgent"
     // Claude sessions live with the profiles on this computer, so another host cannot vouch for them.
     if (claude ? primary : !/^gpt-[\d.]+-astra$/.test(model)) continue
@@ -99,19 +95,18 @@ function recover(t3: DatabaseSync, claims: DatabaseSync) {
 
     // A timeout can mean T3 accepted the message. Commit before dispatch and
     // retain the claim even when the response is lost.
-    if (!claim.run(threadId, runId, new Date().toISOString()).changes) continue
+    if (!claims.claim(runId, threadId)) continue
     const send = spawnSync("t3", ["thread", "send", "--base-dir", home, threadId, resume], { timeout: 30_000, stdio: "ignore" })
     if (send.status === 0) sent++
+    else if (failedToStart(send)) claims.release(runId)
     if (++attempts === 3) break
   }
   return { attempts, sent }
 }
 
 const t3 = new DatabaseSync(join(home, "userdata", "statev2.sqlite"), { readOnly: true })
-const file = join(home, "everyplace-recovery.sqlite")
-const claims = new DatabaseSync(file)
+const claims = openQuotaClaims(home)
 try {
-  chmodSync(file, 0o600)
   console.log(JSON.stringify(recover(t3, claims)))
 } finally {
   claims.close()
