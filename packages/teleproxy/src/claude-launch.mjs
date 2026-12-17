@@ -340,7 +340,7 @@ function sdkSession() {
   const promptHooks = new Set()
   const mcpErrors = response => Object.keys(response?.response?.errors ?? {})
   const isRestoreTraffic = event => {
-    if (["system", "control_response", "auth_status"].includes(event?.type)) return true
+    if (["system", "control_response", "auth_status", "command_lifecycle"].includes(event?.type)) return true
     if (event?.type !== "control_request") return false
     const request = event.request
     return (request?.subtype === "mcp_message" && request.message?.method !== "tools/call")
@@ -348,6 +348,7 @@ function sdkSession() {
   }
   const input = createInterface({ input: process.stdin })
   let restorable = true, busy = false, unanswered = false, cancelled = false
+  let taskPending = false
   let quotaFailure = ""
   input.on("line", line => {
     const frame = parseFrame(line)
@@ -357,8 +358,10 @@ function sdkSession() {
     } else if (frame?.type === "control_request") {
       const kind = frame.request?.subtype
       if (kind === "initialize" || kind === "mcp_set_servers") pending.set(frame.request_id, frame)
-      else if (kind === "interrupt") unanswered = false
-      else if (!kind?.startsWith("get_") && kind !== "mcp_status") restorable = false
+      else if (kind === "interrupt") {
+        taskPending = false
+        unanswered = false
+      } else if (!kind?.startsWith("get_") && kind !== "mcp_status") restorable = false
     } else if (frame?.type === "control_response") {
       const response = frame.response
       if (promptHooks.delete(response?.request_id)) {
@@ -414,6 +417,17 @@ function sdkSession() {
             setup.set(kind, { frame, failedServers })
           } else if (frame) restorable = false
           pending.delete(request_id)
+        }
+        // A task can finish before the previous result. Only the next init starts its turn.
+        if (event?.type === "system" && !event.parent_tool_use_id) {
+          if (event.subtype === "task_notification") taskPending = true
+          if (event.subtype === "init" && taskPending) {
+            taskPending = false
+            if (!busy) {
+              busy = true
+              unanswered = true
+            }
+          }
         }
         const blocked = (event?.type === "assistant" && event.error === "rate_limit")
           || (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected")
