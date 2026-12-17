@@ -2,7 +2,7 @@
 import type { ComputerSession } from "../../../shared/computer-activity"
 import { shortDay, utcDay, windowDays, type UsageRange } from "../../../shared/usage-view"
 import type { Machine, WorkspaceDetail } from "../Workspace.vue"
-import { agentName, sessionDay, sessionTrack } from "../../utils/computer-sessions"
+import { agentName, sessionDay, sessionStates as states, sessionTitle as title, sessionTrack } from "../../utils/computer-sessions"
 import ComputerActivitySharing from "./ComputerActivitySharing.vue"
 import ComputerCapacity from "./ComputerCapacity.vue"
 import ComputerDevice from "./ComputerDevice.vue"
@@ -34,14 +34,6 @@ const sessionsByMachine = computed(() => {
 const tracks = computed(() => props.workspace.machines.map(machine => ({
   machine, ...sessionTrack(sessionsByMachine.value.get(machine.id) ?? [], now.value.getTime()),
 })))
-const states = {
-  done: { label: "Finished", color: "bg-quiet" },
-  running: { label: "Running", color: "bg-inverted" },
-  waiting: { label: "Needs input", color: "bg-action" },
-  failed: { label: "Failed", color: "bg-action ring-1 ring-inverted" },
-  idle: { label: "Idle", color: "bg-surface ring-1 ring-quiet" },
-}
-const title = (s: ComputerSession) => s.title || s.question?.text || s.project || agentName(s.agent) + " session"
 const key = (s: ComputerSession) => s.machineId + ":" + s.id
 const time = (ms: number) => new Date(ms).toISOString().slice(11, 16)
 function duration(s: ComputerSession) {

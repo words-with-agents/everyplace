@@ -45,14 +45,7 @@ watch(file, () => {
 }, { flush: "post" })
 const scope = useComputerScope()
 const activityOnly = ref(false)
-async function showActivity() {
-  await select()
-  activityOnly.value = true
-  filter.value = "all"
-  sort.value = "calls"
-  descending.value = true
-}
-defineExpose({ finishEditing, showActivity })
+defineExpose({ finishEditing })
 async function select(id?: string) {
   if (!await finishEditing()) return
   file.value = ""

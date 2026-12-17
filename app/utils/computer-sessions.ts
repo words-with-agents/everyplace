@@ -46,6 +46,16 @@ export function agentName(agent: string) {
   return agent
 }
 
+export const sessionStates = {
+  done: { label: "Finished", color: "bg-quiet" },
+  running: { label: "Running", color: "bg-inverted" },
+  waiting: { label: "Needs input", color: "bg-action" },
+  failed: { label: "Failed", color: "bg-action ring-1 ring-inverted" },
+  idle: { label: "Idle", color: "bg-surface ring-1 ring-quiet" },
+}
+
+export const sessionTitle = (s: ComputerSession) => s.title || s.question?.text || s.project || agentName(s.agent) + " session"
+
 export function agentColor(agent: string) {
   if (agent === "codex") return "bg-inverted"
   if (agent === "claude") return "bg-action"
