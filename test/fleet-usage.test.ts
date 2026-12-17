@@ -58,7 +58,7 @@ test("the Limitations view is independent of jobs and token usage", async t => {
   assert.equal(view.hasRows, false)
   assert.equal(view.hasJobs, false)
   view.tab = "limitations"
-  assert.equal(view.showAgents, false)
+  assert.equal(view.showsUsage, false)
   assert.equal(view.ignoreShortcut({}), true)
 })
 
