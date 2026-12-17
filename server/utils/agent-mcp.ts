@@ -174,10 +174,11 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
           description: "Find skills by name and description, or instructions by name. Omit query to list them. Use get_skill with the result's id as itemId to read it. A query also finds skills that come with Everyplace, marked builtIn, such as design-sheet, which draws a design system as one page.",
           annotations: read, input: searchSkillsInput,
           async handler({ id, query }) {
+            const builtIn = query?.trim() ? searchSkills(builtInSkills.map(({ id, name, body }) => ({ id, kind: "skill", name, body, builtIn: true })), query) : []
+            // No profile holds a built-in skill, so an account with no profile enabled still finds it.
+            if (!id && !workspaces.length && builtIn.length) return builtIn
             const profile = readWorkspace(id)
             const saved = await library.list(profile, "content", query)
-            if (!query?.trim()) return saved
-            const builtIn = searchSkills(builtInSkills.map(({ id, name, body }) => ({ id, kind: "skill", name, body, builtIn: true })), query)
             if (!builtIn.length) return saved
             const own = new Set((await library.list(profile, "content")).map(item => item.name))
             return [...saved, ...builtIn.filter(({ name }) => !own.has(name))]

@@ -418,6 +418,12 @@ test("MCP finds and reads skills that come with Everyplace, after a profile's ow
   assert.equal(found.builtIn, true)
   assert.deepEqual(await call("get_skill", { id, itemId: found.id }), builtIn)
 
+  const stranger = client(db, "stranger", "", [builtIn])
+  const alone = async (name: string, args: object) => JSON.parse((await stranger("tools/call", { name, arguments: args })).content[0].text)
+  assert.deepEqual(await alone("search_skills", { query: "design system" }), [found])
+  assert.deepEqual(await alone("get_skill", { itemId: found.id }), builtIn)
+  for (const args of [{}, { query: "invoices" }]) assert.equal((await stranger("tools/call", { name: "search_skills", arguments: args })).isError, true)
+
   // Saving a copy proves the shipped folder passes the checks every skill must pass.
   const { id: itemId } = await call("create_skill", { id, name: builtIn.name, body: builtIn.body, files: builtIn.files })
   assert.deepEqual((await call("search_skills", { id, query: "design system" })).map((item: { id: string }) => item.id), [itemId])
