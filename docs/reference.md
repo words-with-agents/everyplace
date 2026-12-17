@@ -306,7 +306,7 @@ Reports and the read-only API include accounts listed by the proxy's `auth-files
 
 Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
-When upgrading an existing Claude pool, run `everyplace teleproxy claude --launcher` on the primary again. It updates the managed status line so that a new session reading preserves the plan and the observation time of older limits. It leaves custom status commands and Claude account registrations in place.
+When upgrading an existing Claude pool, run `everyplace teleproxy claude --launcher` on the primary again. It updates the managed status line so that a new session reading preserves the plan and the observation time of older limits. It leaves custom status commands and Claude account registrations in place. It also moves the transcripts of each Claude account into the [shared `~/.claude/projects` folder](../teleproxy/README.md#run-claude-code-on-a-subscription).
 
 Claude Code sometimes reports only “Max” or a status line. To supply missing plan weights, set `EVERYPLACE_CLAUDE_PLANS` on the reporting primary before starting the watcher. Match the exact aliases. A plan the provider identifies takes precedence. Unmapped plans stay unknown.
 
