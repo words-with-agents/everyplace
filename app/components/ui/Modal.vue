@@ -15,8 +15,8 @@ watch(open, (visible) => {
     <DialogBackdrop class="fixed inset-0 z-50 bg-inverted/40 dark:bg-default/75" />
     <DialogContent
       data-slot="dialog-content"
-      class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] -translate-1/2 flex-col overflow-hidden rounded-xl bg-default text-default ring-1 ring-surface"
-      :class="$slots.navigation ? 'h-[min(85dvh,48rem)] max-w-5xl md:flex-row' : 'max-w-lg'"
+      class="fixed inset-0 z-50 m-auto flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col overflow-hidden rounded-xl bg-default p-0 text-default ring-1 ring-surface"
+      :class="$slots.navigation ? 'h-[min(85dvh,48rem)] max-w-5xl md:flex-row' : 'h-fit max-w-lg'"
       :initial-focus="initialFocus"
       :final-focus="() => opener?.isConnected ? opener : fallbackFocus?.()"
     >
