@@ -1,0 +1,229 @@
+import { existsSync, statSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { readNew, walk } from "./read.mjs"
+import { claudeMessages, codexMessages } from "@loadsheet/harnesses/messages"
+import { sessionSteps, t3Steps } from "@loadsheet/harnesses/workflows"
+import { t3Database } from "@everyplace/t3-threads"
+
+const TERMINAL_EVENTS = new Set(["task_complete", "turn_aborted", "task_failed"])
+const CODEX_CALL_EVENTS = new Set(["mcp_tool_call_begin", "mcp_tool_call_end", "item_completed"])
+
+// A changed file is replayed one turn at a time. No prompt or unresolved tool
+// output needs to be checkpointed to join a late result with its original call.
+function transcript(home, source, path, stat, projects, record, search) {
+  const claude = source === "claude"
+  const reader = claude ? claudeMessages : codexMessages
+  const state = reader.initial()
+  const context = { place: { home, cwd: home, env: {} }, source: reader.fromPath(path), lineIndex: -1 }
+  let session, cwd, turn, pendingTurn
+  const flush = () => {
+    if (!turn) return
+    const { records, ...input } = turn
+    record({ source, ...input, ...(search && { session }), steps: sessionSteps(records) })
+    turn = undefined
+  }
+  const cursor = readNew(path, stat, null, text => {
+    context.lineIndex++
+    if (!text.trim()) return
+    const row = JSON.parse(text)
+    const p = row.payload
+    const event = row.type === "event_msg" && p
+    if (claude) {
+      if (row.forkedFrom) return
+      if (row.sessionId && row.sessionId !== session) {
+        flush()
+        session = row.sessionId
+        cwd = undefined
+      }
+      if (row.cwd && row.cwd !== cwd) {
+        flush()
+        cwd = row.cwd
+      }
+    } else {
+      if (row.type === "session_meta") {
+        if (!session) {
+          session = p.id
+          cwd = p.cwd
+          reader.parse(text, state, context)
+        }
+        return
+      }
+      if (event?.type === "task_started") {
+        if (state.copying && typeof p.started_at !== "number") return
+        reader.parse(text, state, context)
+      }
+      if (state.copying || row.metadata?.inherited_user_message) return
+      if (row.type === "turn_context" && p.cwd && p.cwd !== cwd) {
+        flush()
+        cwd = p.cwd
+      }
+    }
+    if (!session) return
+    if (TERMINAL_EVENTS.has(event?.type)) {
+      flush()
+      pendingTurn = undefined
+      return
+    }
+    const taskStarted = event?.type === "task_started"
+    if (!taskStarted && !projects.has(cwd)) return
+    const at = Date.parse(row.timestamp)
+    if (!Number.isFinite(at)) return
+    const child = context.source.child || state.child || row.isSidechain
+    const start = key => ({
+      at, runId: key && JSON.stringify([session, key]), eventId: String(context.lineIndex),
+      actor: child ? "agent" : undefined, records: [],
+    })
+    if (taskStarted) {
+      flush()
+      pendingTurn = start(p.turn_id)
+      return
+    }
+    const currentTurn = key => {
+      turn ??= pendingTurn ?? start(key)
+      pendingTurn = undefined
+      return turn
+    }
+    if (row.type === "user" || (row.type === "response_item" && p.role === "user") || event?.type === "user_message") {
+      const line = event ? JSON.stringify({ ...row, type: "response_item", payload: {
+        type: "message", role: "user", content: [{ type: "input_text", text: p.message }],
+      } }) : text
+      const message = reader.parse(line, state, context)[0]?.message
+      if (message?.by === "user" && message.kind === "prompt") {
+        if (claude || (search && turn?.prompt && turn.prompt !== message.text)) flush()
+        currentTurn(row.uuid).prompt ??= message.text
+      } else if (message?.by === "wake") {
+        currentTurn(row.uuid).actor = "automation"
+      }
+    }
+    const content = row.message?.content
+    const call = claude ? Array.isArray(content) && content.some(block => block?.type === "tool_use" || block?.type === "tool_result")
+      : row.type === "response_item" && p.type === "function_call" || CODEX_CALL_EVENTS.has(event?.type)
+    if (call) currentTurn().records.push(row)
+  }, { strict: true, returnCursor: false })
+  flush()
+  if (!search && cursor.offset !== stat.size) throw new Error("A workflow transcript is incomplete. Retry after it finishes writing.")
+}
+
+export function scanTranscripts(home, source, projects, visit, archived, { search, env = {} } = {}) {
+  const claude = source === "claude"
+  const codexHome = env.CODEX_HOME || join(home, ".codex")
+  const roots = [claude ? join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "projects") : join(codexHome, "sessions")]
+  const archive = join(codexHome, "archived_sessions")
+  if (!claude && (archived || existsSync(archive))) roots.push(archive)
+  for (const root of roots) {
+    if (search && !existsSync(root)) continue
+    for (const path of walk(root, claude ? /\.jsonl$/ : /^rollout-.*\.jsonl$/, 8, true)) {
+      const stat = statSync(path)
+      visit(path, [stat.ino, stat.size, stat.mtimeMs, ...(search ? [stat.ctimeMs] : [])], record => transcript(home, source, path, stat, projects, record, search))
+    }
+  }
+  return roots.includes(archive)
+}
+
+function readThread(thread, items, messages, record) {
+  const groups = new Map()
+  const requests = new Map()
+  const attempted = new Set()
+  const agent = JSON.parse(thread.payload_json).lineage?.relationshipToParent === "subagent"
+  for (const row of messages.iterate(thread.thread_id)) {
+    const msg = JSON.parse(row.payload_json)
+    if (!row.run_id || agent || requests.has(row.run_id)) continue
+    const human = msg.createdBy === "user" && !msg.notification && !msg.delegatedCompletion
+    requests.set(row.run_id, { at: Date.parse(row.created_at), actor: human ? "user" : "automation", prompt: human ? msg.text : undefined })
+  }
+  for (const row of items.iterate(thread.thread_id)) {
+    const payload = JSON.parse(row.payload_json)
+    const steps = t3Steps(payload, row.status)
+    if (!steps.length) continue
+    attempted.add(row.run_id)
+    const name = payload.toolName
+    const source = /^(executor\.invoke|mcp__executor__invoke)$/.test(name) ? "invoke"
+      : /^(executor\.|mcp__executor__)/.test(name) ? "executor" : "t3"
+    const runId = row.run_id && JSON.stringify([thread.thread_id, row.run_id])
+    const key = JSON.stringify([source, runId, runId ? null : row.turn_item_id])
+    const group = groups.get(key) ?? {
+      source, runId, eventId: row.turn_item_id, steps: [], actor: agent ? "agent" : "unknown",
+      at: Date.parse(payload.startedAt ?? row.updated_at), ...requests.get(row.run_id),
+    }
+    group.steps.push(...steps)
+    groups.set(key, group)
+  }
+  for (const group of groups.values()) record(group)
+  for (const [id, request] of requests) {
+    if (!attempted.has(id) && request.prompt)
+      record({ source: "t3", ...request, runId: JSON.stringify([thread.thread_id, id]), steps: [] })
+  }
+}
+
+export function scanT3(home, projects, visit, { search, dir = join(home, ".t3") } = {}) {
+  const db = new DatabaseSync(t3Database(dir), { readOnly: true })
+  try {
+    db.exec("BEGIN")
+    const projectList = JSON.stringify([...projects])
+    const folder = search ? "coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)" : "p.workspace_root"
+    const matched = db.prepare(`SELECT t.thread_id, t.updated_at, t.payload_json
+      FROM orchestration_v2_projection_threads t JOIN projection_projects p USING (project_id)
+      WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND ${folder} IN (SELECT value FROM json_each(?))
+      ${search ? "AND t.archived_at IS NULL AND p.archived_at IS NULL" : ""}`).all(projectList)
+    if (!matched.length) return
+    const itemRevisions = new Map()
+    for (const row of db.prepare(`SELECT i.thread_id,
+      json_group_array(json_array(i.turn_item_id, i.run_id, i.ordinal, i.status, i.updated_at) ORDER BY i.ordinal, i.turn_item_id) AS revision
+      FROM orchestration_v2_projection_turn_items i
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      JOIN projection_projects p USING (project_id)
+      WHERE i.type = 'dynamic_tool' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND ${folder} IN (SELECT value FROM json_each(?))
+      GROUP BY i.thread_id`).all(projectList)) {
+      itemRevisions.set(row.thread_id, row.revision)
+    }
+    const messageRevisions = new Map()
+    for (const row of db.prepare(`SELECT m.thread_id,
+      json_group_array(json_array(m.message_id, m.run_id, m.updated_at) ORDER BY m.created_at, m.message_id) AS revision
+      FROM orchestration_v2_projection_messages m
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+      JOIN projection_projects p USING (project_id)
+      WHERE m.role = 'user' AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        AND ${folder} IN (SELECT value FROM json_each(?))
+      GROUP BY m.thread_id`).all(projectList)) {
+      messageRevisions.set(row.thread_id, row.revision)
+    }
+    const items = db.prepare(`SELECT turn_item_id, run_id, status, updated_at, payload_json
+      FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'dynamic_tool' ORDER BY ordinal, turn_item_id`)
+    const messages = db.prepare(`SELECT message_id, run_id, created_at, payload_json
+      FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'user' ${search ? "AND streaming = 0" : ""} ORDER BY created_at, message_id`)
+    for (const thread of matched) {
+      const id = thread.thread_id
+      const revision = [thread.updated_at, { revision: itemRevisions.get(id) ?? "[]" }, { revision: messageRevisions.get(id) ?? "[]" }]
+      if (search) {
+        const { delegatedFrom, lineage, handoff } = JSON.parse(thread.payload_json)
+        if (delegatedFrom || lineage?.relationshipToParent === "subagent" || lineage?.sideChat || lineage?.workflowStep || handoff?.state === "departed") continue
+        visit(id, revision, record => readPrompts(id, items, messages, record))
+      } else visit(id, revision, record => readThread(thread, items, messages, record))
+    }
+  } finally {
+    db.close()
+  }
+}
+
+// Workflow reports group by executor. Search keeps all human messages, even
+// when several were sent during one run or that run never used a tool.
+function readPrompts(id, items, messages, record) {
+  const byRun = new Map()
+  for (const row of items.iterate(id)) {
+    if (!row.run_id) continue
+    const steps = byRun.get(row.run_id) ?? []
+    steps.push(...t3Steps(JSON.parse(row.payload_json), row.status))
+    byRun.set(row.run_id, steps)
+  }
+  for (const row of messages.iterate(id)) {
+    const msg = JSON.parse(row.payload_json)
+    if (msg.createdBy !== "user" || msg.notification || msg.delegatedCompletion) continue
+    if (/^(?:Ultrathink:\s*)?\[User attached one or more files without additional text\./i.test(msg.text)) continue
+    record({
+      session: id, runId: row.run_id && JSON.stringify([id, row.run_id]), eventId: row.message_id,
+      at: Date.parse(row.created_at), prompt: msg.text, steps: byRun.get(row.run_id) ?? [],
+    })
+  }
+}

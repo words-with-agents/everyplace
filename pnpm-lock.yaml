@@ -242,6 +242,12 @@ importers:
       '@everyplace/ai-handoff':
         specifier: workspace:*
         version: link:packages/ai-handoff
+      '@everyplace/ai-session-index':
+        specifier: workspace:*
+        version: link:packages/ai-session-index
+      '@everyplace/t3-threads':
+        specifier: workspace:*
+        version: link:packages/t3-threads
       '@everyplace/teleproxy':
         specifier: workspace:*
         version: link:packages/teleproxy
@@ -330,6 +336,17 @@ importers:
       typescript:
         specifier: 6.0.3
         version: 6.0.3
+
+  packages/ai-session-index:
+    dependencies:
+      '@everyplace/t3-threads':
+        specifier: workspace:*
+        version: link:../t3-threads
+      '@loadsheet/harnesses':
+        specifier: ^0.4.2
+        version: 0.4.2(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)(yaml-eslint-parser@2.1.0)
+
+  packages/t3-threads: {}
 
   packages/teleproxy:
     dependencies:

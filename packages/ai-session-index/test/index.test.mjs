@@ -1,0 +1,124 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { sessionSearch } from "@everyplace/ai-session-index"
+
+const timestamp = "2026-10-22T11:15:00Z"
+const encode = (...rows) => rows.map(row => JSON.stringify({ timestamp, ...row }) + "\n").join("")
+const claude = (cwd, prompt) => ({ type: "user", uuid: "turn", sessionId: "native", cwd, message: { content: prompt } })
+
+function fixture(t) {
+  const home = mkdtempSync(join(tmpdir(), "session-index-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const project = join(home, "demo")
+  const other = project + "-other"
+  const cache = join(home, "cache")
+  const env = { HOME: home, T3CODE_HOME: join(home, "t3"), CODEX_HOME: join(home, "codex") }
+  for (const dir of [project, other, ".claude/projects", "codex/sessions", "t3/userdata"]) mkdirSync(dir.startsWith(home) ? dir : join(home, dir), { recursive: true })
+  const file = join(home, ".claude/projects/session.jsonl")
+  const search = sessionSearch({ project, home, cache, env })
+  return { home, project, other, cache, env, file, search }
+}
+
+test("per-project cache follows edits, deletions and late tool results, without indexing private outputs", t => {
+  const { project, other, cache, file, search } = fixture(t)
+  writeFileSync(file, encode(claude(other, "needle foreign"), claude(project, "needle one"),
+    { type: "assistant", sessionId: "native", message: { content: [{ type: "tool_use", id: "c", name: "mcp__drop__publish", input: { file: "sensitiveinput" } }] } }))
+  const query = { query: "needle" }
+  const first = search(query)
+  assert.equal(first.matches.length, 1)
+  assert.equal(first.matches[0].link, "claude:native")
+  assert.equal(first.matches[0].turn, "turn")
+  assert.equal(first.matches[0].tools[0].status, "unknown")
+  appendFileSync(file, encode({ type: "user", sessionId: "native", message: { content: [{ type: "tool_result", tool_use_id: "c", is_error: true, content: "sensitiveoutput" }] } }))
+  assert.equal(search(query).matches[0].tools[0].status, "failure")
+  const path = join(cache, readdirSync(cache)[0])
+  assert.equal(statSync(path).mode & 0o777, 0o600)
+  assert.doesNotMatch(readFileSync(path, "latin1"), /sensitiveinput|sensitiveoutput|foreign/)
+  writeFileSync(file, encode(claude(project, "new phrase")))
+  assert.deepEqual(search(query).matches, [])
+  assert.equal(search({ query: "new phrase" }).matches.length, 1)
+  assert.deepEqual(search({ query: 'new" OR "foreign' }).matches, [])
+  appendFileSync(file, "bad json\n")
+  assert.deepEqual(search({ query: "new" }), { matches: [], skipped: 1 })
+  writeFileSync(file, encode(claude(project, "new phrase")))
+  assert.equal(search({ query: "new" }).matches.length, 1)
+  rmSync(file)
+  assert.deepEqual(search({ query: "new" }), { matches: [], skipped: 0 })
+  assert.throws(() => search({ query: "" }))
+  assert.throws(() => search({ ...query, limit: 51 }))
+})
+
+test("standalone CLI finds a Codex request once despite replay, ignores inherited prompts and incomplete rows", t => {
+  const { project, home, env } = fixture(t)
+  const event = payload => ({ type: "event_msg", payload })
+  writeFileSync(join(home, "codex/sessions/rollout-user.jsonl"), encode(
+    { type: "session_meta", payload: { id: "codex-id", cwd: project } },
+    event({ type: "task_started", turn_id: "run" }),
+    { ...event({ type: "user_message", message: "needle inherited" }), metadata: { inherited_user_message: true } },
+    event({ type: "user_message", message: "needle second" }),
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "needle second" }] } },
+    event({ type: "mcp_tool_call_end", call_id: "drop", invocation: { server: "drop", tool: "publish" }, result: { Ok: {} } }),
+  ) + '{"type":')
+  const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url))
+  const { matches } = JSON.parse(execFileSync(process.execPath, [cli, "--project", project, "needle"], { env }))
+  assert.equal(matches.length, 1)
+  assert.equal(matches[0].link, "codex:codex-id")
+  assert.equal(matches[0].excerpt, "needle second")
+  assert.equal(matches[0].turn, "run")
+  assert.equal(matches[0].tools[0].status, "success")
+})
+
+test("T3 owns provider copies and only active human turns in the selected project are searchable", t => {
+  const { project, other, cache, env, home, file, search } = fixture(t)
+  writeFileSync(file, encode(claude(project, "needle managed")))
+  assert.equal(search({ query: "managed" }).matches.length, 1)
+  writeFileSync(join(home, "t3/userdata/environment-id"), "env")
+  const db = new DatabaseSync(join(home, "t3/userdata/statev2.sqlite"))
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE projection_projects(project_id,workspace_root,deleted_at,archived_at);
+    CREATE TABLE orchestration_v2_projection_threads(thread_id,project_id,updated_at,deleted_at,archived_at,payload_json);
+    CREATE TABLE orchestration_v2_projection_messages(message_id,thread_id,run_id,role,created_at,updated_at,streaming,payload_json);
+    CREATE TABLE orchestration_v2_projection_turn_items(thread_id,run_id,turn_item_id,ordinal,type,status,updated_at,payload_json);
+    CREATE TABLE orchestration_v2_projection_provider_threads(payload_json);
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('{"nativeThreadRef":{"nativeId":"native"}}');
+    INSERT INTO orchestration_v2_projection_threads VALUES ('mcp:t','a','now',NULL,NULL,'{}');
+  `)
+  db.prepare("INSERT INTO projection_projects VALUES('a',?,NULL,NULL)").run(project)
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES ('side','a','now',NULL,NULL,?)").run(JSON.stringify({ worktreePath: other }))
+  db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES('side-msg','side','side-run','user',?,1,0,?)")
+    .run(timestamp, JSON.stringify({ createdBy: "user", text: "needle branch" }))
+  for (const [id, input] of Object.entries({
+    first: { createdBy: "user", text: "needle one" },
+    second: { createdBy: "user", text: "needle two" },
+    attachment: { createdBy: "user", text: "[User attached one or more files without additional text. needle]" },
+    bot: { createdBy: "agent", text: "needle bot" },
+    wake: { createdBy: "user", text: "needle wake", notification: true },
+  })) db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES(?,'mcp:t','run','user',?,1,0,?)").run(id, timestamp, JSON.stringify(input))
+  const query = { query: "needle" }
+  const { matches } = search(query)
+  assert.deepEqual(matches.map(hit => hit.event), ["second", "first"])
+  assert.equal(matches[0].link, "t3-thread://v2/env/mcp%3At")
+  const local = new DatabaseSync(join(cache, readdirSync(cache)[0]), { readOnly: true })
+  assert.equal(local.prepare("SELECT count(*) AS n FROM prompts WHERE prompts MATCH 'managed'").get().n, 0)
+  local.close()
+  const side = sessionSearch({ project: other, home, cache, env })
+  assert.deepEqual(side(query).matches.map(hit => hit.event), ["side-msg"])
+  assert.equal(search({ ...query, limit: 1 }).matches.length, 1)
+  db.exec("DELETE FROM orchestration_v2_projection_messages WHERE message_id='first'")
+  assert.equal(search(query).matches.length, 1)
+  db.exec("UPDATE orchestration_v2_projection_threads SET archived_at = 'later'")
+  assert.deepEqual(search(query).matches, [])
+  db.exec("UPDATE orchestration_v2_projection_threads SET archived_at = NULL, payload_json = '{\"lineage\":{\"workflowStep\":true}}'")
+  assert.deepEqual(search(query).matches, [])
+  rmSync(join(home, "t3/userdata/statev2.sqlite"))
+  assert.deepEqual(search(query).matches, [])
+  writeFileSync(file, encode(claude(project, "needle managed after offline edit")))
+  assert.deepEqual(search(query).matches, [])
+})

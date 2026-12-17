@@ -88,6 +88,8 @@
   "devDependencies": {
     "@everyplace/ai-context": "workspace:*",
     "@everyplace/ai-handoff": "workspace:*",
+    "@everyplace/ai-session-index": "workspace:*",
+    "@everyplace/t3-threads": "workspace:*",
     "@everyplace/teleproxy": "workspace:*",
     "@types/node": "^26.6.10",
     "@typescript-eslint/parser": "^8.76.0",

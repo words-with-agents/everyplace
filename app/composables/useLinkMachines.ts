@@ -195,7 +195,7 @@ export interface SessionItem {
   title: string | null
   folder: string | null
   lastActivity: number
-  t3?: { threadId: string, title: string, current?: boolean }
+  t3?: { environmentId?: string, threadId: string, title: string, current?: boolean }
   send?: { via: "t3" | "claude" | "codex", caveat?: "open-elsewhere" } | null
 }
 

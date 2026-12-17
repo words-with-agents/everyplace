@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { parseThread } from "@everyplace/t3-threads/links"
 import { sessionLink } from "whoacted"
 import type { SkillAction, SkillDetails, SkillRole } from "../../../shared/skill-releases"
 import { changedFiles, skillFiles } from "../../utils/skill-review"
@@ -11,7 +12,12 @@ const { run, pending, error } = useSkillActions(props.workspaceId)
 const open = ref(false)
 const detail = shallowRef<SkillDetails>()
 const selected = computed(() => detail.value?.history.find(row => row.version === detail.value?.release.version))
-const session = computed(() => sessionLink(selected.value?.agent?.session?.thread))
+const session = computed(() => {
+  const thread = selected.value?.agent?.session?.thread
+  const ref = thread && parseThread(thread)
+  // whoacted encodes the two literal ids when building a hosted link.
+  return sessionLink(ref && ref.environmentId ? `t3-thread://v2/${ref.environmentId}/${ref.threadId}` : thread)
+})
 const email = ref("")
 const role = ref<SkillRole>("read")
 const section = ref("")
