@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { actionPrompt, migrationPrompt, type PromptContext } from "../../utils/action-prompt"
 
-const props = defineProps<(PromptContext & { importProfile?: never }) | { action: "migrate-from-executor"; importProfile: string }>()
+const props = defineProps<(PromptContext & { importProfile?: never; iconOnly?: boolean }) | { action: "migrate-from-executor"; importProfile: string; iconOnly?: boolean }>()
 const origin = useRequestURL().origin
 const archive = useRuntimeConfig().public.everyplaceCliArchive || undefined
 const prompt = computed(() => props.action === "migrate-from-executor"
@@ -22,7 +22,7 @@ const label = computed(() => `Copy ${subjects[props.action]} prompt`)
   <UiTooltip v-slot="{ trigger }" :text="`Paste this into your agent. “${prompt}”`">
     <UiCopyButton
       v-bind="trigger" class="h-auto min-h-8 max-w-full text-sm whitespace-normal text-dimmed [--icon-size:1em] hover:text-default" variant="ghost" size="sm"
-      :value="prompt" :label="label"
+      :value="prompt" :label="label" :icon-only="iconOnly"
     />
   </UiTooltip>
 </template>
