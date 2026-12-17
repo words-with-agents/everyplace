@@ -19,11 +19,22 @@ export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
 type SelectUpstream = ReturnType<typeof createUpstreamRouter>
-type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
+type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, client: string, bytes?: number, streamFailed?: boolean, replyTail?: string }
+
+export interface TokenCounts {
+  input: number
+  cached: number
+  output: number
+  reasoning: number
+}
 
 export interface RequestMetrics {
   endpoint: Endpoint
   route: Route
+  /** `actions:<repository id>` for a GitHub Actions job, else the name Codex sends as `originator`, else `unknown`. */
+  client: string
+  /** Counts from the reply's final usage report. Cached input is part of input and reasoning part of output. */
+  tokens?: TokenCounts
   bytes: number
   durationMs: number
   failed: boolean
@@ -44,6 +55,14 @@ const codexRequestHeaders = ["originator", "x-client-request-id", "x-openai-inte
 const returnedResponseHeaders = ["content-type", "cache-control", "retry-after", "request-id", "x-request-id"]
 const maxBodyBytes = 32 * 1024 * 1024
 const anthropicVersion = "2023-06-01"
+// A reply reports its token counts near its end, after the output.
+const replyTailLength = 8192
+const tokenFields = {
+  input: /"(?:input|prompt)_tokens": ?(\d+)/,
+  cached: /"cached_tokens": ?(\d+)/,
+  output: /"(?:output|completion)_tokens": ?(\d+)/,
+  reasoning: /"reasoning_tokens": ?(\d+)/,
+}
 
 class HttpError extends Error {
   readonly status: number
@@ -71,17 +90,18 @@ export function createTeleproxy(
   const server = createServer((req, res) => {
     const id = randomUUID()
     const started = performance.now()
-    const entry: RequestInfo = { path: "-", route: "native" }
+    const entry: RequestInfo = { path: "-", route: "native", client: "unknown" }
     res.setHeader("x-teleproxy-request-id", id)
     res.on("close", () => {
-      const { path, route, bytes } = entry
+      const { path, route, bytes, client } = entry
       const status = res.statusCode
       const ms = Math.round(performance.now() - started)
       const complete = res.writableFinished
-      log(JSON.stringify({ event: "request", id, ...entry.actions, method: req.method, path, route, status, ms, complete }))
+      const tokens = entry.replyTail === undefined ? undefined : tokenCounts(entry.replyTail)
+      log(JSON.stringify({ event: "request", id, ...entry.actions, method: req.method, path, route, status, ms, complete, client, tokens }))
       if (onRequest && bytes !== undefined && path !== "-") {
         try {
-          onRequest({ endpoint: path, route, bytes, durationMs: ms, failed: !complete || status >= 400 || entry.streamFailed === true })
+          onRequest({ endpoint: path, route, client, tokens, bytes, durationMs: ms, failed: !complete || status >= 400 || entry.streamFailed === true })
         } catch {
           log(JSON.stringify({ event: "usage_error" }))
         }
@@ -209,7 +229,12 @@ async function handle(
     const { repositoryId, runId } = payload
     if (typeof repositoryId !== "string" || typeof runId !== "string") throw invalid
     entry.actions = { repositoryId, runId }
-  } else validateClient(req, tokenDigests)
+    entry.client = `actions:${repositoryId}`
+  } else {
+    validateClient(req, tokenDigests)
+    const { originator } = req.headers
+    if (typeof originator === "string" && /^[\w.-]{1,64}$/.test(originator)) entry.client = originator
+  }
   const url = new URL(req.url ?? "/", "http://pilot")
   if (!Object.hasOwn(endpoints, url.pathname)) throw new HttpError(404, "not_found_error", "path not allowed")
   const endpoint = url.pathname as Endpoint
@@ -248,7 +273,7 @@ async function handle(
       && (!config.pool || endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens")
     if (streamPassthrough) {
       const streamed = countBody(req, endpoint === "/v1/messages/count_tokens" ? undefined : size => { entry.bytes = size })
-      return passthrough(config, selectUpstream, http, res, endpoint, search, headers, streamed)
+      return passthrough(config, selectUpstream, http, res, endpoint, search, headers, streamed, entry)
     }
   }
 
@@ -275,7 +300,7 @@ async function handle(
   }
 
   if (!route || !body) {
-    const pending = passthrough(config, selectUpstream, http, res, endpoint, search, headers, body)
+    const pending = passthrough(config, selectUpstream, http, res, endpoint, search, headers, body, entry)
     body = undefined
     return pending
   }
@@ -300,13 +325,29 @@ async function passthrough(
   search: URLSearchParams,
   headers: Headers,
   body: RequestBody,
+  entry: RequestInfo,
 ): Promise<void> {
   const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body)
   body = undefined
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
-  await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
+  const source = Readable.fromWeb(upstream.body as NodeReadableStream)
+  if (upstream.ok && (endpoint === "/v1/responses" || endpoint === "/v1/chat/completions")) {
+    entry.replyTail = ""
+    source.on("data", (chunk: Buffer) => {
+      entry.replyTail = (entry.replyTail + chunk.subarray(-replyTailLength).toString("latin1")).slice(-replyTailLength)
+    })
+  }
+  await pipeline(source, res)
+}
+
+/** Reads the last usage report of a Responses or Chat Completions reply. JSON escapes quotes inside strings, so output text cannot match. */
+function tokenCounts(tail: string): TokenCounts | undefined {
+  const usage = tail.slice(tail.lastIndexOf('"usage":'))
+  const count = (field: RegExp) => Number(field.exec(usage)?.[1] ?? 0)
+  if (!tokenFields.input.test(usage)) return undefined
+  return { input: count(tokenFields.input), cached: count(tokenFields.cached), output: count(tokenFields.output), reasoning: count(tokenFields.reasoning) }
 }
 
 interface PreparedTranslation {
