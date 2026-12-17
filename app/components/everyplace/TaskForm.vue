@@ -40,10 +40,11 @@ const busy = ref(false)
 const failure = ref("")
 
 // An edited task keeps its own time zone, so 09:00 stays the same moment when someone edits it from elsewhere.
-const timeZone = source?.schedule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+const localZone = exact.resolvedOptions().timeZone
+const timeZone = source?.schedule.timeZone ?? localZone
 const schedule = computed((): TaskSchedule => form.every === "hour" || form.every === "6h"
   ? { every: form.every, timeZone }
-  : { every: form.every, at: form.at, days: form.every === "week" ? [form.weekDay] : form.days, timeZone })
+  : { every: form.every, at: form.at, days: form.every === "week" ? [form.weekDay] : form.days.toSorted((a, b) => a - b), timeZone })
 const valid = computed(() => form.every !== "day" || form.days.length > 0)
 const nextAt = computed(() => valid.value && /^\d\d:\d\d$/.test(form.at) ? nextRun(schedule.value, Date.now()) : null)
 
@@ -95,7 +96,8 @@ async function save() {
         </button>
       </div>
       <div v-if="form.every === 'day' || form.every === 'week'" class="flex flex-wrap items-center gap-3">
-        <UiInput v-model="form.at" type="time" required aria-label="Time" class="w-32" />
+        <UiInput v-model="form.at" type="time" required :aria-label="timeZone === localZone ? 'Time' : `Time in ${timeZone}`" class="w-32" />
+        <span v-if="timeZone !== localZone" class="text-xs text-muted">{{ timeZone }}</span>
         <select v-if="form.every === 'week'" v-model="form.weekDay" aria-label="Day" class="cursor-pointer bg-default pointer-coarse:min-h-11">
           <option v-for="day in week" :key="day" :value="day">{{ weekdays[day] }}</option>
         </select>
@@ -104,7 +106,7 @@ async function save() {
         </div>
       </div>
       <p v-if="!valid" class="text-xs text-error">Pick at least one day.</p>
-      <p v-else-if="nextAt" class="text-xs text-muted">Next run {{ exact.format(nextAt) }}</p>
+      <p v-else-if="nextAt" class="text-xs text-muted">Next run {{ exact.format(nextAt) }}<span v-if="timeZone !== localZone"> (local time, {{ localZone }})</span></p>
     </fieldset>
     <RunSettings v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
     <UiFormField label="Worktree base">
