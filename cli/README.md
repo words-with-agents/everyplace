@@ -120,3 +120,38 @@ This finds groups with two or more reports and at least one blocked task. Other 
 - Add `--fleet-limitations` to `everyplace mcp` or the local gateway to expose `get_my_limitations` for this pairing. On the hosted connector, this tool requires profile read or publish access and connector access to usage. Only product admins can use `get_limitations`. Fleet counts never enter product feedback.
 - Use `everyplace limitations sharing pause` to stop automatic uploads. Use `everyplace limitations sharing withdraw` to also replace shared days with empty snapshots and keep local reports. If withdrawal is pending, run `everyplace sync` when online. Resume with `limitations sharing sync` and all approved names.
 - Local writes remove reports older than 90 UTC days. `everyplace unpair` erases private reports for that pairing, even after revocation. To erase local reports while paired, run `everyplace workflows --clear-limitations`. Pause first to keep existing counts online or add `--share-limitations` to retract them immediately. If retraction fails, retry with `everyplace workflows --share-limitations` before recording more reports.
+
+## Prepare a conversation excerpt
+
+Run `everyplace context snapshot.json` to see the space left for history.
+A snapshot contains the current session identity, model limits and messages.
+
+```json
+{
+  "provider": "local", "model": "agent", "sessionId": "s1", "nativeId": "n1",
+  "windowTokens": 100000, "estimatedTokens": 70000,
+  "messages": [{ "role": "user", "text": "Check the latest build." }]
+}
+```
+
+`everyplace context snapshot.json --prepare` writes a private JSON excerpt
+to stdout. Save it in a protected file. The command keeps recent complete
+messages within the byte limit. It runs locally and calls no model.
+Run `everyplace context snapshot.json --apply prepared.json` with the latest
+snapshot to validate and print the excerpt. Changed messages and model
+switches invalidate it.
+
+For continuous use, pipe one JSON snapshot per line to `everyplace context --watch`.
+The command emits `idle` below 65% usage or when no space remains. It cancels
+unfinished excerpts as newer snapshots arrive. A `ready` or `reused` response
+contains the validated excerpt in `prepared`. An `error` response describes a
+snapshot it could not summarize. Keep the output private.
+
+## Propose a move from T3
+
+From a T3 agent with its authenticated MCP bridge, run `everyplace handoff`.
+You can suggest a destination with `--environment <id>` and optionally
+`--project <id>`. Use `--prompt-file <path>` for a reviewed continuation
+prompt. The CLI passes it through stdin. T3 asks you to confirm the destination
+before it moves the conversation and Git work. A result of `proposed` means
+the decision is still pending. Check the thread before retrying a failed call.

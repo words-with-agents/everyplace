@@ -38,6 +38,7 @@ try {
     { entry: "usage/limitations.mjs", external: ["./label.mjs", "./workflow-report.mjs", "../redaction.mjs"] },
     { entry: "usage/workflow-library.mjs", external: [] },
     { entry: "teleproxy-commands.mjs", external: ["./claude-launch.mjs"] },
+    { entry: "continuity.mjs", external: [] },
     { entry: "shared.mjs", external: ["yaml"] },
     { entry: "gateway-data.mjs", external: [] },
     { entry: "models.mjs", external: ["./files.mjs", "skillrc/*", "fleethosts/*"] },
@@ -61,6 +62,7 @@ try {
     const bundled = name === "confbox" ? gunzipSync(readFileSync(join(dir, "dist/THIRD-PARTY-LICENSES.md.gz"))) : ""
     return `${name}@${version}\n${license}\n${bundled}`
   })
+  notices.push(readFileSync("packages/ai-context/NOTICE", "utf8"))
   writeFileSync(join(stage, "src/THIRD-PARTY-LICENSES.txt"), notices.join("\n"))
 
   const cli = manifest("cli")
