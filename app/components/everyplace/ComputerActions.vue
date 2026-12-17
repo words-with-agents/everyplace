@@ -2,7 +2,7 @@
 const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
 const KINDS: Record<string, string> = {
   revive: "Revived a session", park: "Parked a session", discharge: "Discharged a session", give_up: "Gave up on a session",
-  rotate_account: "Switched account", warm_quota: "Warmed the weekly quota", webhook_run: "Ran a webhook",
+  rotate_account: "Switched account", warm_quota: "Warmed the weekly quota", webhook_run: "Ran a webhook", task_run: "Ran a scheduled task",
 }
 const CAUSES: Record<string, string> = {
   quota: "out of quota", provider_outage: "provider outage", memory: "low memory", restart: "restart", transient: "transient error",

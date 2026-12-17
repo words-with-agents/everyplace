@@ -10,7 +10,7 @@ import { translateRequest, translateResponse, translateStream, UnsupportedFeatur
 import type { Route, TeleproxyConfig } from "./config.ts"
 import { anthropicDisabled, keepAliveFetch, retryAfter, usageError, type RequestBody } from "./pool.ts"
 import { upgradeResponses } from "./websocket.ts"
-import { turnStateHeader } from "./continuations.ts"
+import { codexResponseHeaders, turnStateHeader } from "./continuations.ts"
 import { parsePromptTurns, type PromptInput } from "./prompts.ts"
 import { createUpstreamRouter } from "./upstream.ts"
 
@@ -39,6 +39,8 @@ const endpoints = {
   "/v1/chat/completions": { method: "POST", query: [] },
 }
 const forwardedRequestHeaders = ["accept", "anthropic-version", "anthropic-beta", "content-type"]
+// Codex describes the request body and its thread in these, besides its x-codex-* headers.
+const codexRequestHeaders = ["originator", "x-client-request-id", "x-openai-internal-codex-responses-lite", "x-openai-subagent"]
 const returnedResponseHeaders = ["content-type", "cache-control", "retry-after", "request-id", "x-request-id"]
 const maxBodyBytes = 32 * 1024 * 1024
 const anthropicVersion = "2023-06-01"
@@ -170,7 +172,11 @@ function nativeHeaders(config: TeleproxyConfig, req: IncomingMessage, endpoint: 
   const names = (config.pool || config.messages) && codex
     ? ["session_id", "conversation_id", "openai-beta", turnStateHeader, "x-codex-turn-metadata"]
     : endpoint === "/v1/responses" ? [turnStateHeader] : []
-  if (config.pool && codex) names.push("thread-id", "session-id")
+  if (config.pool && codex) {
+    names.push("thread-id", "session-id", ...codexRequestHeaders, ...Object.keys(req.headers).filter(name => name.startsWith("x-codex-")))
+    // Other clients keep the proxy's own user agent. Only Codex names itself with an originator.
+    if (req.headers.originator) names.push("user-agent")
+  }
   for (const name of names) {
     const value = req.headers[name]
     if (typeof value === "string") headers.set(name, value)
@@ -297,7 +303,7 @@ async function passthrough(
 ): Promise<void> {
   const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body)
   body = undefined
-  const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, turnStateHeader] : returnedResponseHeaders
+  const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
   await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)

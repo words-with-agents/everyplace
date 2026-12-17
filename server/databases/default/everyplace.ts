@@ -4,6 +4,7 @@ import type { ComputerIcon, ComputerSession } from "../../../shared/computer-act
 import type { ProxyAccount, ProxyEndpoint } from "../../../shared/teleproxy.ts"
 import type { Inventory } from "../../../shared/connection-inventory.ts"
 import type { ReadPreferenceSelection } from "../../../shared/read-preference.ts"
+import type { TaskSchedule } from "../../../shared/schedule.ts"
 import type { McpFeedbackReport } from "@vite-hub/mcp"
 import type { LimitationRow } from "../../../cli/src/usage/limitations.mjs"
 import type { Row as WorkflowRow } from "@loadsheet/harnesses/workflows"
@@ -368,7 +369,11 @@ export type WebhookFilter = { path: string; equals?: string | number | boolean |
 export const webhookOutcomes = ["accepted", "duplicate", "filtered", "rejected_signature", "rate_limited", "disabled", "expired"] as const
 export const webhookStates = ["queued", "claimed", "started", "finished", "failed"] as const
 
-/** An incoming HTTP request starts an agent session. Only the SHA-256 of the URL token is stored. */
+/**
+ * An incoming HTTP request starts an agent session. Only the SHA-256 of the URL token is stored.
+ * A row with a `schedule` is a scheduled task, not a webhook: it never answers on the public URL, its token hash
+ * belongs to a random value nobody sees, and computers create its runs when they poll (see `server/utils/tasks.ts`).
+ */
 export const webhooks = sqliteTable("webhooks", {
   id: text("id").primaryKey(),
   workspaceId: text("workspace_id").notNull().references(() => everyplaceWorkspaces.id, { onDelete: "cascade" }),
@@ -391,7 +396,14 @@ export const webhooks = sqliteTable("webhooks", {
   maxPerHour: integer("max_per_hour").notNull(),
   maxAgeSeconds: integer("max_age_seconds").notNull(),
   createdAt: integer("created_at").notNull(),
-}, t => [index("webhooks_workspace_idx").on(t.workspaceId), index("webhooks_machine_idx").on(t.machineId)])
+  schedule: text("schedule", { mode: "json" }).$type<TaskSchedule>(),
+  /** The next slot of a task that is not paused. The slot's time is also the replay key of its run. */
+  nextRunAt: integer("next_run_at"),
+}, t => [
+  index("webhooks_workspace_idx").on(t.workspaceId),
+  index("webhooks_machine_idx").on(t.machineId),
+  index("webhooks_next_run_idx").on(t.nextRunAt).where(sql`${t.nextRunAt} IS NOT NULL`),
+])
 
 /** One row per request. `state` follows an accepted delivery from queued to the session the computer started. */
 export const webhookDeliveries = sqliteTable("webhook_deliveries", {

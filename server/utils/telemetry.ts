@@ -14,6 +14,7 @@ const paths = [
 const silentPolls = new Set([
   "POST /api/device/sync",
   "POST /api/device/answer",
+  "POST /api/device/hooks",
   "POST /api/device/teleproxy",
   "GET /api/teleproxy/v1/summary",
   "GET /api/workspaces/:workspace",
@@ -27,9 +28,9 @@ export function routeName(path: string) {
   if (path.startsWith("/api/hooks/")) return "/api/hooks"
   if (path.startsWith("/api/auth/passkey/")) return "/api/auth/passkey"
   if (path.startsWith("/api/auth/")) return "/api/auth"
-  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair|primary|doctor|access|sync|usage|activity|jobs|teleproxy|webhooks)(\/[^/]+)?)?$/)
+  const ws = path.match(/^\/api\/workspaces\/[^/]+(?:\/(items|machines|pair|primary|doctor|access|sync|usage|activity|jobs|teleproxy|webhooks|tasks)(\/[^/]+(\/run)?)?)?$/)
   if (!ws) return "/other"
-  return "/api/workspaces/:workspace" + (ws[1] ? "/" + ws[1] : "") + (ws[2] ? "/:id" : "")
+  return "/api/workspaces/:workspace" + (ws[1] ? "/" + ws[1] : "") + (ws[2] ? "/:id" : "") + (ws[3] ?? "")
 }
 
 export function shouldDrainEvent(event: WideEvent) {

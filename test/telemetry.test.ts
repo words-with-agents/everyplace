@@ -54,12 +54,14 @@ test("routeName recognizes teleproxy and limitations routes", () => {
   assert.equal(routeName("/api/device/limitations"), "/api/device/limitations")
   assert.equal(routeName("/api/teleproxy/v1/summary"), "/api/teleproxy/v1/summary")
   assert.equal(routeName("/api/workspaces/ws_secret/teleproxy"), "/api/workspaces/:workspace/teleproxy")
+  assert.equal(routeName("/api/workspaces/ws_secret/tasks/wh_secret/run"), "/api/workspaces/:workspace/tasks/:id/run")
 })
 
 test("shouldDrainEvent drops 200 OK high-frequency polling routes while keeping errors, writes, usage, and browser events", () => {
   const silent: [string, string][] = [
     ["POST", "/api/device/sync"],
     ["POST", "/api/device/answer"],
+    ["POST", "/api/device/hooks"],
     ["POST", "/api/device/teleproxy"],
     ["GET", "/api/teleproxy/v1/summary"],
     ["GET", "/api/workspaces/ws_123"],
