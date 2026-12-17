@@ -615,6 +615,23 @@ test("ordered rules skip untriggered thresholds and unavailable targets, then sw
   assert.equal(pick("sdk").fallbackModel, undefined)
 })
 
+test("pinned resumes skip fallback models available only on another account", t => {
+  const { dir } = claudeFixture(t, ["alpha", "beta"])
+  const router = new Router()
+  const key = hash("session", randomUUID())
+  const registration = selectClaude(dir, router, { key }).registration!
+  const rules = ["opus", "sonnet"].map(to => ({ from: "fable", to, appliesTo: "cli", remainingPercent: 0 }))
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify(rules), 0o600)
+  for (const profile of claudeProfiles(dir))
+    selectClaude(dir, router, { event: "limited", registration: profile.registration, model: "fable" })
+  selectClaude(dir, router, { event: "limited", registration, model: "opus" })
+  const resume = { key, resume: true, client: "cli", model: "fable" } as const
+  assert.equal(selectClaude(dir, router, { ...resume, canHandoff: true }).error, "session_limited")
+  const pinned = selectClaude(dir, router, resume)
+  assert.equal(pinned.fallbackModel, "claude-sonnet-5-5")
+  assert.equal(pinned.registration, registration)
+})
+
 test("T3 can resume on Sonnet in the same account only with a saved transcript and an SDK rule", async t => {
   const { dir, root } = claudeFixture(t, ["alpha"])
   const router = new Router()

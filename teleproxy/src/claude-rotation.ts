@@ -14,6 +14,7 @@ export interface ClaudeSelection {
   directory?: string
   interactiveDirectory?: string
   resume?: boolean
+  canHandoff?: boolean
   handoff?: boolean
   probe?: boolean
   registration?: string
@@ -486,6 +487,8 @@ function planSelection(
   for (const row of store.states.all() as Array<{ profile: string, turn: number | null, cooldown: number | null }>) {
     stateByProfile.set(row.profile, { turn: Number(row.turn ?? 0), cooldown: Number(row.cooldown ?? 0) })
   }
+  // The launcher can probe for a handoff after its initial owner-only attempt.
+  const eligible = source && !(resume && (input.handoff || input.canHandoff)) ? [source] : profiles
   function candidatesFor(model: string) {
     const family = cooldownModel(model)
     const modelBlocked = new Map<string, number>()
@@ -494,7 +497,7 @@ function planSelection(
         modelBlocked.set(row.profile, Number(row.cooldown))
       }
     }
-    return profiles.map(p => {
+    return eligible.map(p => {
       const state = stateByProfile.get(p.registration)
       return {
         ...p, provider: "claude" as const, id: p.name, busy: 0,
