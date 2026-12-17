@@ -128,13 +128,12 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     return found
   }
 
-  async function relist() {
+  async function relist(threads) {
     for (const tool of Object.keys(sources)) {
       const fresh = [...recent.values()].filter(file => file.tool === tool && !summaries.has(`${tool}:${file.sessionId}`))
       for (const session of await heads(tool, fresh)) summaries.set(`${tool}:${session.id}`, { title: session.title ?? session.snippet ?? null, folder: session.cwd ?? null })
     }
     for (const id of summaries.keys()) if (!recent.has(id)) summaries.delete(id)
-    const threads = t3Threads(t3Dir, [...recent.values()].map(file => file.sessionId))
     cache.sessions = [...recent].map(([id, file]) => ({
       id, tool: file.tool, title: null, folder: null, ...summaries.get(id), lastActivity: file.mtime,
       ...(threads.has(file.sessionId) && { t3: threads.get(file.sessionId) }),
@@ -142,16 +141,18 @@ export function createSessions({ sources, events, recorder, logger, t3Dir, senda
     cache.paths = new Map([...recent].map(([id, file]) => [id, file.path]))
   }
 
-  /** Relists only when a session file appeared or changed size or time since the last check. */
+  /** T3 can switch providers or delete a thread without touching either transcript. */
   function refresh(parent) {
     running ??= (async () => {
       const span = startSpan(recorder, { parent, hop: "handler", name: "sessions.refresh" })
       try {
         recent = await recentFiles()
-        const next = [...recent.values()].map(file => `${file.path}\0${file.size}\0${file.mtime}`).join("\n")
+        const files = [...recent.values()]
+        const threads = t3Threads(t3Dir, files.map(file => file.sessionId))
+        const next = JSON.stringify(files.map(file => [file.path, file.size, file.mtime, threads.get(file.sessionId)]))
         if (next !== stamp) {
           const first = stamp === undefined
-          await relist()
+          await relist(threads)
           stamp = next
           if (!first) events.append("sessions", { type: "changed" }, { trace: span.context })
           span.annotate({ relisted: true, sessions: cache.sessions.length })

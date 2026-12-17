@@ -22,9 +22,10 @@ const session = ref<SessionItem | null>(null)
 const { session: query } = useRoute().query
 const asked = typeof query === "string" ? query : null
 const askedSession = computed(() => asked ? findSession(list.sessions.value, asked) : null)
-watch(askedSession, (next, before) => {
+let following = true
+watch(askedSession, (next) => {
   // A T3 thread that moves provider continues in another session. Follow it unless the reader opened something else.
-  if (next && (!before || (next.id !== before.id && target.value?.sessionId === before.id))) open(next)
+  if (following && next && target.value?.sessionId !== next.id) open(next)
 }, { immediate: true })
 
 onMounted(() => void load())
@@ -33,6 +34,7 @@ watch(selectedId, (id) => {
 })
 
 function open(next: SessionItem | null) {
+  following = !next || next.id === askedSession.value?.id
   session.value = next
   target.value = next && selectedId.value ? { machineId: selectedId.value, sessionId: next.id } : null
 }

@@ -155,6 +155,23 @@ test("both T3 id forms stream the session the thread's latest run uses", async (
   assert.match(await render(component("link/LinkEmbed.vue", links({ query: { session: "t3:thr-2" }, sessions: threadSessions }), embedModules)), /This session is no longer on this computer\./)
 })
 
+test("a manual choice survives a gap in the requested thread's provider sessions", async t => {
+  const globals = links({ query: { session: "t3:thr-1" }, sessions: threadSessions })
+  const list = globals.useLinkSessionList()
+  const page = component("LinkView.vue", { ...globals, useLinkSessionList: () => list }, { "../../utils/link-resume": linkResume }, false) as vue.ComponentOptions
+  const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+  const app = renderer.createApp({ ...page, render: () => null })
+  const view = app.mount({}).$.setupState
+  t.after(() => app.unmount())
+  assert.equal(view.target.sessionId, "codex:new")
+  view.open(listed)
+  list.sessions.value = [listed]
+  await vue.nextTick()
+  list.sessions.value = threadSessions
+  await vue.nextTick()
+  assert.equal(view.target.sessionId, listed.id)
+})
+
 function linkView(query: Record<string, string>, sessions = [listed]) {
   const globals = links({ query, sessions })
   const resume = component("link/LinkResume.vue", globals, { "../../../utils/link-resume": linkResume })

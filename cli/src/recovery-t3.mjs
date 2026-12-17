@@ -119,18 +119,18 @@ export function showThread({ t3, dir, thread }) {
 /** `owner/repo` of a folder's `origin` remote. */
 function originRepo(root) {
   const { stdout } = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8" })
-  return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(stdout.trim())?.[1]
+  return /^(?:\w+:\/\/[^/]+\/|[^/]*:)(.+?)(?:\.git)?\/?$/.exec(stdout?.trim() ?? "")?.[1]
 }
 
 /**
- * Ids of the T3 projects a name stands for, exact matches only: the id or title, and when none has it,
+ * Ids of the T3 projects a name stands for, exact matches only: the id, title or
  * the `owner/repo` of the project's git remote. `t3 thread start` takes an id, not a name.
  */
 export function t3Projects(dir, name) {
   if (!hasT3(dir)) return []
   const projects = readT3(dir, "SELECT project_id AS id, title, workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL")
-  const named = projects.filter(project => project.id === name || project.title === name)
-  const found = named.length || !name.includes("/") ? named : projects.filter(project => originRepo(project.root) === name)
+  const found = projects.filter(project => project.id === name || project.title === name
+    || (name.includes("/") && originRepo(project.root) === name))
   return found.map(project => project.id)
 }
 

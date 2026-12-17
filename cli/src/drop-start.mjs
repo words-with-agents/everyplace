@@ -51,8 +51,7 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     const chosen = plan({ project, provider, options: {} }, installedRunners(env))
     if (chosen.error) return refuse(event, chosen.error)
     if (chosen.runner === "t3" && provider && !model) return refuse(event, NO_MODEL)
-    if (!isAbsolute(project)) {
-      if (chosen.runner !== "t3") return refuse(event, NOT_FOLDER)
+    if (chosen.runner === "t3" && !isAbsolute(project)) {
       const [id, another] = t3Projects(t3Home(env, where.home), project)
       if (!id || another) return refuse(event, (id ? MANY_MATCH : NO_MATCH)(project))
       project = id

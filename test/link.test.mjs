@@ -143,12 +143,10 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const { env, where } = fixtures(root)
   const t3Dir = join(where.home, ".t3")
-  const named = async (id) => {
-    const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir, sendable: () => null })
-    const listed = await sessions.list()
-    sessions.close()
-    return findSession(listed.sessions, id)?.id
-  }
+  const events = createEventLog()
+  const sessions = createSessions({ sources: sessionSources(env, where), events, recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir, sendable: () => null, pollMs: 30 })
+  t.after(() => sessions.close())
+  const named = async id => findSession((await sessions.list()).sessions, id)?.id
   assert.equal(await named("t3:thread-1"), `claude:${CLAUDE_ID}`)
   assert.equal(await named("t3-thread://v2/env/thread-1"), `claude:${CLAUDE_ID}`)
   assert.equal(await named("t3:thread-2"), undefined)
@@ -158,8 +156,10 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   // The old provider thread was touched last, so only the run order tells which session is current.
   db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-2', 'thread-1', '2026-12-16T09:00:00Z', ?)").run(JSON.stringify({ nativeThreadRef: { nativeId: CODEX_ID } }))
   db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-2', 'thread-1', 2, 'pt-2')")
+  await until(() => events.head("sessions") === 1, "provider switch")
   assert.equal(await named("t3:thread-1"), `codex:${CODEX_ID}`)
   db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-16T11:00:00Z'")
+  await until(() => events.head("sessions") === 2, "thread deletion")
   assert.equal(await named("t3:thread-1"), undefined)
 })
 

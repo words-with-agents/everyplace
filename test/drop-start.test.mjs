@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -175,6 +175,14 @@ test("without T3, the first installed CLI runs in the project folder and lets th
   assert.equal(s.read("claude.cwd").trim(), s.project)
   assert.deepEqual(s.read("claude.args").trim().split("\n"), ["-p", "--session-id", ack.session.slice("claude:".length), "--output-format", "json"])
   assert.equal(s.read("claude.stdin"), MESSAGE)
+})
+
+test("without T3 a relative folder remains the working directory", async t => {
+  const s = place(t, { claude: SCRIPTS.claude })
+  await run(["enable", "--allow-start"], s.where)
+  const project = relative(process.cwd(), s.project)
+  assert.equal((await handler(s).start(event("ev-relative", { project }))).status, "delivered")
+  assert.equal(s.read("claude.cwd").trim(), s.project)
 })
 
 test("the configured provider and model pick the runner and reach it", async t => {
@@ -349,9 +357,11 @@ test("a project name that matches no T3 project, or more than one, does not run 
     ["p-2", "site", s.project],
     ["p-3", "One", repo(s, "one", "git@github.com:acme/docs.git")],
     ["p-4", "Two", repo(s, "two", "https://github.com/acme/docs.git")],
+    ["p-5", "acme/api", s.project],
+    ["p-6", "API", repo(s, "api", "https://github.com/acme/api.git")],
   ])
   const h = handler(s)
-  for (const [project, reason] of [["site", /More than one T3 project/], ["acme/docs", /More than one T3 project/], ["docs", /No T3 project/], ["Site", /No T3 project/], ["acme/site", /No T3 project/]]) {
+  for (const [project, reason] of [["acme/api", /More than one T3 project/], ["site", /More than one T3 project/], ["acme/docs", /More than one T3 project/], ["docs", /No T3 project/], ["Site", /No T3 project/], ["acme/site", /No T3 project/]]) {
     assert.deepEqual(await h.start(event(`ev-${project}`, { project })), { status: "failed" })
     assert.match(await status(s.where), reason)
   }
