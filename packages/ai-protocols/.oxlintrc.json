@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "promise", "unicorn", "oxc"],
+  "categories": { "correctness": "error", "suspicious": "error", "perf": "error" },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/consistent-type-imports": "error",
+    "import/no-cycle": "error",
+    "no-console": "error",
+    "no-debugger": "error",
+    "no-await-in-loop": "off"
+  },
+  "overrides": [
+    { "files": ["test/**/*.ts"], "rules": { "unicorn/consistent-function-scoping": "off" } }
+  ]
+}

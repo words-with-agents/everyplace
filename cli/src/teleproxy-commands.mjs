@@ -1,1 +1,1 @@
-export { poolCommand } from "../../teleproxy/src/commands.ts"
+export { poolCommand } from "@everyplace/teleproxy/commands"
