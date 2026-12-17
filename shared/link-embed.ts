@@ -10,3 +10,14 @@ export const linkEmbedHeaders = (list: string) => ({
   "cache-control": "private, no-store",
   "content-security-policy": `frame-ancestors ${embedOrigins(list).join(" ")}`,
 })
+
+/** Only v2 links encode the thread id. A plain t3: id is already literal. */
+export function t3ThreadId(id: string) {
+  const linked = /^t3-thread:\/\/v2\/[^/]+\/(.+)$/.exec(id)?.[1]
+  if (!linked) return /^t3:(.+)$/.exec(id)?.[1]
+  try {
+    return decodeURIComponent(linked)
+  } catch {
+    return null
+  }
+}
