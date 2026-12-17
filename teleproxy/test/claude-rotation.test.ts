@@ -567,6 +567,23 @@ test("the Fable reserve applies to matching clients after rotating through eligi
   assert.equal(pick().fallbackModel, undefined)
 })
 
+test("the Fable alias respects versioned quota readings during rotation and fallback", t => {
+  const { dir, root } = claudeFixture(t)
+  const router = new Router()
+  const checked = Date.now()
+  const quota = (name: string, left: number) => replaceFile(join(root, name, "everyplace-quota.json"),
+    JSON.stringify({ checked, models: { "claude-fable-5-2": { left, renews: checked + 3600_000 } } }), 0o600)
+  const pick = () => selectClaude(dir, router, { client: "cli", model: "fable" })
+  replaceFile(join(dir, "claude-fallback.json"), JSON.stringify({ appliesTo: "cli", remainingPercent: 10 }), 0o600)
+  quota("alpha", 0)
+  quota("beta", 11)
+  assert.equal(pick().name, "beta")
+  quota("beta", 10)
+  assert.equal(pick().fallbackModel, "claude-sonnet-5-5")
+  quota("beta", 0)
+  assert.equal(pick().fallbackModel, "claude-sonnet-5-5")
+})
+
 test("T3 can resume on Sonnet in the same account only with a saved transcript and an SDK rule", async t => {
   const { dir, root } = claudeFixture(t, ["alpha"])
   const router = new Router()
