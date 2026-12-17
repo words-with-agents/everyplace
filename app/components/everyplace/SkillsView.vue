@@ -40,7 +40,8 @@ watch(selectedId, async id => {
 })
 const file = ref("")
 const openFirst = () => { file.value = selected.value?.files?.[DESIGN_SHEET] === undefined ? "" : DESIGN_SHEET }
-watch(selectedId, openFirst, { immediate: true })
+// Keyed on the skill, not the id, so a skill that arrives after it was selected still opens its sheet.
+watch(() => selected.value?.id, openFirst, { immediate: true })
 const attachment = computed(() => selected.value?.files?.[file.value])
 const sheetOpen = computed(() => file.value === DESIGN_SHEET && Boolean(selected.value?.design))
 const skillOpen = computed(() => !sheetOpen.value && attachment.value === undefined)
@@ -78,6 +79,7 @@ const summary = computed(() => summarize(data.value?.rows ?? [], {
 const usage = computed(() => new Map(summary.value.skills.map(row => [row.name, row])))
 const filter = ref("all")
 const hasDesigns = computed(() => skills.value.some(skill => skill.design))
+watch(hasDesigns, has => { if (!has && filter.value === "designs") filter.value = "all" })
 const columns = [
   { key: "name", label: "Skill" },
   { key: "calls", label: "Calls · 30d" },
