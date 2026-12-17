@@ -19,7 +19,7 @@ export type { Route, TeleproxyConfig } from "./config.ts"
 
 type Endpoint = keyof typeof endpoints
 type SelectUpstream = ReturnType<typeof createUpstreamRouter>
-type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean }
+type RequestInfo = { actions?: { repositoryId: string, runId: string }, path: Endpoint | "-", route: Route, bytes?: number, streamFailed?: boolean, delivered?: boolean }
 
 export interface RequestMetrics {
   endpoint: Endpoint
@@ -44,6 +44,9 @@ const codexRequestHeaders = ["originator", "x-client-request-id", "x-openai-inte
 const returnedResponseHeaders = ["content-type", "cache-control", "retry-after", "request-id", "x-request-id"]
 const maxBodyBytes = 32 * 1024 * 1024
 const anthropicVersion = "2023-06-01"
+// JSON escapes quotes inside strings, so only the event's own type can match.
+const finalResponsesEvent = /"type": ?"response\.(?:completed|incomplete)"/
+const finalResponsesEventLength = '"type": "response.incomplete"'.length
 
 class HttpError extends Error {
   readonly status: number
@@ -77,7 +80,8 @@ export function createTeleproxy(
       const { path, route, bytes } = entry
       const status = res.statusCode
       const ms = Math.round(performance.now() - started)
-      const complete = res.writableFinished
+      // Codex hangs up once it has the final event, before the upstream ends the stream.
+      const complete = res.writableFinished || entry.delivered === true
       log(JSON.stringify({ event: "request", id, ...entry.actions, method: req.method, path, route, status, ms, complete }))
       if (onRequest && bytes !== undefined && path !== "-") {
         try {
@@ -248,7 +252,7 @@ async function handle(
       && (!config.pool || endpoint === "/v1/messages" || endpoint === "/v1/messages/count_tokens")
     if (streamPassthrough) {
       const streamed = countBody(req, endpoint === "/v1/messages/count_tokens" ? undefined : size => { entry.bytes = size })
-      return passthrough(config, selectUpstream, http, res, endpoint, search, headers, streamed)
+      return passthrough(config, selectUpstream, http, res, endpoint, search, headers, streamed, entry)
     }
   }
 
@@ -275,7 +279,7 @@ async function handle(
   }
 
   if (!route || !body) {
-    const pending = passthrough(config, selectUpstream, http, res, endpoint, search, headers, body)
+    const pending = passthrough(config, selectUpstream, http, res, endpoint, search, headers, body, entry)
     body = undefined
     return pending
   }
@@ -300,13 +304,34 @@ async function passthrough(
   search: URLSearchParams,
   headers: Headers,
   body: RequestBody,
+  entry: RequestInfo,
 ): Promise<void> {
   const upstream = await send(config, selectUpstream, http, res, endpoint, search, headers, body)
   body = undefined
   const allowed = endpoint === "/v1/responses" ? [...returnedResponseHeaders, ...codexResponseHeaders] : returnedResponseHeaders
   res.writeHead(upstream.status, returned(upstream.headers, allowed))
   if (!upstream.body) return void res.end()
-  await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res)
+  const source = Readable.fromWeb(upstream.body as NodeReadableStream)
+  if (endpoint !== "/v1/responses" || !upstream.ok || !upstream.headers.get("content-type")?.startsWith("text/event-stream")) {
+    return pipeline(source, res)
+  }
+  // The generator resumes after a chunk only once it was written to a client that is still connected.
+  await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
+    let text = ""
+    let final = false
+    for await (const chunk of chunks) {
+      yield chunk
+      if (entry.delivered) continue
+      text += chunk.toString("latin1")
+      if (!final) {
+        const at = text.search(finalResponsesEvent)
+        final = at !== -1
+        text = text.slice(final ? at : -finalResponsesEventLength)
+      }
+      if (final && /\r?\n\r?\n/.test(text)) entry.delivered = true
+      else if (final) text = text.slice(-3)
+    }
+  }, res)
 }
 
 interface PreparedTranslation {
