@@ -37,7 +37,8 @@ const form = reactive({
 const busy = ref(false)
 const failure = ref("")
 
-const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+// An edited task keeps its own time zone, so 09:00 stays the same moment when someone edits it from elsewhere.
+const timeZone = source?.schedule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
 const schedule = computed((): TaskSchedule => form.every === "hour" || form.every === "6h"
   ? { every: form.every, timeZone }
   : { every: form.every, at: form.at, days: form.every === "week" ? [form.weekDay] : form.days, timeZone })
