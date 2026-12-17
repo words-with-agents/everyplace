@@ -55,7 +55,7 @@ test("ViteHub lets agents read the plan and requires confirmation for changes", 
   const write = operations.find(o => o.name === "everyplace.set-endpoint")!
   assert.equal(read?.kind, "read")
   assert.equal(write.kind, "destructive")
-  assert.notEqual(write.mcp, false)
+  assert.equal(write.exclude?.mcp, undefined)
   const input = { id: "ws_test", machineId: "mc_a", endpoint }
   const validate = (value: unknown) => write.input["~standard"].validate(value)
   assert.ok(!(await validate(input)).issues)

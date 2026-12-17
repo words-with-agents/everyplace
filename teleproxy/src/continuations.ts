@@ -1,4 +1,6 @@
 export const turnStateHeader = "x-codex-turn-state"
+// Without x-reasoning-included, Codex counts earlier reasoning twice and compacts too early.
+export const codexResponseHeaders = [turnStateHeader, "x-reasoning-included"]
 
 const maxObservedBytes = 1024 * 1024
 // JSON can encode any character in an event name or limit code as a Unicode escape.

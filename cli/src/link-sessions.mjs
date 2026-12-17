@@ -19,11 +19,14 @@ function claudeProjects(home, poolDir) {
   return [...new Set(dirs.filter(dir => existsSync(dir)).map(dir => realpathSync(dir)))]
 }
 
-/** Where the transcripts live. The Teleproxy pool sits in `<data>/accounts` unless TELEPROXY_POOL_DIR moves it. */
+/** The Teleproxy pool sits in `<data>/accounts` unless TELEPROXY_POOL_DIR moves it. */
+export const poolDir = (env, where) => env.TELEPROXY_POOL_DIR || join(where.data, "accounts")
+
+/** Where the transcripts live. */
 export function sessionSources(env, where) {
   const codexHome = env.CODEX_HOME || join(where.home, ".codex")
   return {
-    claude: createSource("claude", { paths: claudeProjects(where.home, env.TELEPROXY_POOL_DIR || join(where.data, "accounts")) }),
+    claude: createSource("claude", { paths: claudeProjects(where.home, poolDir(env, where)) }),
     codex: createSource("codex", { paths: [join(codexHome, "sessions"), join(codexHome, "archived_sessions")] }),
   }
 }
