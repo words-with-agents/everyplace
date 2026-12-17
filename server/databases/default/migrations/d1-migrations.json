@@ -32,5 +32,6 @@
   "20261215143630_server_indexes": "0030_server_indexes.sql",
   "20261215152222_skill_authorship": "0031_skill_authorship.sql",
   "20261216085814_computer_actions": "0032_computer_actions.sql",
-  "20261216085958_webhooks": "0033_webhooks.sql"
+  "20261216085958_webhooks": "0033_webhooks.sql",
+  "20261217073131_scheduled_tasks": "0034_scheduled_tasks.sql"
 }
