@@ -102,8 +102,10 @@ test("both T3 id forms name the same thread", async (t) => {
   const legacy = await resolveSession("t3-thread://v2/env/thr", options)
   assert.equal(plain.tool, "t3")
   assert.deepEqual(legacy, plain)
-  for (const link of ["mcp%3Athr", "mcp:thr"])
+  for (const link of ["mcp%3Athr", "mcp%3athr", "mcp:thr"])
     assert.deepEqual(await resolveSession(`t3-thread://v2/env/${link}`, options), await resolveSession("t3:mcp:thr", options))
+  assert.equal(await resolveSession("t3-thread://v2/env/mcp%", options), null)
+  assert.equal((await resolveSession("t3-thread://v2/env/mcp%253Athr", options)).thread, "mcp%3Athr")
 })
 
 test("a null id asks the resolver command for the drop's session", async (t) => {

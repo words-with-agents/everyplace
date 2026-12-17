@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { t3ThreadId } from "./shared.mjs"
 import { sendMessage, showThread } from "./recovery-t3.mjs"
 
 // Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
@@ -62,9 +63,7 @@ export async function resolveSession(id, options) {
     const answer = await lookup(options.resolver, options.dropId)
     return answer && resolveSession(answer, options)
   }
-  // T3 encodes the thread id in some links, such as mcp%3A… for mcp:…
-  const linked = /^t3-thread:\/\/v2\/[^/]+\/(.+)$/.exec(id)?.[1]
-  const thread = /^t3:(.+)$/.exec(id)?.[1] ?? (linked && decodeURIComponent(linked))
+  const thread = t3ThreadId(id)
   if (thread) {
     const t3 = options.env?.EVERYPLACE_T3 || "t3"
     const view = showThread({ t3, dir: options.t3Dir, thread })
