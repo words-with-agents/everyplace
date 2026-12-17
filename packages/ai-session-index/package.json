@@ -1,0 +1,29 @@
+{
+  "name": "@everyplace/ai-session-index",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Search human prompts and tool outcomes on this computer, one project at a time.",
+  "type": "module",
+  "license": "BUSL-1.1",
+  "engines": {
+    "node": ">=22.20"
+  },
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": "./src/index.mjs",
+    "./read": "./src/read.mjs",
+    "./sources": "./src/sources.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "bin": {
+    "ai-session-index": "./src/cli.mjs"
+  },
+  "dependencies": {
+    "@everyplace/t3-threads": "workspace:*",
+    "@loadsheet/harnesses": "^0.4.2"
+  }
+}

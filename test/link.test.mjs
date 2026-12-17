@@ -36,7 +36,7 @@ test("link serves agent sessions to paired devices and survives a restart", asyn
     [`claude:${CLAUDE_ID}`, "claude", "Count the files in the demo folder", "/work/demo"],
     [`codex:${CODEX_ID}`, "codex", "Explain the build script", "/work/other"],
   ])
-  assert.deepEqual(listed.sessions.find(session => session.tool === "claude").t3, { threadId: "thread-1", title: "Demo thread", current: true })
+  assert.deepEqual(listed.sessions.find(session => session.tool === "claude").t3, { environmentId: "env", threadId: "thread-1", title: "Demo thread", current: true })
   assert.equal(listed.sessions.find(session => session.tool === "codex").t3, undefined)
   assert.ok(listed.ageMs >= 0 && listed.cachedAt <= Date.now())
 
@@ -149,6 +149,7 @@ test("a T3 thread names the session its latest run uses, and none once it is del
   const named = async id => findSession((await sessions.list()).sessions, id)?.id
   assert.equal(await named("t3:thread-1"), `claude:${CLAUDE_ID}`)
   assert.equal(await named("t3-thread://v2/env/thread-1"), `claude:${CLAUDE_ID}`)
+  assert.equal(await named("t3-thread://v2/another/thread-1"), undefined)
   assert.equal(await named("t3:thread-2"), undefined)
 
   const db = new DatabaseSync(join(t3Dir, "userdata", "statev2.sqlite"))

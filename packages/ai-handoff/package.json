@@ -1,0 +1,30 @@
+{
+  "name": "@everyplace/ai-handoff",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Move agent work between trusted hosts with an explicit transfer of ownership.",
+  "type": "module",
+  "license": "BUSL-1.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/words-with-agents/everyplace.git",
+    "directory": "packages/ai-handoff"
+  },
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "sideEffects": false,
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "lint": "oxlint --deny-warnings src test"
+  },
+  "devDependencies": {
+    "oxlint": "1.97.0"
+  }
+}

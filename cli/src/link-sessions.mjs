@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path"
 import { createSource, listSourceSessions, readSourceSessionTail } from "@agntn/sessions"
 import { FleetlinkError } from "fleetlink"
 import { startSpan } from "fleetlink/trace"
-import { hasT3, readT3 } from "./recovery-t3.mjs"
+import { t3Threads } from "./t3-threads.mjs"
 
 // The agent sessions on this computer as `everyplace link serve` shows them to paired devices.
 
@@ -40,26 +40,6 @@ function shapeMessage(message) {
     tools: of("tool_call").map(block => ({ id: block.toolCallId, name: block.toolName, input: cut(block.toolInput ?? "", 200) })),
     results: of("tool_result").map(block => ({ id: block.toolCallId, text: cut(block.text ?? "", 500), error: Boolean(block.isError) })),
   }
-}
-
-const T3_THREADS = `
-  SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native, p.thread_id AS threadId, t.title,
-    p.provider_thread_id = (SELECT r.provider_thread_id FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1) AS current
-  FROM orchestration_v2_projection_provider_threads p
-  JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
-  WHERE t.deleted_at IS NULL AND json_extract(p.payload_json, '$.nativeThreadRef.nativeId') IN (SELECT value FROM json_each(?))
-  ORDER BY p.updated_at DESC`
-
-/**
- * T3 Code threads by the native session id their provider runs. A thread that moved provider has several
- * sessions; `current` marks the one its latest run uses.
- */
-function t3Threads(dir, ids) {
-  const found = new Map()
-  if (!hasT3(dir) || ids.length === 0) return found
-  for (const row of readT3(dir, T3_THREADS, JSON.stringify(ids)))
-    if (!found.has(row.native)) found.set(row.native, { threadId: row.threadId, title: row.title, current: row.current === 1 })
-  return found
 }
 
 function parseId(id) {

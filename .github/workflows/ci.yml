@@ -66,6 +66,7 @@ jobs:
       - run: echo "BETTER_AUTH_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm --filter '@everyplace/ai-*' --filter @everyplace/t3-threads test
       - run: pnpm test
       - run: pnpm typecheck
       - name: Build and verify the Cloudflare worker

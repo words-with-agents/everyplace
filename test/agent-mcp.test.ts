@@ -770,13 +770,15 @@ test("each committed skill write has its own caller and a private session", asyn
   const { db, id } = await folderSpace()
   const rpc = client(db)
   const call = (name: string, args: object) => rpc("tools/call", { name, arguments: { id, ...args } })
-  const thread = "t3-thread://v2/env/first"
+  const thread = "t3-thread://v2/env/mcp%3Afirst"
   const agent = { harness: "Codex", model: "example", session: { harness: "T3 Code", thread } }
   const created = await call("create_skill", { ...folder("one"), agent })
   const { id: itemId } = JSON.parse(created.content[0].text)
   const edit = { itemId, version: 1, ...folder("two") }
   assert.equal((await call("update_skill", { ...edit, agent: { principal: "spoof" } })).isError, true)
-  assert.equal((await call("update_skill", { ...edit, agent: { ...agent, session: { thread: "https://example.com/secret" } } })).isError, true)
+  for (const invalid of ["https://example.com/secret", "t3-thread://v2/env/%", "t3-thread://v2/env/%ff", "t3-thread://v2/env/%0A"]) {
+    assert.equal((await call("update_skill", { ...edit, agent: { ...agent, session: { thread: invalid } } })).isError, true)
+  }
   assert.equal((await call("update_skill", edit)).isError, false)
   assert.equal((await call("update_skill", edit)).isError, true)
   const library = await skillLibrary(db, "owner", id)

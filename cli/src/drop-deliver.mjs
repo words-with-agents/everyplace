@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { t3ThreadId } from "./shared.mjs"
+import { parseThread, t3Environment } from "./t3-threads.mjs"
 import { sendMessage, showThread } from "./recovery-t3.mjs"
 
 // Wakes the agent session that is responsible for something in Drop. Drop only knows a session id;
@@ -63,13 +63,15 @@ export async function resolveSession(id, options) {
     const answer = await lookup(options.resolver, options.dropId)
     return answer && resolveSession(answer, options)
   }
-  const thread = t3ThreadId(id)
-  if (thread) {
+  const ref = parseThread(id)
+  if (ref) {
+    if (ref.environmentId && ref.environmentId !== t3Environment(options.t3Dir)) return null
+    const thread = ref.threadId
     const t3 = options.env?.EVERYPLACE_T3 || "t3"
     const view = showThread({ t3, dir: options.t3Dir, thread })
     if (view === null) return null
     if (view?.threadId !== thread) {
-      throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: `t3:${thread}` })
+      throw Object.assign(new Error("Could not verify the T3 thread"), { code: "t3_lookup_failed", session: id })
     }
     return { tool: "t3", id: `t3:${thread}`, thread, t3, busy: Boolean(view.activeRunId) }
   }

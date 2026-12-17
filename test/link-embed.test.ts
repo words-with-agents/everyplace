@@ -139,8 +139,8 @@ test("the embed streams the session read-only, with no composer or session list"
 })
 
 const threadSessions = [
-  { ...listed, id: "codex:new", t3: { threadId: "thr-1", title: "Demo", current: true } },
-  { ...listed, t3: { threadId: "thr-1", title: "Demo", current: false } },
+  { ...listed, id: "codex:new", t3: { environmentId: "env", threadId: "thr-1", title: "Demo", current: true } },
+  { ...listed, t3: { environmentId: "env", threadId: "thr-1", title: "Demo", current: false } },
 ]
 
 test("both T3 id forms stream the session the thread's latest run uses", async () => {
@@ -152,9 +152,10 @@ test("both T3 id forms stream the session the thread's latest run uses", async (
     assert.match(page, /Studio/)
     assert.doesNotMatch(page, /another app|no longer|resume/)
   }
+  assert.equal(linkResume.findSession(threadSessions, "t3-thread://v2/other/thr-1"), null)
   const encoded = [
-    { ...listed, id: "codex:literal", t3: { threadId: "mcp%3Athr-1", title: "Literal", current: true } },
-    { ...listed, t3: { threadId: "mcp:thr-1", title: "Demo", current: true } },
+    { ...listed, id: "codex:literal", t3: { environmentId: "env", threadId: "mcp%3Athr-1", title: "Literal", current: true } },
+    { ...listed, t3: { environmentId: "env", threadId: "mcp:thr-1", title: "Demo", current: true } },
   ]
   for (const id of ["mcp%3Athr-1", "mcp%3athr-1", "mcp:thr-1"])
     assert.match(await render(component("link/LinkEmbed.vue", links({ query: { session: `t3-thread://v2/env/${id}` }, sessions: encoded }), embedModules)), /data-target="claude:abc"/)

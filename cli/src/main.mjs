@@ -25,6 +25,9 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace settings enable <profile>|check|apply|disable       follow a settings profile from agent-settings.json
   everyplace service install|uninstall|status [--name <name>] [--label <label>] [--data <dir>] [--home <dir>] [--interval <seconds>] [--adopt-links-from <dir>]... [--dry-run]
                                                                keep sync --watch running in the background (systemd or launchd)
+  everyplace context <snapshot.json> [--prepare | --apply <prepared.json>]  budget or prepare a local conversation excerpt
+  everyplace context --watch                                  prepare context from JSON snapshots on stdin
+  everyplace handoff [--environment <id> [--project <id>]] [--prompt-file <path>]  propose moving this T3 thread for your approval
   everyplace link serve [--port <port>] [--tailscale-port <port>] [--no-tailscale] [--tunnel quick|managed] [--origin <origin>]...
                                                                let paired devices list, watch and message this computer's agent sessions
   everyplace link pair [--send] [--drop] [--label <name>] [--ttl <seconds>] [--page <url>]  print a one-time pairing link
@@ -44,6 +47,8 @@ const HELP = `everyplace: your Everyplace skills, scripts, instructions and conn
   everyplace limitations sharing status                        show automatic sharing and approved names
   everyplace limitations sharing pause                         stop automatic sharing and keep shared counts
   everyplace limitations sharing withdraw                      stop sharing and retract counts, keeping local history
+  everyplace sessions search --project <dir> "search phrase"  search local human prompts in one project
+  everyplace mcp --session-project <dir>                       grant search_local_sessions for that project
   everyplace workflows [--page N]                             show local workflows for the last seven UTC days
   everyplace workflows --workflow-project <dir> --workflow-source <t3|claude|codex> --workflow-tool <server.tool> [--share-workflows]
   everyplace workflows --clear-workflows [--share-workflows]   clear local history and optionally retract shared days
@@ -484,6 +489,10 @@ export async function main(argv, { env = process.env, log = console.log, input =
     const { connectionCommand } = await import("./connection-commands.mjs")
     return connectionCommand(argv.slice(1), { where: paths(env), env, log, input, output })
   }
+  if (argv[0] === "context" || argv[0] === "handoff") {
+    const { context, handoff } = await import("./continuity.mjs")
+    return argv[0] === "context" ? context(argv.slice(1), { input, log }) : handoff(argv.slice(1), { env, log })
+  }
   if (argv[0] === "link") {
     const { link } = await import("./link.mjs")
     const where = paths(env)
@@ -571,6 +580,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
       "share-usage": { type: "boolean" },
       decisions: { type: "boolean" },
       workflows: { type: "boolean" },
+      "session-project": { type: "string" },
       "report-limitations": { type: "boolean" },
       "fleet-limitations": { type: "boolean" },
       days: { type: "string" },
@@ -632,6 +642,20 @@ export async function main(argv, { env = process.env, log = console.log, input =
         log("  everyplace teleproxy claude --launcher                     install and print the T3 executable path")
       } else log("  everyplace teleproxy login <claude|codex>                   add an account on the primary server")
     }
+    return 0
+  }
+
+  const sessionProject = values["session-project"]
+  if (sessionProject !== undefined && (command !== "mcp" || !sessionProject))
+    throw new Error("Use --session-project <dir> with mcp.")
+  const localSearch = async project => (await import("./usage/workflow-sources.mjs")).sessionSearch({
+    project, home: where.home, env: where.agentEnv, cache: join(where.data, "session-index"),
+  })
+  if (command === "sessions") {
+    if (arg !== "search" || !values.project || positionals.length !== 3 || Object.keys(values).some(key => key !== "project"))
+      throw new Error('Use everyplace sessions search --project <dir> "search phrase".')
+    const search = await localSearch(values.project)
+    log(JSON.stringify(search({ query: positionals[2] })))
     return 0
   }
 
@@ -820,7 +844,7 @@ export async function main(argv, { env = process.env, log = console.log, input =
   }
 
   if (command === "mcp") {
-    await (await import("./usage/mcp.mjs")).serveUsage(input, output, operations, values.actions ? where.data : undefined)
+    await (await import("./usage/mcp.mjs")).serveUsage(input, output, operations, values.actions ? where.data : undefined, sessionProject && await localSearch(sessionProject))
     return 0
   }
 

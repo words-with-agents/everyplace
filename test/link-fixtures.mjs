@@ -48,6 +48,7 @@ export function fixtures(root, work = "/work") {
     line({ timestamp: at(2), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "It bundles the CLI." }] } }))
 
   mkdirSync(join(where.home, ".t3", "userdata"), { recursive: true })
+  writeFileSync(join(where.home, ".t3", "userdata", "environment-id"), "env\n")
   const db = new DatabaseSync(join(where.home, ".t3", "userdata", "statev2.sqlite"))
   db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL, deleted_at TEXT);

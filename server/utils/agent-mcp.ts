@@ -1,3 +1,4 @@
+import { parseThread } from "@everyplace/t3-threads/links"
 import { toJsonSchemaDefs, toStandardJsonSchema, type JsonSchema, type OverrideSchemaContext, type StandardJsonSchema } from "@valibot/to-json-schema"
 import { defineHandler, HTTPError } from "h3"
 import { createMcpHandler } from "@vite-hub/mcp/runtime"
@@ -29,7 +30,14 @@ const agent = v.optional(v.pipe(v.strictObject({
   model: v.optional(label),
   session: v.optional(v.strictObject({
     harness: v.optional(label),
-    thread: v.optional(v.pipe(v.string(), v.maxLength(320), v.regex(/^t3-thread:\/\/v2\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:/-]+$/))),
+    thread: v.optional(v.pipe(
+      v.string(), v.maxLength(320),
+      v.regex(/^t3-thread:\/\/v2\/[a-zA-Z0-9._-]+\/(?:[a-zA-Z0-9._:/-]|%[a-fA-F0-9]{2})+$/),
+      v.check(value => {
+        const ref = parseThread(value)
+        return !!ref && /^[a-zA-Z0-9._:/%-]+$/.test(ref.threadId)
+      }),
+    )),
   })),
 }), v.description("Send your own harness, model and private T3 Code session link on each write. Omit unknown fields.")))
 const skill = {

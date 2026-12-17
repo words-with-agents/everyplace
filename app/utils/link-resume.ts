@@ -1,4 +1,4 @@
-import { t3ThreadId } from "../../shared/link-embed.ts"
+import { parseThread } from "@everyplace/t3-threads/links"
 import type { SessionItem } from "../composables/useLinkMachines"
 
 const quote = (text: string) => /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`
@@ -13,7 +13,8 @@ export function resumeCommand(id: string, folder: string | null) {
 
 /** The listed session an id from another app names. A T3 thread is the Claude Code or Codex session its latest run uses. */
 export function findSession(sessions: SessionItem[], id: string) {
-  const thread = t3ThreadId(id)
-  if (thread === null) return null
-  return sessions.find(item => thread ? item.t3?.current && item.t3.threadId === thread : item.id === id) ?? null
+  const ref = parseThread(id)
+  if (!ref) return sessions.find(item => item.id === id) ?? null
+  return sessions.find(({ t3 }) => t3?.current && t3.threadId === ref.threadId
+    && (!ref.environmentId || ref.environmentId === t3.environmentId)) ?? null
 }
