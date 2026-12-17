@@ -33,6 +33,7 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
   const stopping = new AbortController()
   const { signal } = stopping
   const settled = new Map()
+  let feedOrigin
   let cursor = 0
   let backoff = 0
 
@@ -43,6 +44,11 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
   async function turn() {
     let tokens = readTokens(where)
     if (!readJson(files.config)?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
+    if (feedOrigin !== tokens.origin) {
+      feedOrigin = tokens.origin
+      settled.clear()
+      cursor = 0
+    }
     let renewed = false
     const renew = async () => {
       renewed = true
@@ -89,7 +95,8 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
     let ack = settled.get(event.id)
     if (!ack) {
       const handler = handlers[event.kind]
-      const result = handler ? await handler(event, { resolver: config.resolver }) : { status: "failed" }
+      const options = event.kind === "start" ? { origin: feedOrigin } : { resolver: config.resolver }
+      const result = handler ? await handler(event, options) : { status: "failed" }
       if (handler && result.status === "failed" && !ONCE.has(event.kind) && now() - Date.parse(event.createdAt) < RETRY_FOR_MS) {
         note({ event: "wake_failed", id: event.id, kind: event.kind })
         return
@@ -100,6 +107,14 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
     const res = await send(`${FEED_PATH}/ack`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ack) })
     await res.body?.cancel()
     if (!res.ok) throw new Error(`Drop acknowledgement failed (HTTP ${res.status}). Retrying.`)
+    if (event.kind === "start") {
+      const starts = readJson(files.starts) ?? []
+      const entry = starts.find(item => item.origin === feedOrigin && item.id === event.id)
+      if (entry && !entry.confirmed) {
+        entry.confirmed = true
+        writeJson(files.starts, starts)
+      }
+    }
     note({ event: "acknowledged", id: event.id, kind: event.kind, status: ack.status, http: res.status })
   }
 
@@ -159,6 +174,7 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
   const files = dropFiles(where)
   const config = readJson(files.config) ?? {}
   const tokens = readTokens(where)
+  const origin = tokens?.origin ?? DEFAULT_ORIGIN
   const status = readJson(files.status) ?? {}
 
   if (command === "connect") {
@@ -170,24 +186,24 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
   if (command === "enable" || command === "disable") {
     const named = values.resolver && [values.resolver.includes("/") ? resolve(values.resolver) : values.resolver]
     const resolver = values["no-resolver"] ? undefined : named || config.resolver
-    const allowStart = values["no-allow-start"] ? false : values["allow-start"] || config.allowStart
+    const startOrigin = values["no-allow-start"] ? undefined : values["allow-start"] ? origin : config.startOrigin
     // An empty --start-provider or --start-model clears it.
     const start = Object.fromEntries(Object.entries({
       provider: values["start-provider"] ?? config.start?.provider, model: values["start-model"] ?? config.start?.model,
     }).filter(([, value]) => value))
-    writeJson(files.config, { enabled: command === "enable", ...(resolver && { resolver }), ...(allowStart && { allowStart }), ...(Object.keys(start).length && { start }) })
+    writeJson(files.config, { enabled: command === "enable", ...(resolver && { resolver }), startOrigin, ...(Object.keys(start).length && { start }) })
     if (command === "disable") {
       log("The Drop feed reader is off.")
       return 0
     }
     if (status.stopped) writeJson(files.status, { ...status, stopped: false, error: null })
-    log(`The Drop feed reader is on. It runs inside everyplace link serve.${allowStart ? " It starts a new session when Drop asks for one." : ""}${tokens ? "" : " Connect first with everyplace drop connect."}`)
+    log(`The Drop feed reader is on. It runs inside everyplace link serve.${startOrigin === origin ? " It starts a new session when Drop asks for one." : ""}${tokens ? "" : " Connect first with everyplace drop connect."}`)
     return 0
   }
   log(tokens ? `Connected to ${tokens.origin}.` : "Not connected. Run everyplace drop connect.")
   log(`Reader: ${config.enabled ? "on" : "off"}`)
   if (config.resolver) log(`Resolver: ${config.resolver.join(" ")}`)
-  log(`Start sessions: ${[config.allowStart ? "on" : "off", config.start?.provider, config.start?.model].filter(Boolean).join(", ")}`)
+  log(`Start sessions: ${[config.startOrigin === origin ? "on" : "off", config.start?.provider, config.start?.model].filter(Boolean).join(", ")}`)
   log(`Last poll: ${status.lastPollAt ?? "never"}`)
   log(`Last error: ${status.error ?? "none"}`)
   log(`Last start error: ${status.startError ?? "none"}`)

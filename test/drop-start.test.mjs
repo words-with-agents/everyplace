@@ -112,9 +112,9 @@ async function reader(t, s, { wake = () => ({ status: "delivered", via: "t3", se
 
 test("a start event runs one session in the project and is acknowledged with its id before the run ends", async t => {
   const s = place(t)
-  await run(["enable", "--allow-start"], s.where)
   s.hold()
   const site = await reader(t, s)
+  await run(["enable", "--allow-start"], s.where)
   site.feed.push([200, { events: [event("ev-1", { project: s.project })], cursor: 1 }])
   await until(() => site.acks().length === 1)
   assert.deepEqual(site.acks()[0].body, { id: "ev-1", status: "delivered", via: "t3", session: "t3:thr_9" })
@@ -135,8 +135,7 @@ test("without T3, the first installed CLI runs in the project folder and lets th
   assert.equal(ack.status, "delivered")
   assert.equal(ack.via, "claude")
   assert.match(ack.session, /^claude:[\da-f-]{36}$/)
-  // Claude takes the id Everyplace picks, so the acknowledgement can come before the process writes anything.
-  await h.exited(1)
+  assert.equal(h.exits().length, 1)
   assert.equal(s.read("claude.cwd").trim(), s.project)
   assert.deepEqual(s.read("claude.args").trim().split("\n"), ["-p", "--session-id", ack.session.slice("claude:".length), "--output-format", "json"])
   assert.equal(s.read("claude.stdin"), MESSAGE)
@@ -175,8 +174,8 @@ test("with starting off, or with no project, nothing runs and the event is ackno
 
 test("a runner that fails before naming a session is acknowledged failed once and never runs again", async t => {
   const s = place(t, { codex: "exit 1" })
-  await run(["enable", "--allow-start"], s.where)
   const site = await reader(t, s)
+  await run(["enable", "--allow-start"], s.where)
   const fresh = event("ev-f", { project: s.project })
   site.feed.push([200, { events: [fresh], cursor: 1 }])
   await until(() => site.acks().length === 1)
@@ -187,13 +186,41 @@ test("a runner that fails before naming a session is acknowledged failed once an
   assert.match(await status(s.where), /Last start error: codex stopped before/)
 })
 
-test("a start that already ran is not run again by a reader that restarted", async t => {
+test("Claude's reserved id is not delivery when launch fails", async t => {
+  const s = place(t, { claude: "exit 1" })
+  await run(["enable", "--allow-start"], s.where)
+  const h = handler(s)
+  const ack = await h.start(event("ev-c", { project: s.project }))
+  await h.exited(1)
+  assert.deepEqual(ack, { status: "failed" })
+  assert.match(await status(s.where), /Last start error: claude stopped before/)
+})
+
+test("a different Drop origin needs its own permission to start", async t => {
+  const s = place(t)
+  saveTokens(s.where, { origin: "https://first.example" })
+  await run(["enable", "--allow-start"], s.where)
+  saveTokens(s.where, { origin: "https://second.example", expiresAt: Date.now() + 3600_000 })
+  const acks = []
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    if (init.body) acks.push(JSON.parse(init.body))
+    return Response.json({ events: [event("ev-other", { project: s.project })], cursor: 1 })
+  })
+  const feed = startDropFeed({ where: s.where, machine: "test", logger: { info: () => {} }, handlers: { start: handler(s).start } })
+  t.after(() => feed.stop())
+  await until(() => acks.length > 0)
+  assert.equal(acks[0].status, "failed")
+  assert.equal(s.runs(), 0)
+  assert.match(await status(s.where), /Start sessions: off/)
+})
+
+test("an unacknowledged start survives a restart beyond the quota window", async t => {
   const s = place(t)
   await run(["enable", "--allow-start"], s.where)
   const first = handler(s)
   const ack = await first.start(event("ev-r", { project: s.project }))
   await first.exited(1)
-  assert.deepEqual(await handler(s).start(event("ev-r", { project: s.project })), ack)
+  assert.deepEqual(await handler(s, () => Date.now() + 7200_000).start(event("ev-r", { project: s.project })), ack)
   assert.equal(s.runs(), 1)
 })
 

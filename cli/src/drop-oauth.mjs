@@ -13,7 +13,7 @@ import { writeFile } from "./files.mjs"
 export const FEED_PATH = "/api/agent/feed"
 const SCOPE = "openid offline_access"
 
-/** The reader's files: `feed.json` (settings), `token.json` (0600), `status.json` and `starts.json` (the last hour of session starts). */
+/** The reader's files: `feed.json` (settings), `token.json` (0600), `status.json` and `starts.json` (recent and unacknowledged starts). */
 export function dropFiles(where) {
   const dir = join(where.data, "drop")
   return { config: join(dir, "feed.json"), token: join(dir, "token.json"), status: join(dir, "status.json"), starts: join(dir, "starts.json") }

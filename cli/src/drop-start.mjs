@@ -1,6 +1,7 @@
 // A `start` event: the owner pressed "Start a session" on a drop whose session is gone. Off until
 // `everyplace drop enable --allow-start`. The new session gets ids only and reads the rest in Drop.
 import { startText } from "./drop-deliver.mjs"
+import { DEFAULT_ORIGIN } from "./drop-feed.mjs"
 import { dropFiles, readJson, writeJson } from "./drop-oauth.mjs"
 import { directory, installedRunners, plan, runners } from "./webhooks.mjs"
 
@@ -30,16 +31,16 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     return { status: "failed" }
   }
 
-  return async function start(event) {
+  return async function start(event, { origin = DEFAULT_ORIGIN } = {}) {
     const config = readJson(files.config) ?? {}
-    if (!config.allowStart) return refuse(event, OFF)
+    if (config.startOrigin !== origin) return refuse(event, OFF)
     if (!event.project) return refuse(event, NO_PROJECT)
     const at = now()
-    const recent = (readJson(files.starts) ?? []).filter(entry => at - entry.at < HOUR_MS)
-    const earlier = recent.find(entry => entry.id === event.id)
+    const starts = (readJson(files.starts) ?? []).filter(entry => !entry.confirmed || at - entry.at < HOUR_MS)
+    const earlier = starts.find(entry => entry.origin === origin && entry.id === event.id)
     if (earlier) return earlier.ack ?? { status: "failed" }
     if (running) return refuse(event, BUSY)
-    if (recent.length >= PER_HOUR) return refuse(event, LIMITED)
+    if (starts.filter(entry => at - entry.at < HOUR_MS).length >= PER_HOUR) return refuse(event, LIMITED)
     // A T3 project is a name or a path. A leading dash would read as a flag.
     const { project } = event
     if (project.startsWith("-") || (/[/\\]|^\./.test(project) && !directory(project))) return refuse(event, NOT_FOLDER)
@@ -49,21 +50,24 @@ export function startHandler({ where, env, logger, now = Date.now }) {
     if (chosen.runner === "t3" && provider && !model) return refuse(event, NO_MODEL)
 
     // Written before the run, so a reader that restarts mid-run does not start it again.
-    const entry = { id: event.id, at }
-    writeJson(files.starts, [...recent, entry])
+    const entry = { id: event.id, origin, at }
+    starts.push(entry)
+    writeJson(files.starts, starts)
     running = true
     const { runner } = chosen
     const ack = await new Promise((resolve) => {
-      const started = id => resolve({ status: "delivered", via: runner, session: `${runner}:${id}` })
+      const delivered = id => resolve({ status: "delivered", via: runner, session: `${runner}:${id}` })
+      const started = runner === "claude" ? () => {} : delivered
       runners[runner]({ project, provider, model, options: {}, title: `Drop ${event.dropId}` }, { cwd: chosen.cwd, env, started, input: startText(event) })
         .then((result) => {
           running = false
           logger.info({ dropStart: { event: "exited", id: event.id, runner, status: result.status, ...(result.sessionId && { session: `${runner}:${result.sessionId}` }) } })
-          resolve({ status: "failed" })
+          if (result.status === "finished" && result.sessionId) delivered(result.sessionId)
+          else resolve({ status: "failed" })
         })
     })
     entry.ack = ack
-    writeJson(files.starts, [...recent, entry])
+    writeJson(files.starts, starts)
     note(ack.status === "failed" ? `${runner} stopped before it named a session.` : null)
     return ack
   }

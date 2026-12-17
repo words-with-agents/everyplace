@@ -224,7 +224,7 @@ When an event names no session, a resolver can pick one. Set it with `everyplace
 
 When a drop's session is gone, its owner can press **Start a session** in Drop and pick a T3 project or a folder on this computer. Serve then starts one new session there, with a first message that holds the drop and version ids and asks the session to read the drop and its Agent thread with its Drop tools. Drop stores the new session as the one responsible for the drop. Starting sessions is off even when the reader is on:
 
-- `everyplace drop enable --allow-start` turns it on, and `--no-allow-start` turns it off.
+- `everyplace drop enable --allow-start` turns it on for the connected Drop origin (the default origin before you connect). Run it again to trust a different origin. `--no-allow-start` turns it off.
 - `--start-provider <name>` and `--start-model <name>` pick the provider and model. An empty value clears one. Without them, Serve uses T3 when it is installed, otherwise Claude Code, otherwise Codex, and the tool picks its own model. T3 needs a model when you set a provider.
 - Without T3, the project must be a folder. A path must always be an existing folder.
 
