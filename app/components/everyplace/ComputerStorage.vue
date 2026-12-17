@@ -14,7 +14,8 @@ const opened = ref(new Set<string>())
 
 type Space = { total: number; used: number; kept: string; freeable: string }
 const disks = computed(() => props.machines.map((machine) => {
-  const disk = machine.doctor?.result?.disk
+  const result = machine.skillsOnly ? undefined : machine.doctor?.result
+  const disk = result?.disk
   const free = machine.diskFree
   const freeable = disk?.atLeast ?? null
   let space: Space | null = null
@@ -25,7 +26,7 @@ const disks = computed(() => props.machines.map((machine) => {
     const freed = Math.min(freeable ?? 0, used)
     space = { total, used, kept: `${((used - freed) / total) * 100}%`, freeable: `${(freed / total) * 100}%` }
   }
-  return { machine, free, freeable, space, categories: disk?.categories ?? [], online: online(machine, now.value) }
+  return { machine, free, freeable, space, checked: disk ? result?.completedAt : undefined, categories: disk?.categories, online: online(machine, now.value) }
 }))
 type Disk = (typeof disks.value)[number]
 const fill = ({ space }: Disk) => space ? space.used / space.total : -1
@@ -38,11 +39,10 @@ const order: Record<keyof typeof sorts, (a: Disk, b: Disk) => number> = {
 const rows = computed(() => disks.value.toSorted((a, b) => order[sort.value](a, b) || a.machine.name.localeCompare(b.machine.name)))
 const measured = computed(() => disks.value.filter((disk): disk is Disk & { space: Space } => !!disk.space))
 const sum = (list: Disk[], value: (disk: Disk) => number | null | undefined) => list.reduce((total, disk) => total + (value(disk) ?? 0), 0)
-// Free space counts the same disks as used and total, so the three add up.
 const summary = computed(() => ({
   used: sum(measured.value, disk => disk.space?.used),
   total: sum(measured.value, disk => disk.space?.total),
-  free: measured.value.length ? sum(measured.value, disk => disk.free) : disks.value.some(disk => disk.free != null) ? sum(disks.value, disk => disk.free) : null,
+  free: disks.value.some(disk => disk.free != null) ? sum(disks.value, disk => disk.free) : null,
   freeable: disks.value.some(disk => disk.freeable != null) ? sum(disks.value, disk => disk.freeable) : null,
 }))
 
@@ -61,9 +61,12 @@ function toggle(id: string) {
 <template>
   <section class="@container">
     <h1 class="text-2xl font-semibold tracking-tight text-highlighted">Storage</h1>
+    <p v-if="machines.some(machine => !machine.skillsOnly)" class="mt-2 text-sm text-muted">
+      Free space updates on sync. In Doctor, select Run checks to get or refresh cleanup estimates on computers that sync a full profile.
+    </p>
     <dl class="mt-6 flex flex-wrap gap-x-14 gap-y-5 max-[661px]:gap-x-8">
       <div v-if="summary.total" class="flex flex-col-reverse gap-1">
-        <dt class="text-sm text-muted">used</dt>
+        <dt class="text-sm text-muted">used<span v-if="measured.length < machines.length"> on {{ measured.length }} of {{ machines.length }} computers</span></dt>
         <dd class="stat">{{ bytes(summary.used) }}<span class="text-dimmed"> / {{ bytes(summary.total) }}</span></dd>
       </div>
       <div class="flex flex-col-reverse gap-1">
@@ -97,12 +100,12 @@ function toggle(id: string) {
       <li v-for="disk in rows" :key="disk.machine.id" class="border-b border-default last:border-b-0">
         <div class="row py-3">
           <component
-            :is="disk.categories.length ? 'button' : 'div'" class="flex min-w-0 items-center gap-2 text-left"
-            v-bind="disk.categories.length ? { type: 'button', 'aria-expanded': opened.has(disk.machine.id), onClick: () => toggle(disk.machine.id) } : {}"
+            :is="disk.categories?.length ? 'button' : 'div'" class="flex min-w-0 items-center gap-2 text-left"
+            v-bind="disk.categories?.length ? { type: 'button', 'aria-expanded': opened.has(disk.machine.id), onClick: () => toggle(disk.machine.id) } : {}"
           >
             <UiIcon
               name="i-lucide-chevron-right" class="shrink-0 text-muted transition-transform motion-reduce:transition-none"
-              :class="[opened.has(disk.machine.id) && 'rotate-90', !disk.categories.length && 'invisible']"
+              :class="[opened.has(disk.machine.id) && 'rotate-90', !disk.categories?.length && 'invisible']"
             />
             <ComputerDevice :icon="disk.machine.icon" class="w-9 shrink-0" />
             <span class="min-w-0">
@@ -118,7 +121,16 @@ function toggle(id: string) {
             {{ bytes(disk.free) }} free
           </span>
         </div>
-        <div v-if="opened.has(disk.machine.id)" class="pb-4 pl-6">
+        <p class="pb-3 pl-6 text-xs text-muted">
+          <template v-if="disk.machine.skillsOnly">Skills only · No disk scan</template>
+          <template v-else-if="disk.checked != null">
+            Checked {{ formatTimeAgo(new Date(disk.checked), {}, now) }}
+            <span v-if="!disk.categories"> · No category data reported</span>
+            <span v-else-if="!disk.categories.length"> · No cleanup categories found</span>
+          </template>
+          <template v-else>No disk report yet</template>
+        </p>
+        <div v-if="disk.categories?.length && opened.has(disk.machine.id)" class="pb-4 pl-6">
           <h3 class="mb-2 text-xs font-medium text-muted">Can be freed</h3>
           <ul class="max-w-md">
             <li v-for="category in disk.categories" :key="category.source" class="flex justify-between gap-4 py-1 text-sm">
