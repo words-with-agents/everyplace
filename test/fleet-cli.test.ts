@@ -321,7 +321,7 @@ test("fallback tools require a full pairing, separate grants and a confirmed rev
     if (body.revision === 1) return Response.json({ ...initial, revision: 2 })
     if (body.revision === 2) return Response.json({ message: "private-message" }, { status: 409 })
     if (body.revision === 3) return Response.json({ message: "private-message" }, { status: 403 })
-    return Response.json(body.confirm ? saved : initial)
+    return Response.json(body.confirm ? { ...saved, rule: body.rule } : initial)
   })
   await assert.rejects(rpc(["mcp", "--claude-fallback"], list), /full pairing/)
   pair()
@@ -344,8 +344,14 @@ test("fallback tools require a full pairing, separate grants and a confirmed rev
     assert.doesNotMatch(JSON.stringify([stale, refused]), /private-message/)
     assert.match(store.result.content[0].text, /10%/)
     assert.match(remove.result.content[0].text, /Removed/)
+    const rules = [{ ...rule, from: "opus", to: "haiku" }, { ...rule, from: "sonnet", to: "fable" }]
+    const [invalid, ordered] = await rpc([...command, "--manage-claude-fallback"],
+      set({ ...edit, rule: [{ ...rules[0], to: "opus" }] }), set({ ...edit, rule: rules }))
+    assert.equal(invalid.result.isError, true)
+    assert.match(ordered.result.content[0].text, /2 Claude fallback rules/)
+    assert.deepEqual(JSON.parse(String(fake.mock.calls.at(-1)!.arguments[1].body)).rule, rules)
   }
-  assert.equal(fake.mock.callCount(), 10)
+  assert.equal(fake.mock.callCount(), 12)
   fake.mock.mockImplementationOnce(async () => {
     pair("changed")
     return Response.json(initial)

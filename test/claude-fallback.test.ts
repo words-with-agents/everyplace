@@ -7,11 +7,18 @@ import { join } from "node:path"
 import test from "node:test"
 import operations from "../server/operations/everyplace.ts"
 import { claimPairing, createPairing, createWorkspace, restrictToSkills, setPrimary, teleproxyServer } from "../server/utils/everyplace.ts"
+import { fallbackRules, maxFallbackRules, type ClaudeFallbackRule } from "../teleproxy/src/claude-fallback.ts"
 import { testDb } from "./helpers.ts"
 // @ts-expect-error plain JavaScript package
 import { shareQuotas } from "../cli/src/teleproxy.mjs"
 
 const rule = { appliesTo: "sdk", remainingPercent: 5 } as const
+
+const rules: ClaudeFallbackRule[] = [
+  { from: "fable", to: "opus", appliesTo: "sdk", remainingPercent: 20 },
+  { from: "fable", to: "sonnet", appliesTo: "all", remainingPercent: 0 },
+  { from: "opus", to: "haiku", appliesTo: "cli", remainingPercent: 10 },
+]
 
 test("ViteHub CLI and MCP share one strict, confirmed fallback edit", async () => {
   const read = operations.find(o => o.name === "everyplace.claude-fallback")
@@ -27,6 +34,16 @@ test("ViteHub CLI and MCP share one strict, confirmed fallback edit", async () =
   for (const value of [{ ...rule, appliesTo: "anything" }, { ...rule, command: "bad" }, ...[-1, 0.1, 100].map(remainingPercent => ({ ...rule, remainingPercent }))])
     assert.ok((await validate({ ...input, rule: value })).issues)
   assert.ok((await validate({ ...input, rule, revision: undefined })).issues)
+  assert.ok(!(await validate({ ...input, rule: rules })).issues)
+  assert.deepEqual(fallbackRules(rule), [{ ...rule, from: "fable", to: "sonnet" }])
+  assert.deepEqual(fallbackRules(rules), rules)
+  const first = rules[0]!
+  for (const invalid of [[], [rule], [null], Array(maxFallbackRules + 1).fill(first),
+    [first, { ...first, from: "other" }], [{ ...first, to: "fable" }], [{ ...first, to: "--help" }],
+    [{ ...first, remainingPercent: -1 }], [{ ...first, appliesTo: "t3" }], [{ ...first, command: "bad" }]]) {
+    assert.ok((await validate({ ...input, rule: invalid })).issues)
+    assert.deepEqual(fallbackRules(invalid), [])
+  }
 })
 
 test("only a full primary can receive its own revision-checked rule", async () => {
@@ -88,6 +105,8 @@ test("native reporting renews and removes the fallback without changing older se
   utimesSync(file, 1, 1)
   await share(rule)
   assert.ok(statSync(file).mtimeMs > 1000)
+  await share(rules)
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), rules)
   await share(null)
   assert.equal(existsSync(file), false)
   await share({ appliesTo: "all", remainingPercent: 110 })
@@ -113,9 +132,12 @@ test("only an authorized full primary can change its rule, never its edit grant"
   await assert.rejects(deviceClaudeFallback(db, auth, "", {}), { status: 403 })
   await assert.rejects(deviceClaudeFallback(db, auth, "owner", { ...edit, machineId: other.machineId }), { status: 403 })
   await assert.rejects(deviceClaudeFallback(db, auth, "owner", edit), { status: 409 })
-  const saved = await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 1 })
-  assert.deepEqual(saved, { machineId: first.machineId, revision: 2, rule })
-  assert.deepEqual(await claudeFallback(db, "owner", id, "owner", saved), { ...saved, revision: 3, allowDeviceEdits: true })
+  const saved = await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 1, rule: rules })
+  assert.deepEqual(saved, { machineId: first.machineId, revision: 2, rule: rules })
+  assert.deepEqual((await teleproxyServer(db, auth, "owner")).claudeFallback, rules)
+  const reordered = { ...saved, rule: rules.toReversed() }
+  assert.deepEqual(await claudeFallback(db, "owner", id, "owner", reordered), { ...reordered, revision: 3, allowDeviceEdits: true })
+  assert.deepEqual((await deviceClaudeFallback(db, auth, "owner", {})).rule, reordered.rule)
   await deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 3, rule: null })
   await owner(false, 4)
   await assert.rejects(deviceClaudeFallback(db, auth, "owner", { ...edit, revision: 5 }), { status: 403 })

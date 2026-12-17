@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto"
+import { fallbackModels, modelFamily, type ClaudeModel } from "./claude-fallback.ts"
+
+export { modelFamily }
 
 export const affinityTtl = 60 * 60_000
 
@@ -13,17 +16,11 @@ export type Candidate = Limits & {
   lastUsed: number
 }
 
-export function modelFamily(model?: string) {
-  const normalized = model?.trim().toLowerCase()
-  if (!normalized) return
-  return normalized.replace(/^claude-/, "").split("-")[0]
-}
-
 export function remaining(account: Limits, now: number, model?: string) {
   const family = modelFamily(model)
   const limits = [account.session, account.week, model && account.models?.get(model), family && account.models?.get(family)]
-  // Weekly scoped readings can identify Fable by version even when the launcher requests the alias.
-  if (model === "fable" && account.models) {
+  // An alias can have a versioned quota reading, even when no family reading exists.
+  if (model && model === family && account.models) {
     for (const [id, limit] of account.models) {
       if (id !== model && modelFamily(id) === model) limits.push(limit)
     }
@@ -74,13 +71,11 @@ export class Router {
 
 type CodexWindow = { used_percent: number, limit_window_seconds: number, reset_at?: number, reset_after_seconds?: number }
 type ClaudeWindow = { utilization: number | null, resets_at: string | null }
-type Usage = {
+type Usage = Partial<Record<`seven_day_${ClaudeModel}`, ClaudeWindow | null>> & {
   five_hour?: ClaudeWindow | null
   seven_day?: ClaudeWindow | null
-  seven_day_opus?: ClaudeWindow | null
-  seven_day_sonnet?: ClaudeWindow | null
   model_scoped?: (ClaudeWindow & { display_name: string })[]
-  limits?: { kind: string, scope?: { model?: { id?: string } }, percent: number, resets_at: string }[]
+  limits?: { kind: string, scope?: { model?: { id?: string, display_name?: string } }, percent: number, resets_at: string }[]
   rate_limit?: Record<string, CodexWindow | boolean | null>
 }
 
@@ -96,7 +91,8 @@ export function parseLimits(provider: Provider, usage: Usage, now: number): Limi
     limits.session = window(five_hour?.utilization, five_hour?.resets_at)
     limits.week = window(seven_day?.utilization, seven_day?.resets_at)
     limits.models = new Map()
-    for (const [name, value] of [["opus", usage.seven_day_opus], ["sonnet", usage.seven_day_sonnet]] as const) {
+    for (const name of fallbackModels) {
+      const value = usage[`seven_day_${name}`]
       const w = window(value?.utilization, value?.resets_at)
       if (w) limits.models.set(name, w)
     }
@@ -106,7 +102,9 @@ export function parseLimits(provider: Provider, usage: Usage, now: number): Limi
     }
     for (const limit of usage.limits ?? []) {
       const w = window(limit.percent, limit.resets_at)
-      if (limit.kind === "weekly_scoped" && limit.scope?.model?.id && w) limits.models.set(limit.scope.model.id, w)
+      const model = limit.scope?.model
+      const name = model?.id ?? model?.display_name
+      if (limit.kind === "weekly_scoped" && name && w) limits.models.set(name.toLowerCase(), w)
     }
   } else {
     for (const w of Object.values(usage.rate_limit ?? {})) {

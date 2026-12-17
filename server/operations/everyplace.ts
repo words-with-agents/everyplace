@@ -2,6 +2,7 @@ import { HTTPError } from "h3"
 import { defineOperation, type OperationApp } from "vite-hub/operations"
 import { isMember } from "../utils/access.ts"
 import * as v from "valibot"
+import { fallbackReport } from "../../shared/teleproxy.ts"
 import { doctorReport } from "../../shared/doctor.ts"
 import { connectionCatalog, searchCatalog } from "../../app/utils/connection-catalog.ts"
 import { createPairing, deleteItem, getDoctorWorkspace, getItem, getWorkspaceSummary, listConnections, listWorkspaces, removeMachine, requestDoctor, saveItem, setDiscovery, setPrimary, updateMachine } from "../utils/everyplace.ts"
@@ -238,7 +239,7 @@ export default [
   }),
   defineOperation({
     name: "everyplace.claude-fallback", section, mcp, kind: "read",
-    description: "Read the primary’s Fable to Sonnet fallback rule, machineId and revision. A null rule means automatic fallback is off.",
+    description: "Read the primary’s ordered Claude fallback rules, machineId and revision. A null rule means automatic fallback is off.",
     input: WorkspaceParams, cli: workspace,
     async run({ id }, { app }) {
       const { db, user, env } = await session(app)
@@ -247,13 +248,13 @@ export default [
   }),
   defineOperation({
     name: "everyplace.set-claude-fallback", section, mcp, kind: "destructive",
-    description: "Pass machineId and revision from everyplace.claude-fallback. Use Sonnet when all eligible Fable accounts reach remainingPercent (0–99). Choose sdk for T3 and other SDK clients, cli for other automatic launches, or all for both. Pass a null rule to disable. Only set allowDeviceEdits when the owner wants to grant or revoke edits from this primary.",
+    description: "Pass machineId and revision from everyplace.claude-fallback. Set rule to an ordered list of from, to, appliesTo (sdk for T3 and other SDK clients, cli for command line, all for both) and remainingPercent, or null to disable. Only set allowDeviceEdits when the owner wants to grant or revoke edits from this primary.",
     input: v.strictObject({ ...WorkspaceParams.entries, ...ClaudeFallbackBody.entries }), cli: workspace,
     async run({ id, ...edit }, { app }) {
       const { db, user, env } = await session(app)
       return claudeFallback(db, user.id, id, env.everyplace.teleproxyUsers.unseal(), edit)
     },
-    report: (_, { rule }) => rule ? `Saved the Fable fallback at ${rule.remainingPercent}% remaining.` : "Removed the Fable fallback.",
+    report: (_, { rule }) => fallbackReport(rule),
   }),
   defineOperation({
     name: "everyplace.endpoint", section, mcp, kind: "read",
