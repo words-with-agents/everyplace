@@ -51,7 +51,13 @@ Only the host named by the committed owner record may write. The target uses
 `receiptId` to resume the staged conversation once. After a process restart,
 read the authority and retry a frozen transfer with the same id and payload,
 or call `move.cancel({ sessionId, id })` to restore the source. A stage failure
-or abort restores the source and requests cleanup. A competing completion
+or abort restores the source and requests cleanup. If the authority
+record contains `cleanup`, the source can write again. Retry
+`move.cancel({ sessionId, id })` with that record's id until cleanup succeeds.
+New proposals wait for cleanup. Make discard idempotent because a restart
+can repeat it after the destination has already removed the stage.
+
+A competing completion
 prevents an old approval, retry or cancellation from changing ownership.
 
 ## Git helper
