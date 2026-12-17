@@ -2,9 +2,11 @@
 // start a new one when `--allow-start` is on (drop-start.mjs).
 // Off by default. `everyplace link serve` runs the reader, which reads `feed.json` on every turn, so
 // `enable` and `disable` work without a restart. Events carry ids only, and so do the logs and status.
+import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { route, runnerScope } from "./automation.mjs"
 import { connect, dropFiles, FEED_PATH, readJson, readTokens, refresh, writeJson } from "./drop-oauth.mjs"
 
 export const DEFAULT_ORIGIN = "https://drop.vitehub.dev"
@@ -13,7 +15,8 @@ const WAIT_SECONDS = 50
 const RETRY_FOR_MS = 10 * 60_000
 const EARLY_MS = 30_000
 // deliver() reports "uncertain" when a wake may have arrived unconfirmed. Waking again could send it twice.
-const ACK_AS = { uncertain: "failed" }
+const ACK_AS = { uncertain: "failed", blocked: "failed" }
+const connection = tokens => JSON.stringify([tokens?.origin, tokens?.clientId])
 // A failed start may have half-run, so it is acknowledged at once and never tried again.
 const ONCE = new Set(["start"])
 
@@ -28,13 +31,13 @@ const halt = (message, reason) => Object.assign(new Error(message), { halt: reas
  * `deliver` in drop-deliver.mjs. A kind with no handler is acknowledged `failed`.
  * `machine` labels this computer in Drop. Returns `{ stop }`.
  */
-export function startDropFeed({ where, machine, logger, handlers, now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000 }) {
+export function startDropFeed({ where, machine, logger, handlers, env = process.env, now = Date.now, idleMs = 2000, gapMs = 1000, backoffMs = 2000, maxBackoffMs = 60_000 }) {
   const files = dropFiles(where)
   const stopping = new AbortController()
   const { signal } = stopping
   const settled = new Map()
   const pendingStarts = new Map()
-  let feedOrigin
+  let feedOrigin, account
   let cursor = 0
   let backoff = 0
 
@@ -45,7 +48,8 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
   async function turn() {
     let tokens = readTokens(where)
     if (!readJson(files.config)?.enabled || !tokens || readJson(files.status)?.stopped) return idleMs
-    if (feedOrigin !== tokens.origin) {
+    if (account !== connection(tokens)) {
+      account = connection(tokens)
       feedOrigin = tokens.origin
       settled.clear()
       cursor = 0
@@ -73,7 +77,7 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
     let waiting = false
     for (const [key, pending] of pendingStarts) {
-      if (pending.origin !== feedOrigin) continue
+      if (pending.account !== account) continue
       if (!pending.result) {
         waiting = true
         continue
@@ -92,7 +96,7 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
       for (const event of page.events) {
         // A poll or an earlier wake may have outlasted the permission to dispatch.
         const config = readJson(files.config)
-        if (signal.aborted || !config?.enabled) return idleMs
+        if (signal.aborted || !config?.enabled || account !== connection(readTokens(where))) return idleMs
         await handle(event, config, send)
       }
       cursor = Math.max(cursor, page.cursor)
@@ -107,9 +111,9 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
     if (!ack) {
       const handler = handlers[event.kind]
       if (event.kind === "start" && handler && !startResult) {
-        const key = JSON.stringify([feedOrigin, event.id])
+        const key = JSON.stringify([account, event.id])
         if (pendingStarts.has(key)) return
-        const pending = { origin: feedOrigin, event }
+        const pending = { account, event }
         pendingStarts.set(key, pending)
         Promise.resolve(handler(event, { origin: feedOrigin })).then(
           result => { pending.result = result },
@@ -117,7 +121,16 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
         )
         return
       }
-      const result = startResult ?? (handler ? await handler(event, { resolver: config.resolver }) : { status: "failed" })
+      const wake = (session, options) => handler({ ...event, session }, { resolver: config.resolver, ...options })
+      let result = startResult
+      if (!result && handler && event.kind === "comment" && config.reuse?.account === account) {
+        result = await route(where, ["drop", account, config.reuse.grant, runnerScope(where, env)], [event.dropId, event.project], event.id, (previous, binding) => {
+          if (event.session || config.resolver) return wake(event.session, { reuse: true })
+          return wake(previous, { reuse: true, binding })
+        })
+        if (result.status === "busy") return
+      }
+      result ??= handler ? await wake(event.session) : { status: "failed" }
       if (handler && result.status === "failed" && !ONCE.has(event.kind) && now() - Date.parse(event.createdAt) < RETRY_FOR_MS) {
         note({ event: "wake_failed", id: event.id, kind: event.kind })
         return
@@ -185,19 +198,24 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
     args: argv,
     allowPositionals: true,
     options: {
+      "reuse-sessions": { type: "boolean" }, "no-reuse-sessions": { type: "boolean" },
       origin: { type: "string" }, resolver: { type: "string" }, "no-resolver": { type: "boolean" },
       "allow-start": { type: "boolean" }, "no-allow-start": { type: "boolean" }, "start-provider": { type: "string" }, "start-model": { type: "string" },
     },
   })
   const [command, extra] = positionals
   if (extra !== undefined || !["connect", "enable", "disable", "status"].includes(command))
-    throw new Error("Use everyplace drop connect [--origin <url>], enable [--resolver <command>|--no-resolver] [--allow-start|--no-allow-start] [--start-provider <name>] [--start-model <name>], disable or status.")
+    throw new Error("Use everyplace drop connect [--origin <url>], enable [--resolver <command>|--no-resolver] [--reuse-sessions|--no-reuse-sessions] [--allow-start|--no-allow-start] [--start-provider <name>] [--start-model <name>], disable or status.")
   const files = dropFiles(where)
   const config = readJson(files.config) ?? {}
   const tokens = readTokens(where)
   const origin = tokens?.origin ?? DEFAULT_ORIGIN
   const status = readJson(files.status) ?? {}
 
+  if ((values["reuse-sessions"] || values["no-reuse-sessions"]) &&
+    (command !== "enable" || (values["reuse-sessions"] && values["no-reuse-sessions"])))
+    throw new Error("Use drop enable with either --reuse-sessions or --no-reuse-sessions.")
+  if (values["reuse-sessions"] && !tokens?.clientId) throw new Error("Connect to Drop before enabling session reuse.")
   if (command === "connect") {
     const origin = dropOrigin(values.origin ?? DEFAULT_ORIGIN)
     await connect({ origin, where, input, output })
@@ -212,7 +230,9 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
     const start = Object.fromEntries(Object.entries({
       provider: values["start-provider"] ?? config.start?.provider, model: values["start-model"] ?? config.start?.model,
     }).filter(([, value]) => value))
-    writeJson(files.config, { enabled: command === "enable", ...(resolver && { resolver }), startOrigin, ...(Object.keys(start).length && { start }) })
+    const reuse = values["reuse-sessions"] ? { account: connection(tokens), grant: randomUUID() }
+      : command === "disable" || values["no-reuse-sessions"] || named || values["no-resolver"] ? undefined : config.reuse
+    writeJson(files.config, { enabled: command === "enable", reuse, ...(resolver && { resolver }), startOrigin, ...(Object.keys(start).length && { start }) })
     if (command === "disable") {
       log("The Drop feed reader is off.")
       return 0
@@ -222,6 +242,7 @@ export async function drop(argv, { where, log, input = process.stdin, output = p
     return 0
   }
   log(tokens ? `Connected to ${tokens.origin}.` : "Not connected. Run everyplace drop connect.")
+  log(`Reuse comment sessions: ${config.reuse?.account === connection(tokens) ? "on" : "off"}`)
   log(`Reader: ${config.enabled ? "on" : "off"}`)
   if (config.resolver) log(`Resolver: ${config.resolver.join(" ")}`)
   log(`Start sessions: ${[config.startOrigin === origin ? "on" : "off", config.start?.provider, config.start?.model].filter(Boolean).join(", ")}`)

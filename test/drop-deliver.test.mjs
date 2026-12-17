@@ -235,3 +235,27 @@ test("native resume retries early exits until the transcript confirms receipt", 
   assert.equal((await deliver(EVENT, { ...options, sessions, session: "codex:abc" })).status, "delivered")
   assert.equal(launches, 3)
 })
+
+test("reused Drop sessions cannot answer a pending T3 request or resend an ambiguous message", async t => {
+  const { options } = await setup(t, 1)
+  const thread = { threadId: "thr", activeRunId: null, archived: false, settled: false, snoozed: false, parentThreadId: null, pendingRequestCount: 1 }
+  let sends = 0
+  mockProcess(t, "spawnSync", (_, args) => {
+    if (args[1] === "show") return { status: 0, stdout: JSON.stringify({ thread }) }
+    sends++
+    return { status: 1, stderr: "connection lost" }
+  })
+  const reuse = { ...options, session: "t3:thr", reuse: true }
+  assert.equal((await deliver(EVENT, reuse)).status, "gone")
+  const sessions = { list() {}, entry: () => ({ tool: "codex", t3: { current: true, threadId: "thr" } }) }
+  assert.equal((await deliver(EVENT, { ...reuse, session: "codex:abc", sessions })).status, "gone")
+  assert.equal(sends, 0)
+  thread.pendingRequestCount = 0
+  thread.projectId = "one"
+  const { binding } = await resolveSession(reuse.session, reuse)
+  thread.projectId = "two"
+  assert.equal((await deliver(EVENT, { ...reuse, binding })).status, "gone")
+  assert.equal(sends, 0)
+  assert.equal((await deliver(EVENT, reuse)).status, "uncertain")
+  assert.equal(sends, 1)
+})

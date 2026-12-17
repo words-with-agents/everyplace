@@ -431,3 +431,32 @@ test("connect signs in through the loopback redirect and asks for the feed resou
 test("connect takes the redirect address pasted from another device", async t => {
   checkSignIn(await signIn(t, (redirect, input) => input.write(`${redirect.href}\n`)))
 })
+
+test("opted-in comments reuse a confirmed session after restart and never outlive a sign-in", async t => {
+  const site = await fakeDrop(t)
+  const where = place(t)
+  where.home = where.data
+  await assert.rejects(enable(where, "--reuse-sessions"), /Connect/)
+  connected(where, site.origin)
+  await enable(where, "--reuse-sessions")
+  const first = event(1, "first", { session: "t3:owner", project: "one" })
+  const followup = (id, project = "one") => event(2, id, { session: null, project, messageId: id })
+  const wake = e => e.session ? { status: "delivered", session: e.session, via: "t3" } : { status: "gone" }
+  site.feed.push([200, { events: [first], cursor: 1 }])
+  const one = reader(t, where, { handle: wake })
+  await until(() => site.acks().length === 1, 15_000)
+  await one.feed.stop()
+  site.feed.push([200, { events: [first, followup("second"), followup("other", "two"), followup("third")], cursor: 2 }])
+  const two = reader(t, where, { handle: wake })
+  await until(() => site.acks().length === 5, 15_000)
+  assert.deepEqual(two.delivered.map(({ event: e }) => e.session), ["t3:owner", null, "t3:owner"])
+  assert.deepEqual(site.acks()[0], site.acks()[1])
+  await two.feed.stop()
+
+  connected(where, site.origin, { clientId: "another" })
+  site.feed.push([200, { events: [followup("fourth")], cursor: 3 }])
+  const three = reader(t, where, { handle: wake })
+  await until(() => site.acks().length === 6, 15_000)
+  assert.equal(three.delivered[0].event.session, null)
+  await three.feed.stop()
+})

@@ -183,8 +183,8 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
     throw error
   }
   // Off until `everyplace drop connect` and `everyplace drop enable`. It labels this computer with the name `pair` gives it by default.
-  const wake = (event, { resolver }) => deliver(event, { session: event.session, resolver, where, env, t3Dir, sessions, sender })
-  feed = startDropFeed({ where, machine: hostname().slice(0, 80), logger, handlers: { comment: wake, "private-message": wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
+  const wake = (event, { resolver, reuse, binding }) => deliver(event, { session: event.session, resolver, reuse, binding, where, env, t3Dir, sessions, sender })
+  feed = startDropFeed({ where, env, machine: hostname().slice(0, 80), logger, handlers: { comment: wake, "private-message": wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
   return { endpoints, sessions, close }
 }
 
