@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from "node:fs"
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -526,4 +526,68 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   reconcileClaudeCooldowns(dir, beta, { session: true, week: true, models: [] })
   assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).name, "alpha")
   assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).name, "alpha")
+})
+
+test("the Fable reserve applies to matching clients after rotating through eligible accounts", async t => {
+  const { dir, root } = claudeFixture(t)
+  const router = new Router()
+  const path = join(dir, "claude-fallback.json")
+  const checked = Date.now()
+  const renews = checked + 3600_000
+  const quota = (name: string, left: number, sonnet = 100) => replaceFile(join(root, name, "everyplace-quota.json"),
+    JSON.stringify({ checked, week: { left: 3, renews }, models: { fable: { left, renews }, sonnet: { left: sonnet, renews } } }), 0o600)
+  const sdk = { client: "sdk", model: "claude-fable-5-2" } as const
+  const pick = () => selectClaude(dir, router, sdk)
+  quota("alpha", 10)
+  quota("beta", 11)
+  replaceFile(path, JSON.stringify({ appliesTo: "sdk", remainingPercent: 10 }), 0o600)
+  assert.equal(pick().name, "beta")
+  quota("beta", 10)
+  assert.equal(pick().fallbackModel, "claude-sonnet-5-5")
+  assert.equal(selectClaude(dir, router, { ...sdk, client: "cli" }).fallbackModel, undefined)
+  assert.equal(selectClaude(dir, router, { model: sdk.model }).fallbackModel, undefined)
+  assert.equal(selectClaude(dir, router, { ...sdk, model: "opus" }).fallbackModel, undefined)
+  quota("beta", 0, 0)
+  quota("alpha", 10, 0)
+  assert.equal(pick().name, "alpha")
+  assert.equal(pick().fallbackModel, undefined)
+  quota("alpha", 0, 0)
+  assert.equal(pick().error, "no_capacity")
+  quota("alpha", 0)
+  assert.equal(pick().fallbackModel, "claude-sonnet-5-5")
+  const old = new Date(checked - 21 * 60_000)
+  utimesSync(path, old, old)
+  assert.equal(pick().error, "no_capacity")
+  replaceFile(path, "{", 0o600)
+  assert.equal(pick().error, "no_capacity")
+  replaceFile(path, JSON.stringify({ appliesTo: "all", remainingPercent: 0 }), 0o600)
+  replaceFile(join(root, "beta", "everyplace-quota.json"),
+    JSON.stringify({ checked, models: { fable: { left: 0, renews: checked - 1 } } }), 0o600)
+  assert.equal(pick().name, "beta")
+  assert.equal(pick().fallbackModel, undefined)
+})
+
+test("T3 can resume on Sonnet in the same account only with a saved transcript and an SDK rule", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha"])
+  const router = new Router()
+  const sessionId = randomUUID()
+  const key = hash("session", sessionId)
+  const model = "fable"
+  const registration = selectClaude(dir, router, { key, model }).registration!
+  const ready = () => recoverClaude({ sessionId, model }, input => selectClaudeAsync(dir, router, input))
+  const path = join(dir, "claude-fallback.json")
+  replaceFile(path, JSON.stringify({ appliesTo: "sdk", remainingPercent: 0 }), 0o600)
+  selectClaude(dir, router, { event: "limited", registration, model, reset: Math.floor(Date.now() / 1000) + 3600 })
+  assert.equal(await ready(), false)
+  const project = join(root, "alpha", "projects", "test")
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, sessionId + ".jsonl"), "{}\n")
+  assert.equal(await ready(), true)
+  const resumed = await selectClaudeAsync(dir, router, { key, model, resume: true, client: "sdk", handoff: true })
+  assert.equal(resumed.fallbackModel, "claude-sonnet-5-5")
+  assert.equal(resumed.registration, registration)
+  assert.equal(selectClaude(dir, router, { key, model: "sonnet", resume: true }).registration, registration)
+  rmSync(path)
+  assert.equal(await ready(), false)
+  assert.equal(selectClaude(dir, router, { key, model, resume: true, client: "sdk" }).error, "session_limited")
 })
