@@ -1,3 +1,4 @@
+import { cloudflareAccess } from "./cloudflare-access.mjs"
 import { readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -475,7 +476,9 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
   let grants = resolveGrants()
   if (!grants.allowed.length && !grants.promptGrants.length && grantsFrom === undefined) throw new Error(usage)
   let grantsBroken = false
-  const profile = { ...env, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
+  const { EVERYPLACE_CF_ACCESS_TOKEN, EVERYPLACE_CF_ACCOUNT, ...childEnv } = env
+  const access = cloudflareAccess(EVERYPLACE_CF_ACCOUNT, EVERYPLACE_CF_ACCESS_TOKEN, data)
+  const profile = { ...childEnv, CODEX_HOME: home, EVERYPLACE_GATEWAY: "1" }
   let writes, allowed, promptGrants, allowedSet, watchAllowed, watchAllowedSet, promptGrantSet, readable
   let promptListPaths, allowedAliases, promptAliases, docsAliases, session
   const retired = []
@@ -736,7 +739,7 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
       let subject = name === "execute" ? "Listing the connections" : `The ${name} request`
       let stopped = false
       try {
-        return await session.use(async (servers, invoke, publicSearch) => {
+        const handle = async (servers, invoke, publicSearch) => {
           const available = catalog(servers, paths, writes)
           if (lists) {
             for (const [path, target] of available) {
@@ -796,7 +799,12 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
           if (run.stopped ? containsSecret(run.stopped) : valueContainsSecret(run.text)) return sensitive
           if (run.stopped) return failure(run.stopped)
           return { result: { content: [{ type: "text", text: run.text }] } }
-        }, wait)
+        }
+        if (!access || !paths.some(path => path.startsWith("cloudflare_access."))) return await session.use(handle, wait)
+        const withAccess = (servers, invoke, publicSearch) => handle([...servers, access.server],
+          (server, name, input) => server === access.server ? access.invoke(name, input) : invoke(server, name, input), publicSearch)
+        if (paths.every(path => path.startsWith("cloudflare_access."))) return await withAccess([])
+        return await session.use(withAccess, wait)
       } catch (error) {
         return writing ? unconfirmed : failure(codexFailure(error, subject, stopped))
       }
