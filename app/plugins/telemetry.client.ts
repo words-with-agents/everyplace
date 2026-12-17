@@ -1,7 +1,10 @@
 import { workspaceView } from "../../shared/workspace-routes"
+import { LINK_EMBED_PATH } from "../../shared/link-embed"
 import type { BrowserEvent } from "../../shared/telemetry"
 
 export default defineNuxtPlugin((app) => {
+  // The framed Link view sets no cookie and calls no Everyplace API.
+  if (location.pathname === LINK_EMBED_PATH) return
   const visit = useCookie("everyplace-visit", { maxAge: 1800, sameSite: "lax", secure: location.protocol === "https:" })
   if (!visit.value) visit.value = crypto.randomUUID()
   const router = useRouter()

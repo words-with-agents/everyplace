@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// The selected machine's agent sessions, newest first. Choosing one opens it in Live.
+// The selected machine's agent sessions, newest first, as the page lists them. Choosing one opens it in Live.
 import { formatTimeAgo } from "@vueuse/core"
 import type { SessionItem } from "../../../composables/useLinkMachines"
 import LinkFailureNote from "./LinkFailureNote.vue"
 
-defineProps<{ selected: string | null }>()
+const props = defineProps<{ selected: string | null, list: ReturnType<typeof useLinkSessionList> }>()
 const emit = defineEmits<{ open: [session: SessionItem], trace: [traceId: string] }>()
-const { sessions, cachedAt, loading, error, stale, refresh } = useLinkSessionList()
+const { sessions, cachedAt, loading, error, stale, refresh } = props.list
 const now = useClock(5000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
 const filter = ref("")
