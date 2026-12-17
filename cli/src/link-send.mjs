@@ -119,6 +119,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
    * from that user message until the next one carry the request's trace.
    */
   function trackTurn(text, parent) {
+    const receipt = Promise.withResolvers()
     const needle = text.trim()
     const user = startSpan(recorder, { parent, hop: "handler", name: "send.transcript.user" })
     let reply
@@ -131,11 +132,13 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
     }
     const turn = {
       following: undefined,
+      receipt: receipt.promise,
       see(message) {
         if (phase === "done") return undefined
         arm()
         if (phase === "waiting") {
           if (message.role !== "user" || !message.text.includes(needle)) return undefined
+          receipt.resolve("received")
           user.end()
           phase = "turn"
           reply = startSpan(recorder, { parent, hop: "handler", name: "send.transcript.reply" })
@@ -151,6 +154,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       /** `ok` ends a span still open as `not_found`: its message never came. */
       finish(reason) {
         if (phase === "done") return
+        receipt.resolve(reason)
         phase = "done"
         clearTimeout(quiet)
         const code = reason === "ok" ? "not_found" : reason
@@ -223,7 +227,7 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
         turn.finish(code === 0 ? "ok" : "handler_error")
         logger.info({ link: { event: "send_exited", via: how.via, code, signal } })
       })
-      return { accepted: true, via: how.via }
+      if (!ctx.waitForReceipt) return { accepted: true, via: how.via }
     } catch (error) {
       const failure = error instanceof FleetlinkError ? error : refuse("adapter_failed", `${how.via} could not start.`)
       if (how.via !== "t3") busy.delete(session.id)
@@ -231,6 +235,10 @@ export function createSender({ env, home, pool, t3Dir, recorder, logger, quietMs
       turn.finish(failure.code)
       throw failure
     }
+    // Drop waits for the user message, even if the process later fails during the reply.
+    const receipt = await turn.receipt
+    if (receipt === "handler_error") throw refuse("adapter_failed", "Resume exited before receipt.")
+    return { accepted: receipt === "received", via: how.via }
   }
 
   async function close() {
