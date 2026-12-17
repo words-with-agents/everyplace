@@ -127,6 +127,40 @@ test("a start event runs one session in the project and is acknowledged with its
   assert.deepEqual(site.exits()[0].dropStart, { event: "exited", id: "ev-1", runner: "t3", status: "finished", session: "t3:thr_9" })
 })
 
+test("a pending Claude start does not block later polls or acknowledge a reserved id", async t => {
+  const s = place(t, { claude: SCRIPTS.claude })
+  const site = handler(s)
+  const pages = []
+  const acks = []
+  const woken = []
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.pathname.endsWith("/ack")) acks.push(JSON.parse(init.body))
+    else if (pages.length) return Response.json(pages.shift())
+    return new Response(null, { status: 204 })
+  })
+  saveTokens(s.where, { origin: "https://drop.test", accessToken: "a", expiresAt: Date.now() + 3600_000 })
+  await run(["enable", "--allow-start"], s.where)
+  s.hold()
+  const start = event("ev-c", { project: s.project })
+  pages.push({ events: [start], cursor: 1 })
+  const comment = e => (woken.push(e.id), { status: "delivered" })
+  const feed = startDropFeed({ where: s.where, machine: "test", logger: { info: () => {} }, handlers: { start: site.start, comment }, gapMs: 10 })
+  t.after(() => feed.stop())
+  await until(() => s.runs() === 1)
+  pages.push({ events: [start, event("ev-w", { kind: "comment", session: "t3:thr" })], cursor: 2 })
+  try {
+    await until(() => acks.length > 0)
+    assert.deepEqual(acks.map(ack => ack.id), ["ev-w"])
+    assert.deepEqual(woken, ["ev-w"])
+  } finally {
+    s.release()
+    await site.exited(1)
+  }
+  await until(() => acks.length === 2)
+  assert.equal(acks[1].status, "delivered")
+  assert.equal(s.runs(), 1)
+})
+
 test("without T3, the first installed CLI runs in the project folder and lets the tool pick its model", async t => {
   const s = place(t, { claude: SCRIPTS.claude, codex: SCRIPTS.codex })
   await run(["enable", "--allow-start"], s.where)
@@ -220,6 +254,7 @@ test("an unacknowledged start survives a restart beyond the quota window", async
   const first = handler(s)
   const ack = await first.start(event("ev-r", { project: s.project }))
   await first.exited(1)
+  await run(["enable", "--no-allow-start"], s.where)
   assert.deepEqual(await handler(s, () => Date.now() + 7200_000).start(event("ev-r", { project: s.project })), ack)
   assert.equal(s.runs(), 1)
 })

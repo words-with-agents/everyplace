@@ -33,6 +33,7 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
   const stopping = new AbortController()
   const { signal } = stopping
   const settled = new Map()
+  const pendingStarts = new Map()
   let feedOrigin
   let cursor = 0
   let backoff = 0
@@ -70,7 +71,17 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
     }
 
     if (tokens.expiresAt - EARLY_MS < now()) await renew()
-    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: WAIT_SECONDS, machine })}`)
+    let waiting = false
+    for (const [key, pending] of pendingStarts) {
+      if (pending.origin !== feedOrigin) continue
+      if (!pending.result) {
+        waiting = true
+        continue
+      }
+      pendingStarts.delete(key)
+      await handle(pending.event, null, send, pending.result)
+    }
+    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, machine })}`)
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(`Drop answered ${res.status}. Retrying.`)
@@ -91,12 +102,22 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
   }
 
   // Matched by id: an unacknowledged event comes back, possibly with a seq below the cursor.
-  async function handle(event, config, send) {
+  async function handle(event, config, send, startResult) {
     let ack = settled.get(event.id)
     if (!ack) {
       const handler = handlers[event.kind]
-      const options = event.kind === "start" ? { origin: feedOrigin } : { resolver: config.resolver }
-      const result = handler ? await handler(event, options) : { status: "failed" }
+      if (event.kind === "start" && handler && !startResult) {
+        const key = JSON.stringify([feedOrigin, event.id])
+        if (pendingStarts.has(key)) return
+        const pending = { origin: feedOrigin, event }
+        pendingStarts.set(key, pending)
+        Promise.resolve(handler(event, { origin: feedOrigin })).then(
+          result => { pending.result = result },
+          () => { pending.result = { status: "failed" } },
+        )
+        return
+      }
+      const result = startResult ?? (handler ? await handler(event, { resolver: config.resolver }) : { status: "failed" })
       if (handler && result.status === "failed" && !ONCE.has(event.kind) && now() - Date.parse(event.createdAt) < RETRY_FOR_MS) {
         note({ event: "wake_failed", id: event.id, kind: event.kind })
         return

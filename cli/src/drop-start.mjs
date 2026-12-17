@@ -33,12 +33,12 @@ export function startHandler({ where, env, logger, now = Date.now }) {
 
   return async function start(event, { origin = DEFAULT_ORIGIN } = {}) {
     const config = readJson(files.config) ?? {}
-    if (config.startOrigin !== origin) return refuse(event, OFF)
-    if (!event.project) return refuse(event, NO_PROJECT)
     const at = now()
     const starts = (readJson(files.starts) ?? []).filter(entry => !entry.confirmed || at - entry.at < HOUR_MS)
     const earlier = starts.find(entry => entry.origin === origin && entry.id === event.id)
     if (earlier) return earlier.ack ?? { status: "failed" }
+    if (config.startOrigin !== origin) return refuse(event, OFF)
+    if (!event.project) return refuse(event, NO_PROJECT)
     if (running) return refuse(event, BUSY)
     if (starts.filter(entry => at - entry.at < HOUR_MS).length >= PER_HOUR) return refuse(event, LIMITED)
     // A T3 project is a name or a path. A leading dash would read as a flag.
@@ -66,8 +66,10 @@ export function startHandler({ where, env, logger, now = Date.now }) {
           else resolve({ status: "failed" })
         })
     })
-    entry.ack = ack
-    writeJson(files.starts, starts)
+    const latest = readJson(files.starts)
+    const saved = latest.find(item => item.origin === origin && item.id === event.id)
+    saved.ack = ack
+    writeJson(files.starts, latest)
     note(ack.status === "failed" ? `${runner} stopped before it named a session.` : null)
     return ack
   }
