@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // One session as it happens: the tail first, then each message and tool call as the machine streams it.
+import { followsNewest } from "../../../utils/link-status"
 import { clip, toolSummary, transcriptRows } from "../../../utils/link-transcript"
 import type { SessionTarget } from "../../../composables/useLinkSession"
 import type { SessionItem } from "../../../composables/useLinkMachines"
@@ -30,9 +31,11 @@ const who = (role: string) => role === "user" ? "User" : role === "assistant" ? 
 const scroller = useTemplateRef("scroller")
 const pinned = ref(true)
 const unseen = ref(0)
+let lastTop = 0
 function onScroll() {
   const el = scroller.value!
-  pinned.value = el.scrollHeight - el.scrollTop - el.clientHeight < 32
+  pinned.value = followsNewest({ following: pinned.value, top: el.scrollTop, lastTop, atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 32 })
+  lastTop = el.scrollTop
   if (pinned.value) unseen.value = 0
 }
 function jump() {

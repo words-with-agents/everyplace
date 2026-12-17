@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Span } from "fleetlink/trace"
 import type { StreamMessage } from "fleetlink/stream"
-import { describeStatus, mixedContentNote, networkAccessNote, routeName, sendRefusal } from "../app/utils/link-status.ts"
+import { describeStatus, failureWords, followsNewest, mixedContentNote, networkAccessNote, routeName, sendRefusal } from "../app/utils/link-status.ts"
 import { formatMs, mergeSpans, rootSpan, slowestHop, slowestLine, timeline, traceKind } from "../app/utils/link-trace.ts"
 import { applyStream, clip, emptyTranscript, toolSummary, transcriptRows, unsettled, type LinkMessage } from "../app/utils/link-transcript.ts"
 
@@ -119,4 +119,18 @@ test("each refusal from the machine reads as a sentence, other codes do not", ()
   for (const code of ["host:text_empty", "host:text_nul", "host:text_too_long", "host:send_unsupported", "host:session_unknown", "host:adapter_failed"])
     assert.match(sendRefusal(code) ?? "", /\.$/)
   assert.equal(sendRefusal("insufficient_scope"), null)
+})
+
+test("a live view keeps following unless the reader moved up", () => {
+  const at = { following: true, top: 100, lastTop: 100 }
+  assert.equal(followsNewest({ ...at, atBottom: false }), true, "the page grew under a reader who did not move")
+  assert.equal(followsNewest({ ...at, top: 90, atBottom: false }), false, "the reader scrolled up")
+  assert.equal(followsNewest({ following: false, top: 200, lastTop: 100, atBottom: false }), false, "still reading above")
+  assert.equal(followsNewest({ following: false, top: 200, lastTop: 100, atBottom: true }), true, "back at the bottom")
+})
+
+test("a failure with a known code reads as plain words, any other keeps its message", () => {
+  assert.match(failureWords("no_route", "no route reached the machine (loopback: probe_failed)"), /^Couldn’t reach your computer\./)
+  assert.equal(failureWords("redeem_failed", "This pairing grant is not valid."), "This pairing grant is not valid.")
+  assert.equal(failureWords("internal_error"), "Failed")
 })

@@ -7,11 +7,12 @@ import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { embedOrigins } from "../../../../shared/link-embed"
 import { findSession } from "../../../utils/link-resume"
 import { holdPairing } from "../../../utils/link-pairing"
+import { failureWords, followsNewest, networkAccessNote } from "../../../utils/link-status"
 import LinkLive from "./LinkLive.vue"
 
 const { session: query } = useRoute().query
 const asked = typeof query === "string" ? query : ""
-const { machines, ready, selected, selectedId, pairing, load, forget } = useLinkMachines()
+const { machines, ready, selected, selectedId, pairing, networkAccess, load, forget } = useLinkMachines()
 const { sessions, cachedAt, error, loading, refresh } = useLinkSessionList()
 onMounted(() => void load())
 
@@ -33,6 +34,8 @@ const heard = computed(() => {
 
 const link = ref("")
 const pairingNow = computed(() => Boolean(pairing.value && !pairing.value.failure))
+// The browser asks for local network access in its own bubble while pairing waits.
+const accessNote = computed(() => pairing.value && (pairingNow.value || networkAccess.value === "denied") ? networkAccessNote(networkAccess.value) : null)
 function pair() {
   holdPairing(link.value.trim(), performance.now())
   link.value = ""
@@ -42,8 +45,11 @@ function pair() {
 const root = useTemplateRef("root")
 const origins = embedOrigins(useRuntimeConfig().public.linkEmbedOrigins)
 let pinned = true
+let lastTop = 0
 useEventListener("scroll", () => {
-  pinned = innerHeight + scrollY >= document.documentElement.scrollHeight - 32
+  const atBottom = innerHeight + scrollY >= document.documentElement.scrollHeight - 32
+  pinned = followsNewest({ following: pinned, top: scrollY, lastTop, atBottom })
+  lastTop = scrollY
 }, { passive: true })
 function post() {
   if (pinned) scrollTo({ top: document.documentElement.scrollHeight })
@@ -69,7 +75,8 @@ watch(state, post)
         <UiInput v-model="link" size="sm" class="min-w-0 flex-1" aria-label="Pairing link" placeholder="Pairing link" autocomplete="off" spellcheck="false" />
         <UiButton type="submit" size="sm" label="Pair" :loading="pairingNow" :disabled="!link.trim()" />
       </div>
-      <p v-if="pairing?.failure" role="alert" class="text-xs text-error">{{ pairing.failure.message }}</p>
+      <p v-if="accessNote" role="status" class="text-xs">{{ accessNote }}</p>
+      <p v-if="pairing?.failure" role="alert" class="text-xs text-error">{{ failureWords(pairing.failure.code, pairing.failure.message) }}</p>
     </form>
     <p v-else-if="state === 'gone'" class="text-muted">This session is no longer on this computer.</p>
     <template v-else>
