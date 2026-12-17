@@ -1,5 +1,5 @@
 import type { ConnectionStatus } from "fleetlink/stream"
-import type { RouteEndpoint } from "fleetlink/routes"
+import type { NetworkPermission, RouteEndpoint } from "fleetlink/routes"
 
 const ROUTES: Record<string, string> = {
   "loopback": "Loopback",
@@ -65,4 +65,11 @@ export function mixedContentNote(pageProtocol: string, endpoint: RouteEndpoint |
   if (failedCode === "probe_failed" || failedCode === "no_route")
     return "The browser blocked this HTTPS page from calling http on loopback. Pair through Tailscale or a tunnel instead."
   return "This HTTPS page calls plain http on loopback. Chrome and Firefox allow it; Safari blocks it, so use Tailscale or a tunnel there."
+}
+
+/** What to do about the browser's local network permission while a machine is out of reach, or null when it is not in the way. */
+export function networkAccessNote(access: NetworkPermission["state"] | null) {
+  if (access === "prompt") return "Your browser may ask to reach devices on your local network. Choose Allow so this page can reach the machine."
+  if (access === "denied") return "This browser blocks Everyplace from your local network. Allow it in this site's settings, next to the address, and try again."
+  return null
 }
