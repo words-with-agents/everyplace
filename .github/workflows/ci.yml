@@ -16,9 +16,6 @@ jobs:
   teleproxy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: teleproxy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,12 +24,15 @@ jobs:
         with:
           node-version: 24
       - run: corepack enable
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm archive
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter @everyplace/teleproxy... lint
+      - run: pnpm --filter ai-protocols typecheck
+      - run: pnpm --filter ai-protocols test
+      - run: pnpm --filter ai-protocols test:package
+      - run: pnpm --filter @everyplace/teleproxy archive
       - name: Run the pilot tests from the offline archive
         run: |
-          tar xzf teleproxy-pilot-offline.tgz -C "$RUNNER_TEMP"
+          tar xzf teleproxy/teleproxy-pilot-offline.tgz -C "$RUNNER_TEMP"
           sh "$RUNNER_TEMP/teleproxy-pilot/run-smoke.sh"
 
   check:
@@ -73,6 +73,11 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund "$archive"
           test ! -d node_modules/vite-hub
           node_modules/.bin/everyplace skills --help
+          export TELEPROXY_POOL_DIR="$PWD/pool"
+          test "$(node_modules/.bin/everyplace teleproxy status claude)" = '[]'
+          launcher=$(node_modules/.bin/everyplace teleproxy claude --launcher)
+          test -x "$launcher"
+          node --check "$launcher"
           node --input-type=module -e "import { parseSkillRef } from 'everyplace'; parseSkillRef('design/review@2')"
           node --input-type=module -e "import assert from 'node:assert/strict'; await assert.rejects(import('everyplace/vitehub'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,556 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+import { UnsupportedFeatureError, type Payload } from "../src/contract.ts"
+import {
+  fromMessagesRequest, fromMessagesResponse, fromMessagesStream, toMessagesRequest, toMessagesResponse, toMessagesStream,
+} from "../src/pi/index.ts"
+import type {
+  PiAssistantMessage, PiRequest, PiStreamEvent, PiUsage,
+} from "../src/pi.ts"
+
+const usage = (input = 0, output = 0, cacheRead = 0, cacheWrite = 0): PiUsage => ({
+  input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+})
+
+const assistant = (content: PiAssistantMessage["content"], extra: Partial<PiAssistantMessage> = {}): PiAssistantMessage => ({
+  role: "assistant", content, api: "openai-responses", provider: "openai", model: "gpt-test", usage: usage(), stopReason: "stop", timestamp: 1, ...extra,
+})
+
+function dropped(run: (onDropped: (path: string) => void) => unknown): string[] {
+  const paths: string[] = []
+  run(path => paths.push(path))
+  return paths
+}
+
+function unsupported(path: string) {
+  return (error: unknown) => error instanceof UnsupportedFeatureError && error.path === path
+}
+
+async function* from<T>(events: T[]): AsyncIterable<T> {
+  yield* events
+}
+
+async function collect(events: AsyncIterable<Payload>): Promise<Payload[]> {
+  const out: Payload[] = []
+  for await (const event of events) out.push(event)
+  return out
+}
+
+// Pi shares one live `partial` across events; snapshots record what a consumer saw at each event.
+async function snapshots(events: AsyncIterable<Payload>): Promise<Payload[]> {
+  const out: Payload[] = []
+  for await (const event of events) out.push(structuredClone(event))
+  return out
+}
+
+function withoutTimestamps(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value, (key, field: unknown) => (key === "timestamp" ? undefined : field)))
+}
+
+describe("toMessagesRequest", () => {
+  it("translates text, the system prompt, tools and settings", () => {
+    const request: PiRequest = {
+      model: "claude-test",
+      maxTokens: 512,
+      temperature: 0.2,
+      systemPrompt: "Be brief.",
+      tools: [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } }, constrainedSampling: { type: "json_schema", strict: "require" } }],
+      messages: [{ role: "user", content: "hi", timestamp: 1 }],
+    }
+    assert.deepEqual(toMessagesRequest(request), {
+      model: "claude-test",
+      max_tokens: 512,
+      system: "Be brief.",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      tools: [{ name: "read", description: "Read a file", input_schema: { type: "object", properties: { path: { type: "string" } } }, strict: true }],
+      temperature: 0.2,
+    })
+  })
+
+  it("leaves max_tokens to the caller unless options set it", () => {
+    const request: PiRequest = { messages: [{ role: "user", content: "hi", timestamp: 1 }] }
+    assert.equal("max_tokens" in toMessagesRequest(request), false)
+    assert.equal(toMessagesRequest(request, { maxTokens: 99, model: "claude-x" }).max_tokens, 99)
+    assert.equal(toMessagesRequest(request, { model: "claude-x" }).model, "claude-x")
+  })
+
+  it("replays leading and later system messages into the system prompt and tools", () => {
+    const tool = (name: string) => ({ name, description: name, parameters: { type: "object" } })
+    const request: PiRequest = {
+      messages: [
+        { role: "system", content: "Base.", sections: { rules: "<rules>a</rules>", style: "<style>b</style>" }, toolsAdded: [tool("a"), tool("b")], timestamp: 1 },
+        { role: "user", content: "hi", timestamp: 2 },
+        { role: "system", content: [{ type: "text", text: "Also this." }], sections: { rules: "<rules>c</rules>", style: null }, toolsRemoved: [{ name: "a" }], toolsAdded: [tool("c")], timestamp: 3 },
+        { role: "user", content: "again", timestamp: 4 },
+      ],
+    }
+    const out = toMessagesRequest(request)
+    assert.equal(out.system, "Base.\n\nAlso this.\n\n<rules>c</rules>")
+    assert.deepEqual((out.tools as Payload[]).map(entry => entry.name), ["b", "c"])
+    assert.deepEqual(out.messages, [{ role: "user", content: [{ type: "text", text: "hi" }, { type: "text", text: "again" }] }])
+  })
+
+  it("translates images, signed and redacted thinking, and calls with results over several turns", () => {
+    const request: PiRequest = {
+      messages: [
+        { role: "user", content: [{ type: "text", text: "look" }, { type: "image", data: "AAAA", mimeType: "image/png" }], timestamp: 1 },
+        assistant([
+          { type: "thinking", thinking: "plan", thinkingSignature: "sig" },
+          { type: "thinking", thinking: "", thinkingSignature: "opaque", redacted: true },
+          { type: "toolCall", id: "call_1", name: "read", arguments: { path: "a" } },
+          { type: "toolCall", id: "call_2", name: "shot", arguments: {} },
+        ], { stopReason: "toolUse" }),
+        { role: "toolResult", toolCallId: "call_1", toolName: "read", content: [{ type: "text", text: "A" }], isError: false, details: { bytes: 1 }, timestamp: 2 },
+        { role: "toolResult", toolCallId: "call_2", toolName: "shot", content: [{ type: "image", data: "BBBB", mimeType: "image/jpeg" }], isError: true, timestamp: 3 },
+        { role: "user", content: "next", timestamp: 4 },
+        assistant([{ type: "toolCall", id: "call_3", name: "read", arguments: { path: "b" } }], { stopReason: "toolUse" }),
+        { role: "toolResult", toolCallId: "call_3", toolName: "read", content: [], isError: false, timestamp: 5 },
+        assistant([{ type: "text", text: "done" }]),
+      ],
+    }
+    assert.deepEqual(toMessagesRequest(request).messages, [
+      { role: "user", content: [{ type: "text", text: "look" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] },
+      { role: "assistant", content: [
+        { type: "thinking", thinking: "plan", signature: "sig" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "tool_use", id: "call_1", name: "read", input: { path: "a" } },
+        { type: "tool_use", id: "call_2", name: "shot", input: {} },
+      ] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "call_1", content: [{ type: "text", text: "A" }] },
+        { type: "tool_result", tool_use_id: "call_2", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "BBBB" } }], is_error: true },
+        { type: "text", text: "next" },
+      ] },
+      { role: "assistant", content: [{ type: "tool_use", id: "call_3", name: "read", input: { path: "b" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "call_3" }] },
+      { role: "assistant", content: [{ type: "text", text: "done" }] },
+    ])
+  })
+
+  it("reports what Messages cannot take", () => {
+    const request: PiRequest & Payload = {
+      messages: [
+        { role: "user", content: [{ type: "text", text: "hi", textSignature: "t" }], timestamp: 1 },
+        assistant([{ type: "text", text: "partial" }], { stopReason: "error", errorMessage: "boom" }),
+        assistant([
+          { type: "thinking", thinking: "unsigned" },
+          { type: "toolCall", id: "c", name: "n", arguments: {}, thoughtSignature: "g" },
+        ]),
+      ],
+      tools: [{ name: "g", description: "", parameters: {}, constrainedSampling: { type: "grammar", variants: { openai_regex: "a+" } } }],
+      reasoning: "high",
+    }
+    let out: Payload = {}
+    assert.deepEqual(dropped(onDropped => (out = toMessagesRequest(request, { onDropped }))), [
+      "reasoning", "tools.0.constrainedSampling", "messages.0.content.0.textSignature", "messages.1", "messages.2.content.0", "messages.2.content.1.thoughtSignature",
+    ])
+    assert.deepEqual(out.messages, [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "c", name: "n", input: {} }] },
+    ])
+  })
+
+  it("rejects shapes it cannot translate", () => {
+    assert.throws(() => toMessagesRequest({ messages: [{ role: "developer", content: "x" }] }), unsupported("messages.0.role"))
+    assert.throws(() => toMessagesRequest({ messages: [{ role: "user", content: [{ type: "audio" }] }] }), unsupported("messages.0.content.0.type"))
+    assert.throws(() => toMessagesRequest({ messages: [assistant([], { deferred: { id: "x", provider: "google", modelId: "test", api: "google-generative-ai" } })] }), unsupported("messages.0.deferred"))
+  })
+})
+
+describe("fromMessagesRequest", () => {
+  it("translates system blocks, tools, images, thinking and tool results", () => {
+    const out = fromMessagesRequest({
+      model: "claude-test",
+      max_tokens: 100,
+      system: [{ type: "text", text: "One." }, { type: "text", text: "Two." }],
+      tools: [{ name: "read", description: "Read", input_schema: { type: "object" }, strict: true }],
+      tool_choice: { type: "auto" },
+      messages: [
+        { role: "user", content: [{ type: "text", text: "see" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] },
+        { role: "assistant", content: [
+          { type: "thinking", thinking: "plan", signature: "sig" },
+          { type: "redacted_thinking", data: "opaque" },
+          { type: "tool_use", id: "call_1", name: "read", input: { path: "a" } },
+        ] },
+        { role: "user", content: [
+          { type: "text", text: "and" },
+          { type: "tool_result", tool_use_id: "call_1", content: "A", is_error: true },
+        ] },
+      ],
+      stream: true,
+    }, { pi: { api: "pi-messages", provider: "radius" } })
+    assert.deepEqual(withoutTimestamps(out), {
+      model: "claude-test",
+      maxTokens: 100,
+      systemPrompt: "One.\n\nTwo.",
+      tools: [{ name: "read", description: "Read", parameters: { type: "object" }, constrainedSampling: { type: "json_schema", strict: "require" } }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "see" }, { type: "image", data: "AAAA", mimeType: "image/png" }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "plan", thinkingSignature: "sig" },
+            { type: "thinking", thinking: "", thinkingSignature: "opaque", redacted: true },
+            { type: "toolCall", id: "call_1", name: "read", arguments: { path: "a" } },
+          ],
+          api: "pi-messages",
+          provider: "radius",
+          model: "claude-test",
+          usage: usage(),
+          stopReason: "toolUse",
+        },
+        { role: "toolResult", toolCallId: "call_1", toolName: "read", content: [{ type: "text", text: "A" }], isError: true },
+        { role: "user", content: [{ type: "text", text: "and" }] },
+      ],
+    })
+  })
+
+  it("survives a round trip through Messages", () => {
+    const request: PiRequest = {
+      model: "claude-test",
+      maxTokens: 64,
+      systemPrompt: "Sys.",
+      tools: [{ name: "read", description: "Read", parameters: { type: "object" } }],
+      messages: [
+        { role: "user", content: "hi", timestamp: 1 },
+        assistant([{ type: "thinking", thinking: "t", thinkingSignature: "s" }, { type: "toolCall", id: "c1", name: "read", arguments: { path: "x" } }], { stopReason: "toolUse" }),
+        { role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "X" }], isError: false, timestamp: 2 },
+      ],
+    }
+    const back = fromMessagesRequest(toMessagesRequest(request))
+    const messages = back.messages as Payload[]
+    assert.equal(back.systemPrompt, "Sys.")
+    assert.deepEqual(back.tools, request.tools)
+    assert.deepEqual(messages.map(message => message.content), [[{ type: "text", text: "hi" }], request.messages[1]!.content, [{ type: "text", text: "X" }]])
+    assert.equal(messages[2]!.toolName, "read")
+  })
+
+  it("reports settings a Pi context has no place for", () => {
+    const paths = dropped(onDropped => fromMessagesRequest({
+      model: "m", max_tokens: 1, top_p: 0.5, thinking: { type: "enabled", budget_tokens: 1024 }, metadata: { user_id: "u" },
+      tool_choice: { type: "auto", disable_parallel_tool_use: true },
+      messages: [{ role: "user", content: [{ type: "text", text: "x", cache_control: { type: "ephemeral" } }] }],
+    }, { onDropped }))
+    assert.deepEqual(paths, ["tool_choice.disable_parallel_tool_use", "messages.0.content.0.cache_control", "top_p", "metadata", "thinking"])
+  })
+
+  it("rejects forced tool choice, URL images, documents and server tools", () => {
+    const user = (block: Payload) => ({ model: "m", max_tokens: 1, messages: [{ role: "user", content: [block] }] })
+    assert.throws(() => fromMessagesRequest({ ...user({ type: "text", text: "x" }), tool_choice: { type: "any" } }), unsupported("tool_choice"))
+    assert.throws(() => fromMessagesRequest(user({ type: "image", source: { type: "url", url: "https://x" } })), unsupported("messages.0.content.0.source"))
+    assert.throws(() => fromMessagesRequest(user({ type: "document", source: {} })), unsupported("messages.0.content.0.type"))
+    assert.throws(() => fromMessagesRequest({ ...user({ type: "text", text: "x" }), tools: [{ type: "web_search_20250305", name: "web_search" }] }), unsupported("tools.0.type"))
+  })
+})
+
+describe("responses", () => {
+  it("translates a Pi reply with reasoning, calls and usage", () => {
+    const reply = assistant([
+      { type: "thinking", thinking: "plan", thinkingSignature: "sig" },
+      { type: "text", text: "Reading." },
+      { type: "toolCall", id: "c1", name: "read", arguments: { path: "a" } },
+    ], { stopReason: "toolUse", responseId: "msg_1", responseModel: "claude-test-1", usage: usage(10, 5, 3, 2) })
+    assert.deepEqual(toMessagesResponse(reply), {
+      id: "msg_1", type: "message", role: "assistant", model: "claude-test-1",
+      content: [
+        { type: "thinking", thinking: "plan", signature: "sig" },
+        { type: "text", text: "Reading." },
+        { type: "tool_use", id: "c1", name: "read", input: { path: "a" } },
+      ],
+      stop_reason: "tool_use", stop_sequence: null,
+      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 },
+    })
+    assert.equal(toMessagesResponse(assistant([], { stopReason: "length" })).stop_reason, "max_tokens")
+    assert.match(String(toMessagesResponse(assistant([])).id), /^msg_/)
+  })
+
+  it("turns Pi failures into Messages errors and keeps refusals as replies", () => {
+    assert.deepEqual(toMessagesResponse(assistant([], { stopReason: "error", errorMessage: "rate limited" })), { type: "error", error: { type: "api_error", message: "rate limited" } })
+    assert.deepEqual(toMessagesResponse(assistant([], { stopReason: "aborted" })), { type: "error", error: { type: "api_error", message: "Request aborted" } })
+    assert.equal(toMessagesResponse(assistant([], { stopReason: "error", rawStopReason: "refusal" })).stop_reason, "refusal")
+    assert.throws(() => toMessagesResponse(assistant([], { stopReason: "deferred" })), unsupported("deferred"))
+  })
+
+  it("translates a Messages reply into a Pi assistant message", () => {
+    const out = fromMessagesResponse({
+      id: "msg_1", type: "message", role: "assistant", model: "claude-test-1",
+      content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "c1", name: "read", input: { path: "a" } }],
+      stop_reason: "tool_use", stop_sequence: null,
+      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 },
+    }, { model: "claude-test", pi: { api: "anthropic-messages", provider: "radius" } })
+    assert.deepEqual(withoutTimestamps(out), {
+      role: "assistant",
+      content: [{ type: "text", text: "hi" }, { type: "toolCall", id: "c1", name: "read", arguments: { path: "a" } }],
+      api: "anthropic-messages", provider: "radius", model: "claude-test",
+      usage: usage(10, 5, 3, 2),
+      stopReason: "toolUse",
+      responseModel: "claude-test-1",
+      responseId: "msg_1",
+      rawStopReason: "tool_use",
+      endTurn: false,
+    })
+    const back = toMessagesResponse(out)
+    assert.equal(back.id, "msg_1")
+    assert.equal(back.stop_reason, "tool_use")
+  })
+
+  it("maps Messages stop reasons and errors", () => {
+    const reply = (stop_reason: string) => fromMessagesResponse({ id: "m", type: "message", role: "assistant", model: "x", content: [], stop_reason, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } })
+    assert.equal(reply("max_tokens").stopReason, "length")
+    assert.equal(reply("stop_sequence").stopReason, "stop")
+    assert.equal(toMessagesResponse(reply("stop_sequence")).stop_reason, "stop_sequence")
+    assert.equal(reply("refusal").stopReason, "error")
+    assert.equal(toMessagesResponse(reply("refusal")).stop_reason, "refusal")
+    assert.throws(() => reply("pause_turn"), unsupported("stop_reason"))
+    const error = fromMessagesResponse({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })
+    assert.equal(error.stopReason, "error")
+    assert.equal(error.errorMessage, "Overloaded")
+  })
+})
+
+// A Pi stream the way pi-ai builds one: one live partial that grows between events.
+async function* piStream(): AsyncIterable<PiStreamEvent> {
+  const partial = assistant([], { api: "openai-responses", responseId: "resp_1", usage: usage(7) })
+  yield { type: "start", partial }
+  partial.content.push({ type: "thinking", thinking: "" })
+  yield { type: "thinking_start", contentIndex: 0, partial }
+  partial.content[0] = { type: "thinking", thinking: "hm" }
+  yield { type: "thinking_delta", contentIndex: 0, delta: "hm", partial }
+  partial.content[0] = { type: "thinking", thinking: "hm", thinkingSignature: "sig" }
+  yield { type: "thinking_end", contentIndex: 0, content: "hm", partial }
+  partial.content.push({ type: "text", text: "" })
+  yield { type: "text_start", contentIndex: 1, partial }
+  partial.content[1] = { type: "text", text: "Hel" }
+  yield { type: "text_delta", contentIndex: 1, delta: "Hel", partial }
+  // The authoritative end carries text the deltas missed.
+  partial.content[1] = { type: "text", text: "Hello" }
+  yield { type: "text_end", contentIndex: 1, content: "Hello", partial }
+  partial.content.push({ type: "toolCall", id: "c1", name: "read", arguments: {} })
+  yield { type: "toolcall_start", contentIndex: 2, partial }
+  yield { type: "toolcall_delta", contentIndex: 2, delta: "{\"path\":", partial }
+  yield { type: "toolcall_delta", contentIndex: 2, delta: "\"a\"}", partial }
+  const call = { type: "toolCall" as const, id: "c1", name: "read", arguments: { path: "a" } }
+  partial.content[2] = call
+  yield { type: "toolcall_end", contentIndex: 2, toolCall: call, partial }
+  partial.stopReason = "toolUse"
+  partial.usage = usage(7, 9, 1)
+  yield { type: "done", reason: "toolUse", message: partial }
+}
+
+describe("toMessagesStream", () => {
+  it("streams thinking, text and a call, and finishes with the done event", async () => {
+    assert.deepEqual(await collect(toMessagesStream(piStream())), [
+      { type: "message_start", message: { id: "resp_1", type: "message", role: "assistant", model: "gpt-test", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 7, output_tokens: 0 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "hm" } },
+      { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Hel" } },
+      { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "lo" } },
+      { type: "content_block_stop", index: 1 },
+      { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "c1", name: "read", input: {} } },
+      { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "{\"path\":" } },
+      { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "\"a\"}" } },
+      { type: "content_block_stop", index: 2 },
+      { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { input_tokens: 7, output_tokens: 9, cache_read_input_tokens: 1 } },
+      { type: "message_stop" },
+    ])
+  })
+
+  it("keeps blocks sequential when Pi interleaves them, and sends what only the end events carry", async () => {
+    const partial = assistant([{ type: "text", text: "" }, { type: "toolCall", id: "", name: "", arguments: {} }])
+    const call = { type: "toolCall" as const, id: "c9", name: "late", arguments: { q: 1 } }
+    const events: PiStreamEvent[] = [
+      { type: "start", partial },
+      { type: "text_start", contentIndex: 0, partial },
+      // No id or name yet: the tool_use block waits for toolcall_end.
+      { type: "toolcall_start", contentIndex: 1, partial },
+      { type: "text_delta", contentIndex: 0, delta: "a", partial },
+      { type: "text_end", contentIndex: 0, content: "a", partial },
+      { type: "toolcall_end", contentIndex: 1, toolCall: call, partial },
+      { type: "done", reason: "stop", message: assistant([{ type: "text", text: "a" }, call, { type: "text", text: "unannounced" }]) },
+    ]
+    const out = await collect(toMessagesStream(from(events)))
+    assert.deepEqual(out.slice(1, -2), [
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "a" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "c9", name: "late", input: {} } },
+      { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{\"q\":1}" } },
+      { type: "content_block_stop", index: 1 },
+      { type: "content_block_start", index: 2, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "unannounced" } },
+      { type: "content_block_stop", index: 2 },
+    ])
+  })
+
+  it("buffers a later block until the earlier one ends", async () => {
+    const partial = assistant([{ type: "text", text: "" }, { type: "text", text: "" }])
+    const events: PiStreamEvent[] = [
+      { type: "start", partial },
+      { type: "text_start", contentIndex: 0, partial },
+      { type: "text_start", contentIndex: 1, partial },
+      { type: "text_delta", contentIndex: 1, delta: "second", partial },
+      { type: "text_delta", contentIndex: 0, delta: "first", partial },
+      { type: "text_end", contentIndex: 1, content: "second", partial },
+      { type: "text_end", contentIndex: 0, content: "first", partial },
+      { type: "done", reason: "stop", message: assistant([{ type: "text", text: "first" }, { type: "text", text: "second" }]) },
+    ]
+    const texts = (await collect(toMessagesStream(from(events))))
+      .filter(event => event.type === "content_block_delta")
+      .map(event => [event.index, (event.delta as Payload).text])
+    assert.deepEqual(texts, [[0, "first"], [1, "second"]])
+  })
+
+  it("reports an end event that contradicts what was streamed", async () => {
+    const partial = assistant([{ type: "text", text: "" }])
+    const events: PiStreamEvent[] = [
+      { type: "start", partial },
+      { type: "text_start", contentIndex: 0, partial },
+      { type: "text_delta", contentIndex: 0, delta: "abc", partial },
+      { type: "text_end", contentIndex: 0, content: "xyz", partial },
+      { type: "done", reason: "stop", message: assistant([{ type: "text", text: "xyz" }]) },
+    ]
+    const paths: string[] = []
+    await collect(toMessagesStream(from(events), { onDropped: path => paths.push(path) }))
+    assert.deepEqual(paths, ["content.0.text"])
+  })
+
+  it("ends with a Messages error on failure, abort or a cut stream", async () => {
+    const failed = assistant([], { stopReason: "error", errorMessage: "quota" })
+    assert.deepEqual(await collect(toMessagesStream(from<PiStreamEvent>([{ type: "error", reason: "error", error: failed }]))), [{ type: "error", error: { type: "api_error", message: "quota" } }])
+    const partial = assistant([])
+    const aborted = await collect(toMessagesStream(from<PiStreamEvent>([{ type: "start", partial }, { type: "error", reason: "aborted", error: assistant([], { stopReason: "aborted" }) }])))
+    assert.deepEqual(aborted.at(-1), { type: "error", error: { type: "api_error", message: "Request aborted" } })
+    const cut = await collect(toMessagesStream(from<PiStreamEvent>([{ type: "start", partial }])))
+    assert.deepEqual(cut.at(-1), { type: "error", error: { type: "api_error", message: "Pi stream ended before done" } })
+    const refusal = await collect(toMessagesStream(from<PiStreamEvent>([{ type: "start", partial }, { type: "error", reason: "error", error: assistant([], { stopReason: "error", rawStopReason: "refusal" }) }])))
+    assert.deepEqual(refusal.at(-2), { type: "message_delta", delta: { stop_reason: "refusal", stop_sequence: null }, usage: { input_tokens: 0, output_tokens: 0 } })
+    await assert.rejects(collect(toMessagesStream(from<PiStreamEvent>([{ type: "text_start", contentIndex: 0, partial }]))), /before start/)
+    await assert.rejects(collect(toMessagesStream(from<PiStreamEvent>([{ type: "start", partial }, { type: "done", reason: "deferred", message: partial }]))), unsupported("done.reason"))
+  })
+})
+
+const messagesEvents = (): Payload[] => [
+  { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "claude-test-1", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 12, output_tokens: 1, cache_read_input_tokens: 4 } } },
+  { type: "ping" },
+  { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+  { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "plan" } },
+  { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } },
+  { type: "content_block_stop", index: 0 },
+  { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+  { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Hi" } },
+  { type: "content_block_stop", index: 1 },
+  { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "c1", name: "read", input: {} } },
+  { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "{\"path\": \"/tm" } },
+  { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "p\", \"lines\": [1, 2" } },
+  { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "], \"deep\": tr" } },
+  { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "ue}" } },
+  { type: "content_block_stop", index: 2 },
+  { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 20 } },
+  { type: "message_stop" },
+]
+
+describe("fromMessagesStream", () => {
+  it("streams Pi events with partial arguments and a final done", async () => {
+    const out = await snapshots(fromMessagesStream(from(messagesEvents()), { model: "claude-test" }))
+    assert.deepEqual(out.map(event => [event.type, event.contentIndex ?? null, event.delta ?? event.content ?? null]), [
+      ["start", null, null],
+      ["thinking_start", 0, null],
+      ["thinking_delta", 0, "plan"],
+      ["thinking_end", 0, "plan"],
+      ["text_start", 1, null],
+      ["text_delta", 1, "Hi"],
+      ["text_end", 1, "Hi"],
+      ["toolcall_start", 2, null],
+      ["toolcall_delta", 2, "{\"path\": \"/tm"],
+      ["toolcall_delta", 2, "p\", \"lines\": [1, 2"],
+      ["toolcall_delta", 2, "], \"deep\": tr"],
+      ["toolcall_delta", 2, "ue}"],
+      ["toolcall_end", 2, null],
+      ["done", null, null],
+    ])
+    const args = (index: number) => ((out[index]!.partial as Payload).content as Payload[])[2]!.arguments
+    assert.deepEqual(args(8), { path: "/tm" })
+    assert.deepEqual(args(9), { path: "/tmp", lines: [1, 2] })
+    assert.deepEqual(args(10), { path: "/tmp", lines: [1, 2] })
+    assert.deepEqual(out[12]!.toolCall, { type: "toolCall", id: "c1", name: "read", arguments: { path: "/tmp", lines: [1, 2], deep: true } })
+    const done = out.at(-1)!
+    assert.equal(done.reason, "toolUse")
+    assert.deepEqual(withoutTimestamps(done.message), {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "plan", thinkingSignature: "sig" },
+        { type: "text", text: "Hi" },
+        { type: "toolCall", id: "c1", name: "read", arguments: { path: "/tmp", lines: [1, 2], deep: true } },
+      ],
+      api: "anthropic-messages", provider: "anthropic", model: "claude-test",
+      usage: usage(12, 20, 4),
+      stopReason: "toolUse",
+      responseModel: "claude-test-1",
+      responseId: "msg_1",
+      rawStopReason: "tool_use",
+      endTurn: false,
+    })
+  })
+
+  it("round-trips through toMessagesStream", async () => {
+    const back = await collect(toMessagesStream(fromMessagesStream(from(messagesEvents()))))
+    const expected = messagesEvents().filter(event => event.type !== "ping")
+    // message_delta carries the complete usage, not only the output tokens.
+    expected[expected.length - 2] = { ...expected.at(-2)!, usage: { input_tokens: 12, output_tokens: 20, cache_read_input_tokens: 4 } }
+    assert.deepEqual(back, expected)
+  })
+
+  it("marks bad arguments, refusals, errors and cut streams", async () => {
+    const start = messagesEvents()[0]!
+    const bad = await collect(fromMessagesStream(from([
+      start,
+      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "c", name: "n", input: {} } },
+      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "[1" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "refusal", stop_sequence: null }, usage: { output_tokens: 2 } },
+      { type: "message_stop" },
+    ])))
+    const call = bad.find(event => event.type === "toolcall_end")!.toolCall as Payload
+    assert.deepEqual(call.arguments, {})
+    assert.match(String(call.argumentsError), /\[1/)
+    const refusal = bad.at(-1)!
+    assert.equal(refusal.type, "error")
+    assert.equal(refusal.reason, "error")
+    assert.equal((refusal.error as Payload).rawStopReason, "refusal")
+
+    const failed = await collect(fromMessagesStream(from([start, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }])))
+    assert.equal(failed.at(-1)!.type, "error")
+    assert.equal((failed.at(-1)!.error as Payload).errorMessage, "Overloaded")
+
+    const early = await collect(fromMessagesStream(from([{ type: "error", error: { type: "api_error", message: "down" } }]), { pi: { api: "pi-messages", provider: "radius" } }))
+    assert.deepEqual(withoutTimestamps(early), [{ type: "error", reason: "error", error: { role: "assistant", content: [], api: "pi-messages", provider: "radius", model: "", usage: usage(), stopReason: "error", errorMessage: "down" } }])
+
+    const cut = await collect(fromMessagesStream(from([start])))
+    assert.equal((cut.at(-1)!.error as Payload).errorMessage, "Messages stream ended before message_stop")
+  })
+
+  it("reports dropped deltas and rejects server tool blocks", async () => {
+    const start = messagesEvents()[0]!
+    const paths: string[] = []
+    await collect(fromMessagesStream(from([
+      start,
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "citations_delta", citation: {} } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "stop_sequence", stop_sequence: "END" }, usage: { output_tokens: 1 } },
+      { type: "message_stop" },
+    ]), { onDropped: path => paths.push(path) }))
+    assert.deepEqual(paths, ["content_block_delta.delta.citation", "message_delta.delta.stop_sequence"])
+    await assert.rejects(collect(fromMessagesStream(from([start, { type: "content_block_start", index: 0, content_block: { type: "server_tool_use", id: "s", name: "web_search", input: {} } }]))), unsupported("content_block.type"))
+    await assert.rejects(collect(fromMessagesStream(from([{ type: "content_block_stop", index: 0 }]))), /before message_start/)
+  })
+})
+
+it("never replays a Pi tool call marked with invalid arguments", () => {
+  const block = { type: "toolCall" as const, id: "bad", name: "test", arguments: {}, argumentsError: "invalid" }
+  assert.throws(() => toMessagesResponse(assistant([block])), unsupported("content.0.argumentsError"))
+})

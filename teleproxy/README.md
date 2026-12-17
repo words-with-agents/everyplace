@@ -1,19 +1,20 @@
 # Teleproxy
 
-Manage Claude Code accounts and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to local or remote upstreams. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](https://github.com/onmax/ai-protocols).
+Manage Claude Code accounts and a Codex subscription pool on Linux. For HTTP clients, run the pool or forward requests to local or remote upstreams. Both listeners bind to loopback, authenticate local clients and use the same request metrics. Single-upstream mode can translate between Messages and Responses using [ai-protocols](../packages/ai-protocols).
 
 Moving from CLIProxyAPI? Follow the [migration guide](../cli/MIGRATION.md) to check existing clients and test a rollback before switching.
 
 ## Install
 
-Use Node.js 24 and pnpm 11. From the `teleproxy` directory, run the following commands.
+Use Node.js 24.15 or newer and pnpm 11. From the repository root, install dependencies without preparing the Everyplace app, then build Teleproxy.
 
 ```sh
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
+cd teleproxy
 pnpm build
 ```
 
-The development dependency pins the [ai-protocols preview](https://github.com/onmax/ai-protocols/pull/2) by commit on pkg.pr.new. To update it, copy the new commit URL into `package.json`, run `pnpm install` and commit the updated lockfile. The offline archive packs the installed copy. Its runner only needs Node.js and npm.
+The build compiles the local `ai-protocols` package first. Run `node dist/src/cli.js` in this directory wherever the examples use `teleproxy-pilot`. To install on a computer without the checkout, build the [offline archive](#offline-archive). Its runner only needs Node.js and npm.
 
 ## Run Claude Code on a subscription
 
