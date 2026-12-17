@@ -16,6 +16,8 @@ import { codexFailure } from "../cli/src/gateway.mjs"
 // @ts-expect-error plain JavaScript package
 import { containsSecret } from "../cli/src/redaction.mjs"
 // @ts-expect-error plain JavaScript package
+import { rejection } from "../cli/src/rejection.mjs"
+// @ts-expect-error plain JavaScript package
 import { recordRequest } from "../cli/src/access-requests.mjs"
 // @ts-expect-error plain JavaScript package
 import { serveTools } from "../cli/src/mcp-stdio.mjs"
@@ -189,6 +191,17 @@ test("write grants pin the endpoint and input and never run as reads or prompts"
   const [changed] = await run([request("write", { path, input })], flags)
   assert.equal(changed.result.isError, true)
   assert.deepEqual(calls(), ["hello", "json-text", "down"])
+})
+
+test("write rejection reasons mask quoted data before trimming and replacing links", () => {
+  const refused = (text: string, structuredContent?: object) =>
+    rejection({ isError: true, content: [{ type: "text", text }], structuredContent })
+  assert.deepEqual(refused('400: "private comment"'), { status: 400, reason: "[text]" })
+  assert.equal(refused('HTTP 422 invalid "private https://example.org"').reason, "invalid [text]")
+  assert.equal(refused('400 missing "private\ncomment"').reason, "missing [text]")
+  assert.equal(refused('400: "private\\\ncontinued"').reason, "[text]")
+  assert.equal(refused("missing target\rprivate", { status: 422 }).reason, "missing target")
+  assert.equal(refused("400"), null)
 })
 
 test("a write the tool refuses says it was rejected and why, without private data", async t => {
