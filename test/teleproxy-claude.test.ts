@@ -119,6 +119,10 @@ if (env.AUTO_TEST) {
         send({ type: "control_request", request_id: "hook", request: {
           subtype: "hook_callback", input: { hook_event_name: "UserPromptSubmit" },
         } })
+      } else if (frame.message.content === "model limit") {
+        send({ type: "system", subtype: "init", model: "claude-opus-4-6" })
+        send({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day_opus" } })
+        limit()
       } else if (frame.message.content === "blocked") {
         limit()
       } else if (frame.message.content === "tool") {
@@ -376,6 +380,17 @@ test("one SDK query continues after a no-op prompt hook and stops after tool use
   assert.deepEqual(await closed, [0, null])
 })
 
+test("SDK handoff keeps the model from init when no model flag was passed", { skip: process.platform !== "linux" }, async t => {
+  const { child, closed, receive, prompt } = await sdkFixture(t, {}, [], ["two"])
+  prompt("model limit")
+  assert.equal((await receive()).model, "claude-opus-4-6")
+  const resumed = await receive()
+  assert.equal(resumed.result, "continued")
+  assert.equal(resumed.profile, "zeta")
+  child.stdin.end()
+  assert.deepEqual(await closed, [0, null])
+})
+
 test("SDK handoff skips profiles with no capacity for the explicit model", { skip: process.platform !== "linux" }, async t => {
   const model = "claude-opus-4-6"
   const { child, closed, receive, prompt } = await sdkFixture(t, { EXPECT_MODEL: model }, ["--model=" + model], ["two"])
@@ -534,6 +549,16 @@ test("automatic Claude launches prefer the earliest reset and skip exhausted or 
   await assert.rejects(launch(["-p"]), /Claude accounts are out of quota or cooling down\. The first one is back in /)
   record("one", 80, 7200000)
   assert.equal(await launch(["-p"]), "one")
+})
+
+test("plain JSON retains the rate-limit hook when the result exceeds the observation cap", { skip: process.platform !== "linux" }, async t => {
+  const { launch } = await rotation(t)
+  await launch(["-p", "--output-format", "json"], {
+    event: { hook_event_name: "StopFailure", error: "rate_limit" },
+    outputText: JSON.stringify({ type: "result", is_error: true, api_error_status: 429, result: "x".repeat(70_000) }),
+  })
+  assert.equal(await launch(["-p"]), "two")
+  assert.equal(await launch(["-p"]), "two")
 })
 
 test("Claude print mode passes through error results and only cools down on a real limit", { skip: process.platform !== "linux" }, async t => {

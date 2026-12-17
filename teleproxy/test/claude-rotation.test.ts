@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import test, { type TestContext } from "node:test"
 import { hash, replaceFile, runPoolClaude, terminalEvent } from "../src/claude-launch.mjs"
 import { claudeCommand, claudeProfiles } from "../src/claude.ts"
-import { claudeIdle, closeClaudeRotation, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
+import { claudeIdle, closeClaudeRotation, reconcileClaudeCooldowns, recoverClaude, selectClaude, selectClaudeAsync } from "../src/claude-rotation.ts"
 import { Router } from "../src/routing.ts"
 import { recordUsage } from "../src/usage.ts"
 
@@ -483,4 +483,47 @@ test("accounts share one transcripts folder, where a session forked by another p
   assert.deepEqual(await resume(forked), { name: "beta", registration: claudeProfiles(dir).find(p => p.name === "beta")!.registration, transcript: undefined })
   selectClaude(dir, router, { event: "limited", registration })
   assert.equal((await resume(forked)).name, "beta")
+})
+
+test("model-scoped cooldowns block only that model family and clear when reconciled", async t => {
+  const { dir, root } = claudeFixture(t, ["alpha", "beta"])
+  const router = new Router()
+  const [alpha, beta] = claudeProfiles(dir).map(p => p.registration)
+  const reset = Math.floor(Date.now() / 1000) + 7200
+
+  // Marking alpha limited for Fable blocks Fable on alpha, but not Opus, Haiku, or unscoped launches.
+  selectClaude(dir, router, { event: "limited", registration: alpha, reset, model: "claude-fable-5-2" })
+  assert.equal(selectClaude(dir, router, { model: "claude-fable-5-2" }).name, "beta")
+
+  // Marking beta limited for Fable too exhausts Fable, while other models and default launches still succeed.
+  selectClaude(dir, router, { event: "limited", registration: beta, reset, model: "fable" })
+  const noFable = selectClaude(dir, router, { model: "claude-fable-5-2" })
+  assert.equal(noFable.error, "no_capacity")
+  assert.match(noFable.message!, /out of quota for claude-fable-5-2/)
+  assert.ok(selectClaude(dir, router, { model: "claude-opus-5-5" }).name)
+  assert.ok(selectClaude(dir, router, { model: "claude-haiku-5-5" }).name)
+  assert.ok(selectClaude(dir, router, {}).name)
+
+  // A session owned by alpha can still resume on Opus, while Fable hands off once another profile has capacity.
+  const id = randomUUID()
+  const key = hash("session", id)
+  const project = join(root, "alpha", "projects", "p")
+  mkdirSync(project, { recursive: true, mode: 0o700 })
+  writeFileSync(join(project, `${id}.jsonl`), "history\n", { mode: 0o600 })
+  selectClaude(dir, router, { event: "started", registration: alpha, key, directory: hash("cwd:all", "/tmp/p") })
+  assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-opus-5-5" }).name, "alpha")
+  assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-fable-5-2" }).error, "session_limited")
+
+  // Reconciling clears known Fable cooldown on beta and lets Fable resume via handoff.
+  reconcileClaudeCooldowns(dir, beta, { session: false, week: false, models: ["fable"] })
+  const moved = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true, model: "claude-fable-5-2" })
+  assert.equal(moved.name, "beta")
+
+  // Reconciling clears known account cooldowns while preserving unknown (transient) cooldowns.
+  selectClaude(dir, router, { event: "limited", registration: alpha, reset })
+  selectClaude(dir, router, { event: "limited", registration: beta })
+  reconcileClaudeCooldowns(dir, alpha, { session: true, week: true, models: [] })
+  reconcileClaudeCooldowns(dir, beta, { session: true, week: true, models: [] })
+  assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).name, "alpha")
+  assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).name, "alpha")
 })

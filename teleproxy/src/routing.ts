@@ -13,8 +13,14 @@ export type Candidate = Limits & {
   lastUsed: number
 }
 
+export function modelFamily(model?: string) {
+  const normalized = model?.trim().toLowerCase()
+  if (!normalized) return
+  return normalized.replace(/^claude-/, "").split("-")[0]
+}
+
 export function remaining(account: Limits, now: number, model?: string) {
-  const family = model?.replace(/^claude-/, "").split("-")[0]
+  const family = modelFamily(model)
   const limits = [account.session, account.week, model && account.models?.get(model), family && account.models?.get(family)]
   const active = limits.filter((limit): limit is Window => !!limit && (!limit.renews || limit.renews > now))
   return {

@@ -164,6 +164,7 @@ export function claudeEnvironment(home, env, registration = undefined, headless 
   const clean = { ...env }
   delete clean.EVERYPLACE_CLAUDE_REGISTRATION
   delete clean.EVERYPLACE_CLAUDE_HEADLESS
+  delete clean.EVERYPLACE_CLAUDE_STREAM
   delete clean.EVERYPLACE_CLAUDE_TERMINAL
   if (registration) clean.EVERYPLACE_CLAUDE_REGISTRATION = registration
   if (registration && headless) clean.EVERYPLACE_CLAUDE_HEADLESS = "1"
@@ -246,7 +247,7 @@ async function observe(home) {
   const dir = dirname(dirname(home))
   if (hook_event_name === "SessionStart" && session_id && cwd)
     await started(dir, registration, session_id, cwd, process.env.EVERYPLACE_CLAUDE_HEADLESS === "1")
-  if (hook_event_name === "StopFailure" && error === "rate_limit")
+  if (hook_event_name === "StopFailure" && error === "rate_limit" && process.env.EVERYPLACE_CLAUDE_STREAM !== "1")
     await route(dir, { event: "limited", registration })
   terminalEvent(home, event)
 }
@@ -315,7 +316,7 @@ async function terminalClaude(dir, args, env, model) {
   process.on("SIGHUP", stop)
   try {
     const [code] = await once(child, "close")
-    return (!cancelled && retry) || (code ?? 1)
+    return !cancelled && retry ? handoffSelection(retry, model) : (code ?? 1)
   } finally {
     watcher.close()
     rmSync(path, { force: true })
@@ -455,9 +456,28 @@ function sdkSession() {
   }
 }
 
+const accountRateLimits = ["five_hour", "seven_day"]
+
+function accountWindow(info) {
+  if (accountRateLimits.includes(info.rateLimitType)) return info.rateLimitType
+  return accountRateLimits.find(type => info.unifiedWindows?.[type]?.status === "rejected")
+}
+
+export function rateLimitModel(info, activeModel) {
+  const type = typeof info?.rateLimitType === "string" ? info.rateLimitType : ""
+  if (!type) return undefined
+  const scoped = /^seven_day_(opus|sonnet|haiku|fable)$/.exec(type)
+  if (scoped) return scoped[1]
+  // Model-scoped limits like seven_day_overage_included keep the seven_day account window allowed.
+  if (accountWindow(info)) return undefined
+  return activeModel || undefined
+}
+
 // Print mode can return a 429 without running the StopFailure hook.
 async function printClaude(dir, args, env, format, live, model) {
-  const child = spawn("claude", args, { env, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
+  // Plain JSON can exceed the observation cap without a separate rate_limit_event.
+  const childEnv = format === "stream-json" ? { ...env, EVERYPLACE_CLAUDE_STREAM: "1" } : env
+  const child = spawn("claude", args, { env: childEnv, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
   if (live) {
     child.stdin.on("error", error => {
       if (error.code !== "EPIPE") throw error
@@ -470,32 +490,40 @@ async function printClaude(dir, args, env, format, live, model) {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, forward)
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
-  let pending = "", oversized = false, textLimit = false, rejected = false
-  let reported, bound, knownReset = false
-  function report(reset) {
+  let pending = "", oversized = false, textLimit = false
+  let activeModel = model
+  let reported, bound, reportedKey, knownReset = false
+  function report(reset, limitModel = undefined, rateLimitType = undefined) {
     const known = Number.isSafeInteger(reset) && reset * 1000 > Date.now()
-    if (reported && (knownReset || !known)) return
+    const key = limitModel ?? ""
+    if (reportedKey === key && (knownReset || !known)) return
+    reportedKey = key
     knownReset = known
-    reported = Promise.resolve(reported).then(() => route(dir, { event: "limited", registration, reset }))
+    const payload = { event: "limited", registration, reset, model: limitModel, rateLimitType }
+    reported = Promise.resolve(reported).then(() => route(dir, payload))
       .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
   }
   async function prepare(id) {
     await Promise.all([reported, bound])
-    return canResume(dir, hash("session", id), env, model)
+    return canResume(dir, hash("session", id), env, activeModel)
   }
   function observe(event) {
+    if (event?.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model)
+      activeModel ||= event.model
     if ((event?.type === "result" || (event?.type === "system" && event.subtype === "init")) && event.session_id)
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
     if (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected") {
-      rejected = true
-      report(event.rate_limit_info.resetsAt)
+      const info = event.rate_limit_info
+      const scope = rateLimitModel(info, activeModel)
+      report(info.resetsAt, scope, scope ? undefined : accountWindow(info))
     }
     if (event?.type !== "result" || event.parent_tool_use_id) return
+    const rejected = reportedKey !== undefined
     const limited = (event.is_error && event.api_error_status === 429)
       || (rejected && event.api_error_status == null && event.terminal_reason === "blocking_limit")
-    rejected = false
-    if (limited) report()
+    if (limited && !rejected) report()
+    reportedKey = undefined
     return limited
   }
   function observeLine(line) {
@@ -526,7 +554,7 @@ async function printClaude(dir, args, env, format, live, model) {
   if (code && textLimit) report()
   await Promise.all([reported, bound])
   if (signal) process.kill(process.pid, signal)
-  return retry ?? code ?? 1
+  return retry ? handoffSelection(retry, activeModel) : (code ?? 1)
 }
 
 export async function runPoolClaude(dir, args, env) {
@@ -587,7 +615,7 @@ export async function runPoolClaude(dir, args, env) {
       const outcome = terminal ? await terminalClaude(dir, launch, clean, selection.model)
         : await printClaude(dir, launch, clean, format, sdk, selection.model)
       if (typeof outcome === "number") return outcome
-      result = await route(dir, handoffSelection(outcome, selection.model))
+      result = await route(dir, outcome)
       if (!result.error && (!result.transcript || result.registration === registration))
         throw new Error(`Claude handoff unavailable: ${result.transcript ? "no other Claude account can take this session" : "Teleproxy found no transcript to move to another Claude account"}`)
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
