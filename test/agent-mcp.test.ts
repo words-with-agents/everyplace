@@ -14,13 +14,13 @@ import { testDb } from "./helpers.ts"
 
 function client(db = testDb(), id = "owner", productAdmins = "") {
   const handler = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, productAdmins))
-  return async (method: string, params = {}, version = "2025-11-25") => {
+  return async (method: string, params: { name?: string, [key: string]: unknown } = {}, version = "2025-11-25") => {
     const response = await handler.fetch(new Request("https://example.test/mcp", {
       method: "POST",
       headers: {
         "content-type": "application/json", accept: "application/json, text/event-stream",
         "mcp-protocol-version": version,
-        ...version === "2026-07-28" && { "mcp-method": method },
+        ...version === "2026-07-28" && { "mcp-method": method, ...params.name && { "mcp-name": params.name } },
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     }))
@@ -40,11 +40,13 @@ test("MCP still negotiates the March 2025 handshake", async () => {
 
 test("MCP supports discovery for July 2026 clients", async () => {
   const version = "2026-07-28"
-  const info = await client()("server/discover", {
-    _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} },
-  }, version)
+  const _meta = { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} }
+  const rpc = client()
+  const info = await rpc("server/discover", { _meta }, version)
   assert.ok(info.supportedVersions.includes(version))
   assert.ok(info.capabilities.tools)
+  const call = await rpc("tools/call", { name: "list_workspaces", arguments: {}, _meta }, version)
+  assert.deepEqual([call.resultType, call.isError, call.content[0].text], ["complete", false, "[]"])
 })
 
 test("MCP lists every tool and still validates rules JSON Schema cannot express", async () => {
@@ -74,7 +76,7 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
     assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
-  assert.match(invalidDate.content[0].text, /Invalid input: day/)
+  assert.match(invalidDate.content[0].text, /Invalid arguments for get_usage: day/)
 })
 
 test("MCP infers only the caller's single enabled workspace and only for reads", async () => {
@@ -598,7 +600,7 @@ test("only product admins can discover and invoke the aggregate query", async ()
     assert.equal((await read(fields)).isError, true)
   for (const rpc of [client(db), client(db, "owner", "owner2"), client(db, "operator")]) {
     assert.equal(await listed(rpc), undefined)
-    await assert.rejects(rpc("tools/call", { name, arguments: {} }), /Tool not found/)
+    await assert.rejects(rpc("tools/call", { name, arguments: {} }), /Unknown tool/)
   }
 })
 
@@ -666,7 +668,7 @@ test("fleet limitations need workspace usage access on discovery and on every pa
   const call = (args = {}) => rpc("tools/call", { name, arguments: args })
   await setAgentAccess(db, "owner", id, "read")
   assert.equal(await listed(), undefined)
-  await assert.rejects(call({ id }), /Tool not found/)
+  await assert.rejects(call({ id }), /Unknown tool/)
   await setAgentUsageAccess(db, "owner", id, true)
   assert.equal((await listed()).annotations.readOnlyHint, true)
   const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
@@ -692,7 +694,7 @@ test("fleet limitations need workspace usage access on discovery and on every pa
   assert.equal((await call({ id, page: first.nextPage })).isError, true)
   await setAgentAccess(db, "owner", work.id, "off")
   assert.equal(await listed(), undefined)
-  await assert.rejects(call({ id }), /Tool not found/)
+  await assert.rejects(call({ id }), /Unknown tool/)
 })
 
 test("each committed skill write has its own caller and a private session", async () => {
