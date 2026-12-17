@@ -63,7 +63,7 @@ export function chatRequest(chat: Chat, alias?: string) {
   }
   const choice = chat.tool_choice
   if (typeof choice === "object" && (choice?.type !== "function" || !choice.function?.name)) return
-  const effort = chat.reasoning_effort ?? match?.[2]
+  const effort = match?.[1] === "pullfrog" && match[2] ? match[2] : chat.reasoning_effort ?? match?.[2]
   return {
     model, stream: true, store: false, instructions: "", input,
     max_output_tokens: chat.max_completion_tokens ?? chat.max_tokens,
@@ -80,7 +80,13 @@ function finish({ incomplete_details, output }: ResponsesResponse) {
 }
 
 function usage({ usage }: ResponsesResponse) {
-  return usage && { prompt_tokens: usage.input_tokens, completion_tokens: usage.output_tokens, total_tokens: usage.total_tokens }
+  return usage && {
+    prompt_tokens: usage.input_tokens,
+    prompt_tokens_details: usage.input_tokens_details,
+    completion_tokens: usage.output_tokens,
+    completion_tokens_details: usage.output_tokens_details,
+    total_tokens: usage.total_tokens,
+  }
 }
 
 function createSseScanner(onEvent: (data: string, eventName: string) => void) {
