@@ -35,6 +35,15 @@ export function handoffs({ authority, authenticate, transport }) {
     return record
   }
 
+  async function rollback(record) {
+    // Restore the writer and persist the original staging identity in one version change.
+    const pending = record.cleanup ? record : change(record, {
+      owner: record.source, id: record.id, cleanup: record,
+    })
+    await transport.discard(pending.cleanup)
+    return change(pending, { owner: pending.owner })
+  }
+
   return {
     /** Called locally by the owning host. The proposal contains no transcript or file data. */
     propose({ sessionId, source, target, work }) {
@@ -47,7 +56,7 @@ export function handoffs({ authority, authenticate, transport }) {
     /** A trusted approval binds the user's decision to one proposal and one authenticated peer. */
     async accept({ sessionId, id, proof }) {
       const record = current(sessionId, id)
-      if (record.owner !== record.source) throw new Error("Already accepted.")
+      if (record.cleanup || record.owner !== record.source) throw new Error("Already accepted.")
       const approval = await authenticate(proof, record)
       if (approval?.peer !== record.target || approval.accepted !== id)
         throw new Error("The target has not accepted this proposal.")
@@ -57,9 +66,8 @@ export function handoffs({ authority, authenticate, transport }) {
     /** Roll back an interrupted or declined move. A late staging reply cannot win the version check. */
     async cancel({ sessionId, id }) {
       const record = current(sessionId, id)
-      const restored = change(record, { owner: record.source })
-      if (record.owner === null) await transport.discard(record)
-      return restored
+      if (record.cleanup || record.owner === null) return rollback(record)
+      return change(record, { owner: record.source })
     },
 
     /** Staging is idempotent by id. It cannot start a turn until the authority names the target. */
@@ -76,8 +84,7 @@ export function handoffs({ authority, authenticate, transport }) {
           throw new Error("The destination did not acknowledge the approved work.")
       } catch (error) {
         // A competing retry may already have won. Only the successful rollback may discard the stage.
-        change(record, { owner: record.source })
-        await transport.discard(record)
+        await rollback(record)
         throw error
       }
       return change(record, { owner: record.target, receiptId: id })
