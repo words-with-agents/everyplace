@@ -49,7 +49,7 @@ function refresh(db, project, home, env) {
   }
   let skipped = 0
   const visit = source => (path, revision, read) => {
-    const id = hash([source, path])
+    const id = hash(source === "t3" ? [source, resolve(dir), environmentId, path] : [source, path])
     seen.run(id)
     const next = hash(revision)
     if (stamp.get(id)?.stamp === next) return
@@ -66,7 +66,7 @@ function refresh(db, project, home, env) {
     } catch (error) {
       // A damaged JSONL file must neither expose its previous contents nor
       // block searches of unrelated sessions. Retry it on the next scan.
-      if (source === "t3" || !(error instanceof SyntaxError)) throw error
+      if (source === "t3" || (!(error instanceof SyntaxError) && error?.code !== "ERR_TRANSCRIPT_LINE_TOO_LARGE")) throw error
       db.prepare("DELETE FROM inputs WHERE id = ?").run(id)
       skipped++
     }
