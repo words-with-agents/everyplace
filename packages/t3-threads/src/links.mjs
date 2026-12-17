@@ -1,4 +1,5 @@
-const valid = id => id && id.isWellFormed() && !/\p{Cc}/u.test(id)
+// An id ends up in T3's arguments, so it must not read as an option.
+const valid = id => id && !id.startsWith("-") && id.isWellFormed() && !/\p{Cc}/u.test(id)
 
 /** A plain t3: id is literal. Decode each segment of a v2 link exactly once. */
 export function parseThread(id) {

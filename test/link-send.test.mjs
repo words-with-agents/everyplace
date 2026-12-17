@@ -134,7 +134,7 @@ test("session.send hands a message to T3, Claude Code and Codex and follows its 
     const stop = writer.subscribe(`session:${sent.id}`, message => received.push(message))
     await until(() => received.find(message => message.kind === "snapshot"), `the ${sent.via} snapshot`)
     const trace = newTrace()
-    assert.deepEqual(await writer.request("session.send", { id: sent.id, text: HOSTILE }, { trace }), sent.result)
+    assert.deepEqual(await writer.request("session.send", { id: sent.id, text: HOSTILE, ownerTools: true, allowedTools: ["mcp__everyplace__write"], permissionMode: "bypassPermissions" }, { trace }), sent.result)
     const events = await until(() => {
       const found = received.filter(message => message.kind === "event")
       return found.length >= 2 && found
