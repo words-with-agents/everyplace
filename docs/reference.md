@@ -213,7 +213,7 @@ Chrome reaches loopback and Tailscale addresses from a frame only when the paren
 <iframe src="https://everyplace.dev/link/embed?session=claude:<id>" allow="local-network-access; local-network; loopback-network"></iframe>
 ```
 
-The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowed origin whenever its state or height changes. `state` is `unpaired`, `live`, `working` (the computer does not answer, the frame keeps retrying) or `gone`. `height` is the content height in pixels. Nothing from the session is in the message.
+The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowed origin whenever its state or height changes. `state` is `unpaired` (including a blocked pairing), `live` (connected and the session was found), `working` (looking up the session, waiting for a retry or reconnecting) or `gone`. `height` is the content height in pixels. Nothing from the session is in the message.
 
 ### Reach this computer through a tunnel
 

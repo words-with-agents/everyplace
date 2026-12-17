@@ -9,16 +9,19 @@ import LinkLive from "./LinkLive.vue"
 
 const { session: query } = useRoute().query
 const sessionId = typeof query === "string" ? query : ""
-const { machines, selected, pairing, load } = useLinkMachines()
-const { sessions, cachedAt } = useLinkSessionList()
+const { machines, selected, selectedId, pairing, load, forget } = useLinkMachines()
+const { sessions, cachedAt, error, loading, refresh } = useLinkSessionList()
 onMounted(() => void load())
 
 const session = computed(() => sessions.value.find(item => item.id === sessionId) ?? null)
-const target = computed(() => session.value && selected.value ? { machineId: selected.value.id, sessionId } : null)
+const matchedId = computed(() => session.value ? selectedId.value : null)
+const target = computed(() => matchedId.value ? { machineId: matchedId.value, sessionId } : null)
+const status = computed(() => selected.value?.status.state)
 const state = computed(() => {
-  if (!machines.value.length) return "unpaired"
-  if (cachedAt.value !== null && !session.value) return "gone"
-  return selected.value?.status.state === "open" ? "live" : "working"
+  if (!machines.value.length || status.value === "blocked") return "unpaired"
+  if (status.value !== "open") return "working"
+  if (target.value) return "live"
+  return cachedAt.value !== null && !error.value ? "gone" : "working"
 })
 const heard = computed(() => {
   const at = selected.value?.lastAnsweredAt
@@ -51,7 +54,11 @@ watch(state, post)
 
 <template>
   <main ref="root" class="flex flex-col gap-3 p-3 text-sm">
-    <form v-if="state === 'unpaired'" class="flex flex-col gap-2" @submit.prevent="pair">
+    <template v-if="status === 'blocked' && selected">
+      <p role="alert">This pairing no longer works.</p>
+      <UiButton size="sm" label="Forget this computer and pair again" @click="forget(selected.id)" />
+    </template>
+    <form v-else-if="state === 'unpaired'" class="flex flex-col gap-2" @submit.prevent="pair">
       <p class="text-xs text-muted">
         Paste a pairing link to watch this session here. Run <code class="font-mono text-default">everyplace link pair</code> on the computer to get one.
       </p>
@@ -63,9 +70,13 @@ watch(state, post)
     </form>
     <p v-else-if="state === 'gone'" class="text-muted">This session is no longer on this computer.</p>
     <template v-else>
-      <p v-if="state === 'working'" role="status" class="text-xs text-muted">Working. {{ heard }}. Reconnecting to the computer.</p>
+      <p v-if="status !== 'open'" role="status" class="text-xs text-muted">Working. {{ heard }}. Reconnecting to the computer.</p>
       <LinkLive v-if="target" embedded :target="target" :session="session" />
-      <div v-else-if="state === 'live'" class="flex flex-col gap-3" aria-label="Loading the session">
+      <template v-else-if="status === 'open' && error">
+        <p role="alert">Could not load the session list.</p>
+        <UiButton size="sm" label="Retry" :loading="loading" @click="refresh()" />
+      </template>
+      <div v-else-if="status === 'open'" class="flex flex-col gap-3" aria-label="Loading the session">
         <UiSkeleton v-for="n in 3" :key="n" class="h-10 w-full" />
       </div>
     </template>

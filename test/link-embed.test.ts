@@ -6,6 +6,7 @@ import * as vue from "vue"
 import { compileScript, parse } from "vue/compiler-sfc"
 import * as serverRenderer from "vue/server-renderer"
 import * as linkResume from "../app/utils/link-resume.ts"
+import * as transcript from "../app/utils/link-transcript.ts"
 import * as linkEmbed from "../shared/link-embed.ts"
 
 Object.assign(globalThis, { defineNuxtConfig: (config: unknown) => config })
@@ -26,9 +27,9 @@ test("only the embed route may be framed, and only by the configured Drop origin
 const stub = (name: string) => ({ inheritAttrs: false, props: ["target", "embedded"], render(this: { target?: { sessionId: string } }) { return vue.h("div", { "data-stub": name, "data-target": this.target?.sessionId }) } })
 const ui = (tag: string) => ({ render() { return vue.h(tag) } })
 
-function component(filename: string, globals: Record<string, unknown>, modules: Record<string, unknown>): unknown {
+function component(filename: string, globals: Record<string, unknown>, modules: Record<string, unknown>, inlineTemplate = true): unknown {
   const source = readFileSync(new URL(`../app/components/everyplace/${filename}`, import.meta.url), "utf8")
-  const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate: true, templateOptions: { ssr: true } })
+  const script = compileScript(parse(source, { filename }).descriptor, { id: filename, inlineTemplate, templateOptions: { ssr: true } })
   const { code } = transformSync(`import { computed, ref, toRef, watch, onMounted, useTemplateRef } from "vue";\n${script.content}`, { loader: "ts", format: "cjs" })
   const module = { exports: {} as { default?: unknown } }
   const load = (name: string) => name === "vue" ? vue : name === "vue/server-renderer" ? serverRenderer : modules[name] ?? (name.endsWith(".vue") ? stub(name) : {})
@@ -61,6 +62,58 @@ const embedModules = {
   "@vueuse/core": { useResizeObserver() {}, useEventListener() {}, formatTimeAgo: () => "just now" },
   "../../../../shared/link-embed": linkEmbed,
 }
+
+test("the embed keeps one subscription across stream answers and list refreshes", async (t) => {
+  const globals = links({ query: { session: listed.id } })
+  const list = globals.useLinkSessionList()
+  const selected = vue.ref({ ...machine, lastAnsweredAt: 0 })
+  let subscriptions = 0
+  let receive!: (message: unknown) => void
+  const connection = {
+    subscribe(topic: string, callback: typeof receive) {
+      assert.equal(topic, `session:${listed.id}`)
+      subscriptions++
+      receive = callback
+      return () => {}
+    },
+    cursor: () => null,
+  }
+  const link = {
+    ...globals.useLinkMachines(), selected, connection: () => connection,
+    answered() { selected.value = { ...selected.value, lastAnsweredAt: Date.now() } },
+  }
+  const mocks = { ...globals, useLinkMachines: () => link, useLinkSessionList: () => list }
+  const embed = component("link/LinkEmbed.vue", mocks, embedModules, false) as vue.ComponentOptions
+  const source = readFileSync(new URL("../app/composables/useLinkSession.ts", import.meta.url), "utf8")
+  const { code } = transformSync(source, { loader: "ts", format: "cjs" })
+  const module = { exports: {} as typeof import("../app/composables/useLinkSession.ts") }
+  new Function("require", "module", "ref", "shallowRef", "watch", code)((name: string) => name === "../utils/link-transcript" ? transcript : mocks, module, vue.ref, vue.shallowRef, vue.watch)
+  const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+  const app = renderer.createApp({ ...embed, render: () => null })
+  const view = app.mount({}).$.setupState
+  const scope = vue.effectScope()
+  t.after(() => { scope.stop(); app.unmount() })
+  scope.run(() => module.exports.useLinkSession(vue.computed(() => view.target)))
+  receive({ kind: "snapshot", seq: 1, data: { messages: [] } })
+  await vue.nextTick()
+  for (const seq of [2, 3]) {
+    receive({ kind: "event", seq, data: { type: "reset", messages: [] } })
+    await vue.nextTick()
+  }
+  list.sessions.value = [{ ...listed }]
+  await vue.nextTick()
+  assert.equal(subscriptions, 1)
+})
+
+test("the embed offers recovery for a blocked pairing or failed lookup", async () => {
+  const blocked = links({ machines: [{ ...machine, status: { state: "blocked" } }] })
+  assert.match(await render(component("link/LinkEmbed.vue", blocked, embedModules)), /Forget this computer and pair again/)
+  const globals = links({ sessions: [] })
+  const useLinkSessionList = () => ({ ...globals.useLinkSessionList(), cachedAt: vue.ref(null), error: vue.ref(new Error()) })
+  const html = await render(component("link/LinkEmbed.vue", { ...globals, useLinkSessionList }, embedModules))
+  assert.match(html, /Retry/)
+  assert.doesNotMatch(html, /Loading the session|LinkLive/)
+})
 
 test("the embed shows only a paste field until this frame has a pairing", async () => {
   const html = await render(component("link/LinkEmbed.vue", links({ machines: [], query: { session: "claude:abc" } }), embedModules))
