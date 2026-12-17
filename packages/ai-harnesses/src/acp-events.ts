@@ -31,10 +31,18 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
   if (["read", "search", "think"].includes(call.kind ?? "")) return true
   if (options.runtimeMode !== "auto-accept-edits" || options.sandboxPolicy || !["edit", "delete", "move"].includes(call.kind ?? "")) return false
   const input = object(call.rawInput)
-  const paths = [
-    ...(call.locations ?? []).map(location => location.path),
-    ...["path", "filePath", "file_path", "oldPath", "newPath"].flatMap(key => key in input ? [input[key]] : []),
-  ]
+  const paths: unknown[] = (call.locations ?? []).map(location => location.path)
+  if (call.kind === "move") {
+    // Locations can describe only the source. Require an unambiguous input pair.
+    const pairs = [["path", "destination"], ["source", "destination"], ["oldPath", "newPath"], ["oldPath", "path"], ["from", "to"]]
+    if (Object.keys(input).length !== 2 || !pairs.some(([from, to]) => from in input && to in input)) return false
+    paths.push(...Object.values(input))
+  }
+  else {
+    for (const key of ["path", "filePath", "file_path", "oldPath", "newPath"]) {
+      if (key in input) paths.push(input[key])
+    }
+  }
   for (const part of call.content ?? []) {
     if (part.type !== "diff") continue
     paths.push(part.path)

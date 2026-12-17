@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, parse } from "node:path"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { Harness, HarnessEvent, Session, Turn } from "./index.js"
 
@@ -95,7 +95,10 @@ export function attachments() {
       const dir = await path
       const names = await readdir(dir)
       return Promise.all(files.map(async ({ id, mimeType }) => {
-        const name = names.find(file => file.startsWith(id + "."))
+        const name = names.find(file => {
+          const { name, ext } = parse(file)
+          return ext && name === id
+        })
         if (!name) throw new Error("Missing image attachment")
         return { mimeType, data: await readFile(join(dir, name), "base64") }
       }))

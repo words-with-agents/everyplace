@@ -164,12 +164,17 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   const turn = acpEvents({
     cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
   })
-  const edit = (path: string) => turn.permission({
-    sessionId: "session", toolCall: { kind: "edit", toolCallId: "t", rawInput: { path } },
+  const request = (kind: "edit" | "move", rawInput?: unknown, locations?: { path: string }[]) => turn.permission({
+    sessionId: "session", toolCall: { kind, toolCallId: "t", rawInput, locations },
     options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
   })
-  expect((await edit("src/file")).outcome).toMatchObject({ optionId: "allow" })
-  expect((await edit("../outside")).outcome).toMatchObject({ optionId: "deny" })
+  expect((await request("edit", { path: "src/file" })).outcome).toMatchObject({ optionId: "allow" })
+  expect((await request("edit", { path: "../outside" })).outcome).toMatchObject({ optionId: "deny" })
+  expect((await request("move", undefined, [{ path: "src/file" }])).outcome).toMatchObject({ optionId: "deny" })
+  expect((await request("move", { path: "src/file", destination: "../outside" })).outcome).toMatchObject({ optionId: "deny" })
+  expect((await request("move", { path: "src/file", destination: "src/new" })).outcome).toMatchObject({ optionId: "allow" })
+  expect((await request("move", { oldPath: "src/file", newPath: "src/new" }, [{ path: "../outside" }])).outcome).toMatchObject({ optionId: "deny" })
+  expect((await request("move", { oldPath: "src/file", newPath: "src/new" })).outcome).toMatchObject({ optionId: "allow" })
 })
 
 test("starts fresh only for Gemini's missing project session response", async () => {
