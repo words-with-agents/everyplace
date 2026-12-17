@@ -26,14 +26,18 @@ const itemFindings = computed(() => diagnoseItems(items.value))
 const startup = computed(() => startupCost({ items: items.value }))
 const empty = computed(() => !props.workspace.machines.length && !itemFindings.value.length && !startup.value.rows.length)
 const routes = { teleproxy: "Teleproxy", "local-proxy": "Local proxy", "remote-proxy": "Remote proxy", default: "Default" }
-const rows = computed(() => machines.value.map(machine => ({
-  machine,
-  online: online(machine, now.value),
-  cells: agentCells(machine, props.workspace.revision),
-  agents: agentSetup(machine),
-  result: machine.doctor?.result,
-  findings: diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime()),
-})))
+const rows = computed(() => machines.value.map(machine => {
+  const findings = diagnoseMachines({ revision: props.workspace.revision, items: items.value, machines: [machine] }, now.value.getTime())
+  return {
+    machine,
+    online: online(machine, now.value),
+    cells: agentCells(machine, props.workspace.revision),
+    agents: agentSetup(machine),
+    result: machine.doctor?.result,
+    findings,
+    act: findings.some(finding => finding.level === "act"),
+  }
+}))
 const waiting = (m: Machine) => m.doctor && !m.doctor.result && now.value.getTime() - m.doctor.requestedAt < 90_000
 const running = computed(() => machines.value.some(m => waiting(m) && online(m, now.value)))
 const checked = computed(() => Math.max(0, ...machines.value.map(m => m.doctor?.result?.completedAt ?? 0)))
@@ -124,7 +128,10 @@ async function run(machineId?: string) {
             </UiTooltip>
           </td>
           <td class="text-right">
-            <UiButton v-if="row.findings.length" size="sm" variant="ghost" class="max-sm:px-1.5" label="Review" :aria-label="`Review ${row.machine.name}`" :aria-expanded="opened.includes(row.machine.id)" @click="toggle(row.machine.id)" />
+            <UiButton v-if="row.findings.length" size="sm" variant="ghost" class="max-sm:px-1.5" :aria-label="`Review ${row.machine.name}${row.act ? ', needs action' : ''}`" :aria-expanded="opened.includes(row.machine.id)" @click="toggle(row.machine.id)">
+              <UiIcon v-if="row.act" name="i-lucide-triangle-alert" class="text-warning" />
+              Review
+            </UiButton>
             <UiTooltip v-else v-slot="{ trigger }" :text="`Check ${row.machine.name} again`">
               <UiButton v-bind="trigger" size="sm" variant="ghost" icon="i-lucide-refresh-cw" :aria-label="`Check ${row.machine.name} again`" :loading="sending === row.machine.id || !!waiting(row.machine)" @click="run(row.machine.id)" />
             </UiTooltip>
