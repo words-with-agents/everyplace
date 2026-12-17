@@ -185,7 +185,7 @@ Run `everyplace link serve` and keep it running. It listens on loopback at port 
 While serve runs, these commands manage devices:
 
 - `everyplace link pair` prints a one-time link. Open it on the device within five minutes (`--ttl <seconds>` changes that). It works once, and `--label <name>` names the device. The device can list sessions and read their transcripts.
-- `everyplace link pair --send` also lets the device send a message to a session. Everyplace hands the text to T3 for a T3 thread. For any other Claude Code or Codex session it runs `claude -p --resume` or `codex exec resume` in the session's folder, with the permissions configured on this computer, and nobody approves the turn. Give `--send` only to devices you would let type into your terminal.
+- `everyplace link pair --send` also lets the device send a message to a session. Everyplace hands the text to T3 for a T3 thread. For any other Claude Code or Codex session it runs `claude -p --resume` or `codex exec resume` in the session's folder, with the permissions configured on this computer, and nobody approves the turn. A session of a Teleproxy account runs through that account's launcher, or through the pool's launcher when its accounts share one transcripts folder. Give `--send` only to devices you would let type into your terminal.
 - `everyplace link list` shows paired devices with their permissions and when each was last seen, and links that are not used yet.
 - `everyplace link revoke <id>` takes a device or a pending link back. A connected device is cut off at once.
 
@@ -306,7 +306,7 @@ Reports and the read-only API include accounts listed by the proxy's `auth-files
 
 Reports are read-only by default. With `--watch --allow-resets`, the owner can confirm a single saved Codex reset while the report is fresh. The primary rechecks the account, plan support, available credits and weekly limit (at most 10% left, renewal more than an hour away). Only a confirmed redemption clears the local cooldown. If the result is unknown, verify it with the provider before removing `teleproxy-reset.pending` from the Everyplace data directory. Everyplace never retries redemption automatically.
 
-When upgrading an existing Claude pool, run `everyplace teleproxy claude --launcher` on the primary again. It updates the managed status line so that a new session reading preserves the plan and the observation time of older limits. It leaves custom status commands and Claude account registrations in place.
+When upgrading an existing Claude pool, run `everyplace teleproxy claude --launcher` on the primary again. It updates the managed status line so that a new session reading preserves the plan and the observation time of older limits. It leaves custom status commands and Claude account registrations in place. It also moves the transcripts of each Claude account into the [shared `~/.claude/projects` folder](../teleproxy/README.md#run-claude-code-on-a-subscription). Upgrade the [T3 recovery timer](../teleproxy/t3-recovery.md) and `everyplace link serve` on that computer in the same step. An older release does not follow the link, so recovery stops resuming Claude threads and a paired device gets no warning that a session is open elsewhere.
 
 Claude Code sometimes reports only “Max” or a status line. To supply missing plan weights, set `EVERYPLACE_CLAUDE_PLANS` on the reporting primary before starting the watcher. Match the exact aliases. A plan the provider identifies takes precedence. Unmapped plans stay unknown.
 
