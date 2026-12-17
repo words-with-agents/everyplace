@@ -43,10 +43,12 @@ export function cloudflareAccess(account, key, data) {
       throw new Error("Invalid Cloudflare Access input.")
     if (name === "list_tokens") {
       const tokens = []
+      const pageSize = 100
       for (let page = 1; ; page++) {
-        const { result, result_info: info } = await api(`service_tokens?per_page=100&page=${page}`)
+        const { result, result_info: info } = await api(`service_tokens?per_page=${pageSize}&page=${page}`)
         for (const { id, name, expires_at } of result) tokens.push({ id, name, expires_at })
-        if (!info?.total_pages || page >= info.total_pages || !result.length) return { tokens }
+        const lastPage = info?.total_pages ? page >= info.total_pages : result.length < (info?.per_page || pageSize)
+        if (!result.length || lastPage) return { tokens }
       }
     }
     if (name === "create_token") {
@@ -63,14 +65,15 @@ export function cloudflareAccess(account, key, data) {
     const path = "policies/" + input.policy
     let { result: policy } = await api(path)
     const includes = () => policy.include.flatMap(rule => rule.service_token ? [rule.service_token.token_id] : [])
+    if (name === "include_token" && policy.decision !== "non_identity")
+      throw new Error("Expected a service authentication policy.")
     if (name === "include_token" && !includes().includes(input.serviceTokenId)) {
-      if (policy.decision !== "non_identity") throw new Error("Expected a service authentication policy.")
       const body = { ...policy }
       for (const field of ["id", "created_at", "updated_at", "app_count", "reusable"]) delete body[field]
       body.include.push({ service_token: { token_id: input.serviceTokenId } })
       await api(path, "PUT", body)
       policy = (await api(path)).result
-      if (!includes().includes(input.serviceTokenId)) throw new Error("Policy change not confirmed.")
+      if (policy.decision !== "non_identity" || !includes().includes(input.serviceTokenId)) throw new Error("Policy change not confirmed.")
     }
     return { id: policy.id, name: policy.name, decision: policy.decision, tokens: includes() }
   }

@@ -6,6 +6,8 @@ import { PassThrough, Readable } from "node:stream"
 import { test } from "node:test"
 // @ts-expect-error plain JavaScript package
 import { serveGateway } from "../cli/src/gateway.mjs"
+// @ts-expect-error plain JavaScript package
+import { cloudflareAccess } from "../cli/src/cloudflare-access.mjs"
 import { one } from "./gateway-script.ts"
 
 test("Access uses only granted operations and keeps credentials out of gateway replies", async t => {
@@ -63,4 +65,28 @@ test("Access uses only granted operations and keeps credentials out of gateway r
   const file = join(data, "private", "cloudflare-access", account, token + ".json")
   assert.equal(statSync(file).mode & 0o777, 0o600)
   assert.equal(JSON.parse(readFileSync(file, "utf8")).client_secret, "never-return")
+})
+
+test("creation checks later token pages without a total page count", async t => {
+  const data = mkdtempSync(join(tmpdir(), "cf-access-"))
+  t.after(() => rmSync(data, { recursive: true, force: true }))
+  const access = cloudflareAccess("a".repeat(32), "fake-key", data)
+  const calls: string[] = []
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const page = Number(new URL(url).searchParams.get("page"))
+    calls.push(init.method + " " + page)
+    const result = page === 1 ? [{ name: "first" }, { name: "second" }] : [{ name: "existing" }]
+    return Response.json({ success: true, result, result_info: { page, per_page: 2 } })
+  })
+  await assert.rejects(access.invoke("create_token", { name: "existing" }), /already exists/)
+  assert.deepEqual(calls, ["GET 1", "GET 2"])
+})
+
+test("an included service token cannot make a block policy a successful write", async t => {
+  const access = cloudflareAccess("a".repeat(32), "fake-key", tmpdir())
+  const policy = "00000000-0000-4000-8000-000000000001"
+  const serviceTokenId = "00000000-0000-4000-8000-000000000002"
+  const result = { decision: "block", include: [{ service_token: { token_id: serviceTokenId } }] }
+  t.mock.method(globalThis, "fetch", async () => Response.json({ success: true, result }))
+  await assert.rejects(access.invoke("include_token", { policy, serviceTokenId }), /service authentication policy/)
 })
