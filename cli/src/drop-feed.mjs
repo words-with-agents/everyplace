@@ -81,7 +81,8 @@ export function startDropFeed({ where, machine, logger, handlers, now = Date.now
       pendingStarts.delete(key)
       await handle(pending.event, null, send, pending.result)
     }
-    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, machine })}`)
+    const starts = readJson(files.config)?.startOrigin === feedOrigin ? 1 : 0
+    const res = await send(`${FEED_PATH}?${new URLSearchParams({ after: cursor, wait: waiting ? 2 : WAIT_SECONDS, machine, starts })}`)
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(`Drop answered ${res.status}. Retrying.`)

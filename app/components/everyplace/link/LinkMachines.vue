@@ -6,6 +6,8 @@ import type { MachineView } from "../../../composables/useLinkMachines"
 import LinkFailureNote from "./LinkFailureNote.vue"
 
 defineEmits<{ trace: [traceId: string] }>()
+// On the Drop connect page, the empty state names only the command that page needs.
+defineProps<{ forDrop?: boolean }>()
 const { machines, selectedId, pairing, networkAccess, forget, reconnect } = useLinkMachines()
 const now = useClock(1000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
@@ -41,8 +43,12 @@ async function confirmForget() {
     </div>
 
     <div v-if="!machines.length && !pairing" class="everyplace-empty">
-      <p class="text-muted">On the machine, run one of these and open the link it prints in this browser.</p>
-      <dl class="flex flex-col gap-2 text-xs">
+      <template v-if="forDrop">
+        <p class="text-muted">No computer is paired with this browser yet. On the computer, run this and paste the link it prints below.</p>
+        <p><code class="font-mono text-xs">everyplace link pair --drop</code></p>
+      </template>
+      <p v-else class="text-muted">On the machine, run one of these and open the link it prints in this browser.</p>
+      <dl v-if="!forDrop" class="flex flex-col gap-2 text-xs">
         <div><dt class="text-muted">Watch sessions</dt><dd><code class="font-mono">everyplace link pair</code></dd></div>
         <div><dt class="text-muted">Watch and send messages</dt><dd><code class="font-mono">everyplace link pair --send</code></dd></div>
       </dl>
