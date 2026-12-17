@@ -222,6 +222,14 @@ An event holds ids only: the drop, its version, the comment, decision or button,
 
 When an event names no session, a resolver can pick one. Set it with `everyplace drop enable --resolver <command>` and remove it with `--no-resolver`. Everyplace runs the command with `{"op":"lookup","drop":"<drop id>"}` on stdin and waits up to 10 seconds for `{"session":"<id>"}` on stdout, where the id looks like `claude:<id>`, `codex:<id>` or `t3:<thread>`. Any other output or a non-zero exit means no session. The command gets no arguments, so wrap a longer command line in a script.
 
+When a drop's session is gone, its owner can press **Start a session** in Drop and pick a T3 project or a folder on this computer. Serve then starts one new session there, with a first message that holds the drop and version ids and asks the session to read the drop and its Agent thread with its Drop tools. Drop stores the new session as the one responsible for the drop. Starting sessions is off even when the reader is on:
+
+- `everyplace drop enable --allow-start` turns it on for the connected Drop origin (the default origin before you connect). Run it again to trust a different origin. `--no-allow-start` turns it off.
+- `--start-provider <name>` and `--start-model <name>` pick the provider and model. An empty value clears one. Without them, Serve uses T3 when it is installed, otherwise Claude Code, otherwise Codex, and the tool picks its own model. T3 needs a model when you set a provider.
+- Without T3, the project must be a folder. A path must always be an existing folder.
+
+Serve runs one start at a time and at most 6 in an hour. A start that fails is not tried again, because it may have half run. `everyplace drop status` shows whether starting is on and the last reason a start did not run.
+
 If Drop no longer accepts the sign-in, the reader stops and `status` asks you to run `everyplace drop connect` again. If the account is not an admin, it stops too. Run `everyplace drop enable` once that changes.
 
 ## Share agent activity

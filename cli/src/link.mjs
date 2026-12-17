@@ -9,6 +9,7 @@ import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
 import { deliver } from "./drop-deliver.mjs"
 import { startDropFeed } from "./drop-feed.mjs"
+import { startHandler } from "./drop-start.mjs"
 import { createSender } from "./link-send.mjs"
 import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
 import { managedConfig, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
@@ -183,7 +184,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   }
   // Off until `everyplace drop connect` and `everyplace drop enable`. It labels this computer with the name `pair` gives it by default.
   const wake = (event, { resolver }) => deliver(event, { session: event.session, resolver, where, env, t3Dir, sessions, sender })
-  feed = startDropFeed({ where, machine: hostname().slice(0, 80), logger, handlers: { comment: wake, decision: wake, action: wake } })
+  feed = startDropFeed({ where, machine: hostname().slice(0, 80), logger, handlers: { comment: wake, decision: wake, action: wake, start: startHandler({ where, env, logger }) } })
   return { endpoints, sessions, close }
 }
 

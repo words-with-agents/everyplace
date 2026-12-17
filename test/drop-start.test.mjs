@@ -1,0 +1,292 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+import { drop, startDropFeed } from "../cli/src/drop-feed.mjs"
+import { saveTokens } from "../cli/src/drop-oauth.mjs"
+import { startHandler } from "../cli/src/drop-start.mjs"
+
+const MESSAGE = "Drop drop-1, version 2: the owner asked for a new session to work on this drop. Read the drop and its Agent thread in Drop with your Drop tools and reply there.\n"
+
+async function until(check, ms = 3000) {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out")
+    await sleep(10)
+  }
+}
+
+/**
+ * Fake agents that record their arguments, folder and stdin and count their runs. Nothing real starts:
+ * PATH holds only these. Each one waits while the `hold` file exists, so a test can see a run still going.
+ */
+const SCRIPTS = {
+  t3: 'echo "Thread thr_9" >&2',
+  claude: 'echo \'{"is_error":false,"result":"ok"}\'',
+  codex: 'echo \'{"type":"thread.started","thread_id":"cx_1"}\'',
+}
+
+function place(t, bins = SCRIPTS) {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-drop-start-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, "bin")
+  const project = join(root, "project")
+  mkdirSync(bin)
+  mkdirSync(project)
+  for (const [name, body] of Object.entries(bins)) {
+    writeFileSync(join(bin, name), [
+      "#!/bin/sh",
+      "PATH=/usr/bin:/bin",
+      `printf '%s\\n' "$@" > "${root}/${name}.args"`,
+      `pwd > "${root}/${name}.cwd"`,
+      `cat > "${root}/${name}.stdin"`,
+      `echo x >> "${root}/runs"`,
+      body,
+      `while [ -f "${root}/hold" ]; do sleep 0.02; done`,
+      "",
+    ].join("\n"), { mode: 0o755 })
+  }
+  const read = file => readFileSync(join(root, file), "utf8")
+  return {
+    root, project, where: { data: join(root, "data") }, env: { PATH: bin }, read,
+    runs: () => existsSync(join(root, "runs")) ? read("runs").length / 2 : 0,
+    hold: () => writeFileSync(join(root, "hold"), ""),
+    release: () => rmSync(join(root, "hold"), { force: true }),
+  }
+}
+
+const run = (argv, where, out = []) => drop(argv, { where, log: line => out.push(line) })
+const status = async (where) => {
+  const out = []
+  await run(["status"], where, out)
+  return out.join("\n")
+}
+
+/** A handler with its log, and a helper that waits until `count` runs have exited. */
+function handler(s, now) {
+  const logs = []
+  const start = startHandler({ where: s.where, env: s.env, logger: { info: entry => logs.push(entry) }, now })
+  const exits = () => logs.filter(entry => entry.dropStart?.event === "exited")
+  return { start, logs, exits, exited: count => until(() => exits().length >= count) }
+}
+
+const event = (id, extra = {}) => ({ seq: 1, id, kind: "start", dropId: "drop-1", version: 2, session: null, createdAt: new Date().toISOString(), ...extra })
+
+/** A Drop on loopback whose feed answers with `feed` first, then 204. */
+async function fakeDrop(t) {
+  const seen = []
+  const feed = []
+  const server = createServer((req, res) => {
+    let text = ""
+    req.on("data", chunk => { text += chunk })
+    req.on("end", async () => {
+      const path = new URL(req.url, "http://drop").pathname
+      seen.push({ path, at: Date.now(), body: text ? JSON.parse(text) : undefined })
+      const [code, body] = path.endsWith("/ack") ? [200, { recorded: true }] : feed.shift() ?? (await sleep(20), [204])
+      res.writeHead(code, { "content-type": "application/json" }).end(body === undefined ? undefined : JSON.stringify(body))
+    })
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise(resolve => {
+    server.closeAllConnections()
+    server.close(resolve)
+  }))
+  const origin = `http://127.0.0.1:${server.address().port}`
+  return { origin, feed, reads: () => seen.filter(call => !call.path.endsWith("/ack")), acks: () => seen.filter(call => call.path.endsWith("/ack")) }
+}
+
+/** The reader as `link serve` wires it: `start` runs the real handler, the wake kinds a stub that answers `wake`. */
+async function reader(t, s, { wake = () => ({ status: "delivered", via: "t3", session: "t3:thr" }) } = {}) {
+  const site = await fakeDrop(t)
+  saveTokens(s.where, { origin: site.origin, resource: `${site.origin}/api/agent/feed`, clientId: "c", tokenEndpoint: `${site.origin}/token`, accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000 })
+  const woken = []
+  const stub = async (e) => (woken.push(e.id), wake(e))
+  const h = handler(s)
+  const feed = startDropFeed({ where: s.where, machine: "test", logger: { info: () => {} }, handlers: { comment: stub, decision: stub, action: stub, start: h.start }, idleMs: 20, gapMs: 10 })
+  t.after(() => feed.stop())
+  return { ...site, ...h, woken }
+}
+
+test("a start event runs one session in the project and is acknowledged with its id before the run ends", async t => {
+  const s = place(t)
+  s.hold()
+  const site = await reader(t, s)
+  await run(["enable", "--allow-start"], s.where)
+  site.feed.push([200, { events: [event("ev-1", { project: s.project })], cursor: 1 }])
+  await until(() => site.acks().length === 1)
+  assert.deepEqual(site.acks()[0].body, { id: "ev-1", status: "delivered", via: "t3", session: "t3:thr_9" })
+  assert.equal(site.exits().length, 0, "the run is still going")
+  assert.equal(s.runs(), 1)
+  assert.deepEqual(s.read("t3.args").trim().split("\n"), ["thread", "start", s.project, "-", "--title", "Drop drop-1", "--wait"])
+  assert.equal(s.read("t3.stdin"), MESSAGE)
+  s.release()
+  await site.exited(1)
+  assert.deepEqual(site.exits()[0].dropStart, { event: "exited", id: "ev-1", runner: "t3", status: "finished", session: "t3:thr_9" })
+})
+
+test("without T3, the first installed CLI runs in the project folder and lets the tool pick its model", async t => {
+  const s = place(t, { claude: SCRIPTS.claude, codex: SCRIPTS.codex })
+  await run(["enable", "--allow-start"], s.where)
+  const h = handler(s)
+  const ack = await h.start(event("ev-c", { project: s.project }))
+  assert.equal(ack.status, "delivered")
+  assert.equal(ack.via, "claude")
+  assert.match(ack.session, /^claude:[\da-f-]{36}$/)
+  assert.equal(h.exits().length, 1)
+  assert.equal(s.read("claude.cwd").trim(), s.project)
+  assert.deepEqual(s.read("claude.args").trim().split("\n"), ["-p", "--session-id", ack.session.slice("claude:".length), "--output-format", "json"])
+  assert.equal(s.read("claude.stdin"), MESSAGE)
+})
+
+test("the configured provider and model pick the runner and reach it", async t => {
+  const s = place(t, { claude: SCRIPTS.claude, codex: SCRIPTS.codex })
+  await run(["enable", "--allow-start", "--start-provider", "codex", "--start-model", "gpt-test"], s.where)
+  const h = handler(s)
+  assert.deepEqual(await h.start(event("ev-x", { project: s.project })), { status: "delivered", via: "codex", session: "codex:cx_1" })
+  await h.exited(1)
+  assert.deepEqual(s.read("codex.args").trim().split("\n"), ["exec", "--json", "--model", "gpt-test", "-"])
+})
+
+test("a T3 provider with no model does not run and status says a model is needed", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start", "--start-provider", "claudeAgent"], s.where)
+  const h = handler(s)
+  assert.deepEqual(await h.start(event("ev-m", { project: "everyplace" })), { status: "failed" })
+  assert.equal(s.runs(), 0)
+  assert.match(await status(s.where), /Last start error: .*--start-model/)
+})
+
+test("with starting off, or with no project, nothing runs and the event is acknowledged failed once", async t => {
+  const s = place(t)
+  await run(["enable"], s.where)
+  const site = await reader(t, s)
+  site.feed.push([200, { events: [event("ev-off", { project: s.project })], cursor: 1 }])
+  await until(() => site.acks().length === 1 && site.reads().length > 3)
+  await run(["enable", "--allow-start"], s.where)
+  site.feed.push([200, { events: [event("ev-np")], cursor: 2 }])
+  await until(() => site.acks().length === 2 && site.reads().length > 6)
+  assert.deepEqual(site.acks().map(call => call.body), [{ id: "ev-off", status: "failed" }, { id: "ev-np", status: "failed" }])
+  assert.equal(s.runs(), 0)
+})
+
+test("a runner that fails before naming a session is acknowledged failed once and never runs again", async t => {
+  const s = place(t, { codex: "exit 1" })
+  const site = await reader(t, s)
+  await run(["enable", "--allow-start"], s.where)
+  const fresh = event("ev-f", { project: s.project })
+  site.feed.push([200, { events: [fresh], cursor: 1 }])
+  await until(() => site.acks().length === 1)
+  site.feed.push([200, { events: [fresh], cursor: 1 }])
+  await until(() => site.acks().length === 2 && site.reads().length > 4)
+  assert.deepEqual(site.acks().map(call => call.body), [{ id: "ev-f", status: "failed" }, { id: "ev-f", status: "failed" }])
+  assert.equal(s.runs(), 1)
+  assert.match(await status(s.where), /Last start error: codex stopped before/)
+})
+
+test("Claude's reserved id is not delivery when launch fails", async t => {
+  const s = place(t, { claude: "exit 1" })
+  await run(["enable", "--allow-start"], s.where)
+  const h = handler(s)
+  const ack = await h.start(event("ev-c", { project: s.project }))
+  await h.exited(1)
+  assert.deepEqual(ack, { status: "failed" })
+  assert.match(await status(s.where), /Last start error: claude stopped before/)
+})
+
+test("a different Drop origin needs its own permission to start", async t => {
+  const s = place(t)
+  saveTokens(s.where, { origin: "https://first.example" })
+  await run(["enable", "--allow-start"], s.where)
+  saveTokens(s.where, { origin: "https://second.example", expiresAt: Date.now() + 3600_000 })
+  const acks = []
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    if (init.body) acks.push(JSON.parse(init.body))
+    return Response.json({ events: [event("ev-other", { project: s.project })], cursor: 1 })
+  })
+  const feed = startDropFeed({ where: s.where, machine: "test", logger: { info: () => {} }, handlers: { start: handler(s).start } })
+  t.after(() => feed.stop())
+  await until(() => acks.length > 0)
+  assert.equal(acks[0].status, "failed")
+  assert.equal(s.runs(), 0)
+  assert.match(await status(s.where), /Start sessions: off/)
+})
+
+test("an unacknowledged start survives a restart beyond the quota window", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  const first = handler(s)
+  const ack = await first.start(event("ev-r", { project: s.project }))
+  await first.exited(1)
+  assert.deepEqual(await handler(s, () => Date.now() + 7200_000).start(event("ev-r", { project: s.project })), ack)
+  assert.equal(s.runs(), 1)
+})
+
+test("a second start while one runs does not run", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  s.hold()
+  const h = handler(s)
+  assert.equal((await h.start(event("ev-1", { project: s.project }))).status, "delivered")
+  assert.deepEqual(await h.start(event("ev-2", { project: s.project })), { status: "failed" })
+  assert.equal(s.runs(), 1)
+  assert.match(await status(s.where), /Last start error: Another session/)
+  s.release()
+  await h.exited(1)
+  assert.equal((await h.start(event("ev-3", { project: s.project }))).status, "delivered")
+  await h.exited(2)
+})
+
+test("the seventh start in an hour does not run, and one an hour later does", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  let clock = Date.now()
+  const h = handler(s, () => clock)
+  for (let n = 1; n <= 6; n++) {
+    assert.equal((await h.start(event(`ev-${n}`, { project: s.project }))).status, "delivered")
+    await h.exited(n)
+    clock += 60_000
+  }
+  assert.deepEqual(await h.start(event("ev-7", { project: s.project })), { status: "failed" })
+  assert.equal(s.runs(), 6)
+  assert.match(await status(s.where), /Last start error: .*6 new sessions/)
+  clock += 55 * 60_000
+  assert.equal((await h.start(event("ev-8", { project: s.project }))).status, "delivered")
+  await h.exited(7)
+})
+
+test("a project path that is not a folder does not run", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  const file = join(s.root, "file.txt")
+  writeFileSync(file, "")
+  const h = handler(s)
+  for (const project of [join(s.root, "missing"), file, "--base-dir=/tmp"])
+    assert.deepEqual(await h.start(event(`ev-${project}`, { project })), { status: "failed" })
+  assert.equal(s.runs(), 0)
+})
+
+test("wake kinds still wait for Drop to send a failed fresh wake again", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start"], s.where)
+  const site = await reader(t, s, { wake: e => e.id === "ev-w" ? { status: "failed" } : { status: "delivered", via: "t3", session: "t3:thr" } })
+  site.feed.push([200, { events: [event("ev-w", { kind: "comment", messageId: "m1", session: "t3:thr" }), event("ev-d", { kind: "decision", questionId: "q1", session: "t3:thr" })], cursor: 2 }])
+  await until(() => site.acks().length === 1 && site.reads().length > 3)
+  assert.deepEqual(site.woken, ["ev-w", "ev-d"])
+  assert.deepEqual(site.acks().map(call => call.body), [{ id: "ev-d", status: "delivered", via: "t3", session: "t3:thr" }])
+  assert.equal(s.runs(), 0)
+})
+
+test("enable and disable keep the start settings, and status shows them", async t => {
+  const s = place(t)
+  await run(["enable", "--allow-start", "--start-provider", "codex", "--start-model", "gpt-test"], s.where)
+  await run(["disable"], s.where)
+  await run(["enable"], s.where)
+  assert.match(await status(s.where), /Start sessions: on, codex, gpt-test/)
+  await run(["enable", "--no-allow-start"], s.where)
+  const text = await status(s.where)
+  assert.match(text, /Start sessions: off/)
+  assert.match(text, /Last start error: none/)
+})
