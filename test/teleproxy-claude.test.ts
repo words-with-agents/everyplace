@@ -551,6 +551,16 @@ test("automatic Claude launches prefer the earliest reset and skip exhausted or 
   assert.equal(await launch(["-p"]), "one")
 })
 
+test("plain JSON retains the rate-limit hook when the result exceeds the observation cap", { skip: process.platform !== "linux" }, async t => {
+  const { launch } = await rotation(t)
+  await launch(["-p", "--output-format", "json"], {
+    event: { hook_event_name: "StopFailure", error: "rate_limit" },
+    outputText: JSON.stringify({ type: "result", is_error: true, api_error_status: 429, result: "x".repeat(70_000) }),
+  })
+  assert.equal(await launch(["-p"]), "two")
+  assert.equal(await launch(["-p"]), "two")
+})
+
 test("Claude print mode passes through error results and only cools down on a real limit", { skip: process.platform !== "linux" }, async t => {
   const { launch } = await rotation(t)
   const session = crypto.randomUUID()

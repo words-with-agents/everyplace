@@ -515,15 +515,15 @@ test("model-scoped cooldowns block only that model family and clear when reconci
   assert.equal(selectClaude(dir, router, { key, resume: true, model: "claude-fable-5-2" }).error, "session_limited")
 
   // Reconciling clears known Fable cooldown on beta and lets Fable resume via handoff.
-  reconcileClaudeCooldowns(dir, beta, { account: false, models: ["fable"] })
+  reconcileClaudeCooldowns(dir, beta, { session: false, week: false, models: ["fable"] })
   const moved = await selectClaudeAsync(dir, router, { key, resume: true, handoff: true, model: "claude-fable-5-2" })
   assert.equal(moved.name, "beta")
 
   // Reconciling clears known account cooldowns while preserving unknown (transient) cooldowns.
   selectClaude(dir, router, { event: "limited", registration: alpha, reset })
   selectClaude(dir, router, { event: "limited", registration: beta })
-  reconcileClaudeCooldowns(dir, alpha, { account: true, models: [] })
-  reconcileClaudeCooldowns(dir, beta, { account: true, models: [] })
+  reconcileClaudeCooldowns(dir, alpha, { session: true, week: true, models: [] })
+  reconcileClaudeCooldowns(dir, beta, { session: true, week: true, models: [] })
   assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).name, "alpha")
   assert.equal(selectClaude(dir, router, { model: "claude-opus-5-5" }).name, "alpha")
 })

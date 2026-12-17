@@ -114,7 +114,7 @@ test("rateLimitModel distinguishes model-scoped limits from account-wide limits"
   }, "claude-fable-5-2"), undefined)
 })
 
-test("printClaude reports model-scoped rate_limit_event without result fallback clobbering it", async t => {
+test("printClaude suppresses the bare 429 fallback only for the turn with a rejection event", async t => {
   const dir = mkdtempSync(join(tmpdir(), "claude-limit-scope-"))
   const bin = join(dir, "bin")
   const home = join(dir, "claude", "studio")
@@ -133,7 +133,11 @@ console.log(JSON.stringify({
     unifiedWindows: { seven_day: { status: "allowed" }, seven_day_overage_included: { status: "rejected" } }
   }
 }))
-console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s1" }))
+const fail = () => console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 429, session_id: "s1" }))
+fail()
+fail()
+console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: ${reset} } }))
+fail()
 `, { mode: 0o700 })
 
   const events: Array<Record<string, unknown>> = []
@@ -158,5 +162,10 @@ console.log(JSON.stringify({ type: "result", is_error: true, api_error_status: 4
   const code = await runPoolClaude(dir, ["-p", "--output-format", "stream-json", "--model", "claude-fable-5-2", "hi"], env)
   assert.equal(code, 0)
   const limited = events.filter(e => e.event === "limited")
-  assert.deepEqual(limited, [{ event: "limited", registration: "a".repeat(64), reset, model: "claude-fable-5-2" }])
+  const registration = "a".repeat(64)
+  assert.deepEqual(limited, [
+    { event: "limited", registration, reset, model: "claude-fable-5-2" },
+    { event: "limited", registration },
+    { event: "limited", registration, reset, rateLimitType: "seven_day" },
+  ])
 })

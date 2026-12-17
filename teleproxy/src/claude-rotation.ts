@@ -16,6 +16,7 @@ export interface ClaudeSelection {
   probe?: boolean
   registration?: string
   reset?: number
+  rateLimitType?: "five_hour" | "seven_day"
   event?: "started" | "limited"
 }
 
@@ -268,16 +269,21 @@ function createStore(dir: string): RotationStore {
       CREATE TABLE IF NOT EXISTS owners (key TEXT PRIMARY KEY, profile TEXT);
       CREATE TABLE IF NOT EXISTS continuations (directory TEXT PRIMARY KEY, session TEXT);
       CREATE TABLE IF NOT EXISTS handoffs (session TEXT PRIMARY KEY, profile TEXT);`)
+    runInTransaction(db, () => {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('cooldowns') WHERE name = 'rate_limit_type'").get())
+        db.exec("ALTER TABLE cooldowns ADD COLUMN rate_limit_type TEXT")
+    })
     const ino = lstatSync(path).ino
     const bind = db.prepare("INSERT OR IGNORE INTO owners VALUES (?, ?)")
-    const limit = db.prepare(`INSERT INTO cooldowns VALUES (?, ?, ?)
-      ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
+    const limit = db.prepare(`INSERT INTO cooldowns (profile, cooldown, known, rate_limit_type) VALUES (?, ?, ?, ?)
+      ON CONFLICT(profile) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known, rate_limit_type = excluded.rate_limit_type
       WHERE excluded.known OR NOT cooldowns.known OR cooldowns.cooldown <= ?`)
     const limitModel = db.prepare(`INSERT INTO model_cooldowns VALUES (?, ?, ?, ?)
       ON CONFLICT(profile, model) DO UPDATE SET cooldown = excluded.cooldown, known = excluded.known
       WHERE excluded.known OR NOT model_cooldowns.known OR model_cooldowns.cooldown <= ?`)
     const modelCooldowns = db.prepare("SELECT profile, cooldown FROM model_cooldowns WHERE model = ? AND cooldown > ?")
-    const clearKnownCooldown = db.prepare("DELETE FROM cooldowns WHERE profile = ? AND known = 1")
+    const clearKnownCooldown = db.prepare(`DELETE FROM cooldowns WHERE profile = ? AND known = 1
+      AND (rate_limit_type IS NULL OR rate_limit_type IN (?, ?))`)
     const clearKnownModelCooldown = db.prepare("DELETE FROM model_cooldowns WHERE profile = ? AND model = ? AND known = 1")
     const remember = db.prepare("INSERT OR REPLACE INTO continuations VALUES (?, ?)")
     const continuation = db.prepare("SELECT session FROM continuations WHERE directory = ?")
@@ -375,13 +381,14 @@ function cooldownModel(model?: string) {
 export function reconcileClaudeCooldowns(
   dir: string,
   registration: string,
-  available: { account: boolean, models: Iterable<string> },
+  available: { session: boolean, week: boolean, models: Iterable<string> },
 ) {
   const path = join(dir, "claude-rotation.db")
   if (!lstatSync(path, { throwIfNoEntry: false })) return
   const store = openStore(dir)
   runInTransaction(store.db, () => {
-    if (available.account) store.clearKnownCooldown.run(registration)
+    if (available.session || available.week)
+      store.clearKnownCooldown.run(registration, available.session ? "five_hour" : null, available.week ? "seven_day" : null)
     for (const model of available.models) {
       const family = cooldownModel(model)
       if (family) store.clearKnownModelCooldown.run(registration, family)
@@ -436,7 +443,10 @@ function planSelection(
       const until = known ? reset : now + 15 * 60_000
       const family = cooldownModel(input.model)
       if (family) store.limitModel.run(registration, family, until, Number(known), now)
-      else store.limit.run(registration, until, Number(known), now)
+      else {
+        const type = input.rateLimitType
+        store.limit.run(registration, until, Number(known), type === "five_hour" || type === "seven_day" ? type : null, now)
+      }
     } else if (event === "started" && key && directory) {
       runInTransaction(store.db, () => {
         store.bind.run(key, registration)

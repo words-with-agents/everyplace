@@ -92,7 +92,9 @@ export async function pollClaude(pool: Pool, next: Map<string, number>) {
         )
         const availableModels = Array.from(models.entries()).filter(([, limit]) => limit.left > 0).map(([modelName]) => modelName)
         if (accountAvailable || availableModels.length)
-          reconcileClaudeCooldowns(pool.dir, registration, { account: accountAvailable, models: availableModels })
+          reconcileClaudeCooldowns(pool.dir, registration, {
+            session: accountAvailable && !!session, week: accountAvailable && !!week, models: availableModels,
+          })
         if (!week || !model || raw.extra_usage?.is_enabled !== false || (raw.five_hour && !session)
           || (limits.session && limits.session.left !== 100) || !remaining(limits, now, model).left
           || !claudeIdle(pool.dir, registration, checked - interval) || !pool.reserve("claude-" + name, week, now)) continue

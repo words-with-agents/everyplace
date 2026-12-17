@@ -456,23 +456,27 @@ function sdkSession() {
   }
 }
 
-const accountRateLimits = new Set(["five_hour", "seven_day"])
+const accountRateLimits = ["five_hour", "seven_day"]
+
+function accountWindow(info) {
+  if (accountRateLimits.includes(info.rateLimitType)) return info.rateLimitType
+  return accountRateLimits.find(type => info.unifiedWindows?.[type]?.status === "rejected")
+}
 
 export function rateLimitModel(info, activeModel) {
   const type = typeof info?.rateLimitType === "string" ? info.rateLimitType : ""
-  if (!type || accountRateLimits.has(type)) return undefined
+  if (!type) return undefined
   const scoped = /^seven_day_(opus|sonnet|haiku|fable)$/.exec(type)
   if (scoped) return scoped[1]
   // Model-scoped limits like seven_day_overage_included keep the seven_day account window allowed.
-  const windows = info?.unifiedWindows
-  if (windows?.five_hour?.status === "rejected" || windows?.seven_day?.status === "rejected") return undefined
+  if (accountWindow(info)) return undefined
   return activeModel || undefined
 }
 
 // Print mode can return a 429 without running the StopFailure hook.
 async function printClaude(dir, args, env, format, live, model) {
-  const jsonStream = format === "json" || format === "stream-json"
-  const childEnv = jsonStream ? { ...env, EVERYPLACE_CLAUDE_STREAM: "1" } : env
+  // Plain JSON can exceed the observation cap without a separate rate_limit_event.
+  const childEnv = format === "stream-json" ? { ...env, EVERYPLACE_CLAUDE_STREAM: "1" } : env
   const child = spawn("claude", args, { env: childEnv, stdio: [live ? "pipe" : "inherit", "pipe", "inherit"] })
   if (live) {
     child.stdin.on("error", error => {
@@ -486,17 +490,16 @@ async function printClaude(dir, args, env, format, live, model) {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.on(signal, forward)
   const registration = env.EVERYPLACE_CLAUDE_REGISTRATION
-  let pending = "", oversized = false, textLimit = false, rejected = false
+  let pending = "", oversized = false, textLimit = false
   let activeModel = model
-  let reported, bound, reportedKey = "", knownReset = false
-  function report(reset, limitModel = undefined) {
+  let reported, bound, reportedKey, knownReset = false
+  function report(reset, limitModel = undefined, rateLimitType = undefined) {
     const known = Number.isSafeInteger(reset) && reset * 1000 > Date.now()
     const key = limitModel ?? ""
-    if (reported && !known && !key) return
-    if (reported && reportedKey === key && (knownReset || !known)) return
+    if (reportedKey === key && (knownReset || !known)) return
     reportedKey = key
     knownReset = known
-    const payload = limitModel ? { event: "limited", registration, reset, model: limitModel } : { event: "limited", registration, reset }
+    const payload = { event: "limited", registration, reset, model: limitModel, rateLimitType }
     reported = Promise.resolve(reported).then(() => route(dir, payload))
       .catch(() => console.error("Could not report Claude cooldown to Teleproxy"))
   }
@@ -511,14 +514,16 @@ async function printClaude(dir, args, env, format, live, model) {
       bound ??= started(dir, registration, event.session_id, process.cwd(), true)
         .catch(() => console.error("Could not record Claude session ownership"))
     if (event?.type === "rate_limit_event" && event.rate_limit_info?.status === "rejected") {
-      rejected = true
-      report(event.rate_limit_info.resetsAt, rateLimitModel(event.rate_limit_info, activeModel))
+      const info = event.rate_limit_info
+      const scope = rateLimitModel(info, activeModel)
+      report(info.resetsAt, scope, scope ? undefined : accountWindow(info))
     }
     if (event?.type !== "result" || event.parent_tool_use_id) return
+    const rejected = reportedKey !== undefined
     const limited = (event.is_error && event.api_error_status === 429)
       || (rejected && event.api_error_status == null && event.terminal_reason === "blocking_limit")
-    rejected = false
-    if (limited) report()
+    if (limited && !rejected) report()
+    reportedKey = undefined
     return limited
   }
   function observeLine(line) {

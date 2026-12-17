@@ -250,3 +250,20 @@ test("pollClaude clears stale known cooldowns when usage reports available quota
   assert.equal(selectClaude(dir, pool.router, { model: "claude-fable-5-2" }).name, "studio")
   assert.equal(selectClaude(dir, pool.router, { model: "claude-opus-5-5" }).error, "no_capacity")
 })
+
+test("partial polls must report fresh capacity for the rejecting account window", async t => {
+  const { dir, report, renews } = fixture(t)
+  const { registration } = claudeProfiles(dir)[0]
+  const available = { utilization: 20, resets_at: new Date(renews).toISOString() }
+  const pool = () => new Pool(dir, { TELEPROXY_CLAUDE_USAGE: "1" })
+  const { router } = pool()
+  for (const rateLimitType of ["seven_day", "five_hour"] as const) {
+    selectClaude(dir, router, { event: "limited", registration, reset: Math.floor(renews / 1000), rateLimitType })
+    report({ seven_day: available, five_hour: available, [rateLimitType]: null })
+    await pool().tick()
+    assert.equal(selectClaude(dir, router, {}).error, "no_capacity")
+    report({ seven_day: null, five_hour: null, [rateLimitType]: available })
+    await pool().tick()
+    assert.equal(selectClaude(dir, router, {}).name, "studio")
+  }
+})
