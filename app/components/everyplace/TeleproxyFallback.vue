@@ -138,7 +138,7 @@ async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
           <div class="grid grid-cols-2 gap-3">
             <UiFormField label="From">
               <select :value="rule.from" data-slot="select-trigger" class="pointer-coarse:min-h-11" @change="changeSource(rule, $event)">
-                <option v-for="model in fallbackModels" :key="model" :value="model">{{ label(model) }}</option>
+                <option v-for="model in fallbackModels" :key="model" :value="model">{{ familyName(model) }}</option>
               </select>
             </UiFormField>
             <UiFormField label="Fall back to">
@@ -164,7 +164,7 @@ async function save(rule: ClaudeFallback | null, allowDeviceEdits?: boolean) {
       </form>
       <ol v-else-if="saved.length" class="list-decimal space-y-3 pl-5 marker:text-muted">
         <li v-for="(rule, index) in saved" :key="index">
-          <div>{{ label(rule.from) }} → {{ label(rule.to) }} at {{ rule.remainingPercent }}% left</div>
+          <div>{{ familyName(rule.from) }} → {{ label(rule.to) }} at {{ rule.remainingPercent }}% left</div>
           <div class="text-muted">{{ clients[rule.appliesTo] }}</div>
           <div class="text-xs text-muted">{{ preview(rule) }}</div>
         </li>
