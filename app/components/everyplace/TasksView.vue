@@ -12,7 +12,7 @@ interface Run {
   id: string; at: number; outcome: string; state: string | null; machineId: string | null; detail: string | null
   claimedAt: number | null; finishedAt: number | null; scheduledFor: number | null
 }
-interface Task extends TaskSettings { enabled: boolean; anyComputer: boolean; nextRunAt: number | null; runs: Run[] }
+interface Task extends TaskSettings { enabled: boolean; nextRunAt: number | null; runs: Run[] }
 
 const props = defineProps<{ workspace: WorkspaceDetail }>()
 const base = `/api/workspaces/${props.workspace.id}/tasks`

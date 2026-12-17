@@ -6,7 +6,7 @@ import RunSettings from "./RunSettings.vue"
 
 export interface TaskSettings {
   id: string; name: string; prompt: string; schedule: TaskSchedule; provider: string; model: string
-  options: Record<string, string>; project: string; worktreeBase: string | null; machineId: string | null
+  options: Record<string, string>; project: string; worktreeBase: string | null; machineId: string | null; anyComputer: boolean
 }
 
 const props = defineProps<{ base: string; machines: Machine[]; task?: TaskSettings; mode: "new" | "edit" | "duplicate" }>()
@@ -21,6 +21,8 @@ const week = [1, 2, 3, 4, 5, 6, 0]
 
 const source = props.task
 const daily = source?.schedule.every === "day" || source?.schedule.every === "week" ? source.schedule : undefined
+// The task's computer was removed. The form says so until someone picks another, and saving leaves it as it is.
+const stranded = props.mode === "edit" && !!source && !source.machineId && !source.anyComputer
 const form = reactive({
   name: source ? source.name + (props.mode === "duplicate" ? " copy" : "") : "",
   prompt: source?.prompt ?? "",
@@ -28,7 +30,7 @@ const form = reactive({
   model: source?.model ?? "",
   project: source?.project ?? "",
   worktreeBase: source?.worktreeBase ?? "",
-  machineId: source?.machineId ?? "",
+  machineId: stranded ? "removed" : source?.machineId ?? "",
   every: source?.schedule.every ?? "day",
   at: daily?.at ?? "09:00",
   days: daily?.every === "day" ? daily.days : [0, 1, 2, 3, 4, 5, 6],
@@ -59,7 +61,7 @@ async function save() {
       const rescheduled = JSON.stringify(schedule.value) !== JSON.stringify(source!.schedule)
       await $fetch(`${props.base}/${source!.id}`, {
         method: "PATCH",
-        body: { ...settings, ...(rescheduled && { schedule: schedule.value }), worktreeBase: form.worktreeBase.trim() || null, machineId: form.machineId || null },
+        body: { ...settings, ...(rescheduled && { schedule: schedule.value }), worktreeBase: form.worktreeBase.trim() || null, ...(form.machineId !== "removed" && { machineId: form.machineId || null }) },
       })
     } else {
       await $fetch(props.base, {
@@ -104,7 +106,7 @@ async function save() {
       <p v-if="!valid" class="text-xs text-error">Pick at least one day.</p>
       <p v-else-if="nextAt" class="text-xs text-muted">Next run {{ exact.format(nextAt) }}</p>
     </fieldset>
-    <RunSettings v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" />
+    <RunSettings v-model:provider="form.provider" v-model:model="form.model" v-model:project="form.project" v-model:machine-id="form.machineId" :machines="machines" :removed="stranded" />
     <UiFormField label="Worktree base">
       <UiInput v-model="form.worktreeBase" placeholder="origin/main" autocomplete="off" spellcheck="false" />
     </UiFormField>
