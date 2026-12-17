@@ -358,6 +358,10 @@ pnpm vitehub everyplace set-claude-fallback --url https://everyplace.dev \
 
 With Console MCP, call `read_operation` for `everyplace.claude-fallback` with `{"id":"ws_example"}`. After approval, call `run_destructive_operation` for `everyplace.set-claude-fallback` with the same input as the CLI and `confirm: true`. Choose `sdk` for T3 Code and other Agent SDK clients, `cli` for other automatic launches or `all` for both. Set `remainingPercent` to an integer from 0 to 99. To turn fallback off, send `"rule": null` with the latest revision. If another edit wins, read the rule again before changing it.
 
+On the fully paired primary, add `--claude-fallback` to `everyplace mcp` or your existing `everyplace gateway` command for read access. Restart the client and call `get_claude_fallback` directly with `{}`. These local tools appear in the client’s tool list alongside the gateway’s search tool.
+
+For edits, the owner must also allow edits from this computer in Teleproxy settings. The owner can instead include `"allowDeviceEdits": true` in the ViteHub edit above, even with `"rule": null`. Use `--manage-claude-fallback` in place of the read flag to expose both tools. After the user approves the change, call `set_claude_fallback` with `confirm: true`, the latest `machineId` and `revision`, and the new `rule` or `null`. Only the owner can change the permission. Turning off the rule leaves the permission unchanged. Revoking permission blocks edits immediately.
+
 ### Account reporting
 
 On the paired primary, run the reporting command from **Teleproxy settings**. `everyplace teleproxy share` sends one report. Add `--watch` for five-minute updates. With `TELEPROXY_POOL_DIR` set, the CLI reads the native service's private control socket and includes Claude account aliases. With only `EVERYPLACE_TELEPROXY_KEY_FILE` set, it contacts CLIProxyAPI on loopback and reuses Claude readings for 15 minutes. A proxy note like `alias: Studio` opts into sharing that name. Otherwise Everyplace generates an alias. Provider account IDs, emails, request bodies and credentials stay local.
