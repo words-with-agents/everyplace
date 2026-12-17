@@ -316,7 +316,7 @@ async function terminalClaude(dir, args, env, model) {
   process.on("SIGHUP", stop)
   try {
     const [code] = await once(child, "close")
-    return (!cancelled && retry) || (code ?? 1)
+    return !cancelled && retry ? handoffSelection(retry, model) : (code ?? 1)
   } finally {
     watcher.close()
     rmSync(path, { force: true })
@@ -549,7 +549,7 @@ async function printClaude(dir, args, env, format, live, model) {
   if (code && textLimit) report()
   await Promise.all([reported, bound])
   if (signal) process.kill(process.pid, signal)
-  return retry ?? code ?? 1
+  return retry ? handoffSelection(retry, activeModel) : (code ?? 1)
 }
 
 export async function runPoolClaude(dir, args, env) {
@@ -610,7 +610,7 @@ export async function runPoolClaude(dir, args, env) {
       const outcome = terminal ? await terminalClaude(dir, launch, clean, selection.model)
         : await printClaude(dir, launch, clean, format, sdk, selection.model)
       if (typeof outcome === "number") return outcome
-      result = await route(dir, handoffSelection(outcome, selection.model))
+      result = await route(dir, outcome)
       if (!result.error && (!result.transcript || result.registration === registration))
         throw new Error(`Claude handoff unavailable: ${result.transcript ? "no other Claude account can take this session" : "Teleproxy found no transcript to move to another Claude account"}`)
       env = { ...env, CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1", CLAUDE_CODE_RESUME_REASON: "quota_handoff",
