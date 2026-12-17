@@ -30,10 +30,18 @@ async function watch(input, log) {
   try {
     for await (const line of lines) {
       controller?.abort()
-      const snapshot = JSON.parse(line)
+      let snapshot
+      try {
+        snapshot = JSON.parse(line)
+      } catch {
+        cached = undefined
+        log(JSON.stringify({ state: "error", message: "Invalid snapshot JSON." }))
+        continue
+      }
       if (cached) {
         try {
-          applyContext(snapshot, cached)
+          if (contextBudget(snapshot).shouldPrepare) applyContext(snapshot, cached)
+          else cached = undefined
         } catch {
           cached = undefined
         }
