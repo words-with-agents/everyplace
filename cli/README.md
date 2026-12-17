@@ -69,6 +69,17 @@ The first command searches human prompts from Claude Code, Codex and T3 Code for
 
 Grant this only to a trusted client. Prompts can contain sensitive text. The first search reads local transcripts and builds a private SQLite cache in `session-index` under the Everyplace data directory. Later searches update changed and removed sessions. Remove that directory to clear the cache. Sync and the hosted gateway have no access to this index.
 
+## See model costs on this computer
+
+```sh
+everyplace usage costs --group-by actor
+everyplace usage costs --group-by project --from 2026-12-01 --to 2026-12-10
+```
+
+The default window covers the last 30 UTC days. Group by `actor`, `project`, `run`, `pr`, `session`, `source` or `model`. A run is a native Codex turn or a Claude prompt. Loadsheet identifies human prompts, delegated work and automated wakes. Missing evidence stays `unknown`. The PR view reads local T3 links and attributes a session only when it has a single linked PR.
+
+Run, session and PR keys are local hashes. A project is a sanitized directory name. The report stays local and is excluded from MCP and shared totals. Reported per-call USD amounts take precedence over estimates from the Usage page's price table. The report counts unpriced tokens separately. Cache hit rate is the fraction of all input tokens read from cache.
+
 ## Find repeated tool failures
 
 Run this from a project you want to measure. It reads T3 Code's local projection for that exact project root and prints seven UTC days of workflow totals as JSON. No account is needed.

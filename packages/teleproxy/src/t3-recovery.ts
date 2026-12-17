@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { leaveAlone, mayUsePool } from "@everyplace/ai-recovery"
 import { spawnSync } from "node:child_process"
 import { chmodSync } from "node:fs"
 import { homedir } from "node:os"
@@ -68,20 +69,18 @@ function recover(t3: DatabaseSync, claims: DatabaseSync) {
   let attempts = 0
   let sent = 0
   for (const { threadId, runId, sessionId, failedAt, model, instance, snoozedUntil, recovery } of rows) {
-    if (typeof threadId !== "string" || typeof sessionId !== "string" || !sessionId
+    if (typeof threadId !== "string" || typeof runId !== "string" || (snoozedUntil !== null && typeof snoozedUntil !== "string")
+      || typeof sessionId !== "string" || !sessionId
       || typeof model !== "string" || attempted.get(threadId)) continue
     const claude = instance === "claudeAgent"
     // Claude sessions live with the profiles on this computer, so another host cannot vouch for them.
     if (claude ? primary : !/^gpt-[\d.]+-astra$/.test(model)) continue
     const wake = recovery && JSON.parse(String(recovery))
-    if (wake && (wake.runId !== runId || wake.autoResume !== true)) continue
-    if (snoozedUntil && (!wake?.snooze || wake.resetAt !== snoozedUntil)) continue
+    if (!mayUsePool(runId, snoozedUntil, wake)) continue
     const current = () => {
       const thread = command("t3", ["thread", "show", "--json", "--messages", "1", "--base-dir", home, threadId])?.thread
-      return thread?.threadId === threadId && thread.latestRunId === runId && thread.status === "failed"
-        && thread.activeRunId === null && thread.providerInstanceId === instance && thread.model === model
-        && thread.pendingRequestCount === 0 && thread.parentThreadId === null && thread.archived === false && thread.settled === false
-        && thread.snoozedUntil === snoozedUntil && thread.snoozed === !!snoozedUntil
+      return leaveAlone(thread, threadId, runId, snoozedUntil) === null
+        && thread.status === "failed" && thread.providerInstanceId === instance && thread.model === model
     }
     if (!current()) continue
     const input = JSON.stringify({ sessionId, failedAt, model }) + "\n"

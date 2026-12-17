@@ -3,6 +3,9 @@ import { isAbsolute, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { MAX_BODY, regularFile, SKILL_NAME } from "../files.mjs"
 import { claudeLine, codexLine, digest, label, proxyLine } from "./parse.mjs"
+import { hasT3, readT3, t3Home } from "../t3-threads.mjs"
+import { attribution } from "./attribution.mjs"
+import { aggregateUsage } from "./model-library.mjs"
 import { readNew, walk } from "./read.mjs"
 import { DAY, hasher, open, recentQuery, skillSamplesQuery, summaryQuery, tokensQuery, writer } from "./store.mjs"
 
@@ -13,7 +16,7 @@ const SOURCES = [
   { parse: proxyLine, root: (_home, data) => join(data, "usage", "inbox"), match: /\.jsonl$/, depth: 0 },
 ]
 const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
-const CODEX_CURSOR_VERSION = 2
+const TRANSCRIPT_CURSOR_VERSION = 3
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 
 let evlogLog
@@ -114,10 +117,12 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         const raw = fileCursors.get(id)
         const cursor = raw && JSON.parse(raw)
         const codex = source.parse === codexLine
-        const resume = !codex || cursor?.parserVersion === CODEX_CURSOR_VERSION ? cursor : undefined
+        const transcript = source.parse !== proxyLine
+        const resume = !transcript || cursor?.parserVersion === TRANSCRIPT_CURSOR_VERSION ? cursor : undefined
         if (resume && resume.ino === String(stat.ino) && resume.size === stat.size && resume.mtime === stat.mtimeMs) continue
         logger ??= await getLogger()
         const rollout = codex && ROLLOUT_ID.exec(path)?.[1]
+        const attribute = transcript && attribution({ home, path, codex, hash })
         const next = readNew(path, stat, resume, (line, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
@@ -127,7 +132,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           } catch {
             return
           }
-          if (o && typeof o === "object") source.parse(o, ctx, emit)
+          if (o && typeof o === "object" && (!attribute || attribute(o, line, ctx))) source.parse(o, ctx, emit)
         })
         if (!next) continue
         for (const [sid, record] of sessions) {
@@ -135,7 +140,7 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           if (batch.length >= 128) flush()
         }
         sessions.clear()
-        if (codex) next.parserVersion = CODEX_CURSOR_VERSION
+        if (transcript) next.parserVersion = TRANSCRIPT_CURSOR_VERSION
         const serialized = JSON.stringify(next)
         putCursor.run(id, serialized, stat.mtimeMs)
         fileCursors.set(id, serialized)
@@ -218,6 +223,48 @@ function dayStart(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value)
     throw new Error("Use a UTC date in YYYY-MM-DD format.")
   return ms
+}
+
+// A PR link belongs to a thread. Attribute a provider session only when every link
+// agrees. A stack or a reused native session must not multiply one model request.
+function pullRequests(where, hash) {
+  const dir = t3Home(where.agentEnv ?? {}, where.home)
+  const links = new Map()
+  if (!hasT3(dir)) return links
+  const rows = readT3(dir, `
+    SELECT p.provider, json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native,
+      json_extract(pr.value, '$.host') AS host, json_extract(pr.value, '$.repository') AS repo,
+      json_extract(pr.value, '$.number') AS number
+    FROM orchestration_v2_projection_threads t
+    JOIN orchestration_v2_projection_provider_threads p ON t.thread_id = p.thread_id
+    JOIN json_each(t.payload_json, '$.pullRequests') pr
+    WHERE t.deleted_at IS NULL AND p.provider IN ('claudeAgent', 'codex')`)
+  for (const { provider, native, host, repo, number } of rows) {
+    if (!native || !host || !repo || !Number.isSafeInteger(number) || number < 1) continue
+    const id = provider === "codex" ? hash("codex", "session", digest(native)) : hash("claude", "session", native)
+    const pr = hash("pr", host, repo, number)
+    links.set(id, links.has(id) && links.get(id) !== pr ? null : pr)
+  }
+  return links
+}
+
+export function usageCosts(where, { groupBy = "actor", from, to } = {}) {
+  const end = to === undefined ? Math.floor((where.now ?? Date.now()) / DAY) * DAY + DAY : dayStart(to) + DAY
+  const start = from === undefined ? end - 30 * DAY : dayStart(from)
+  if (start >= end) throw new Error("Choose an end date on or after the start date.")
+  return collectWith(where, db => {
+    const links = groupBy === "pr" ? pullRequests(where, hasher(db)) : null
+    const events = db.prepare(`
+      SELECT e.source, e.session, e.name AS model, a.actor, a.run, a.cost_usd AS costUsd, s.project,
+        e.input, e.cache_read AS cacheRead, e.cache_write AS cacheWrite, e.output
+      FROM events e LEFT JOIN model_attribution a ON a.id = e.id LEFT JOIN session_state s ON s.id = e.session
+      WHERE e.kind = 'model' AND e.ts >= ? AND e.ts < ?`)
+    function* records() {
+      for (const { input, cacheRead, cacheWrite, output, ...row } of events.iterate(start, end))
+        yield { ...row, pr: links?.get(row.session), tokens: { input, cacheRead, cacheWrite, output } }
+    }
+    return aggregateUsage(records(), { groupBy })
+  })
 }
 
 async function auditCurrentSkills({ store, skillAuditor }, samples) {

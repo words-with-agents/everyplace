@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import { basename, isAbsolute, join } from "node:path"
+import { claudeTokens, codexTokens } from "./model-library.mjs"
 import { label } from "./label.mjs"
 import { containsSecret, SENSITIVE_FILE } from "../redaction.mjs"
 
@@ -37,7 +38,8 @@ function project(cwd) {
   if (name && existsSync(join(cwd, ".git"))) return name
 }
 
-// Token counts are the only numbers read from a model message. Names that are not a plain model id become "other".
+// Only per-request costs count. Session and turn totals would double count earlier calls.
+const cost = value => Number.isFinite(value) && value >= 0 ? value : null
 const tokens = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0)
 const model = (value) => (typeof value === "string" ? label(value.replace(/\[[^\]]*\]$/, "")) : "other")
 
@@ -58,7 +60,7 @@ export function claudeLine(o, ctx, emit) {
   const message = opaque(o.message?.id)
   if (usage && message && o.message.model !== "<synthetic>") emit({
     source: "claude", session, key: `tokens:${message}`, kind: "model", name: model(o.message.model), server: "", ts,
-    tokens: { input: tokens(usage.input_tokens), cacheRead: tokens(usage.cache_read_input_tokens), cacheWrite: tokens(usage.cache_creation_input_tokens), output: tokens(usage.output_tokens) },
+    tokens: claudeTokens(usage), actor: o.isSidechain ? "delegated" : ctx.actor, run: ctx.run, costUsd: cost(usage.cost_usd ?? o.costUSD),
   })
   if (!Array.isArray(content)) return
   for (const c of content) {
@@ -112,10 +114,8 @@ export function codexLine(o, ctx, emit) {
     status, project: o.type === "session_meta" ? project(p.cwd) : undefined })
   const last = o.type === "event_msg" && p.type === "token_count" ? p.info?.last_token_usage : undefined
   if (last && ctx.model && tokens(p.info.total_token_usage?.total_tokens) > 0) {
-    // Codex counts cached tokens inside input and reasoning inside output.
-    const cacheRead = Math.min(tokens(last.cached_input_tokens), tokens(last.input_tokens))
     emit({ ...base, key: `tokens:${tokens(p.info.total_token_usage?.total_tokens)}`, kind: "model", name: ctx.model, server: "", ts,
-      tokens: { input: tokens(last.input_tokens) - cacheRead, cacheRead, cacheWrite: 0, output: tokens(last.output_tokens) } })
+      tokens: codexTokens(last), actor: ctx.actor, run: ctx.run, costUsd: cost(last.cost_usd) })
   }
   if (o.type === "event_msg" && p.type === "item_completed" && p.item?.type === "McpToolCall") {
     const item = p.item

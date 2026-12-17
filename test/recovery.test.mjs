@@ -223,6 +223,20 @@ test("a quota death T3 has armed is left to T3, however long it takes", async (t
   assert.match(ward(w.data, T0 + MIN).threads[0].next, /^T3 resumes it at /)
 })
 
+test("a manual stop or T3 claiming the same run while it waits cancels a pending retry", async t => {
+  const w = ward_(t)
+  w.t3.dead("a", T0, FAILURES.transient)
+  w.t3.dead("b", T0, FAILURES.quota)
+  await w.tick(T0 + MIN, { send: true })
+  w.t3.db.exec(`
+    INSERT INTO orchestration_v2_projection_turn_items VALUES ('stop', 'a', 'run:a:1', NULL, NULL, NULL, NULL, 2, 'run_interrupt_request', 'completed', '2026', '{}', 0);
+    UPDATE orchestration_v2_projection_threads SET payload_json = '{"limitRecovery":{"runId":"run:b:1","autoResume":false}}' WHERE thread_id = 'b';`)
+  await w.tick(T0 + 2 * MIN, { send: true, capacity: async () => ({ available: true }) })
+  assert.equal(w.row("a").state, "ignored")
+  assert.equal(JSON.parse(w.row("b").wake).kind, "t3")
+  assert.deepEqual(w.sends(), [])
+})
+
 test("a quota death without a reset leaves when Teleproxy has an account with capacity, one thread a tick", async (t) => {
   let capacity = { available: false }
   const w = ward_(t, { capacity: async () => capacity })
@@ -383,7 +397,8 @@ test("a pass cut short loses no death and repeats no message", async (t) => {
   // Stops after the first death was read and before either was routed.
   const show = (id) => {
     if (id === "b") throw new Error("stopped")
-    return { threadId: id, latestRunId: `run:${id}:1`, status: "interrupted" }
+    return { threadId: id, latestRunId: `run:${id}:1`, status: "interrupted", activeRunId: null,
+      pendingRequestCount: 0, parentThreadId: null, archived: false, settled: false, snoozedUntil: null, snoozed: false }
   }
   await assert.rejects(w.tick(T0 + MIN, { send: true, show }), /stopped/)
   await w.tick(T0 + MIN, { send: true })

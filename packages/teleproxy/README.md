@@ -269,7 +269,7 @@ On the computer that runs CLIProxyAPI itself, skip the tunnel: set `TELEPROXY_UP
    echo '{"private":true,"type":"module"}' > package.json
    npm install --offline --ignore-scripts --no-audit --no-fund \
      ./teleproxy-pilot/jose-*.tgz ./teleproxy-pilot/ai-protocols-0.0.0.tgz \
-     ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
+     ./teleproxy-pilot/everyplace-ai-recovery-0.0.0.tgz ./teleproxy-pilot/everyplace-teleproxy-0.0.0.tgz
    ```
 
    Keep the `./` in front of the tarball paths. Without it, npm reads `teleproxy-pilot/...` as a GitHub repository.

@@ -36,9 +36,11 @@ try {
   // Modules that import packages the CLI doesn't install get those packages bundled in.
   const entries = [
     { entry: "usage/limitations.mjs", external: ["./label.mjs", "./workflow-report.mjs", "../redaction.mjs"] },
+    { entry: "usage/model-library.mjs", external: [] },
     { entry: "usage/workflow-library.mjs", external: [] },
     { entry: "usage/read.mjs", external: [] },
     { entry: "usage/workflow-sources.mjs", external: [] },
+    { entry: "recovery-policy.mjs", external: [] },
     { entry: "teleproxy-commands.mjs", external: ["./claude-launch.mjs"] },
     { entry: "continuity.mjs", external: [] },
     { entry: "t3-threads.mjs", external: [] },
