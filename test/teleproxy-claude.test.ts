@@ -97,6 +97,7 @@ if (env.AUTO_TEST) {
       send({ type: "assistant", error: "rate_limit" })
       send({ type: "result", is_error: true, api_error_status: 429, num_turns: 1 })
     }
+    if (resume !== -1 && env.TASK_NOTIFICATION) send({ type: "command_lifecycle", state: "started" })
     let initialized = false
     require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
       const frame = JSON.parse(line)
@@ -125,6 +126,13 @@ if (env.AUTO_TEST) {
         send({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day_opus" } })
         limit()
       } else if (frame.message.content === "blocked") {
+        limit()
+      } else if (frame.message.content === "background") {
+        send({ type: "assistant", message: { content: [{ type: "tool_use" }] } })
+        if (env.TASK_NOTIFICATION === "after") success("started")
+        send({ type: "system", subtype: "task_notification", task_id: "task", status: "completed" })
+        if (env.TASK_NOTIFICATION === "before") success("started")
+        if (env.TASK_NOTIFICATION !== "during") send({ type: "system", subtype: "init" })
         limit()
       } else if (frame.message.content === "tool") {
         send({ type: "assistant", message: { content: [{ type: "tool_use" }] } })
@@ -376,6 +384,34 @@ test("one SDK query continues after a no-op prompt hook and stops after tool use
   assert.equal((await receive()).result, "next")
   prompt("tool")
   assert.equal((await receive()).message.content[0].type, "tool_use")
+  assert.equal((await receive()).error, "rate_limit")
+  assert.equal((await receive()).api_error_status, 429)
+  assert.deepEqual(await closed, [0, null])
+})
+
+for (const timing of ["before", "after"]) {
+  test(`SDK handoff resumes a task notified ${timing} the previous result`, { skip: process.platform !== "linux" }, async t => {
+    const { child, closed, receive, prompt } = await sdkFixture(t, { TASK_NOTIFICATION: timing })
+    prompt("background")
+    assert.equal((await receive()).message.content[0].type, "tool_use")
+    if (timing === "after") assert.equal((await receive()).result, "started")
+    assert.equal((await receive()).subtype, "task_notification")
+    if (timing === "before") assert.equal((await receive()).result, "started")
+    assert.equal((await receive()).subtype, "init")
+    assert.equal((await receive()).type, "command_lifecycle")
+    const resumed = await receive()
+    assert.equal(resumed.result, "continued")
+    assert.equal(resumed.profile, "two")
+    child.stdin.end()
+    assert.deepEqual(await closed, [0, null])
+  })
+}
+
+test("a task notification cannot restart a turn that already used a tool", { skip: process.platform !== "linux" }, async t => {
+  const { closed, receive, prompt } = await sdkFixture(t, { TASK_NOTIFICATION: "during" })
+  prompt("background")
+  assert.equal((await receive()).message.content[0].type, "tool_use")
+  assert.equal((await receive()).subtype, "task_notification")
   assert.equal((await receive()).error, "rate_limit")
   assert.equal((await receive()).api_error_status, 429)
   assert.deepEqual(await closed, [0, null])
