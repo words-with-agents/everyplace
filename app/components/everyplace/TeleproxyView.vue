@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import LoadError from "./LoadError.vue"
 import { useIntervalFn, useTimeAgo } from "@vueuse/core"
-import { limitingQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { limitingQuota, quotaStale, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
 import { formatPercent } from "../../../shared/usage-view"
 import type { WorkspaceDetail } from "../Workspace.vue"
 import TeleproxyActivity from "./TeleproxyActivity.vue"
@@ -55,7 +55,7 @@ const visible = computed(() => accounts.value.filter(a => (!filter.value || a.pr
 const confirmation = ref<{ account: ProxyAccount; snapshot: string }>()
 const busy = ref(false)
 const toast = useToast()
-const stale = (a: ProxyAccount) => now.value - a.checkedAt > (a.provider === "claude" ? 1_200_000 : 360_000)
+const stale = (a: ProxyAccount) => quotaStale(a, now.value)
 const canReset = (a: ProxyAccount) => a.eligible && report.value && now.value - report.value.updatedAt < 240_000 && !reset.value && !error.value
 function state(a: ProxyAccount) {
   if (a.state !== "ready") return states[a.state]
@@ -71,13 +71,6 @@ function open(id = "") {
   peek.value = ""
   menu.value = false
 }
-const activity = defineModel<boolean>("activity")
-watch(activity, requested => {
-  if (!requested) return
-  page.value = "Usage"
-  open()
-  activity.value = false
-}, { immediate: true })
 watch(() => primary.value?.id, () => {
   open()
   confirmation.value = undefined

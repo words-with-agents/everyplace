@@ -49,9 +49,24 @@ export function limitingQuota(a: ProxyAccount) {
   return a.session.left <= a.week.left ? a.session : a.week
 }
 
-export function hasQuota(account: ProxyAccount, now: number, quota = limitingQuota(account)) {
+export function quotaStale(account: ProxyAccount, now: number) {
+  return now - account.checkedAt > (account.provider === "claude" ? 1_200_000 : 360_000)
+}
+
+export function measuredQuota(account: ProxyAccount, now: number) {
+  if (account.state !== "ready" || quotaStale(account, now)) return null
+  const current = (limit: NonNullable<ProxyAccount["session"]>) => limit.renews === null || limit.renews > now
+  if (account.provider === "antigravity") {
+    return account.models.filter(current).sort((x, y) => y.left - x.left || (x.renews ?? Infinity) - (y.renews ?? Infinity))[0] ?? null
+  }
+  const quota = limitingQuota(account)
+  return quota && current(quota) ? quota : null
+}
+
+export function hasQuota(account: ProxyAccount, now: number) {
   if (account.state === "metered" || account.state === "untracked") return true
   if (account.state !== "ready") return false
+  const quota = limitingQuota(account)
   return !quota || quota.left > 0 || (quota.renews !== null && quota.renews <= now)
 }
 

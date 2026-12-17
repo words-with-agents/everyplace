@@ -1,7 +1,7 @@
 import { isHostError } from "fleetlink"
 import { createKeyPair } from "fleetlink/identity"
 import { readPairingLink, redeemPairing } from "fleetlink/pairing"
-import { loopbackRoute, tailscaleRoute, tunnelRoute, type Route } from "fleetlink/routes"
+import { loopbackRoute, networkPermission, tailscaleRoute, tunnelRoute, type NetworkPermission, type Route, type RouteEndpoint } from "fleetlink/routes"
 import { connect, type Connection, type ConnectionStatus } from "fleetlink/stream"
 import { startSpan, type SpanRecorder } from "fleetlink/trace"
 import { machineStore, type PairedMachine } from "../utils/link-store"
@@ -34,6 +34,7 @@ export interface Reconnect { machine: string, at: number, cause: string }
 const machines = ref<MachineView[]>([])
 const selectedId = ref<string | null>(null)
 const pairing = ref<Pairing | null>(null)
+const networkAccess = ref<NetworkPermission["state"] | null>(null)
 const checks = reactive({ pairToConnectedMs: null as number | null, reconnects: [] as Reconnect[], writtenToShownMs: [] as number[] })
 const connections = shallowReactive(new Map<string, Connection>())
 const recorders = new Map<string, SpanRecorder>()
@@ -46,6 +47,16 @@ const failure = (error: unknown, traceId: string | null): LinkFailure => {
 
 function update(id: string, patch: Partial<MachineView>) {
   machines.value = machines.value.map(machine => machine.id === id ? { ...machine, ...patch } : machine)
+}
+
+/** Follows the browser's permission to reach the machine on a private network, for as long as the page is open. */
+async function watchNetworkAccess(endpoints: readonly RouteEndpoint[]) {
+  const direct = endpoints.filter(endpoint => !endpoint.needsEnvelope)
+  const endpoint = direct.find(({ route }) => route !== "loopback") ?? direct[0]
+  const permission = endpoint && await networkPermission(endpoint.httpUrl)
+  if (!permission) return
+  networkAccess.value = permission.state
+  permission.addEventListener("change", () => { networkAccess.value = permission.state })
 }
 
 /** Paired machines in this browser, their live connections, and pairing from a link. */
@@ -93,6 +104,7 @@ export function useLinkMachines() {
       pairing.value = { ...pairing.value, failure: { code: "invalid_link", message: "This pairing link does not parse.", traceId: null, host: false } }
       return
     }
+    void watchNetworkAccess(payload.endpoints)
     let traceId: string | null = null
     let redeemTook = ""
     const recorder = traces.recorder(null)
@@ -125,7 +137,9 @@ export function useLinkMachines() {
 
   function load() {
     loaded ??= (async () => {
-      for (const record of await machineStore.all()) open(record)
+      const records = await machineStore.all()
+      for (const record of records) open(record)
+      void watchNetworkAccess(records.flatMap(record => record.credential.endpoints))
       onPairing(held => void pair(held.link, held.at))
     })()
     return loaded
@@ -167,7 +181,7 @@ export function useLinkMachines() {
   const selected = computed(() => machines.value.find(machine => machine.id === selectedId.value) ?? null)
 
   return {
-    machines, selectedId, selected, pairing, checks, load, forget, reconnect, request, answered,
+    machines, selectedId, selected, pairing, networkAccess, checks, load, forget, reconnect, request, answered,
     connection: (id: string | null | undefined) => id ? connections.get(id) : undefined,
   }
 }

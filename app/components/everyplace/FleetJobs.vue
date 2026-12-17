@@ -18,10 +18,12 @@ const visibility = useDocumentVisibility()
 function poll() {
   if (visibility.value !== "visible" || status.value === "pending") return
   void refresh()
-  timer.resume()
 }
-// Resuming restarts the 15 seconds, so the ring and the next refresh stay together.
 const timer = useIntervalFn(poll, 15_000)
+watch(status, state => {
+  if (state === "pending") timer.pause()
+  else timer.resume()
+}, { flush: "sync" })
 watch(visibility, poll)
 const now = useClock(15_000)
 const liveNow = ref(Date.now())

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // One card per service. Each reads its own endpoint, so one that fails leaves the others in place.
 import { jobUsage, type MachineJobs } from "../../../shared/jobs"
-import { hasQuota, limitingQuota, remainingTime, type ProxyAccount } from "../../../shared/teleproxy"
+import { measuredQuota, remainingTime } from "../../../shared/teleproxy"
 import { formatTokens, mergeUsage } from "../../../shared/usage-cost"
 import type { UsageRow } from "../../../shared/usage-view"
-import { deliveryFailed, type Delivery } from "../../utils/webhook"
+import { deliveryFailed, type Delivery } from "../../utils/deliveries"
 import type { Machine, View, WorkspaceDetail } from "../Workspace.vue"
 
 const props = defineProps<{ workspace: WorkspaceDetail; machines: Machine[]; views: readonly View[] }>()
@@ -31,20 +31,21 @@ const scaled = (values: number[]): Bar[] => {
   return values.map((value, index) => ({ height: value / peak * 100, tone: index === values.length - 1 ? "now" : undefined }))
 }
 
-// An Antigravity account still works while one of its model groups has quota. Among empty groups, the first to renew counts.
-const bestQuota = (a: ProxyAccount) => a.provider === "antigravity" ? a.models.toSorted((x, y) => y.left - x.left || (x.renews ?? Infinity) - (y.renews ?? Infinity))[0] ?? null : limitingQuota(a)
 function teleproxyCard() {
   const report = teleproxy.data.value?.report
   const accounts = report?.machineId === props.workspace.primaryMachineId ? report?.accounts ?? [] : []
   if (!accounts.length) return { value: "–", note: "No accounts reported" }
   if (now.value - report!.updatedAt > 600_000) return { value: "–", note: "No recent report" }
-  const ready = accounts.filter(a => hasQuota(a, now.value, bestQuota(a)))
-  const renewals = accounts.filter(a => a.state === "ready" && !ready.includes(a)).map(a => bestQuota(a)?.renews ?? Infinity)
+  const measured = accounts.map(account => measuredQuota(account, now.value)).filter(limit => limit !== null)
+  if (!measured.length) return { value: "–", note: "No current quota data" }
+  const ready = measured.filter(limit => limit.left > 0)
+  const renewals = measured.filter(limit => limit.left === 0).map(limit => limit.renews ?? Infinity)
   const next = Math.min(...renewals)
   return {
-    value: ready.length, of: accounts.length, track: true,
+    value: ready.length, of: measured.length, track: true,
+    alert: measured.length < accounts.length ? `${accounts.length - measured.length} unknown` : undefined,
     note: `accounts with quota${Number.isFinite(next) ? `, next in ${remainingTime(next, now.value)}` : ""}`,
-    bars: accounts.map(a => ({ height: ready.includes(a) ? bestQuota(a)?.left ?? 100 : 0 })).sort((a, b) => b.height - a.height),
+    bars: measured.map(limit => ({ height: limit.left })).sort((a, b) => b.height - a.height),
   }
 }
 function usageCard() {

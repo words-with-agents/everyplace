@@ -12,8 +12,9 @@ const { data, error, status, refresh } = useLazyFetch(`/api/workspaces/${props.w
 const clock = useClock(10_000)
 const now = computed(() => clock.value.getTime())
 const order = (a: Account) => PROVIDER_ORDER.indexOf(a.provider)
-const accounts = computed(() => (data.value?.report?.machineId === primary.value?.id ? data.value?.report?.accounts ?? [] : [])
-  .filter((a): a is Account => PROVIDER_ORDER.includes(a.provider as UsageProvider) && !props.hidden.includes(a.provider as UsageProvider))
+const reported = computed(() => (data.value?.report?.machineId === primary.value?.id ? data.value?.report?.accounts ?? [] : [])
+  .filter((a): a is Account => PROVIDER_ORDER.includes(a.provider as UsageProvider)))
+const accounts = computed(() => reported.value.filter(account => !props.hidden.includes(account.provider))
   .toSorted((a, b) => order(a) - order(b)))
 // Accounts with no weekly quota left share one row until it is opened.
 const spent = computed(() => accounts.value.filter(a => a.week?.left === 0))
@@ -34,7 +35,8 @@ const row = "grid w-full grid-cols-[minmax(0,1fr)_4rem_2.75rem_4.5rem] items-cen
     <p v-if="!primary" class="text-sm text-muted">Pair a computer to see limits.</p>
     <LoadError v-else-if="error" title="Account limits unavailable" label="Retry limits" :loading="status === 'pending'" @retry="refresh()" />
     <UiSkeleton v-else-if="!data" class="h-20 w-full max-w-3xl" aria-label="Loading limits" />
-    <p v-else-if="!accounts.length" class="text-sm text-muted">No limits reported yet. Run Teleproxy on {{ primary.name }} to see account limits.</p>
+    <p v-else-if="!reported.length" class="text-sm text-muted">No limits reported yet. Run Teleproxy on {{ primary.name }} to see account limits.</p>
+    <p v-else-if="!accounts.length" class="text-sm text-muted">No accounts match your filters. Select All providers to see reported limits.</p>
     <ul v-else class="max-w-3xl divide-y divide-default">
       <li v-for="item in items" :key="item === 'spent' ? item : item.id">
         <button v-if="item === 'spent'" type="button" :class="row" :aria-expanded="expanded" @click="expanded = !expanded">

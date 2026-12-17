@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { defineHandler } from "h3"
 import * as schema from "../server/databases/default/everyplace.ts"
@@ -7,20 +8,20 @@ import { setAgentAccess } from "../server/utils/agent-library.ts"
 import { saveUsage, setAgentUsageAccess } from "../server/utils/usage.ts"
 import { saveWorkflows } from "../server/utils/workflows.ts"
 import { saveLimitations, workspaceLimitations } from "../server/utils/limitations.ts"
-import { agentMcp } from "../server/utils/agent-mcp.ts"
+import { agentMcp, type BuiltInSkill } from "../server/utils/agent-mcp.ts"
 import { getWorkspace, listWorkspaces, claimPairing, createPairing, createWorkspace, deviceSync, machineFromToken, saveItem, setPrimary } from "../server/utils/everyplace.ts"
-import { skillLibrary } from "../server/utils/skill-library.ts"
+import { skillLibrary, skillLog } from "../server/utils/skill-library.ts"
 import { testDb } from "./helpers.ts"
 
-function client(db = testDb(), id = "owner", productAdmins = "") {
-  const handler = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, productAdmins))
-  return async (method: string, params = {}, version = "2025-11-25") => {
+function client(db = testDb(), id = "owner", productAdmins = "", builtInSkills: BuiltInSkill[] = []) {
+  const handler = defineHandler(agentMcp(db, { user: { id }, scopes: [], clientId: "test", clientName: "test" }, productAdmins, builtInSkills))
+  return async (method: string, params: { name?: string, [key: string]: unknown } = {}, version = "2025-11-25") => {
     const response = await handler.fetch(new Request("https://example.test/mcp", {
       method: "POST",
       headers: {
         "content-type": "application/json", accept: "application/json, text/event-stream",
         "mcp-protocol-version": version,
-        ...version === "2026-07-28" && { "mcp-method": method },
+        ...version === "2026-07-28" && { "mcp-method": method, ...params.name && { "mcp-name": params.name } },
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     }))
@@ -40,11 +41,13 @@ test("MCP still negotiates the March 2025 handshake", async () => {
 
 test("MCP supports discovery for July 2026 clients", async () => {
   const version = "2026-07-28"
-  const info = await client()("server/discover", {
-    _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} },
-  }, version)
+  const _meta = { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} }
+  const rpc = client()
+  const info = await rpc("server/discover", { _meta }, version)
   assert.ok(info.supportedVersions.includes(version))
   assert.ok(info.capabilities.tools)
+  const call = await rpc("tools/call", { name: "list_workspaces", arguments: {}, _meta }, version)
+  assert.deepEqual([call.resultType, call.isError, call.content[0].text], ["complete", false, "[]"])
 })
 
 test("MCP lists every tool and still validates rules JSON Schema cannot express", async () => {
@@ -74,7 +77,7 @@ test("MCP lists every tool and still validates rules JSON Schema cannot express"
     assert.ok(byName[name].inputSchema.required.includes("id"))
   const invalidDate = await rpc("tools/call", { name: "get_usage", arguments: { id: "ws_test", day: "2026-02-30" } })
   assert.equal(invalidDate.isError, true)
-  assert.match(invalidDate.content[0].text, /Invalid input: day/)
+  assert.match(invalidDate.content[0].text, /Invalid arguments for get_usage: day/)
 })
 
 test("MCP infers only the caller's single enabled workspace and only for reads", async () => {
@@ -366,6 +369,62 @@ test("MCP publishes, reads and edits a whole skill folder that reaches paired co
   assert.deepEqual((await call("get_skill", { id, itemId: plain.data.id })).data.files, {})
 })
 
+test("MCP names a design sheet, leaves its content out and keeps it through edits and proposals", async () => {
+  const { db, id } = await folderSpace()
+  const rpc = client(db)
+  const call = async (name: string, args: object) => {
+    const response = await rpc("tools/call", { name, arguments: args })
+    assert.equal(response.isError, false, response.content[0].text)
+    return JSON.parse(response.content[0].text)
+  }
+  const sheet = { "design-sheet.html": "<title>Sheet</title>" }
+  const { files, ...skill } = folder("one")
+  const { id: itemId } = await call("create_skill", { id, ...skill, files: { ...files, ...sheet } })
+  const library = await skillLibrary(db, "owner", id)
+  const saved = async () => (await library.show(itemId)).release.files
+
+  for (const tool of ["get_skill", "get_skill_proposal_base"]) {
+    const read = await call(tool, { id, itemId })
+    assert.deepEqual(read.files, files)
+    assert.deepEqual(read.omitted, ["design-sheet.html"])
+  }
+  await call("update_skill", { id, itemId, version: 1, ...folder("two") })
+  assert.deepEqual(await saved(), { ...folder("two").files, ...sheet })
+  await call("propose_skill", { id, itemId, version: 2, ...folder("three") })
+  const { proposals } = await library.show(itemId)
+  assert.deepEqual(proposals[0]!.files, { ...folder("three").files, ...sheet })
+  const redrawn = { ...files, "design-sheet.html": "<title>New</title>" }
+  await call("update_skill", { id, itemId, version: 2, ...skill, files: redrawn })
+  assert.deepEqual(await saved(), redrawn)
+
+  const { id: alone } = await call("create_skill", { id, name: "alone", body: skill.body.replace("name: checkout", "name: alone"), files: sheet })
+  const again = folder("two").body.replace("name: checkout", "name: alone")
+  await call("update_skill", { id, itemId: alone, version: 1, name: "alone", body: again })
+  const { release } = await library.show(alone)
+  assert.deepEqual([release.body, release.files], [again, sheet])
+})
+
+test("MCP finds and reads skills that come with Everyplace, after a profile's own", async () => {
+  const { db, id } = await folderSpace()
+  const path = "plugins/everyplace/skills/design-sheet/"
+  const builtIn: BuiltInSkill = {
+    id: "it_designsheet", name: "design-sheet", body: readFileSync(path + "SKILL.md", "utf8"),
+    files: { "assets/template.html": readFileSync(path + "assets/template.html", "utf8") },
+  }
+  const rpc = client(db, "owner", "", [builtIn])
+  const call = async (name: string, args: object) => JSON.parse((await rpc("tools/call", { name, arguments: args })).content[0].text)
+  assert.deepEqual(await call("search_skills", { id }), [])
+  const [found] = await call("search_skills", { id, query: "design system" })
+  assert.equal(found.builtIn, true)
+  assert.deepEqual(await call("get_skill", { id, itemId: found.id }), builtIn)
+
+  // Saving a copy proves the shipped folder passes the checks every skill must pass.
+  const { id: itemId } = await call("create_skill", { id, name: builtIn.name, body: builtIn.body, files: builtIn.files })
+  assert.deepEqual((await call("search_skills", { id, query: "design system" })).map((item: { id: string }) => item.id), [itemId])
+  await call("update_skill", { id, itemId, version: 1, name: builtIn.name, body: "---\nname: design-sheet\ndescription: Our tokens\n---\nUse them", files: {} })
+  assert.deepEqual(await call("search_skills", { id, query: "design system" }), [])
+})
+
 test("sharing a body-only MCP skill preserves the writer and private session", async () => {
   const { db, id } = await folderSpace()
   const thread = "t3-thread://v2/env/plain"
@@ -450,6 +509,12 @@ test("MCP updates shared skills only through proposals, even with a publish gran
   assert.equal(approval.event.agent, undefined)
   const accepted = rows.find(({ event }) => event.action === "skill.proposed" && event.subject === approval.event.subject)
   assert.equal(accepted?.event.principal.id, "guest")
+  const { events } = await skillLog(db, "owner", id)
+  assert.deepEqual(events.map(event => [event.action, event.name, event.version]), [
+    ["skill.approved", "checkout", 2], ["skill.proposed", "checkout", 1], ["skill.proposed", "checkout", 1], ["skill.created", "checkout", 1],
+  ])
+  assert.doesNotMatch(JSON.stringify(events), /t3-thread|principal/)
+  await assert.rejects(skillLog(db, "guest", id), { status: 404 })
   const shared = await guest.show(installed, 2, true)
   assert.doesNotMatch(JSON.stringify(shared.history), /owner@example.org|t3-thread/)
   assert.equal(shared.from, "owner@example.org")
@@ -592,7 +657,7 @@ test("only product admins can discover and invoke the aggregate query", async ()
     assert.equal((await read(fields)).isError, true)
   for (const rpc of [client(db), client(db, "owner", "owner2"), client(db, "operator")]) {
     assert.equal(await listed(rpc), undefined)
-    await assert.rejects(rpc("tools/call", { name, arguments: {} }), /Tool not found/)
+    await assert.rejects(rpc("tools/call", { name, arguments: {} }), /Unknown tool/)
   }
 })
 
@@ -660,7 +725,7 @@ test("fleet limitations need workspace usage access on discovery and on every pa
   const call = (args = {}) => rpc("tools/call", { name, arguments: args })
   await setAgentAccess(db, "owner", id, "read")
   assert.equal(await listed(), undefined)
-  await assert.rejects(call({ id }), /Tool not found/)
+  await assert.rejects(call({ id }), /Unknown tool/)
   await setAgentUsageAccess(db, "owner", id, true)
   assert.equal((await listed()).annotations.readOnlyHint, true)
   const { machineId } = await claimPairing(db, (await createPairing(db, "owner", id)).code, "Laptop")
@@ -686,7 +751,7 @@ test("fleet limitations need workspace usage access on discovery and on every pa
   assert.equal((await call({ id, page: first.nextPage })).isError, true)
   await setAgentAccess(db, "owner", work.id, "off")
   assert.equal(await listed(), undefined)
-  await assert.rejects(call({ id }), /Tool not found/)
+  await assert.rejects(call({ id }), /Unknown tool/)
 })
 
 test("each committed skill write has its own caller and a private session", async () => {

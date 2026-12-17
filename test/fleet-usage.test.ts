@@ -52,6 +52,16 @@ function mount(t: TestContext, filename = "UsageLimitations.vue") {
   return { requests, view, scope, html }
 }
 
+test("Agents compares periods only when each contributing computer has enough history", async t => {
+  const { view, requests } = mount(t, "UsageView.vue")
+  const session = (machineId: string, daysAgo: number) => ({ machineId, day: usageView.utcDay(view.todayMs - daysAgo * 86_400_000), kind: "session", name: "claude", calls: 1 })
+  requests[0].resolve({ rows: [session("one", 59), session("one", 0), session("two", 0)] })
+  await vue.nextTick()
+  assert.equal(view.previous, undefined)
+  view.selectComputer("one")
+  assert.equal(view.previous.sessions, 1)
+})
+
 test("Tools only offers computer filters and keeps the Agents provider selection intact", async t => {
   const { view, requests } = mount(t, "UsageView.vue")
   requests[0].resolve({ rows: [{ machineId: "one", day: usageView.utcDay(view.todayMs), kind: "tool", calls: 3, name: "Bash", errors: 0, timed: 0, durationMs: 0 }] })

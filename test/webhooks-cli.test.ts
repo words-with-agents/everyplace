@@ -11,8 +11,9 @@ import { listActions } from "../cli/src/actions.mjs"
 import { main, paths, syncOnce } from "../cli/src/main.mjs"
 // @ts-expect-error plain JavaScript package
 import { buildPrompt, settled, takeWebhooks } from "../cli/src/webhooks.mjs"
-import { webhookDeliveries } from "../server/databases/default/everyplace.ts"
+import { webhookDeliveries, webhooks } from "../server/databases/default/everyplace.ts"
 import { createPairing } from "../server/utils/everyplace.ts"
+import { createTask, TaskBody } from "../server/utils/tasks.ts"
 import { createWebhook, receiveWebhook, WebhookBody } from "../server/utils/webhooks.ts"
 import { deviceServer, privateWorkspaces, testDb } from "./helpers.ts"
 
@@ -92,6 +93,20 @@ test("a computer that turned webhooks on starts a T3 thread, with the request as
   assert.deepEqual([row.state, row.runner, row.sessionId, row.payload], ["finished", "t3", "thr_1", null])
   const [action] = listActions(s.where.data, { kind: "webhook_run" })
   assert.deepEqual([action.actor, action.subjectKind, action.outcome, action.detail.session], ["webhook", "webhook", "ok", "thr_1"])
+})
+
+test("a due scheduled task runs its prompt alone and is logged as a task run", async (t) => {
+  const s = await setup(t, ["t3"])
+  const task = await createTask(s.db, "owner", v.parse(TaskBody, { ...base, id: s.ws.id, name: "Nightly", schedule: { every: "day", timeZone: "UTC" } }))
+  await s.db.update(webhooks).set({ nextRunAt: Date.now() - 60_000 }).where(eq(webhooks.id, task.id))
+  await main(["webhooks", "enable"], { env: s.env, log: () => {} })
+  await s.poll()
+
+  assert.ok(s.read("t3.args").includes("Task: Nightly\n"))
+  assert.equal(s.read("t3.stdin"), "Review the pull request.\n")
+  assert.equal((await s.delivery()).state, "finished")
+  const [action] = listActions(s.where.data, { kind: "task_run" })
+  assert.deepEqual([action.actor, action.subject, action.outcome], ["schedule", task.id, "ok"])
 })
 
 test("nothing runs until the computer opts in, and the delivery waits", async (t) => {

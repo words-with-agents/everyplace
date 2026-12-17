@@ -1,11 +1,11 @@
 import { and, eq, gt, isNull, notExists, exists, lte } from "drizzle-orm"
 import { HTTPError } from "h3"
-import type { OperationContext } from "vite-hub/operations"
+import type { OperationApp } from "vite-hub/operations"
 import { user } from "../databases/default/auth.ts"
 import { consoleLinks } from "../databases/default/everyplace.ts"
 import { type Db, newId } from "./everyplace.ts"
 
-export function verifiedCaller({ access, user: caller }: OperationContext) {
+export function verifiedCaller({ access, user: caller }: OperationApp) {
   if (access.via !== "console" || !caller?.id || caller.emailVerified !== true || !caller.email)
     throw new HTTPError({ status: 403, message: "Sign in to ViteHub Console with a verified email." })
   return { id: caller.id, email: caller.email.toLowerCase() }
@@ -32,7 +32,7 @@ export async function requestConsoleLink(db: Db, userId: string, consoleEmail: s
   return invitation
 }
 
-export async function acceptConsoleLink(db: Db, context: OperationContext, email: string) {
+export async function acceptConsoleLink(db: Db, context: OperationApp, email: string) {
   const caller = verifiedCaller(context)
   const [linked] = await db.update(consoleLinks).set({ consoleId: caller.id }).where(and(
     eq(consoleLinks.userEmail, email), eq(consoleLinks.consoleEmail, caller.email),

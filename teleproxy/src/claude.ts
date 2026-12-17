@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { chmodSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
 import { isPrivateDirectory, privateDirectory } from "./accounts.ts"
 import { activeQuotaWindow, claudeEnvironment, quote, refreshStatusLine, runClaude, runPoolClaude, snapshot } from "./claude-launch.mjs"
 import { remaining, type Window } from "./routing.ts"
@@ -152,6 +153,74 @@ function autoLauncher(root: string) {
   return path
 }
 
+// Puts one file from an account's transcripts in the shared folder. Returns whether the shared folder now has its contents.
+function shareFile(source: string, target: string) {
+  const existing = lstatSync(target, { throwIfNoEntry: false })
+  if (!existing) {
+    linkSync(source, target)
+    return true
+  }
+  if (existing.ino === lstatSync(source).ino) return true
+  if (!existing.isFile()) return false
+  // A copy made before the session moved to this account is the start of the transcript here.
+  const old = readFileSync(target), current = readFileSync(source)
+  if (old.length > current.length || !current.subarray(0, old.length).equals(old)) return false
+  const tmp = target + "." + randomUUID()
+  linkSync(source, tmp)
+  renameSync(tmp, target)
+  return true
+}
+
+// Returns whether the shared folder has everything in `from`. With `prune`, removes from `from` what it has.
+function shareFolder(from: string, to: string, prune: boolean) {
+  let complete = true
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const source = join(from, entry.name), target = join(to, entry.name)
+    if (entry.isDirectory()) {
+      mkdirSync(target, { recursive: true, mode: 0o700 })
+      if (!shareFolder(source, target, prune)) complete = false
+      else if (prune) rmdirSync(source)
+    } else if (entry.isFile() && shareFile(source, target)) {
+      if (prune) unlinkSync(source)
+    } else complete = false
+  }
+  return complete
+}
+
+function sharedTranscripts(env: NodeJS.ProcessEnv) {
+  const store = env.TELEPROXY_CLAUDE_PROJECTS ?? join(env.HOME ?? homedir(), ".claude", "projects")
+  if (!isAbsolute(store)) throw new Error("Use an absolute folder in TELEPROXY_CLAUDE_PROJECTS")
+  return store
+}
+
+// Claude Code keeps transcripts and project memory in `projects`. Agent SDK clients such as T3 Code read and
+// fork them in ~/.claude without the launcher, so every account links its folder to that one.
+function shareTranscripts(home: string, store: string) {
+  const projects = join(home, "projects")
+  if (lstatSync(projects, { throwIfNoEntry: false })?.isSymbolicLink()) return
+  mkdirSync(store, { recursive: true, mode: 0o700 })
+  // Hard links keep both paths valid for sessions that are writing while the folder is replaced.
+  if (existsSync(projects)) shareFolder(projects, store, false)
+  const replaced: string[] = []
+  for (;;) {
+    if (existsSync(projects)) {
+      replaced.push(projects + "." + randomUUID())
+      renameSync(projects, replaced.at(-1)!)
+    }
+    try {
+      symlinkSync(store, projects)
+      break
+    } catch (error) {
+      // A running session created the folder again between the two calls.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    }
+  }
+  for (const folder of replaced) {
+    if (shareFolder(folder, store, true)) rmdirSync(folder)
+    else console.error(`Kept ${folder}: its files differ from the shared ones in ${store}`)
+  }
+}
+
 export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEnv) {
   const [action, second, third] = args
   if (action === "status" && args.length === 2) {
@@ -162,7 +231,10 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
   if (run && second === "--launcher" && args.length === 2) {
     const launcher = autoLauncher(privateDirectory(join(privateDirectory(dir), "claude")))
     if (env.TELEPROXY_POOL_READ_ONLY !== "1") {
-      for (const { home } of claudeProfiles(dir)) refreshStatusLine(home)
+      for (const { home } of claudeProfiles(dir)) {
+        refreshStatusLine(home)
+        shareTranscripts(home, sharedTranscripts(env))
+      }
     }
     console.log(launcher)
     return 0
@@ -197,6 +269,7 @@ export function claudeCommand(args: string[], dir: string, env: NodeJS.ProcessEn
   else {
     copyFileSync(new URL("./claude-launch.mjs", import.meta.url), executable, constants.COPYFILE_EXCL)
     chmodSync(executable, 0o700)
+    shareTranscripts(home, sharedTranscripts(env))
     console.log(`Automatic rotation: ${autoLauncher(root)}\nThis Claude account: ${executable}`)
   }
   return 0

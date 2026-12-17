@@ -7,6 +7,7 @@ import { type Db, type Machine, ownWorkspace, saveItem, updateMachine, updateWor
 import { skillLibrary } from "./skill-library.ts"
 import type { SkillFolder } from "../../shared/skill-releases.ts"
 import { searchSkills } from "../../shared/skill-search.ts"
+import { DESIGN_SHEET } from "../../shared/design-sheet.ts"
 import { ItemBody } from "./everyplace-schemas.ts"
 
 type Access = typeof spaces.$inferSelect.agentAccess
@@ -28,6 +29,16 @@ export function listAgentAccess(db: Db, userId: string) {
   return db.select({ id: spaces.id, name: spaces.name, access: spaces.agentAccess })
     .from(spaces).where(eq(spaces.userId, userId)).orderBy(asc(spaces.createdAt), asc(spaces.name))
 }
+
+// A design sheet repeats the design's other files for people. Agents read those files, so they get its name only.
+function withoutSheet<T extends { files: Record<string, string> | null }>(item: T) {
+  const { [DESIGN_SHEET]: sheet, ...files } = item.files ?? {}
+  return { ...item, files, ...(sheet !== undefined && { omitted: [DESIGN_SHEET] }) }
+}
+
+// An agent that never saw the sheet cannot send it back, so leaving it out must not delete it.
+const keepSheet = (files: Record<string, string>, current: Record<string, string> | null) =>
+  current?.[DESIGN_SHEET] === undefined ? files : { [DESIGN_SHEET]: current[DESIGN_SHEET], ...files }
 
 export function agentLibrary(db: Db, userId: string, client?: string, preloaded?: PreloadedAgent) {
   const writer = (agent: Agent = {}) => ({ agent, client })
@@ -68,7 +79,7 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
       const [item] = await db.select({ ...summary, body: items.body, files: items.files }).from(items)
         .innerJoin(spaces, eq(spaces.id, items.workspaceId))
         .where(and(inSpace(id), eq(items.id, itemId), inArray(items.kind, ["skill", "instruction"])))
-      return item && { ...item, files: item.files ?? {} }
+      return item && withoutSheet(item)
     },
     async setLogo(id: string, logo: string | null) {
       await requirePublishing(id)
@@ -89,22 +100,29 @@ export function agentLibrary(db: Db, userId: string, client?: string, preloaded?
         ...machine, online: now - lastSeen < 120_000, lastSeen: new Date(lastSeen).toISOString(), primary: machine.id === primaryMachineId,
       }))
     },
-    proposalBase: async (id: string, itemId: string) => (await proposalLibrary(id)).proposalBase(itemId),
-    propose: async (id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) =>
-      (await proposalLibrary(id, agent)).run({ ...proposal, action: "propose" }),
+    proposalBase: async (id: string, itemId: string) => withoutSheet(await (await proposalLibrary(id)).proposalBase(itemId)),
+    async propose(id: string, { agent, ...proposal }: SkillFolder & { itemId: string; version: number; agent?: Agent }) {
+      const library = await proposalLibrary(id, agent)
+      const files = keepSheet(proposal.files, (await library.proposalBase(proposal.itemId)).files)
+      return library.run({ ...proposal, files, action: "propose" })
+    },
     async publish(id: string, name: string, body: string, edit?: { itemId: string; version: number }, files?: Record<string, string>, agent?: Agent) {
       await requirePublishing(id)
       let source: string | undefined
+      let current: Record<string, string> | null = null
       if (edit) {
-        const [skill] = await db.select({ source: items.source, grantId: items.grantId }).from(items)
+        const [skill] = await db.select({ source: items.source, grantId: items.grantId, files: items.files }).from(items)
           .where(and(eq(items.workspaceId, id), eq(items.id, edit.itemId), eq(items.kind, "skill")))
         if (!skill) throw new HTTPError({ status: 404, message: "Skill unavailable." })
         if (skill.grantId) throw new HTTPError({ status: 403, message: "Use propose_skill to edit a shared skill." })
         source = skill.source
+        current = skill.files
+        // get_skill shows this skill without files, so an agent edits it without files.
+        if (current?.[DESIGN_SHEET] !== undefined && Object.keys(current).length === 1) files ??= {}
       }
       if (files) {
         const library = await skillLibrary(db, userId, id, preloaded?.user, writer(agent))
-        const { itemId } = await library.request({ action: "publish", name, body, files, ...edit })
+        const { itemId } = await library.request({ action: "publish", name, body, files: keepSheet(files, current), ...edit })
         return { id: itemId, name, version: edit ? edit.version + 1 : 1 }
       }
       const input = v.parse(ItemBody, { kind: "skill", name, body, id: edit?.itemId, version: edit?.version })

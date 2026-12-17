@@ -85,10 +85,17 @@ const sessions = (count: number) => `${count.toLocaleString("en")} ${count === 1
 
 // The change against the period before, only when the shared history covers all of it.
 const previous = computed(() => {
+  if (!rows.value || range.value * 2 > Math.max(...usageRanges)) return undefined
   const end = todayMs.value - range.value * DAY
   const first = utcDay(end - (range.value - 1) * DAY)
-  const covered = rows.value?.some(row => row.day <= first && (!machineId.value || row.machineId === machineId.value))
-  return range.value * 2 <= Math.max(...usageRanges) && covered ? mergeUsage(rows.value!, { ...options.value, now: end }) : undefined
+  const covered = new Set(rows.value.filter(row => row.day <= first).map(row => row.machineId))
+  const today = utcDay(todayMs.value)
+  for (const row of rows.value) {
+    if (row.day < first || row.day > today || (machineId.value && row.machineId !== machineId.value)) continue
+    const provider = row.kind === "session" ? row.name : row.kind === "model" ? row.source : undefined
+    if ((provider === "claude" || provider === "codex") && !hidden.value.includes(provider) && !covered.has(row.machineId)) return undefined
+  }
+  return mergeUsage(rows.value, { ...options.value, now: end })
 })
 function change(current: number, before: number | undefined, format: (value: number) => string) {
   if (!before) return undefined
