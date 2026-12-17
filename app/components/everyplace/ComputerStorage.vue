@@ -124,7 +124,7 @@ function toggle(id: string) {
             <li v-for="category in disk.categories" :key="category.source" class="flex justify-between gap-4 py-1 text-sm">
               <span class="min-w-0 truncate">{{ diskCategoryLabel(category.source) }}</span>
               <span class="text-muted tabular-nums">
-                {{ category.atLeast ? bytes(category.atLeast) : category.atMost ? `up to ${bytes(category.atMost)}` : "Not measured" }}
+                {{ category.atLeast || category.atMost === 0 ? bytes(category.atLeast) : category.atMost ? `up to ${bytes(category.atMost)}` : "Not measured" }}
               </span>
             </li>
           </ul>
