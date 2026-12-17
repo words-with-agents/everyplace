@@ -5,18 +5,20 @@
 // nothing until the pairings stored in the frame are read, so a paired frame never reports `unpaired` first.
 import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { embedOrigins } from "../../../../shared/link-embed"
+import { findSession } from "../../../utils/link-resume"
 import { holdPairing } from "../../../utils/link-pairing"
 import LinkLive from "./LinkLive.vue"
 
 const { session: query } = useRoute().query
-const sessionId = typeof query === "string" ? query : ""
+const asked = typeof query === "string" ? query : ""
 const { machines, ready, selected, selectedId, pairing, load, forget } = useLinkMachines()
 const { sessions, cachedAt, error, loading, refresh } = useLinkSessionList()
 onMounted(() => void load())
 
-const session = computed(() => sessions.value.find(item => item.id === sessionId) ?? null)
+const session = computed(() => findSession(sessions.value, asked))
 const matchedId = computed(() => session.value ? selectedId.value : null)
-const target = computed(() => matchedId.value ? { machineId: matchedId.value, sessionId } : null)
+const sessionId = computed(() => session.value?.id)
+const target = computed(() => matchedId.value && sessionId.value ? { machineId: matchedId.value, sessionId: sessionId.value } : null)
 const status = computed(() => selected.value?.status.state)
 const state = computed(() => {
   if (!machines.value.length || status.value === "blocked") return "unpaired"

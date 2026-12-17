@@ -4,11 +4,14 @@ import { once } from "node:events"
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { readPairingLink } from "fleetlink/pairing"
-import { newTrace } from "fleetlink/trace"
+import { createEventLog } from "fleetlink/stream"
+import { createSpanRecorder, newTrace } from "fleetlink/trace"
+import { findSession } from "../app/utils/link-resume.ts"
 import { startLink } from "../cli/src/link.mjs"
-import { sessionMethods } from "../cli/src/link-sessions.mjs"
+import { createSessions, sessionMethods, sessionSources } from "../cli/src/link-sessions.mjs"
 import { CLAUDE_ID, CODEX_ID, SITE, cli, fixtures, freePort, linkCommand, pairDevice, portRefuses, run, until } from "./link-fixtures.mjs"
 
 test("link serves agent sessions to paired devices and survives a restart", async (t) => {
@@ -33,7 +36,7 @@ test("link serves agent sessions to paired devices and survives a restart", asyn
     [`claude:${CLAUDE_ID}`, "claude", "Count the files in the demo folder", "/work/demo"],
     [`codex:${CODEX_ID}`, "codex", "Explain the build script", "/work/other"],
   ])
-  assert.deepEqual(listed.sessions.find(session => session.tool === "claude").t3, { threadId: "thread-1", title: "Demo thread" })
+  assert.deepEqual(listed.sessions.find(session => session.tool === "claude").t3, { threadId: "thread-1", title: "Demo thread", current: true })
   assert.equal(listed.sessions.find(session => session.tool === "codex").t3, undefined)
   assert.ok(listed.ageMs >= 0 && listed.cachedAt <= Date.now())
 
@@ -133,6 +136,31 @@ test("link serves agent sessions to paired devices and survives a restart", asyn
   assert.ok(await portRefuses(port))
   assert.equal(existsSync(join(where.data, "link", "control.sock")), false)
   for (const pid of kids.split("\n").filter(Boolean)) assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" })
+})
+
+test("a T3 thread names the session its latest run uses, and none once it is deleted", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "everyplace-link-t3-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { env, where } = fixtures(root)
+  const t3Dir = join(where.home, ".t3")
+  const named = async (id) => {
+    const sessions = createSessions({ sources: sessionSources(env, where), events: createEventLog(), recorder: createSpanRecorder({ sink() {} }), logger: { info() {}, warn() {} }, t3Dir, sendable: () => null })
+    const listed = await sessions.list()
+    sessions.close()
+    return findSession(listed.sessions, id)?.id
+  }
+  assert.equal(await named("t3:thread-1"), `claude:${CLAUDE_ID}`)
+  assert.equal(await named("t3-thread://v2/env/thread-1"), `claude:${CLAUDE_ID}`)
+  assert.equal(await named("t3:thread-2"), undefined)
+
+  const db = new DatabaseSync(join(t3Dir, "userdata", "statev2.sqlite"))
+  t.after(() => db.close())
+  // The old provider thread was touched last, so only the run order tells which session is current.
+  db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-2', 'thread-1', '2026-12-16T09:00:00Z', ?)").run(JSON.stringify({ nativeThreadRef: { nativeId: CODEX_ID } }))
+  db.exec("INSERT INTO orchestration_v2_projection_runs VALUES ('run-2', 'thread-1', 2, 'pt-2')")
+  assert.equal(await named("t3:thread-1"), `codex:${CODEX_ID}`)
+  db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-16T11:00:00Z'")
+  assert.equal(await named("t3:thread-1"), undefined)
 })
 
 test("serve lets pages from an exact https origin in and refuses anything looser", async (t) => {
