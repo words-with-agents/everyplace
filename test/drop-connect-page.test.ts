@@ -19,11 +19,14 @@ test("the page and the machine accept the same Drop addresses", () => {
   }
 })
 
-test("the page only goes to an https address, or one on this computer", () => {
-  assert.equal(safeAuthorizeUrl("https://drop.example/authorize?state=1"), "https://drop.example/authorize?state=1")
-  assert.ok(safeAuthorizeUrl("http://127.0.0.1:3000/authorize"))
-  for (const value of ["http://drop.example/authorize", "javascript:alert(1)", "data:text/html,x", "https://u:p@drop.example/a", "/authorize", "", undefined, 1])
-    assert.equal(safeAuthorizeUrl(value), null, String(value))
+test("the page only goes to the Drop it showed, for that Drop's agent feed and nothing more", () => {
+  const origin = "https://drop.example"
+  const ask = (...resources: string[]) => `?${new URLSearchParams([["state", "1"], ...resources.map(value => ["resource", value])])}`
+  const feed = `${origin}/api/agent/feed`
+  assert.equal(safeAuthorizeUrl(`${origin}/authorize${ask(feed)}`, origin), `${origin}/authorize${ask(feed)}`)
+  assert.ok(safeAuthorizeUrl(`http://127.0.0.1:3000/authorize${ask("http://127.0.0.1:3000/api/agent/feed")}`, "http://127.0.0.1:3000"))
+  for (const value of [`https://other.example/authorize${ask(feed)}`, `http://drop.example/authorize${ask(feed)}`, `${origin}/authorize${ask(`${origin}/mcp`)}`, `${origin}/authorize${ask(feed, `${origin}/mcp`)}`, `${origin}/authorize${ask()}`, "javascript:alert(1)", "/authorize", "", undefined, 1])
+    assert.equal(safeAuthorizeUrl(value, origin), null, String(value))
 })
 
 test("a return from Drop is a code, a refusal or nothing", () => {

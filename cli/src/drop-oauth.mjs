@@ -30,7 +30,7 @@ export function pkce() {
 }
 
 async function fetchJson(url, failure, init) {
-  const res = await fetch(url, { ...init, headers: { accept: "application/json", ...init?.headers } })
+  const res = await fetch(url, { ...init, redirect: "error", headers: { accept: "application/json", ...init?.headers } })
   if (!res.ok) throw new Error(`${failure} (HTTP ${res.status}).`)
   return res.json()
 }
@@ -46,12 +46,10 @@ export function parseDropOrigin(value) {
   return url.origin
 }
 
-const isLocal = url => url.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname)
-
-/** An endpoint Drop names must be https. A Drop on this computer may name http endpoints on this computer. */
+/** An address of the Drop's own. One on another site could send the sign-in, or its code, somewhere else. */
 function endpoint(value, origin, name) {
   const url = URL.parse(value ?? "")
-  if (!url || (url.protocol !== "https:" && !(isLocal(url) && isLocal(new URL(origin))))) throw new Error(`${origin} named a ${name} that is not https.`)
+  if (url?.origin !== origin) throw new Error(`${origin} named a ${name} on another site.`)
   return url
 }
 
@@ -74,6 +72,7 @@ async function discover(origin) {
 async function tokenRequest(endpoint, form) {
   const res = await fetch(endpoint, {
     method: "POST",
+    redirect: "error",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: new URLSearchParams(form),
   })

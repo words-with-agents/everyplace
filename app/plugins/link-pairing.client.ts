@@ -8,7 +8,7 @@ export default defineNuxtPlugin({
   setup() {
     const take = () => {
       if (!location.hash.includes("fleetlink=")) return
-      holdPairing(location.href, performance.now())
+      holdPairing(location.href, performance.now(), true)
       history.replaceState(history.state, "", location.pathname + location.search)
     }
     take()

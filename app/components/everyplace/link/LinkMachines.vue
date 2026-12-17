@@ -8,7 +8,7 @@ import LinkFailureNote from "./LinkFailureNote.vue"
 defineEmits<{ trace: [traceId: string] }>()
 // On the Drop connect page, the empty state names only the command that page needs.
 defineProps<{ forDrop?: boolean }>()
-const { machines, selectedId, pairing, networkAccess, forget, reconnect } = useLinkMachines()
+const { machines, selectedId, pairing, offer, answerOffer, networkAccess, forget, reconnect } = useLinkMachines()
 const now = useClock(1000)
 const ago = (at: number) => formatTimeAgo(new Date(at), { max: "week" }, now.value)
 const forgetting = ref<MachineView>()
@@ -28,6 +28,15 @@ async function confirmForget() {
 
     <p v-if="note" class="text-xs" role="status">{{ note }}</p>
 
+    <div v-if="offer" class="flex flex-col gap-3 rounded-lg border border-default p-3" role="group" aria-labelledby="link-offer">
+      <p id="link-offer" class="font-medium">Pair this browser with {{ offer.label ?? "this computer" }}?</p>
+      <p class="text-xs text-muted">Continue only if you made this link yourself on that computer. Someone else's link would connect you to their computer.</p>
+      <div class="flex gap-2">
+        <UiButton size="sm" label="Pair" @click="answerOffer(true)" />
+        <UiButton size="sm" variant="ghost" label="Not mine" @click="answerOffer(false)" />
+      </div>
+    </div>
+
     <div v-if="pairing" class="flex flex-col gap-2 rounded-lg border border-default p-3" aria-live="polite">
       <p class="font-medium">Pairing{{ pairing.label ? ` with ${pairing.label}` : "" }}</p>
       <ol class="flex flex-col gap-1 text-xs">
@@ -42,7 +51,7 @@ async function confirmForget() {
       <LinkFailureNote v-if="pairing.failure" v-bind="pairing.failure" @trace="$emit('trace', $event)" />
     </div>
 
-    <div v-if="!machines.length && !pairing" class="everyplace-empty">
+    <div v-if="!machines.length && !pairing && !offer" class="everyplace-empty">
       <template v-if="forDrop">
         <p class="text-muted">No computer is paired with this browser yet. On the computer, run this and paste the link it prints below.</p>
         <p><code class="font-mono text-xs">everyplace link pair --drop</code></p>

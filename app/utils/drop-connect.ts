@@ -15,11 +15,14 @@ export function parseDropOrigin(value: unknown): string | null {
   return url.origin
 }
 
-/** The address the page may go to for Drop's consent page: https, or http on this computer. */
-export function safeAuthorizeUrl(value: unknown): string | null {
+/**
+ * The address the page may go to for Drop's consent page: on the Drop the person saw, and asking only for its
+ * agent feed. A computer that is not theirs could otherwise send them to approve something else.
+ */
+export function safeAuthorizeUrl(value: unknown, origin: string): string | null {
   const url = typeof value === "string" ? URL.parse(value) : null
-  const local = url?.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname)
-  return url && (url.protocol === "https:" || local) && !url.username && !url.password ? url.href : null
+  const resources = url?.searchParams.getAll("resource") ?? []
+  return url?.origin === origin && resources.length === 1 && resources[0] === `${origin}/api/agent/feed` ? url.href : null
 }
 
 export type DropReturn =

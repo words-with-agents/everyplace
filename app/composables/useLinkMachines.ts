@@ -34,6 +34,7 @@ export interface Reconnect { machine: string, at: number, cause: string }
 const machines = ref<MachineView[]>([])
 const selectedId = ref<string | null>(null)
 const pairing = ref<Pairing | null>(null)
+const offer = ref<{ link: string, label: string | null } | null>(null)
 const networkAccess = ref<NetworkPermission["state"] | null>(null)
 /** False until the pairings stored in this browser are open, so an empty list does not mean unpaired yet. */
 const ready = ref(false)
@@ -143,9 +144,19 @@ export function useLinkMachines() {
       for (const record of records) open(record)
       ready.value = true
       void watchNetworkAccess(records.flatMap(record => record.credential.endpoints))
-      onPairing(held => void pair(held.link, held.at))
+      onPairing((held) => {
+        if (held.offered) offer.value = { link: held.link, label: readPairingLink(held.link)?.label ?? null }
+        else void pair(held.link, held.at)
+      })
     })()
     return loaded
+  }
+
+  /** Pairs with the link the page was opened with, or drops it. */
+  function answerOffer(accept: boolean) {
+    const link = offer.value?.link
+    offer.value = null
+    if (accept && link) void pair(link, performance.now())
   }
 
   async function forget(id: string) {
@@ -184,7 +195,7 @@ export function useLinkMachines() {
   const selected = computed(() => machines.value.find(machine => machine.id === selectedId.value) ?? null)
 
   return {
-    machines, ready, selectedId, selected, pairing, networkAccess, checks, load, forget, reconnect, request, answered,
+    machines, ready, selectedId, selected, pairing, offer, answerOffer, networkAccess, checks, load, forget, reconnect, request, answered,
     connection: (id: string | null | undefined) => id ? connections.get(id) : undefined,
   }
 }

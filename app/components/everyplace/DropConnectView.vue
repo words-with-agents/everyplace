@@ -19,8 +19,6 @@ const host = computed(() => origin.value ? hostOf(origin.value) : "")
 const unusual = computed(() => origin.value !== null && origin.value !== DEFAULT_DROP_ORIGIN)
 const label = computed(() => selected.value?.label ?? "this computer")
 const allowed = computed(() => selected.value?.scopes.includes("drop") ?? false)
-// Pairing again replaces what this browser may do, so the command keeps its permission to send.
-const pairCommand = computed(() => `everyplace link pair${selected.value?.scopes.includes("send") ? " --send" : ""} --drop`)
 
 const phase = ref<Phase>("choose")
 const starts = ref(false)
@@ -59,7 +57,7 @@ async function connect() {
   failure.value = null
   try {
     const { result } = await request<{ authorizeUrl: string }>(id, "drop.begin", { origin: origin.value, starts: starts.value })
-    const url = safeAuthorizeUrl(result.authorizeUrl)
+    const url = safeAuthorizeUrl(result.authorizeUrl, origin.value)
     const stateParam = url && new URL(url).searchParams.get("state")
     if (!url || !stateParam) throw { code: "unsafe_address", message: "The computer returned a sign-in address this page will not open.", traceId: null, host: false } satisfies LinkFailure
     pendingConnect.save({ machineId: id, state: stateParam, origin: origin.value })
@@ -170,8 +168,8 @@ onMounted(async () => {
         <template v-if="!allowed">
           <p role="status">{{ label }} was paired without permission to connect Drop. On that computer, run this, then open the link it prints in this browser.</p>
           <div class="flex items-center gap-2">
-            <code class="min-w-0 flex-1 rounded-md border border-default px-2 py-1.5 font-mono text-xs wrap-anywhere">{{ pairCommand }}</code>
-            <UiCopyButton :value="pairCommand" label="Copy command" icon-only size="sm" variant="outline" />
+            <code class="min-w-0 flex-1 rounded-md border border-default px-2 py-1.5 font-mono text-xs wrap-anywhere">everyplace link pair --drop</code>
+            <UiCopyButton value="everyplace link pair --drop" label="Copy command" icon-only size="sm" variant="outline" />
           </div>
         </template>
 

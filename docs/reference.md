@@ -190,7 +190,7 @@ Run `everyplace link serve` and keep it running. It listens on loopback at port 
 
 While serve runs, these commands manage devices:
 
-- `everyplace link pair` prints a one-time link. Open it on the device within five minutes (`--ttl <seconds>` changes that). It works once, and `--label <name>` names the device. The device can list sessions and read their transcripts.
+- `everyplace link pair` prints a one-time link. Open it on the device within five minutes (`--ttl <seconds>` changes that). The page asks before it pairs, so a link someone else sends you pairs nothing by itself. It works once, and `--label <name>` names the device. The device can list sessions and read their transcripts.
 - `everyplace link pair --send` also lets the device send a message to a session. Everyplace hands the text to T3 for a T3 thread. For any other Claude Code or Codex session it runs `claude -p --resume` or `codex exec resume` in the session's folder, with the permissions configured on this computer, and nobody approves the turn. A session of a Teleproxy account runs through that account's launcher, or through the pool's launcher when its accounts share one transcripts folder. Give `--send` only to devices you would let type into your terminal.
 - `everyplace link pair --drop` also lets the device connect this computer to a Drop from the browser (see below). It combines with `--send`. Connecting gives this computer lasting access to act on messages from that Drop, and the access outlives the paired device, so neither the default pairing nor `--send` can do it. Give `--drop` only to a browser you trust.
 - `everyplace link list` shows paired devices with their permissions and when each was last seen, and links that are not used yet.

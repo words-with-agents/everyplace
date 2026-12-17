@@ -16,7 +16,7 @@ const CODE = "code-secret-one"
 const logger = { info() {}, warn() {} }
 
 /** A Drop on loopback: resource and server metadata, registration, the code exchange and the feed. */
-async function fakeDrop(t, { resource, exchange = () => true } = {}) {
+async function fakeDrop(t, { resource, exchange = () => true, redirect = [] } = {}) {
   const seen = { register: [], token: [], feed: [] }
   const server = createServer((req, res) => {
     let text = ""
@@ -25,6 +25,7 @@ async function fakeDrop(t, { resource, exchange = () => true } = {}) {
       const origin = `http://127.0.0.1:${server.address().port}`
       const url = new URL(req.url, origin)
       const send = (status, body) => res.writeHead(status, { "content-type": "application/json" }).end(body && JSON.stringify(body))
+      if (url.pathname === redirect[0]) return res.writeHead(307, { location: redirect[1] }).end()
       if (url.pathname === "/.well-known/oauth-protected-resource/api/agent/feed") return send(200, { resource: resource ?? `${origin}/api/agent/feed`, authorization_servers: [`${origin}/api/auth`] })
       if (url.pathname === "/.well-known/oauth-authorization-server/api/auth")
         return send(200, { issuer: `${origin}/api/auth`, authorization_endpoint: `${origin}/api/auth/oauth2/authorize`, token_endpoint: `${origin}/api/auth/oauth2/token`, registration_endpoint: `${origin}/api/auth/oauth2/register` })
@@ -201,14 +202,36 @@ test("the machine checks the origin and what the Drop says about itself", async 
   assert.equal(other.seen.register.length, 0, "no client is registered with a Drop that names another resource")
 
   const calls = []
+  let named
   t.mock.method(globalThis, "fetch", async url => {
     calls.push(String(url))
     if (String(url).includes("oauth-protected-resource")) return Response.json({ resource: "https://drop.example/api/agent/feed", authorization_servers: ["https://drop.example/api/auth"] })
-    return Response.json({ authorization_endpoint: "http://drop.example/authorize", token_endpoint: "https://drop.example/token", registration_endpoint: "https://drop.example/register" })
+    return Response.json({ authorization_endpoint: "https://drop.example/authorize", token_endpoint: "https://drop.example/token", registration_endpoint: "https://drop.example/register", ...named })
   })
-  await assert.rejects(call("drop.begin", { origin: "https://drop.example" }), { code: "host:drop_discovery", message: /not https/ })
+  for (named of [{ authorization_endpoint: "http://drop.example/authorize" }, { authorization_endpoint: "https://other.example/authorize" }, { token_endpoint: "https://other.example/token" }, { registration_endpoint: "https://other.example/register" }])
+    await assert.rejects(call("drop.begin", { origin: "https://drop.example" }), { code: "host:drop_discovery", message: /on another site/ })
   assert.ok(calls.every(url => !url.endsWith("/register")))
   assert.equal(read(dropFiles(where).token), undefined)
+})
+
+test("a Drop that redirects the registration or the code elsewhere gets no further", async t => {
+  const elsewhere = []
+  const target = createServer((req, res) => {
+    elsewhere.push(req.url)
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ client_id: "c", access_token: "a", expires_in: 1 }))
+  })
+  await new Promise(resolve => target.listen(0, "127.0.0.1", resolve))
+  t.after(() => target.close())
+  const to = `http://127.0.0.1:${target.address().port}/taken`
+  for (const path of ["register", "token"]) {
+    const drop = await fakeDrop(t, { redirect: [`/api/auth/oauth2/${path}`, to] })
+    const { where, call } = machine(t)
+    const begun = call("drop.begin", { origin: drop.origin })
+    if (path === "register") await assert.rejects(begun, { code: "host:drop_discovery" })
+    else await assert.rejects(call("drop.finish", { state: comeBack((await begun).authorizeUrl).back.searchParams.get("state"), code: CODE }), { code: "host:drop_exchange" })
+    assert.equal(read(dropFiles(where).token), undefined)
+  }
+  assert.deepEqual(elsewhere, [])
 })
 
 test("neither the logs nor the answers carry a token, code, state or verifier", async t => {
