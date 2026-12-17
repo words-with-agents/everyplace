@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { useTimeAgo } from "@vueuse/core"
 import type { WorkspaceDetail } from "../Workspace.vue"
+import type { ProxyAccount } from "../../../shared/teleproxy"
+import TeleproxyFallback from "./TeleproxyFallback.vue"
 import TeleproxyEndpoint from "./TeleproxyEndpoint.vue"
 import { cliPrefix } from "../../utils/action-prompt"
 
-const props = defineProps<{ workspace: WorkspaceDetail; hasReader?: boolean; refresh: () => Promise<void> }>()
+const props = defineProps<{ workspace: WorkspaceDetail; accounts: ProxyAccount[]; now: number; hasReader?: boolean; refresh: () => Promise<void> }>()
 const emit = defineEmits<{ computers: []; readerChanged: [] }>()
 const { busy, changePrimary } = usePrimaryComputer(props)
 const primary = computed(() => props.workspace.machines.find(m => m.id === props.workspace.primaryMachineId))
@@ -61,6 +63,8 @@ async function changeReader(action: "create" | "revoke") {
         <p v-if="primary" class="text-xs text-muted">Last synced {{ seen }}.</p>
       </template>
     </section>
+
+    <TeleproxyFallback v-if="primary && !primary.skillsOnly" :key="'fallback-' + primary.id" :workspace-id="workspace.id" :machine-id="primary.id" :accounts="accounts" :now="now" />
 
     <TeleproxyEndpoint v-if="primary" :key="primary.id" :workspace-id="workspace.id" :machine="primary" />
 
