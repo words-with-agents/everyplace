@@ -36,6 +36,7 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 
 ## More guides
 
+- [Run coding agents with ai-harnesses](packages/ai-harnesses/README.md)
 - [Run Teleproxy on its own](packages/teleproxy/README.md) or [translate model requests with ai-protocols](packages/ai-protocols/README.md)
 - [Check quotas in the macOS menu bar or Windows notification area](desktop/README.md)
 - [Bring a ChatGPT review to Claude Code](docs/reference.md#from-chatgpt-to-claude-code)
