@@ -5,7 +5,7 @@ import * as v from "valibot"
 import { createMcpServer, toolOf } from "whocalls/mcp"
 import { createRegistry, defineOperation, OperationError, unchanged } from "whocalls"
 import pkg from "../package.json" with { type: "json" }
-import { ClaudeFallbackState, DeviceFallbackEdit } from "./shared.mjs"
+import { ClaudeFallbackState, DeviceFallbackEdit, fallbackReport } from "./shared.mjs"
 import { decisionReport } from "./usage/decisions.mjs"
 import { toolFailure } from "./usage/failure.mjs"
 import { fleetLimitations } from "./usage/fleet-limitations.mjs"
@@ -124,7 +124,7 @@ async function fallbackRule(input, { app }) {
 const readFallback = operation({
   name: "teleproxy.fallback",
   kind: "read",
-  description: "Read this primary’s Fable to Sonnet fallback rule, machineId and revision. A null rule means fallback is off.",
+  description: "Read this primary’s ordered Claude fallback rules, machineId and revision. A null rule means fallback is off.",
   input: json(v.strictObject({})),
   ...grant("claude-fallback"),
   run: reading("get_claude_fallback", fallbackRule),
@@ -135,11 +135,11 @@ const readFallback = operation({
 const editFallback = operation({
   name: "teleproxy.set-fallback",
   kind: "destructive",
-  description: "After user approval, pass confirm true, machineId and revision from get_claude_fallback. Switch Fable to Sonnet when all accounts reach remainingPercent (0–99). Choose sdk for T3, cli for other launches, all for both, or set rule to null to disable.",
+  description: "After user approval, pass confirm true, machineId and revision from get_claude_fallback. Set rule to an ordered list of from, to, appliesTo (sdk for T3 and other SDK clients, cli for command line, all for both) and remainingPercent, or null to disable.",
   input: json(DeviceFallbackEdit),
   ...grant("manage-claude-fallback"),
   run: guarded("set_claude_fallback", fallbackRule),
-  report: ({ rule }) => rule ? `Saved the Fable fallback at ${rule.remainingPercent}% remaining.` : "Removed the Fable fallback.",
+  report: ({ rule }) => fallbackReport(rule),
   mcp: { tool: "set_claude_fallback", title: "Change Claude fallback" },
   exclude: { cli: "Use vitehub everyplace set-claude-fallback as the profile owner." },
 })

@@ -342,9 +342,11 @@ With CLIProxyAPI, the local OAuth panel is at `http://127.0.0.1:8317/management.
 
 For direct terminal sign-in with a stable CLIProxyAPI 8.x release (8.1.23 or later), set `EVERYPLACE_TELEPROXY_KEY_FILE` to a private management key file on the primary. Open the provider link in a browser on the same machine. The existing `pool login` command with `EVERYPLACE_POOL_KEY_FILE` remains local and does not check pairing or primary selection.
 
-### Use Sonnet when Fable reaches a limit
+### Choose Claude fallback models
 
-In **Teleproxy**, you can set one rule for the current primary. Choose **0%** to use all available Fable quota or a higher percentage to keep some in reserve. The automatic launcher checks the other accounts first. It switches to Sonnet 5.5 when all eligible accounts reach that level and Sonnet is available. The next launch checks Fable again. Named accounts keep their selected model.
+In **Teleproxy settings**, choose a source model, a destination, a percentage of quota to keep and which launches the rule applies to. Put higher priority rules first. The launcher checks all eligible accounts for the requested model. When every account reaches a threshold, it uses the first matching rule whose destination has capacity. It switches once per routing decision. Named accounts keep their selected model.
+
+For example, the rules below switch T3 and other SDK clients from Fable to Opus at 20% remaining. At 0%, Sonnet can take over for any automatic launch if the first rule cannot apply. A command line launch of Opus can use Sonnet at 10% remaining.
 
 The primary needs a full pairing. Update the native Teleproxy service and Everyplace CLI, refresh the launcher with `everyplace teleproxy claude --launcher` and restart `everyplace teleproxy share --watch` with `TELEPROXY_POOL_DIR` set. Update the [T3 recovery timer](../teleproxy/t3-recovery.md) if you use it. Changes reach the launcher with the next five-minute report. It ignores rules older than 20 minutes if reporting stops. Switching the primary leaves the rule on its original computer.
 
@@ -353,8 +355,14 @@ Read the primary’s `machineId` and rule `revision` with the ViteHub CLI. Repla
 ```sh
 pnpm vitehub everyplace claude-fallback ws_example --url https://everyplace.dev
 pnpm vitehub everyplace set-claude-fallback --url https://everyplace.dev \
-  --input '{"id":"ws_example","machineId":"mc_example","revision":0,"rule":{"appliesTo":"sdk","remainingPercent":5}}'
+  --input '{"id":"ws_example","machineId":"mc_example","revision":0,"rule":[
+    {"from":"fable","to":"opus","appliesTo":"sdk","remainingPercent":20},
+    {"from":"fable","to":"sonnet","appliesTo":"all","remainingPercent":0},
+    {"from":"opus","to":"sonnet","appliesTo":"cli","remainingPercent":10}
+  ]}'
 ```
+
+Each edit replaces the full list of up to 32 rules. Use different model families for `from` and `to`. The available families are `fable` (5.2), `opus`, `sonnet` and `haiku` (5.5). Existing rules that only specify `appliesTo` and `remainingPercent` still switch from Fable to Sonnet.
 
 With Console MCP, call `read_operation` for `everyplace.claude-fallback` with `{"id":"ws_example"}`. After approval, call `run_destructive_operation` for `everyplace.set-claude-fallback` with the same input as the CLI and `confirm: true`. Choose `sdk` for T3 Code and other Agent SDK clients, `cli` for other automatic launches or `all` for both. Set `remainingPercent` to an integer from 0 to 99. To turn fallback off, send `"rule": null` with the latest revision. If another edit wins, read the rule again before changing it.
 
