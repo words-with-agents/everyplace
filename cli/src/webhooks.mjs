@@ -46,8 +46,12 @@ export function providerFamily(provider) {
   return name.includes("claude") ? "claude" : name.includes("codex") ? "codex" : null
 }
 
-/** The saved prompt first, then the request's values inside a fence nobody can guess, marked as data to read and not obey. */
-export function buildPrompt({ prompt, payload }, nonce = randomBytes(12).toString("hex")) {
+/**
+ * The saved prompt first, then the request's values inside a fence nobody can guess, marked as data to read and not obey.
+ * A scheduled task has no request, so its prompt goes alone.
+ */
+export function buildPrompt({ prompt, payload, task }, nonce = randomBytes(12).toString("hex")) {
+  if (task) return `${prompt}\n`
   const fence = `webhook-data-${nonce}`
   return [
     prompt,
@@ -101,7 +105,7 @@ const runners = {
   async t3(d, { cwd, env, started, input }) {
     const args = ["thread", "start", d.project, "-", "--provider", d.provider, "--model", d.model,
       ...Object.entries(d.options).flatMap(([id, value]) => ["--option", `${id}=${value}`]),
-      ...(d.worktreeBase ? ["--worktree", d.worktreeBase] : []), "--title", `Webhook: ${d.webhook.name}`, "--wait"]
+      ...(d.worktreeBase ? ["--worktree", d.worktreeBase] : []), "--title", `${d.task ? "Task" : "Webhook"}: ${d.webhook.name}`, "--wait"]
     let thread
     const found = (line) => {
       const match = /^Thread (\S+)/.exec(line)
@@ -173,7 +177,7 @@ async function runDelivery(d, { post, config, where, env, log, found }) {
   const report = body => post(config.server, "/api/device/hooks", { action: "report", id: d.id, ...body }, config.token)
     .catch(() => log(`Couldn't report webhook ${d.webhook.name} to Everyplace.`))
   const action = note(log, () => recordAction(where.data, {
-    kind: "webhook_run", actor: "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
+    kind: d.task ? "task_run" : "webhook_run", actor: d.task ? "schedule" : "webhook", subjectKind: "webhook", subject: d.webhook.id, outcome: "pending", detail: { delivery: d.id, name: d.webhook.name },
   }))
   const finish = (outcome, detail) => action && note(log, () => updateAction(where.data, action, { outcome, detail }))
   const chosen = plan(d, found)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTimeAgo } from "@vueuse/core"
 import type { ComputerSession } from "../../../shared/computer-activity"
 import type { Machine } from "../Workspace.vue"
 import { bytes, online } from "../../utils/computer"
@@ -8,6 +9,7 @@ const props = defineProps<{ machines: Machine[]; sessions: ComputerSession[] }>(
 defineEmits<{ machine: [id: string] }>()
 const now = useClock(15_000)
 const metrics = { memoryFree: "Free RAM", diskFree: "Free disk" }
+const pressures = { normal: "Normal", warning: "Warning", critical: "Critical" }
 const sort = ref<keyof typeof metrics>("memoryFree")
 const runningByMachine = computed(() => {
   const counts = new Map<string, number>()
@@ -21,41 +23,53 @@ const rows = computed(() => props.machines.map(machine => ({
   machine,
   online: online(machine, now.value),
   running: runningByMachine.value.get(machine.id) ?? null,
+  pressure: machine.setup?.memoryPressure,
 })).sort((a, b) => (b.machine[sort.value] ?? -1) - (a.machine[sort.value] ?? -1)))
-const best = computed(() => rows.value.find(r => r.online && r.machine[sort.value])?.machine)
+const best = computed(() => rows.value.find(r => r.online && r.machine[sort.value])?.machine.id)
+const top = (id: string, key: keyof typeof metrics) => sort.value === key && best.value === id
 </script>
 
 <template>
-  <h1 class="text-2xl font-semibold tracking-tight text-highlighted">Capacity</h1>
-  <p class="mt-2 mb-4 text-sm text-muted">Last reported by each computer. Choose a column to sort.</p>
-  <div class="capacity border-b border-default text-xs text-muted">
+  <h1 class="mb-4 text-2xl font-semibold tracking-tight text-highlighted">Capacity</h1>
+  <div class="capacity border-b border-default text-xs whitespace-nowrap text-muted">
     <span class="text-left">Computer</span>
     <span>Running</span>
-    <button v-for="(label, key) in metrics" :key="key" type="button" class="text-right" :aria-pressed="sort === key" @click="sort = key">
-      <span v-if="sort === key" aria-hidden="true">↓ </span>{{ label }}
+    <button type="button" class="text-right" :aria-pressed="sort === 'memoryFree'" @click="sort = 'memoryFree'">
+      <span v-if="sort === 'memoryFree'" aria-hidden="true">↓ </span>{{ metrics.memoryFree }}
+    </button>
+    <span>Memory</span>
+    <button type="button" class="text-right" :aria-pressed="sort === 'diskFree'" @click="sort = 'diskFree'">
+      <span v-if="sort === 'diskFree'" aria-hidden="true">↓ </span>{{ metrics.diskFree }}
     </button>
   </div>
-  <button
-    v-for="{ machine, online, running } in rows" :key="machine.id" type="button"
-    class="capacity border-b border-default text-sm tabular-nums hover:bg-muted" @click="$emit('machine', machine.id)"
-  >
-    <span class="flex min-w-0 items-center gap-2 text-left">
-      <ComputerDevice :icon="machine.icon" class="w-9 shrink-0" />
-      <span class="min-w-0 truncate font-medium">{{ machine.name }}<small v-if="!online" class="block text-xs text-muted">Offline</small></span>
-    </span>
-    <span>{{ running ?? "–" }}</span>
-    <span>{{ bytes(machine.memoryFree) }}</span>
-    <span>{{ bytes(machine.diskFree) }}</span>
-  </button>
-  <p v-if="best" class="mt-7 border-l-2 border-default pl-3 text-sm wrap-anywhere text-muted">
-    {{ best.name }} has the most free {{ sort === 'memoryFree' ? 'memory' : 'disk space' }} among online computers.
-  </p>
+  <div class="divide-y divide-default">
+    <button
+      v-for="{ machine, online, running, pressure } in rows" :key="machine.id" type="button"
+      class="capacity text-sm tabular-nums hover:bg-muted" @click="$emit('machine', machine.id)"
+    >
+      <span class="flex min-w-0 items-center gap-2 text-left">
+        <ComputerDevice :icon="machine.icon" class="w-9 shrink-0" />
+        <span class="min-w-0 truncate font-medium">{{ machine.name }}<small v-if="!online" class="block truncate text-xs font-normal text-muted">Seen {{ formatTimeAgo(new Date(machine.lastSeen), {}, now) }}</small></span>
+      </span>
+      <span>{{ running ?? "–" }}</span>
+      <span :class="top(machine.id, 'memoryFree') && 'font-medium text-highlighted'">
+        {{ bytes(machine.memoryFree) }}<span v-if="top(machine.id, 'memoryFree')" class="sr-only">, the most among online computers</span>
+      </span>
+      <span v-if="pressure" class="inline-flex items-center justify-end gap-1.5" :class="pressure !== 'normal' && 'text-warning'">
+        <span v-if="pressure !== 'normal'" class="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />{{ pressures[pressure] }}
+      </span>
+      <span v-else class="text-dimmed">–</span>
+      <span :class="top(machine.id, 'diskFree') && 'font-medium text-highlighted'">
+        {{ bytes(machine.diskFree) }}<span v-if="top(machine.id, 'diskFree')" class="sr-only">, the most among online computers</span>
+      </span>
+    </button>
+  </div>
 </template>
 
 <style scoped>
 .capacity {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(3, 17%);
+  grid-template-columns: minmax(0, 1fr) repeat(4, 14%);
   gap: 4px;
   align-items: center;
   width: 100%;
@@ -63,7 +77,7 @@ const best = computed(() => rows.value.find(r => r.online && r.machine[sort.valu
   text-align: right;
 }
 @container (width < 460px) {
-  .capacity { grid-template-columns: minmax(0, 1fr) 15% 21% 21%; font-size: var(--text-xs); }
+  .capacity { grid-template-columns: minmax(0, 1fr) 13% 19% 17% 17%; column-gap: 7px; font-size: var(--text-xs); }
   .capacity svg { display: none; }
 }
 </style>

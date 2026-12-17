@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { eq } from "drizzle-orm"
-import type { OperationContext } from "vite-hub/operations"
+import type { OperationApp } from "vite-hub/operations"
 import { actionPrompt, cliPrefix, migrationPrompt, resolvePromptItemId, syncCommand, type PromptContext } from "../app/utils/action-prompt.ts"
 import { user } from "../server/databases/default/auth.ts"
 import operations, { searchConnectionCatalog } from "../server/operations/everyplace.ts"
 import { operationUser } from "../server/utils/operation-user.ts"
 import { testDb } from "./helpers.ts"
 
-const context: OperationContext = {
+const context: OperationApp = {
   user: { id: "console-user", email: "Alice@example.org", emailVerified: true },
   surface: "mcp",
   access: { mode: "token", via: "console", sections: "all" },
@@ -133,9 +133,9 @@ test("browser prompt targets resolve only in the linked workspace and library vi
 
 test("private reports and contributions stay off MCP and only public Everyplace tool names can be shared", async () => {
   const grant = operations.find(o => o.name === "everyplace.contribute-limitations")!
-  assert.equal(grant.mcp, false)
+  assert.ok(grant.exclude?.mcp)
   assert.equal(grant.kind, "destructive")
-  assert.equal(operations.find(o => o.name === "everyplace.private-reports")?.mcp, false)
+  assert.ok(operations.find(o => o.name === "everyplace.private-reports")?.exclude?.mcp)
   const validate = (input: unknown) => grant.input["~standard"].validate(input)
   const target = { id: "ws_test", tool: "everyplace.search" }
   for (const enabled of [true, false]) assert.ok(!(await validate({ ...target, enabled })).issues)
@@ -166,8 +166,8 @@ test("publishing, removing, sharing and issuing credentials require confirmation
 test("linking different emails requires approval from both verified accounts", async () => {
   const operation = operations.find(o => o.name === "everyplace.link-console")
   assert.equal(operation?.kind, "destructive")
-  assert.equal(operation?.cli, false)
-  assert.notEqual(operation?.mcp, false)
+  assert.ok(operation?.exclude?.cli)
+  assert.equal(operation?.exclude?.mcp, undefined)
   const { requestConsoleLink, acceptConsoleLink, revokeConsoleLink } = await import("../server/utils/console-link.ts")
   const db = testDb()
   const owner = { id: "owner", name: "Owner", email: "owner@example.org", emailVerified: true }
@@ -179,7 +179,7 @@ test("linking different emails requires approval from both verified accounts", a
   await db.update(user).set({ emailVerified: true })
   const invite = await requestConsoleLink(db, owner.id, "alice@example.org")
   await assert.rejects(operationUser(db, context), denied)
-  const cliCaller: OperationContext = {
+  const cliCaller: OperationApp = {
     ...context, surface: "cli", user: { id: "console-user", email: "Alice@example.org" },
   }
   await assert.rejects(acceptConsoleLink(db, cliCaller, owner.email), denied)

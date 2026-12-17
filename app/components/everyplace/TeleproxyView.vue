@@ -71,13 +71,6 @@ function open(id = "") {
   peek.value = ""
   menu.value = false
 }
-const activity = defineModel<boolean>("activity")
-watch(activity, requested => {
-  if (!requested) return
-  page.value = "Usage"
-  open()
-  activity.value = false
-}, { immediate: true })
 watch(() => primary.value?.id, () => {
   open()
   confirmation.value = undefined

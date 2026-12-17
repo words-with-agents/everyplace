@@ -77,11 +77,11 @@ function pair(peer?: TailscalePeer, source = "") {
   pairing.value = true
 }
 
-function show(page: "sessions" | "jobs") {
+function showJobs() {
   needsInput.value = false
-  tab.value = page
+  tab.value = "jobs"
 }
-defineExpose({ pair, show })
+defineExpose({ pair, showJobs })
 
 const { data, error, status, refresh: refreshActivity } = useLazyFetch<{ sessions: ComputerSession[] }>(
   `/api/workspaces/${props.workspace.id}/activity`, { server: false, deep: false },

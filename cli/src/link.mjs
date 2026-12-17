@@ -7,7 +7,7 @@ import { loopbackRoute, tailscaleRoute } from "fleetlink/routes"
 import { createEventLog, createMachineEndpoint } from "fleetlink/stream"
 import { createSpanRecorder } from "fleetlink/trace"
 import { createSender } from "./link-send.mjs"
-import { countedLog, createSessions, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
+import { countedLog, createSessions, poolDir, sessionMethods, sessionSources, topicScope } from "./link-sessions.mjs"
 import { managedConfig, releaseTunnels, tailscalePortTaken, tunnelRoute } from "./link-tunnel.mjs"
 import { t3Home } from "./recovery-t3.mjs"
 
@@ -74,7 +74,7 @@ export async function startLink({ where, env, siteOrigin, logger, port = DEFAULT
   const pairing = await createPairingAuthority({ machineKey: await loadMachineKey(join(dir, "machine-key.json")), store: await filePairingStore(join(dir, "pairing.json")), trace: recorder })
   const events = createEventLog()
   const t3Dir = t3Home(env, where.home)
-  const sender = createSender({ env, home: where.home, t3Dir, recorder, logger })
+  const sender = createSender({ env, home: where.home, pool: poolDir(env, where), t3Dir, recorder, logger })
   const sessions = createSessions({ sources: sessionSources(env, where), events, recorder, logger, t3Dir, sendable: sender.describe })
   const table = methods(sessions, sender)
   const published = []

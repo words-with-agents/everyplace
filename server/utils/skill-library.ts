@@ -8,7 +8,7 @@ import { folderSkill, publicEntry, publicIndex, publicReleases } from "./skill-c
 import { user, organization } from "../databases/default/auth.ts"
 import type { SkillAction, SkillLibrary, SkillDetails, SkillFolder, SkillSummary } from "../../shared/skill-releases.ts"
 import { everyplaceItems as items, skillGrants as grants, skillReleases as releases, skillActivity, publicSkills, skillProposals as proposals, everyplaceMachines, everyplaceWorkspaces, skillTokens } from "../databases/default/everyplace.ts"
-import { type Db, batchQueries, newId, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
+import { type Db, batchQueries, newId, ownWorkspaceQuery, setSkillTarget, sha256, isUniqueViolation } from "./everyplace.ts"
 
 const missing = () => new HTTPError({ status: 404, message: "Skill or release unavailable." })
 const stale = () => new HTTPError({ status: 409, message: "The skill changed. Read the latest version and review your changes." })
@@ -39,6 +39,20 @@ export async function skillLibrary(db: Db, userId: string, workspaceId: string, 
   if (!row) throw new HTTPError({ status: 404, message: "No profile with that id." })
   if (row.email === null || row.emailVerified === null) throw forbidden()
   return buildLibrary(db, userId, workspaceId, { email: row.email, emailVerified: row.emailVerified }, "owner", writer)
+}
+
+/** The newest recorded skill changes in a profile. */
+export async function skillLog(db: Db, userId: string, workspaceId: string) {
+  const [owned, rows] = await batchQueries(db, [
+    () => ownWorkspaceQuery(db, userId, workspaceId),
+    () => db.select({ id: skillActivity.id, name: items.name, version: skillActivity.version, event: skillActivity.event })
+      .from(skillActivity).innerJoin(items, eq(items.id, skillActivity.itemId))
+      .where(eq(items.workspaceId, workspaceId)).orderBy(desc(skillActivity.id)).limit(200),
+  ] as const)
+  if (!owned[0]) throw new HTTPError({ status: 404, message: "No profile with that id." })
+  return {
+    events: rows.map(({ event, ...row }) => ({ ...row, action: event.action, at: event.at, agent: event.agent?.harness ?? event.client ?? null })),
+  }
 }
 
 export async function organizationSkills(db: Db, userId: string, workspaceId: string, email: string, canManage: boolean, input: SkillAction) {

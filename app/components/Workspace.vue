@@ -41,6 +41,7 @@ import ModelsView from "./everyplace/ModelsView.vue"
 import ComputerMenu from "./everyplace/ComputerMenu.vue"
 import ComputersView from "./everyplace/ComputersView.vue"
 import UsageView from "./everyplace/UsageView.vue"
+import LogsView from "./everyplace/LogsView.vue"
 import DoctorView from "./everyplace/DoctorView.vue"
 import WebhooksView from "./everyplace/WebhooksView.vue"
 import FeedbackView from "./everyplace/FeedbackView.vue"
@@ -256,23 +257,18 @@ const searchPages = computed(() => [
   ...library.value,
   ...automation.value,
   { view: "usage" as const, label: "Usage", icon: "i-mingcute-chart-line-line" },
+  { view: "logs" as const, label: "Logs", icon: "i-lucide-scroll-text" },
   { view: "doctor" as const, label: "Doctor", icon: "i-mingcute-stethoscope-line" },
   { view: "feedback" as const, label: "Feedback", icon: "i-mingcute-comment-line" },
 ].filter(permitted))
 const computersView = useTemplateRef("computersView")
 const connectionsView = useTemplateRef("connectionsView")
-// This view loads asynchronously. Keep its requested tab until the component mounts.
-const teleproxyActivity = ref(false)
-watch([view, workspaceId], () => { teleproxyActivity.value = false })
-
 function shortcut(view: View, label: string, icon: string, action?: () => void) {
   return { view, label, icon, onSelect: () => action ? visit(view, action) : go(view) }
 }
 const activity = computed(() => organization.value ? [] : [
   shortcut("usage", "Usage", "i-mingcute-chart-line-line"),
-  ...(workspace.value?.machines.length ? [shortcut("computers", "Sessions", "i-lucide-history", () => computersView.value?.show("sessions"))] : []),
-  ...(count("skill") ? [shortcut("skills", "Skill activity", "i-lucide-chart-no-axes-column", () => skillsView.value?.showActivity())] : []),
-  shortcut("teleproxy", "Teleproxy activity", "i-lucide-activity", () => { teleproxyActivity.value = true }),
+  shortcut("logs", "Logs", "i-lucide-scroll-text"),
 ].filter(permitted))
 
 const connectionRequest = shallowRef<Exclude<PaletteTarget, { view: View }>>()
@@ -368,7 +364,6 @@ const theme = computed(() => ({
   onSelect: () => { colorMode.preference = colorMode.value === "dark" ? "light" : "dark" },
 }))
 const personalActions = computed(() => [
-  ...activity.value.filter(link => link.view !== "usage"),
   ...[
     shortcut("add-skill", "Add a skill", "i-lucide-plus"),
     shortcut("computers", "Add computer", "i-lucide-plus", () => computersView.value?.pair()),
@@ -397,7 +392,7 @@ const accountMenu = computed(() => [
   [
     profile,
     settings,
-    ...activity.value.filter(link => link.view === "usage"),
+    ...activity.value,
     props.user.emailVerified ? cli : organizationAccess,
   ],
   [
@@ -476,7 +471,7 @@ const accountMenu = computed(() => [
         <div v-if="expanded && activity.length" class="flex gap-0.5 border-t border-default pt-2">
           <UiTooltip v-for="link in activity" :key="link.view" v-slot="{ trigger }" :text="link.label">
             <UiButton v-bind="trigger" class="size-(--vh-primitive-rail-item)" variant="ghost" :icon="link.icon" :aria-label="link.label"
-              :aria-current="link.view === 'usage' && view === 'usage' ? 'page' : undefined" @click="link.onSelect()" />
+              :aria-current="link.view === view ? 'page' : undefined" @click="link.onSelect()" />
           </UiTooltip>
         </div>
         <PrimitiveRailItem v-if="!desktop" :label="changelog.label" aria-haspopup="dialog" @click="changelog.onSelect">
@@ -558,7 +553,7 @@ const accountMenu = computed(() => [
         <p v-else-if="!workspace && workspaceId" role="status" class="text-sm text-muted">Loading library…</p>
         <LoadError v-else-if="!workspace" title="Couldn’t load your account" @retry="refreshList()" />
         <template v-else>
-          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @jobs="visit('computers', () => computersView?.show('jobs'))" @refresh="refresh" />
+          <HomeView v-if="view === 'home'" :key="`h-${workspace.id}`" :workspace="workspace" :views="user.views" @go="go" @computer="openComputer" @jobs="visit('computers', () => computersView?.showJobs())" @refresh="refresh" />
           <SkillsView
             v-else-if="view === 'skills' || view === 'add-skill'"
             :key="`s-${workspace.id}-${itemTargetKey}`"
@@ -595,9 +590,10 @@ const accountMenu = computed(() => [
             @refresh="refresh"
           />
           <ModelsView v-else-if="view === 'models'" :key="workspace.id" :workspace="workspace" :refresh="refresh" />
-          <TeleproxyView v-else-if="view === 'teleproxy'" v-model:activity="teleproxyActivity" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
+          <TeleproxyView v-else-if="view === 'teleproxy'" :key="workspace.id" :workspace="workspace" :refresh="refresh" @computers="go('computers')" />
           <WebhooksView v-else-if="view === 'webhooks'" :key="workspace.id" :workspace="workspace" />
           <UsageView v-else-if="view === 'usage'" :key="workspace.id" :workspace="workspace" @refresh="refresh()" />
+          <LogsView v-else-if="view === 'logs'" :key="workspace.id" :workspace="workspace" :teleproxy="user.views.includes('teleproxy')" @go="go" />
           <DoctorView v-else-if="view === 'doctor'" :key="`d-${workspace.id}`" :workspace="workspace" :refresh="refresh" @go="go" />
           <ClientOnly v-else-if="view === 'link'"><LinkView /></ClientOnly>
           <FeedbackView v-else :workspace="workspace" />

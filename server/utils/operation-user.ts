@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm"
 import { HTTPError } from "h3"
-import type { OperationContext } from "vite-hub/operations"
+import type { OperationApp } from "vite-hub/operations"
 import { user } from "../databases/default/auth.ts"
 import { consoleLinks } from "../databases/default/everyplace.ts"
 import { verifiedCaller } from "./console-link.ts"
@@ -8,7 +8,7 @@ import { batchQueries, type Db } from "./everyplace.ts"
 
 const personColumns = { id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified }
 
-export async function operationUser(db: Db, context: OperationContext) {
+export async function operationUser(db: Db, context: OperationApp) {
   const caller = verifiedCaller(context)
   const [direct, linked] = await batchQueries(db, [
     () => db.select(personColumns).from(user)

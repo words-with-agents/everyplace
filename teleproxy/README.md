@@ -33,6 +33,8 @@ Choose a different alias for each account. Use lowercase letters, digits, unders
 
 For T3 Code, add one Claude provider on the primary. Run `everyplace teleproxy claude --launcher` to install or update the shared launcher, including for previously registered Claude accounts. Use the printed absolute path (`$TELEPROXY_POOL_DIR/claude/auto.mjs`) as the Claude Code executable. Leave the home override empty. The launcher needs `node` and the original `claude` on PATH. It passes through arguments and standard streams.
 
+The accounts of a pool keep their transcripts and project memory in one folder, `~/.claude/projects`. Each account's own `projects` folder is a link to it. Sign-in creates the link. For accounts registered earlier, `everyplace teleproxy claude --launcher` moves their transcripts there and links them, also while sessions are running. A file that differs from the one already in the shared folder stays in a `projects.<id>` folder beside the link, and the command prints that folder. Agent SDK clients such as T3 Code list, read and fork sessions in `~/.claude/projects` without the launcher, and `--resume <id>` starts a session that only exists there on an available account. Plain `claude` and every pool of the same user read that folder. To keep a pool's history apart, set `TELEPROXY_CLAUDE_PROJECTS` to another absolute folder for its `login` and `claude --launcher` commands, and set the client's home override to the folder that contains it.
+
 `everyplace teleproxy claude` and `everyplace teleproxy claude --auto -p "…"` use all registered Claude accounts in this pool. Only pool accounts that may receive the same conversation history, including tool results. Use separate pools for separate Everyplace profiles or pin an account with `everyplace teleproxy claude studio`.
 
 - New sessions prefer available Claude accounts closest to reset. Equally ranked Claude accounts take turns, including when none has a quota reading.
@@ -211,7 +213,7 @@ The pilot forwards frames unchanged, so `response.create`, `previous_response_id
 
 ### What the pilot forwards over HTTP
 
-- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions.
+- Only the configured upstream credential. The client's `Authorization`, `x-api-key` and cookies stay local. Native routes forward `accept`, `content-type`, `anthropic-version` and `anthropic-beta`. Native `/v1/responses` also forwards `x-codex-turn-state` in both directions. With a subscription pool, requests to the Codex endpoints also keep Codex's session, `x-codex-*` and client headers, and its `User-Agent`. Responses return `x-reasoning-included`.
 - Responses keep the upstream status and body. Server-sent event streams pass through byte for byte. The other response headers allowed through are `content-type`, `cache-control`, `retry-after`, `request-id` and `x-request-id`.
 - Requests without a valid token, with an `Origin` header or with a `Host` other than loopback are rejected before the body is read.
 - An upstream redirect becomes a 502 and is not followed. An unreachable upstream returns a 502 and a slow one a 504, in the client's error format.

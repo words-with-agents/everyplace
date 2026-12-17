@@ -3,7 +3,7 @@ import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https"
 import { Socket } from "node:net"
 import { Readable, type Duplex } from "node:stream"
-import { discardLimitResponse, observeWebSocketTurnState, turnStateHeader, type OnLimit } from "./continuations.ts"
+import { codexResponseHeaders, discardLimitResponse, observeWebSocketTurnState, turnStateHeader, type OnLimit } from "./continuations.ts"
 
 const websocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 const wsHttpAgent = new HttpAgent({ keepAlive: false, maxSockets: Infinity })
@@ -78,9 +78,9 @@ export function upgradeResponses(
     if (client instanceof Socket) client.setKeepAlive(true, 30_000)
     peer.setKeepAlive?.(true, 30_000)
     const turnState = response.headers[turnStateHeader]
-    const forwarded = typeof turnState === "string" ? turnState : undefined
-    options.onOpen?.(forwarded)
-    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded ? `${turnStateHeader}: ${forwarded}\r\n` : ""}\r\n`
+    options.onOpen?.(typeof turnState === "string" ? turnState : undefined)
+    const forwarded = codexResponseHeaders.filter(name => response.headers[name]).map(name => `${name}: ${response.headers[name]}\r\n`).join("")
+    const handshake = `HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nx-teleproxy-request-id: ${id}\r\n${forwarded}\r\n`
     const observe = options.onTurnState && observeWebSocketTurnState(options.onTurnState, options.onLimit)
     if (peerHead.length) {
       observe?.(peerHead)
