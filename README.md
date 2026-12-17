@@ -36,6 +36,7 @@ When **Computers** shows **Up to date**, start a new agent session and ask it to
 
 ## More guides
 
+- [Run Teleproxy on its own](teleproxy/README.md) or [translate model requests with ai-protocols](packages/ai-protocols/README.md)
 - [Check quotas in the macOS menu bar or Windows notification area](desktop/README.md)
 - [Bring a ChatGPT review to Claude Code](docs/reference.md#from-chatgpt-to-claude-code)
 - Choose **Personal → New organization** and [invite teammates](docs/organization-skills.md). Preview a team library with `everyplace skills import ./skills --org quiver`. Review the preview before adding `--yes` to publish.

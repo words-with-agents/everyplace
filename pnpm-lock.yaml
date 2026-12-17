@@ -236,6 +236,9 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
     devDependencies:
+      '@everyplace/teleproxy':
+        specifier: workspace:*
+        version: link:teleproxy
       '@types/node':
         specifier: ^26.6.10
         version: 26.6.12
@@ -275,6 +278,37 @@ importers:
       wrangler:
         specifier: 4.168.0
         version: 4.168.0(@types/node@26.6.12)
+
+  packages/ai-protocols:
+    devDependencies:
+      '@types/node':
+        specifier: 24.19.5
+        version: 24.19.5
+      oxlint:
+        specifier: 1.97.0
+        version: 1.97.0
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+
+  teleproxy:
+    dependencies:
+      ai-protocols:
+        specifier: workspace:*
+        version: link:../packages/ai-protocols
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
+    devDependencies:
+      '@types/node':
+        specifier: 24.19.5
+        version: 24.19.5
+      oxlint:
+        specifier: 1.97.0
+        version: 1.97.0
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
 
 packages:
 

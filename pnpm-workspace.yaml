@@ -1,3 +1,7 @@
+packages:
+  - teleproxy
+  - packages/*
+
 minimumReleaseAgeExclude:
   - whoacted@0.1.0
   - whocalls@0.0.3 || 0.1.0
