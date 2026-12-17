@@ -10,6 +10,8 @@ const tasks = {
   tailscale: ["computers", "Explain what peer details will be shared and enable Tailscale discovery"],
   disconnect: ["computers", "Stop sharing Tailscale peers without unpairing this computer"],
   skill: ["add-skill", "Help me write a skill"],
+  "draw-design": ["skills", "Draw this design with the design-sheet skill from Everyplace and save the sheet with it"],
+  "fix-design": ["skills", "Draw this design with the design-sheet skill from Everyplace, correct what it lists under Failed, then save the design with a new sheet"],
   import: ["add-skill", "Ask me for the source and preview the skill to import"],
   refresh: ["skills", "Compare this skill with its source and show me the changes"],
   script: ["scripts", "Prepare a script without running it"],

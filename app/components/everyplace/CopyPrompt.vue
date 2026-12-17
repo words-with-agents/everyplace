@@ -10,7 +10,7 @@ const prompt = computed(() => props.action === "migrate-from-executor"
 const subjects = {
   "create-organization": "organization setup", pair: "pairing",
   primary: "set primary", "clear-primary": "unset primary", unpair: "unpairing",
-  tailscale: "Tailscale setup", disconnect: "stop discovery", skill: "skill", import: "skill import",
+  tailscale: "Tailscale setup", disconnect: "stop discovery", skill: "skill", "draw-design": "drawing", "fix-design": "fix", import: "skill import",
   refresh: "skill comparison", script: "script", instruction: "instructions", connection: "connection setup",
   config: "MCP configuration", edit: "edit", remove: "removal", usage: "usage summary",
   doctor: "diagnostics", feedback: "feedback", "migrate-from-executor": "Executor migration",
