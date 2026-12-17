@@ -121,6 +121,7 @@ test("link serves agent sessions to paired devices and survives a restart", asyn
   const states = []
   again.onState(status => states.push(status.state))
   const deviceId = (await linkCommand(env, "list")).split("\n").find(row => row.includes("phone")).trim().split(/\s+/)[0]
+  await assert.rejects(linkCommand(env, "revoke", "-dash"), /There is no device or link -dash/)
   assert.match(await linkCommand(env, "revoke", deviceId), /Revoked/)
   await until(() => states.includes("blocked"), "the revoked device to be blocked")
   assert.doesNotMatch(await linkCommand(env, "list"), /phone/)

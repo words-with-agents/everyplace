@@ -204,8 +204,10 @@ async function serve(values, { where, env, siteOrigin, log, logger }) {
 }
 
 export async function link(argv, { where, env, siteOrigin, log }) {
+  // An id is random and about one in 64 starts with "-", which parseArgs would read as an option.
+  const args = argv[0] === "revoke" && argv[1] !== "--" ? ["revoke", "--", ...argv.slice(1)] : argv
   const { values, positionals } = parseArgs({
-    args: argv,
+    args,
     allowPositionals: true,
     options: {
       port: { type: "string" }, "tailscale-port": { type: "string" }, "no-tailscale": { type: "boolean" }, tunnel: { type: "string" }, origin: { type: "string", multiple: true },
