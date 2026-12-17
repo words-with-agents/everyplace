@@ -2,6 +2,7 @@ const MIN = 60_000
 const OBSERVE_WAIT = [90_000, 5 * MIN]
 const PROBE_WAIT = [3, 6, 12, 24, 30]
 export const REVIEW_ATTEMPTS = 3
+export const poolResumeMessage = "Your last turn stopped at a usage limit. Continue the same task from the saved context. Check what already ran and what is still running before acting. Do not repeat completed actions. Keep the original instructions and permissions."
 export const DEAD = Object.freeze(["failed", "interrupted", "cancelled"])
 
 // T3 states the failure itself: a class, a code and sometimes the reset time.

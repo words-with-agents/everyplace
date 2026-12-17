@@ -4,8 +4,10 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { listActions, recordAction, updateAction } from "./actions.mjs"
 import { hasT3, latestRuns, leaveAlone, sendMessage, showThread, t3Home } from "./recovery-t3.mjs"
-import { memoryReady, openQuotaClaims, planRecovery, probeWait, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
+import { memoryReady, openQuotaClaims, planRecovery, probeWait, recoveryMessage as message, REVIEW_ATTEMPTS } from "./recovery-policy.mjs"
 import { agentSlice, memoryState, poolCapacity } from "./recovery-signals.mjs"
+
+export { message }
 
 /**
  * The recovery supervisor: a hospital for T3 threads whose agent died.
@@ -37,16 +39,6 @@ const QUIET = 24 * HOUR // an observed thread that never got a newer run is drop
 const KEEP = 3 * 24 * HOUR
 const WARD = ["observation", "icu", "review"]
 const LEDGER_CAUSES = ["quota", "provider_outage", "memory", "restart", "transient"]
-
-const WHY = {
-  quota: "a usage limit",
-  provider_outage: "the model provider was unavailable",
-  memory: "the agent process was killed, probably for lack of memory",
-  restart: "T3 restarted",
-  transient: "the provider connection dropped",
-}
-
-export const message = (cause, n) => `[Everyplace recovery ${n}/3] Your last run stopped because ${WHY[cause]}. Continue the same task from the saved context: before repeating anything, check what already ran (git, pull requests, files and background jobs), because a build or test you started may still be running. Do not redo completed work.`
 
 const SCHEMA = `
   PRAGMA busy_timeout = 5000;

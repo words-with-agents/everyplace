@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { failedToStart, leaveAlone, mayUsePool } from "@everyplace/ai-recovery"
+import { failedToStart, leaveAlone, mayUsePool, poolResumeMessage as resume } from "@everyplace/ai-recovery"
 import { openQuotaClaims } from "@everyplace/ai-recovery/claims"
 import { spawnSync } from "node:child_process"
 import { homedir } from "node:os"
@@ -9,7 +9,6 @@ import { DatabaseSync } from "node:sqlite"
 const home = process.env.T3CODE_HOME || join(homedir(), ".t3")
 const primary = process.env.TELEPROXY_T3_SSH
 const claudePool = process.env.TELEPROXY_CLAUDE_POOL_DIR || process.env.TELEPROXY_POOL_DIR
-const resume = "Your last turn stopped at a usage limit. Continue the same task from the saved context. Check what already ran and what is still running before acting. Do not repeat completed actions. Keep the original instructions and permissions."
 
 // Start with the index of recently updated, open threads. A message already
 // queued before the limit belongs to the next turn and stays in the queue.

@@ -82,7 +82,9 @@ export const writer = (db) => {
   const attribute = db.prepare(`
     INSERT INTO model_attribution VALUES (?, ?, ?, ?)
     ON CONFLICT (id) DO UPDATE SET
-      actor = coalesce(actor, excluded.actor), run = coalesce(run, excluded.run),
+      actor = CASE WHEN actor = 'human' AND excluded.actor = 'automation' AND run IS excluded.run
+        THEN excluded.actor ELSE coalesce(actor, excluded.actor) END,
+      run = coalesce(run, excluded.run),
       cost_usd = coalesce(max(cost_usd, excluded.cost_usd), cost_usd, excluded.cost_usd)`)
   const state = db.prepare(`
     INSERT INTO session_state VALUES (?, ?, ?, ?)

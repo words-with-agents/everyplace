@@ -1,9 +1,11 @@
+import { poolResumeMessage } from "@everyplace/ai-recovery"
 import assert from "node:assert/strict"
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
+import { message } from "../cli/src/recovery.mjs"
 import { main } from "../cli/src/main.mjs"
 import { collect, sharedSummary, usageCosts } from "../cli/src/usage/index.mjs"
 
@@ -96,4 +98,55 @@ test("Codex keeps turn attribution across appends and a replay in the archive co
   assert.equal(human.cacheHitRate, 0.7)
   assert.equal(human.measuredUsd, 0)
   assert.match((await usageCosts(where, { groupBy: "run" }))[0].key, /^[a-f0-9]{24}$/)
+})
+
+test("T3 recovery prompts count as automation until a human follows up", async t => {
+  const home = mkdtempSync(join(tmpdir(), "usage-recovery-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const folder = join(home, ".codex", "sessions")
+  mkdirSync(folder, { recursive: true })
+  const timestamp = new Date().toISOString()
+  const row = (type, payload) => ({ timestamp, type, payload })
+  const prompts = [poolResumeMessage, message("quota", 2), "Continue the same task from the saved context."]
+  writeFileSync(join(folder, "rollout-t3.jsonl"), jsonl([
+    row("session_meta", { id: "session", originator: "t3-code" }),
+    ...prompts.flatMap((text, i) => [
+      row("event_msg", { type: "task_started", turn_id: String(i) }),
+      row("response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] }),
+      row("turn_context", { model: "gpt-5.5" }),
+      row("event_msg", { type: "token_count", info: {
+        last_token_usage: { input_tokens: 2 ** i }, total_token_usage: { total_tokens: 2 ** (i + 1) - 1 },
+      } }),
+    ]),
+  ]))
+  const where = { home, data: join(home, "data") }
+  const rows = await usageCosts(where)
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.key, r.totalTokens])), { automation: 3, human: 4 })
+  const db = new DatabaseSync(join(where.data, "usage", "usage.db"))
+  db.exec("UPDATE model_attribution SET actor = 'human'; UPDATE files SET cursor = json_set(cursor, '$.parserVersion', 3)")
+  db.close()
+  assert.deepEqual(await usageCosts(where), rows)
+})
+
+test("replaying a legacy usage store removes copied calls and matches a fresh scan", async t => {
+  const home = mkdtempSync(join(tmpdir(), "usage-upgrade-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const folder = join(home, ".claude", "projects")
+  mkdirSync(folder, { recursive: true })
+  const where = { home, data: join(home, "data") }
+  const timestamp = new Date().toISOString()
+  const call = (sessionId, id) => ({ timestamp, sessionId, type: "assistant",
+    message: { id, model: "claude-sonnet-4-5", usage: { input_tokens: 10 } } })
+  const file = join(folder, "fork.jsonl")
+  const rows = [call("original", "one"), call("fork", "one"), call("fork", "two")]
+  writeFileSync(file, jsonl(rows))
+  await collect(where)
+  const db = new DatabaseSync(join(where.data, "usage", "usage.db"))
+  db.exec("DROP TABLE model_attribution; UPDATE files SET cursor = json_remove(cursor, '$.parserVersion')")
+  db.close()
+  rows[1].forkedFrom = { sessionId: "original" }
+  writeFileSync(file, jsonl(rows))
+  const fresh = await usageCosts({ home, data: join(home, "fresh") })
+  assert.equal(fresh[0].calls, 2)
+  assert.deepEqual(await usageCosts(where), fresh)
 })

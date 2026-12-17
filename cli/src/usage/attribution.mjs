@@ -1,3 +1,4 @@
+import { isRecoveryPrompt } from "../recovery-policy.mjs"
 import { claudeMessages, codexMessages } from "./workflow-library.mjs"
 
 // Only allow-listed facts cross into the resumable cursor. Loadsheet's full reader state
@@ -32,7 +33,7 @@ export function attribution({ home, path, codex, hash }) {
       if (message?.by === "wake" || ["prompt", "queued", "command", "brief"].includes(message?.kind)) {
         if (!codex) ctx.run = typeof row.uuid === "string" ? hash("claude", row.sessionId, "run", row.uuid) : null
         if (!ctx.child && !context.source.child && !row.isSidechain)
-          ctx.actor = message.by === "user" ? "human" : message.by === "wake" ? "automation" : "delegated"
+          ctx.actor = message.by === "wake" || isRecoveryPrompt(message.text) ? "automation" : message.by === "user" ? "human" : "delegated"
       }
     }
     return true

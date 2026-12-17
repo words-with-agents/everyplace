@@ -1,3 +1,4 @@
+export const poolResumeMessage: string
 export type Cause = "stopped" | "other" | "quota" | "memory" | "provider_outage" | "restart" | "transient"
 export const DEAD: readonly string[]
 export const REVIEW_ATTEMPTS: number

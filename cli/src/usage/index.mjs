@@ -16,7 +16,7 @@ const SOURCES = [
   { parse: proxyLine, root: (_home, data) => join(data, "usage", "inbox"), match: /\.jsonl$/, depth: 0 },
 ]
 const ROLLOUT_ID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
-const TRANSCRIPT_CURSOR_VERSION = 3
+const TRANSCRIPT_CURSOR_VERSION = 4
 const SAFE_REDACTION = { builtins: ["bearer", "apiKeys", "privateKey", "urlPassword", "jwt", "email"] }
 
 let evlogLog
@@ -106,6 +106,12 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
 
   try {
     db.exec("BEGIN IMMEDIATE")
+    // A real call replayed from another file has an attribution row, even when its actor is unknown.
+    const removeCopy = db.prepare(`DELETE FROM events WHERE id = ? AND kind = 'model'
+      AND NOT EXISTS (SELECT 1 FROM model_attribution WHERE id = events.id)`)
+    function discardCopy({ source, session, key, kind }) {
+      if (kind === "model") removeCopy.run(hash(source, sessionHash(source, session), "call", key))
+    }
     const fileCursors = new Map()
     for (const row of db.prepare("SELECT id, cursor FROM files").all()) fileCursors.set(row.id, row.cursor)
     const putCursor = db.prepare("INSERT OR REPLACE INTO files (id, cursor, mtime) VALUES (?, ?, ?)")
@@ -123,6 +129,8 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
         logger ??= await getLogger()
         const rollout = codex && ROLLOUT_ID.exec(path)?.[1]
         const attribute = transcript && attribution({ home, path, codex, hash })
+        // Reconstruct the old parser's keys for skipped rows without changing the live session.
+        const legacy = transcript && !resume && { session: rollout ? digest(rollout) : undefined }
         const next = readNew(path, stat, resume, (line, ctx) => {
           stats.lines++
           if (!ctx.session && rollout) ctx.session = digest(rollout)
@@ -132,7 +140,11 @@ async function collectWith({ home, data, now = Date.now() }, onDb) {
           } catch {
             return
           }
-          if (o && typeof o === "object" && (!attribute || attribute(o, line, ctx))) source.parse(o, ctx, emit)
+          if (!o || typeof o !== "object") return
+          const copied = attribute && !attribute(o, line, ctx)
+          if (legacy && (copied || (codex && (o.type === "session_meta" || o.type === "turn_context"))))
+            source.parse(o, legacy, discardCopy)
+          if (!copied) source.parse(o, ctx, emit)
         })
         if (!next) continue
         for (const [sid, record] of sessions) {
