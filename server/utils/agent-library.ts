@@ -37,8 +37,12 @@ function withoutSheet<T extends { files: Record<string, string> | null }>(item: 
 }
 
 // An agent that never saw the sheet cannot send it back, so leaving it out must not delete it.
-const keepSheet = (files: Record<string, string>, current: Record<string, string> | null) =>
-  current?.[DESIGN_SHEET] === undefined ? files : { [DESIGN_SHEET]: current[DESIGN_SHEET], ...files }
+// Everyplace finds the sheet by its exact name, so another casing would be saved as an ordinary file.
+function keepSheet(files: Record<string, string>, current: Record<string, string> | null) {
+  const miscased = Object.keys(files).find(path => path !== DESIGN_SHEET && path.toLowerCase() === DESIGN_SHEET)
+  if (miscased) throw new HTTPError({ status: 400, message: `Name the design sheet ${DESIGN_SHEET}, in lowercase, not ${miscased}.` })
+  return current?.[DESIGN_SHEET] === undefined ? files : { [DESIGN_SHEET]: current[DESIGN_SHEET], ...files }
+}
 
 export function agentLibrary(db: Db, userId: string, client?: string, preloaded?: PreloadedAgent) {
   const writer = (agent: Agent = {}) => ({ agent, client })

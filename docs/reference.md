@@ -201,6 +201,20 @@ A paired device stays paired for 30 days. Its key never leaves the device, so a 
 
 A Claude Code session that is open in a terminal still takes a message from a device, but that terminal doesn't show it. The page warns about this before you send.
 
+`/link?session=<id>` opens one session, such as `claude:<id>` or `codex:<id>`, from a link in another app. The page shows the computer, the project and the command that resumes it in a terminal. A session the computer no longer lists, after seven days, says so. A T3 thread id is shown as is, because T3 Code runs it.
+
+### Show a session inside Drop
+
+`/link/embed?session=<id>` is a read-only live view of one session for Drop to frame. It has no composer, session list or trace. It is the only Everyplace page another site may frame, and only an origin in `NUXT_PUBLIC_LINK_EMBED_ORIGINS` may do it (space separated, default `https://drop.vitehub.dev`). The page is public because a frame gets no Everyplace cookies. It holds no data and makes no Everyplace API call. It reads only from a computer that this frame paired with. Its storage is separate from the main site's, so the first time it asks for a pairing link.
+
+Chrome reaches loopback and Tailscale addresses from a frame only when the parent delegates the local network permission. Frame it with:
+
+```html
+<iframe src="https://everyplace.dev/link/embed?session=claude:<id>" allow="local-network-access; local-network; loopback-network"></iframe>
+```
+
+The frame posts `{ type: "everyplace:link-embed", state, height }` to the allowed origin whenever its state or height changes. `state` is `unpaired` (including a blocked pairing), `live` (connected and the session was found), `working` (looking up the session, waiting for a retry or reconnecting) or `gone`. `height` is the content height in pixels. Nothing from the session is in the message. The first message comes once the frame has read the pairings it stored, so a paired frame starts at `working`, never `unpaired`.
+
 ### Reach this computer through a tunnel
 
 Loopback and Tailscale keep the traffic between the device and this computer. To reach it from anywhere, add `--tunnel quick` or `--tunnel managed` to `serve`. Serve then opens a second listener and publishes it through Cloudflare. If the tunnel fails, serve keeps running without it.
@@ -477,6 +491,16 @@ Both tools accept `days` (1, 7 or 30 UTC days including today, default 7), an ex
 To share, check `everyplace status` and add `--share-workflows` to the collection command on a fully paired computer. Repeat all selected sources, projects and tools when refreshing. The profile receives up to 512 groups per day, with tool and server names, labels and counts. Names may reveal internal services. No prompts, arguments, results, errors in free text or session IDs are included. The server accepts the last 90 UTC days and cleans up old days in batches on upload. Sharing stops when you omit the flag. Unpairing deletes that computer’s shared history.
 
 On the OAuth connector both tools require profile read or publish access and **Usage → Connector access to usage**. Pass the same profile `id` on every page. Skills-only computers are excluded.
+
+### Cloudflare Access through the local gateway
+
+Set `EVERYPLACE_CF_ACCOUNT` to one account ID and `EVERYPLACE_CF_ACCESS_TOKEN` to a scoped Cloudflare API token in the gateway process. Keep the token out of the grants file. Give it only the service token and Access policy permissions the selected operations need.
+
+Grant `cloudflare_access.list_tokens` and `cloudflare_access.get_policy` as reads. The latter takes a reusable policy UUID in `policy`. For writes, use the gateway's private grants file with endpoint `https://api.cloudflare.com/client/v4` and `destructive: true`. Pin `cloudflare_access.create_token` to an exact `name` and `cloudflare_access.include_token` to a `policy` and `serviceTokenId`. The latter adds one include rule to a service authentication policy and reads it back.
+
+Allow only one writer at a time per policy across gateway processes, automation and the Cloudflare dashboard. `include_token` reads and replaces the whole policy. A concurrent edit can be overwritten, restoring access for a removed token even if verification succeeds.
+
+Creation checks for an existing name first. It writes the one-year token's client ID and secret once under `private/cloudflare-access/<account>/<id>.json` in the profile data directory with mode 0600. Move the credentials into your secret store and remove that file. If a call times out, list tokens and check for the file before retrying. Cloudflare cannot return a lost secret again.
 
 ### Report a tool limitation
 

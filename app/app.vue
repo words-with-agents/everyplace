@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { entryRoute, staticPublicRoute } from "./utils/entry-route"
+import { LINK_EMBED_PATH } from "../shared/link-embed"
 import type Workspace from "./components/Workspace.vue"
 
 useHead({ htmlAttrs: { lang: "en" }, title: "Everyplace" })
@@ -9,9 +10,12 @@ const path = url.pathname
 const router = useRouter()
 const $auth = useAuthClient()
 const staticPublic = staticPublicRoute(url)
+// The framed Link view is a shell with no Everyplace data: it reads only from a machine this browser paired.
+const linkEmbed = path === LINK_EMBED_PATH
+const LinkEmbed = defineAsyncComponent(() => import("./components/everyplace/link/LinkEmbed.vue"))
 if (staticPublic === "missing-asset") throw createError({ statusCode: 404, statusMessage: "Not Found" })
-if (import.meta.server && !staticPublic) useResponseHeader("cache-control").value = "private, no-store"
-const { data: session, refresh } = staticPublic
+if (import.meta.server && !staticPublic && !linkEmbed) useResponseHeader("cache-control").value = "private, no-store"
+const { data: session, refresh } = staticPublic || linkEmbed
   ? { data: ref(null), refresh: async () => {} }
   : await useEveryplaceSession()
 const user = computed(() => session.value?.user ?? null)
@@ -48,7 +52,8 @@ const preloadWorkspace = () => import("./components/Workspace.vue").catch(() => 
 
 <template>
   <UiApp v-if="entry !== 'redirect'">
-    <LazyLandingHome v-if="entry === 'landing'" />
+    <ClientOnly v-if="linkEmbed"><LinkEmbed /></ClientOnly>
+    <LazyLandingHome v-else-if="entry === 'landing'" />
     <LazyEveryplaceGuide v-else-if="entry === 'docs' || entry === 'privacy' || entry === 'terms'" :page="entry" />
     <LazyAccountAgentConsent v-else-if="user && path === '/oauth'" :email="user.email" />
     <template v-else-if="user">

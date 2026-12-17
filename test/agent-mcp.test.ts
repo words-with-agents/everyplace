@@ -397,6 +397,12 @@ test("MCP names a design sheet, leaves its content out and keeps it through edit
   await call("update_skill", { id, itemId, version: 2, ...skill, files: redrawn })
   assert.deepEqual(await saved(), redrawn)
 
+  for (const [name, args] of [["update_skill", { itemId, version: 3 }], ["propose_skill", { itemId, version: 3 }], ["create_skill", {}]] as const) {
+    const refused = await rpc("tools/call", { name, arguments: { id, ...skill, ...args, files: { "Design-Sheet.html": "<title>Sheet</title>" } } })
+    assert.deepEqual([refused.isError, refused.content[0].text], [true, "Name the design sheet design-sheet.html, in lowercase, not Design-Sheet.html."])
+  }
+  assert.deepEqual(await saved(), redrawn)
+
   const { id: alone } = await call("create_skill", { id, name: "alone", body: skill.body.replace("name: checkout", "name: alone"), files: sheet })
   const again = folder("two").body.replace("name: checkout", "name: alone")
   await call("update_skill", { id, itemId: alone, version: 1, name: "alone", body: again })
