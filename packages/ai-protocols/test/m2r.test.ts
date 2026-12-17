@@ -360,6 +360,26 @@ describe("stream", () => {
     })
   })
 
+  test("emits each text snapshot once across missing, partial and complete deltas", async () => {
+    const content = ["hello", "world", "again", "late"].map((text) => ({ type: "output_text", text }))
+    const events = await collect([
+      created,
+      { type: "response.output_item.added", output_index: 0, item: { type: "message" } },
+      { type: "response.content_part.added", output_index: 0, content_index: 0, part: { type: "output_text" } },
+      { type: "response.output_text.done", output_index: 0, content_index: 0, text: "hello" },
+      { type: "response.content_part.done", output_index: 0, content_index: 0, part: content[0] },
+      { type: "response.content_part.added", output_index: 0, content_index: 1, part: { type: "output_text" } },
+      { type: "response.output_text.delta", output_index: 0, content_index: 1, delta: "wor" },
+      { type: "response.content_part.done", output_index: 0, content_index: 1, part: content[1] },
+      { type: "response.output_text.delta", output_index: 0, content_index: 2, delta: "again" },
+      { type: "response.output_text.done", output_index: 0, content_index: 2, text: "again" },
+      { type: "response.content_part.added", output_index: 0, content_index: 3, part: { type: "output_text" } },
+      { type: "response.output_item.done", output_index: 0, item: { type: "message", content } },
+      completed(),
+    ])
+    assert.deepEqual(blocks(events).map((block) => block.text), content.map((part) => part.text))
+  })
+
   // Ported from CLIProxyAPI: TestConvertCodexResponseToClaude_StreamEmptyOutputUsesOutputItemDoneMessageFallback
   test("falls back to the finished message when no deltas arrived", async () => {
     const events = await collect([
@@ -510,6 +530,17 @@ describe("stream", () => {
       ["thinking", "first\n\nsecond", "enc_early", undefined],
       ["redacted_thinking", "", "", "enc_opaque"],
     ])
+  })
+
+  test("recovers a refusal from its final snapshot without deltas", async () => {
+    const events = await collect([
+      created,
+      { type: "response.content_part.added", output_index: 0, content_index: 0, part: { type: "refusal" } },
+      { type: "response.refusal.done", output_index: 0, content_index: 0, refusal: "no" },
+      completed(),
+    ])
+    assert.deepEqual(blocks(events).map((block) => block.text), ["no"])
+    assert.equal((final(events).delta as Payload).stop_reason, "refusal")
   })
 
   test("maps refusals to the refusal stop reason", async () => {

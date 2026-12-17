@@ -22,7 +22,7 @@ interface Lane {
   done: boolean
   open: boolean
   block: number
-  parts: number
+  partIndex: number
   text: string
   signature: string
   callId: string
@@ -34,8 +34,6 @@ interface Lane {
 const quiet = new Set([
   "response.in_progress",
   "response.queued",
-  "response.output_text.done",
-  "response.refusal.done",
   "response.reasoning_summary_part.done",
   "response.reasoning_summary_text.done",
   "response.reasoning_text.done",
@@ -72,20 +70,28 @@ class StreamTranslator {
         if (part.type !== "output_text" && part.type !== "refusal") {
           throw new UnsupportedFeatureError(`output[${index}].content[${String(event.content_index)}].type`)
         }
-        this.#openText(this.#lane(index, "message"))
+        this.#openText(this.#lane(index, "message"), event.content_index)
         break
       }
       case "response.output_text.delta":
       case "response.refusal.delta": {
         const lane = this.#lane(index, "message")
         if (type === "response.refusal.delta") this.#refusal = true
-        if (!lane.open) this.#openText(lane)
-        lane.ops.push({ kind: "delta", delta: { type: "text_delta", text: text(event.delta) } })
+        if (!lane.open || (typeof event.content_index === "number" && event.content_index > lane.partIndex)) {
+          this.#openText(lane, event.content_index)
+        }
+        this.#appendText(lane, text(event.delta))
         break
       }
-      case "response.content_part.done":
-        this.#close(this.#lane(index, "message"))
+      case "response.output_text.done":
+      case "response.refusal.done":
+      case "response.content_part.done": {
+        const lane = this.#lane(index, "message")
+        const part = isRecord(event.part) ? event.part : event
+        this.#syncText(lane, event.content_index, part)
+        if (type === "response.content_part.done") this.#close(lane)
         break
+      }
       case "response.output_text.annotation.added":
         this.#options?.onDropped?.(`output[${index}].content[${String(event.content_index)}].annotations`)
         break
@@ -163,18 +169,38 @@ class StreamTranslator {
   #lane(index: number, type: string): Lane {
     let lane = this.#lanes.get(index)
     if (!lane) {
-      lane = { index, type, ops: [], done: false, open: false, block: -1, parts: 0, text: "", signature: "", callId: "", name: "", args: "", started: false }
+      lane = { index, type, ops: [], done: false, open: false, block: -1, partIndex: -1, text: "", signature: "", callId: "", name: "", args: "", started: false }
       this.#lanes.set(index, lane)
       this.#queue.push(lane)
     }
     return lane
   }
 
-  #openText(lane: Lane): void {
+  #openText(lane: Lane, index: unknown): void {
     this.#close(lane)
-    lane.parts++
+    lane.partIndex = typeof index === "number" ? index : lane.partIndex + 1
+    lane.text = ""
     lane.open = true
     lane.ops.push({ kind: "start", block: { type: "text", text: "" } })
+  }
+
+  #appendText(lane: Lane, delta: string): void {
+    if (!delta) return
+    lane.text += delta
+    lane.ops.push({ kind: "delta", delta: { type: "text_delta", text: delta } })
+  }
+
+  #syncText(lane: Lane, index: unknown, part: Payload): void {
+    const refusal = part.type === "refusal" || part.type === "response.refusal.done"
+    const full = refusal ? text(part.refusal) : text(part.text)
+    if (!full) return
+    if (refusal) this.#refusal = true
+    // Item snapshots also contain earlier parts whose Messages blocks have already closed.
+    const firstUnfinished = lane.open ? lane.partIndex : lane.partIndex + 1
+    const position = typeof index === "number" ? index : firstUnfinished
+    if (position < firstUnfinished) return
+    if (position > lane.partIndex) this.#openText(lane, position)
+    if (full.startsWith(lane.text)) this.#appendText(lane, full.slice(lane.text.length))
   }
 
   #close(lane: Lane): void {
@@ -215,17 +241,10 @@ class StreamTranslator {
   #finish(lane: Lane, item: Payload): void {
     if (lane.done) return
     if (lane.type === "message") {
+      records(item.content ?? [], "content").forEach((part, index) => {
+        if (part.type === "output_text" || part.type === "refusal") this.#syncText(lane, index, part)
+      })
       this.#close(lane)
-      if (lane.parts === 0) {
-        for (const part of records(item.content ?? [], "content")) {
-          const value = part.type === "refusal" ? text(part.refusal) : part.type === "output_text" ? text(part.text) : ""
-          if (!value) continue
-          if (part.type === "refusal") this.#refusal = true
-          this.#openText(lane)
-          lane.ops.push({ kind: "delta", delta: { type: "text_delta", text: value } })
-          this.#close(lane)
-        }
-      }
     } else if (lane.type === "reasoning") {
       const signature = text(item.encrypted_content) || lane.signature
       if (!lane.text) {
