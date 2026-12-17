@@ -61,6 +61,7 @@ test("shouldDrainEvent drops 200 OK high-frequency polling routes while keeping 
   const silent: [string, string][] = [
     ["POST", "/api/device/sync"],
     ["POST", "/api/device/answer"],
+    ["POST", "/api/device/hooks"],
     ["POST", "/api/device/teleproxy"],
     ["GET", "/api/teleproxy/v1/summary"],
     ["GET", "/api/workspaces/ws_123"],

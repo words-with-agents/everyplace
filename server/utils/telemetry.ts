@@ -14,6 +14,7 @@ const paths = [
 const silentPolls = new Set([
   "POST /api/device/sync",
   "POST /api/device/answer",
+  "POST /api/device/hooks",
   "POST /api/device/teleproxy",
   "GET /api/teleproxy/v1/summary",
   "GET /api/workspaces/:workspace",
