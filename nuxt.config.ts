@@ -2,6 +2,7 @@ import { globSync } from "node:fs"
 import tailwindcss from "@tailwindcss/vite"
 import evlog from "evlog/nitro/v3"
 import { env } from "vite-hub/env"
+import { LINK_EMBED_ORIGINS } from "./shared/link-embed.ts"
 import { HOSTED_ORIGIN, LEGACY_HOSTED_ORIGIN, NON_BROWSER_WRITE_ROUTES } from "./shared/origin.ts"
 import { viewPath, workspaceViews } from "./shared/workspace-routes.ts"
 
@@ -20,7 +21,7 @@ export default defineNuxtConfig({
   buildId: process.env.EVERYPLACE_BUILD_ID || process.env.GITHUB_SHA?.slice(0, 7),
   runtimeConfig: {
     everyplaceHosted: hosted,
-    public: { everyplaceCliArchive: globSync("everyplace-cli/*.tgz", { cwd: "public" })[0] ?? "" },
+    public: { everyplaceCliArchive: globSync("everyplace-cli/*.tgz", { cwd: "public" })[0] ?? "", linkEmbedOrigins: LINK_EMBED_ORIGINS },
   },
   experimental: { emitRouteChunkError: "manual", checkOutdatedBuildInterval: 300_000 },
   colorMode: { classSuffix: "" },

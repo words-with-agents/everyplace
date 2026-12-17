@@ -5,7 +5,8 @@ import type { SessionTarget } from "../../../composables/useLinkSession"
 import type { SessionItem } from "../../../composables/useLinkMachines"
 import LinkFailureNote from "./LinkFailureNote.vue"
 
-const props = defineProps<{ target: SessionTarget | null, session: SessionItem | null }>()
+// `embedded` is the read-only view another site frames: the stream alone, in the frame's own scroll.
+const props = defineProps<{ target: SessionTarget | null, session: SessionItem | null, embedded?: boolean }>()
 const emit = defineEmits<{ trace: [traceId: string] }>()
 const { machines } = useLinkMachines()
 const { items: traceItems } = useLinkTraces()
@@ -73,7 +74,7 @@ function onKeydown(event: KeyboardEvent) {
 
 <template>
   <section aria-labelledby="link-live" class="flex min-w-0 flex-col gap-3">
-    <div class="flex min-w-0 flex-col gap-0.5">
+    <div v-if="!embedded" class="flex min-w-0 flex-col gap-0.5">
       <h2 id="link-live" class="font-medium text-highlighted">Live</h2>
       <p v-if="session" class="truncate text-xs text-muted">
         <span class="capitalize">{{ session.tool }}</span> · {{ session.t3?.title || session.title || "Untitled session" }}<template v-if="session.folder"> · {{ session.folder }}</template>
@@ -86,7 +87,10 @@ function onKeydown(event: KeyboardEvent) {
       <LinkFailureNote v-if="transcript.error" :code="transcript.error.code" message="Couldn’t watch this session" :trace-id="transcript.error.traceId" @trace="emit('trace', $event)" />
 
       <div class="relative">
-        <div ref="scroller" class="flex h-[min(60dvh,40rem)] flex-col gap-4 overflow-y-auto overscroll-contain rounded-lg border border-default p-4" aria-live="polite" aria-relevant="additions" @scroll.passive="onScroll">
+        <div
+          ref="scroller" class="flex flex-col" :class="embedded ? 'gap-3' : 'h-[min(60dvh,40rem)] gap-4 overflow-y-auto overscroll-contain rounded-lg border border-default p-4'"
+          aria-live="polite" aria-relevant="additions" @scroll.passive="onScroll"
+        >
           <div v-if="loading" class="flex flex-col gap-3" aria-label="Loading the transcript">
             <UiSkeleton v-for="n in 5" :key="n" class="h-12 w-full" />
           </div>
@@ -138,14 +142,14 @@ function onKeydown(event: KeyboardEvent) {
         />
       </div>
 
-      <form v-if="canSend" class="flex flex-col gap-2" @submit.prevent="submit">
+      <form v-if="canSend && !embedded" class="flex flex-col gap-2" @submit.prevent="submit">
         <p v-if="session?.send?.caveat === 'open-elsewhere'" class="text-xs text-muted">A terminal that has this session open will not show the message.</p>
         <div class="flex items-end gap-2">
           <UiTextarea v-model="draft" class="min-h-10 flex-1" :rows="1" autoresize aria-label="Message to the session" placeholder="Message the agent. Enter sends, Shift+Enter adds a line." @keydown="onKeydown" />
           <UiButton type="submit" icon="i-lucide-send-horizontal" label="Send" :loading="sending" :disabled="!draft.trim()" />
         </div>
       </form>
-      <p v-else-if="machine && !machine.scopes.includes('send')" class="text-xs text-muted">
+      <p v-else-if="!embedded && machine && !machine.scopes.includes('send')" class="text-xs text-muted">
         This pairing can only read. To send, pair again with <code class="font-mono text-default">everyplace link pair --send</code>.
       </p>
     </template>
