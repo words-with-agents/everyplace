@@ -9,6 +9,7 @@ import ComputerDevice from "./ComputerDevice.vue"
 import ComputerEdit from "./ComputerEdit.vue"
 import ComputerList from "./ComputerList.vue"
 import ComputerSettings from "./ComputerSettings.vue"
+import ComputerStorage from "./ComputerStorage.vue"
 import ComputerSync from "./ComputerSync.vue"
 import CopyPrompt from "./CopyPrompt.vue"
 import FleetJobs from "./FleetJobs.vue"
@@ -26,10 +27,10 @@ const machine = computed(() => props.workspace.machines.find(m => m.id === selec
 const now = useClock(15_000)
 const seen = useTimeAgo(() => machine.value?.lastSeen ?? 0)
 const needsInput = ref(false)
-const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity" }
+const labels = { overview: "Overview", sessions: "Sessions", jobs: "Jobs", actions: "Actions", sync: "Sync", settings: "Settings", capacity: "Capacity", storage: "Storage" }
 const hasJobs = computed(() => machine.value?.sharesJobs ?? props.workspace.machines.some(m => m.sharesJobs))
 const tabs = computed<(keyof typeof labels)[]>(() => [
-  "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "actions", "sync", machine.value ? "settings" : "capacity",
+  "overview", "sessions", ...(hasJobs.value ? ["jobs" as const] : []), "actions", "sync", ...(machine.value ? ["settings" as const] : ["capacity" as const, "storage" as const]),
 ])
 const tab = ref<keyof typeof labels>("overview")
 const content = ref<HTMLElement>()
@@ -115,7 +116,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           </button>
           <UiButton class="-mr-3 ml-auto min-h-11 min-w-11" variant="ghost" icon="i-lucide-plus" aria-label="Add computer" @click="pair()" />
         </div>
-        <nav v-if="workspace.machines.length" class="flex h-[calc(var(--bar)-1px)] gap-6 max-[831px]:gap-4 max-[661px]:h-auto max-[661px]:justify-between max-[661px]:gap-1 max-[661px]:min-h-[39px]" aria-label="Computer pages">
+        <nav v-if="workspace.machines.length" class="flex h-[calc(var(--bar)-1px)] gap-6 max-[831px]:gap-4 max-[661px]:h-auto max-[661px]:justify-between max-[661px]:gap-4 max-[661px]:min-h-[39px] max-[661px]:overflow-x-auto max-[661px]:[scrollbar-width:none]" aria-label="Computer pages">
           <button
             v-for="page in tabs" :key="page" type="button" class="computer-tab" :aria-current="page === tab ? 'page' : undefined"
             @click="tab = page; needsInput = false"
@@ -136,6 +137,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
           </div>
           <FleetJobs v-else-if="tab === 'jobs'" :workspace="workspace" :machine-id="machine?.id" />
           <ComputerActions v-else-if="tab === 'actions'" :workspace="workspace" :machine-id="machine?.id" />
+          <ComputerStorage v-else-if="tab === 'storage'" :machines="workspace.machines" />
           <ComputerSync v-else-if="tab === 'sync'" :workspace="workspace" :machine="machine" @refresh="refresh()" @machine="select" />
           <template v-else-if="tab === 'settings'">
             <ComputerSettings
@@ -192,6 +194,7 @@ const list = computed(() => ({ workspace: props.workspace, sessions: sessions.va
 .computers { --bar: var(--explorer-bar-height); --pad: 48px; }
 .computer-tab {
   position: relative;
+  flex-shrink: 0;
   color: var(--ui-text-muted);
   font-size: var(--text-sm);
   font-weight: 500;
