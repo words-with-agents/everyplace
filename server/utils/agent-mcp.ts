@@ -317,18 +317,18 @@ export function agentMcp(db: Db, caller: McpToolCaller, productAdmins = "", buil
             input: createSkillInput, handler: publish,
           }),
           tool("update_instruction", "Update an instruction", {
-            description: "After explicit approval, replace the text of an instruction. Pass its itemId and current version from get_skill, and the complete new text. Its name stays. Each computer that receives the instruction writes it into its agents' instruction files at its next sync.",
+            description: "After explicit approval, add, change or remove a rule in the instructions every agent reads: the shared prompt each computer writes into AGENTS.md and CLAUDE.md at its next sync. Find the instruction with search_skills, read its text and version with get_skill, and pass the complete new text. Its name stays. list_workspaces gives the profile id.",
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
             input: editTextInput,
             handler: ({ id, ...change }) => library.editText(id, "instruction", change),
           }),
           tool("get_agent_settings", "Read agent settings", {
-            description: `Read ${AGENT_SETTINGS}, the script that gives each computer its Codex and Claude settings profile, with its itemId and version. Requires publish access.`,
+            description: `Read ${AGENT_SETTINGS}, the config that gives each computer its Codex and Claude settings profile: model, reasoning effort, auto-compact token limit and similar. Returns its itemId and version for update_agent_settings. list_workspaces gives the profile id. Requires publish access.`,
             annotations: read, input: workspaceParamsInput,
             handler: ({ id }) => library.settings(id),
           }),
           tool("update_agent_settings", "Update agent settings", {
-            description: `After explicit approval, replace ${AGENT_SETTINGS}. Pass itemId and version from get_agent_settings and the complete JSON text, changing only the values asked for. A computer applies its profile at its next sync and keeps a value that was changed locally. Leave credentials, hooks, permissions and trust settings out.`,
+            description: `After explicit approval, change the Codex or Claude config of the user's computers, such as the model, reasoning effort or auto-compact token limit, by replacing ${AGENT_SETTINGS}. Pass itemId and version from get_agent_settings and the complete JSON text, changing only the values asked for. Change values of settings a profile already has: a computer stops applying a profile whose set of settings changed. It applies the profile at its next sync and keeps a value that was changed locally. Leave credentials, hooks, permissions and trust settings out.`,
             annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
             input: editTextInput,
             handler({ id, ...change }) {
