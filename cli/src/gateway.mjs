@@ -11,6 +11,7 @@ import { preparedSearch } from "./gateway-search.mjs"
 import { MAX_READS, MAX_SOURCE, runScript } from "./gateway-code.mjs"
 import { serveTools } from "./mcp-stdio.mjs"
 import { containsSecret } from "./redaction.mjs"
+import { rejection, rejectionMessage } from "./rejection.mjs"
 import { rankEntries, skillsTool } from "./gateway-data.mjs"
 
 const path = { type: "string", description: "An exact server.tool path returned by search." }
@@ -772,7 +773,10 @@ export async function serveGateway({ env, workflows, operations, prepare, data, 
               return failure("The input does not match the write grant. No change was attempted.")
             if (containsSecret(JSON.stringify(input))) return failure("Stopped before sending potentially sensitive data.")
             const { content, structuredContent, isError } = await dispatch(invoke, target, input, steps[0])
-            if (isError) return unconfirmed
+            if (isError) {
+              const refused = rejection({ content, structuredContent, isError })
+              return refused ? failure(rejectionMessage(refused)) : unconfirmed
+            }
             const written = toolResult(target, input, content, structuredContent)
             if (!written || (!written.screened && resultContainsSecret(written.result))) return unconfirmed
             return { result: written.result }
