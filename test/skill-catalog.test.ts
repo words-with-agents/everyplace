@@ -118,5 +118,5 @@ test("a release serves its own files over MCP", async () => {
     ["skill://notes/SKILL.md", folder.body.length], ["skill://notes/a.md", 1], ["skill://notes/nested/a.md", 6], ["skill://notes/z.md", 1],
   ])
   assert.equal((await rpc("resources/read", { uri: "skill://notes/nested/a.md" })).result.contents[0].text, "Nested")
-  assert.match((await rpc("resources/read", { uri: "skill://notes/missing.md" })).error.message, /Skill file unavailable/)
+  assert.equal((await rpc("resources/read", { uri: "skill://notes/missing.md" })).error.code, -32002)
 })

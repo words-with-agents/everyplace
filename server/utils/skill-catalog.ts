@@ -23,11 +23,7 @@ export function releaseMcp(release: SkillFolder & { version: number }) {
       files: {
         uriTemplate: "skill://{+path}",
         list: skill.resources,
-        async handler(uri) {
-          const [error, file] = await skill.read(uri)
-          if (error) throw new HTTPError({ status: 404, message: "Skill file unavailable." })
-          return file
-        },
+        handler: async uri => (await skill.read(uri))[1],
       },
     },
   })
